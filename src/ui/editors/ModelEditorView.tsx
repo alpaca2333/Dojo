@@ -762,34 +762,6 @@ export function ModelEditorView({
               }
             />
           </PropertyRow>
-
-          <PropertyRow
-            label="Silhouette Rim"
-            fieldPath="lfpStyleOverride.rimEnable"
-            description="Per-model silhouette rim lighting switch."
-            defaultValueText="True"
-            isModified={override.rimEnable !== undefined}
-            onReset={() =>
-              updateMeta((p) => {
-                const next = { ...(p.lfpStyleOverride ?? {}) };
-                delete next.rimEnable;
-                return { ...p, lfpStyleOverride: next };
-              })
-            }
-          >
-            <BoolToggle
-              checked={effectiveLfp.rimEnable}
-              onChange={(v) =>
-                updateMeta((p) => ({
-                  ...p,
-                  lfpStyleOverride: {
-                    ...(p.lfpStyleOverride ?? {}),
-                    rimEnable: v,
-                  },
-                }))
-              }
-            />
-          </PropertyRow>
         </PropertyCategory>
       </PropertyInspector>
     );

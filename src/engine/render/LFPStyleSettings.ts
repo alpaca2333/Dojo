@@ -15,28 +15,6 @@ export interface LFPStyleSettings {
   subsurfaceTintHex: string;
   /** Multiplier for SubsurfaceColor dark-side tint [0..1] */
   subsurfaceTintStrength: number;
-
-  // ---- Character Silhouette Rim Light (ReflectionEnvironmentPixelShader.usf: r.LFPStyle.Rim.*) ----
-  rimEnable: boolean;
-  /** 1 = CustomStencil character silhouette mode (excludes contact edges & preserves grounded foot rim); 0 = Depth discontinuity mode */
-  rimUseStencil: boolean;
-  rimLitColorHex: string;
-  rimLitIntensity: number;
-  rimLitWidthPixels: number;
-  rimBackColorHex: string;
-  rimBackIntensity: number;
-  rimBackWidthPixels: number;
-  /** Min depth cliff in meters (UE 4.0 cm = 0.04 m) when rimUseStencil = false */
-  rimDepthThreshold: number;
-  rimDepthScale: number;
-  /** Depth feather in meters (UE 2.0 cm = 0.02 m) when rimUseStencil = false */
-  rimFeather: number;
-  rimFollowLightColor: boolean;
-  /** Scheme 3: local point lights tint character rim without altering rim silhouette direction */
-  rimLocalLightScale: number;
-  rimUseNoLTint: boolean;
-  /** Hue-preserving max RGB luminance clamp before tonemapping */
-  rimMaxLuminance: number;
 }
 
 export const DEFAULT_LFP_STYLE_SETTINGS: LFPStyleSettings = {
@@ -48,20 +26,4 @@ export const DEFAULT_LFP_STYLE_SETTINGS: LFPStyleSettings = {
   specular: 0.5,
   subsurfaceTintHex: '#2f81f7',
   subsurfaceTintStrength: 0.05,
-
-  rimEnable: true,
-  rimUseStencil: true,
-  rimLitColorHex: '#ffffff',
-  rimLitIntensity: 0.36,
-  rimLitWidthPixels: 2.0,
-  rimBackColorHex: '#e6f1ff',
-  rimBackIntensity: 0.62,
-  rimBackWidthPixels: 2.8,
-  rimDepthThreshold: 0.04,
-  rimDepthScale: 0.02,
-  rimFeather: 0.02,
-  rimFollowLightColor: true,
-  rimLocalLightScale: 1.0,
-  rimUseNoLTint: true,
-  rimMaxLuminance: 3.0,
 };

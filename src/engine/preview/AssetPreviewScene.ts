@@ -61,7 +61,6 @@ export class AssetPreviewScene {
   public readonly camera: THREE.PerspectiveCamera;
   public readonly debugDraw = new DebugDraw(14000);
   public readonly mainDirLight: THREE.DirectionalLight;
-  public readonly localPointLights: THREE.PointLight[] = [];
 
   private readonly domElement: HTMLElement;
   private readonly lfpUniforms: LFPStyleSharedUniforms;
@@ -155,19 +154,17 @@ export class AssetPreviewScene {
     this.scene.add(dir);
     this.scene.add(dir.target);
 
-    // Subtle cool studio rim accent light
-    const rimFill = new THREE.PointLight(DOJO_PALETTE.blue400, 2.2, 8.0, 1.5);
-    rimFill.position.set(-2.6, 2.0, -2.4);
-    this.scene.add(rimFill);
-    this.localPointLights.push(rimFill);
+    // Subtle cool studio back-fill light
+    const coolFill = new THREE.PointLight(DOJO_PALETTE.blue400, 2.2, 8.0, 1.5);
+    coolFill.position.set(-2.6, 2.0, -2.4);
+    this.scene.add(coolFill);
 
     // Subtle warm key bounce light
     const warmFill = new THREE.PointLight(DOJO_PALETTE.orange400, 1.1, 7.0, 1.6);
     warmFill.position.set(2.4, 1.2, -1.6);
     this.scene.add(warmFill);
-    this.localPointLights.push(warmFill);
 
-    // Studio floor disc (receives shadows & participates in LFPStyle Env GBuffer)
+    // Studio floor disc (receives shadows & LFPStyle shading)
     const stageGroup = new THREE.Group();
     stageGroup.name = 'PreviewStudioStage';
 
@@ -194,9 +191,7 @@ export class AssetPreviewScene {
     ring.position.y = 0.002;
     stageGroup.add(ring);
 
-    applyLFPStyleToHierarchy(stageGroup, this.lfpUniforms, {
-      isCharacter: false,
-    });
+    applyLFPStyleToHierarchy(stageGroup, this.lfpUniforms);
     this.scene.add(stageGroup);
 
     // Studio reference grid (1m major / 0.5m minor)
@@ -324,7 +319,6 @@ export class AssetPreviewScene {
 
     this.characterAsset = asset;
     applyLFPStyleToHierarchy(asset.rootObject, this.lfpUniforms, {
-      isCharacter: true,
       normalizeRoughnessToLFP: true,
     });
     this.characterRoot.add(asset.rootObject);

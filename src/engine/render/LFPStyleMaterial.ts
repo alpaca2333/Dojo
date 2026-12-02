@@ -4,11 +4,6 @@ import {
   DEFAULT_LFP_STYLE_SETTINGS,
 } from './LFPStyleSettings';
 
-/** Camera layer 1: opaque environment meshes rendered into GBuffer (alpha = 0) */
-export const LAYER_GBUFFER_ENV = 1;
-/** Camera layer 2: character & weapon meshes rendered into GBuffer (alpha = 1, CustomStencil & 1 == 1) */
-export const LAYER_GBUFFER_CHARACTER = 2;
-
 export interface LFPStyleSharedUniforms {
   uLfpEnabled: { value: number };
   uLfpCustomData0: { value: number };
@@ -205,23 +200,17 @@ uniform float uLfpShadowFeather;`,
 
 /**
  * Traverses an Object3D hierarchy (character or environment), converts all MeshStandardMaterials
- * to LFPStyle, optionally aligns roughness to LFP's 0.6 convention, and assigns GBuffer layers
- * (excluding LineSegments / helpers so wireframes & grids never pollute depth/stencil).
+ * to LFPStyle and optionally aligns roughness to LFP's 0.6 convention
+ * (LineSegments / helpers are skipped so wireframes & grids keep their own materials).
  */
 export function applyLFPStyleToHierarchy(
   root: THREE.Object3D,
   sharedUniforms: LFPStyleSharedUniforms,
-  options: { isCharacter: boolean; normalizeRoughnessToLFP?: boolean },
+  options: { normalizeRoughnessToLFP?: boolean } = {},
 ): void {
-  const gbufferLayer = options.isCharacter
-    ? LAYER_GBUFFER_CHARACTER
-    : LAYER_GBUFFER_ENV;
-
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
-
-    mesh.layers.enable(gbufferLayer);
 
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const m of mats) {

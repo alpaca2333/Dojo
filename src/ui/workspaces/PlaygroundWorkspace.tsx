@@ -581,58 +581,6 @@ export function PlaygroundWorkspace({
                       }
                     />
                   </PropertyRow>
-
-                  <PropertyRow
-                    label="Lit Rim Intensity"
-                    fieldPath="lfpStyle.rimLitIntensity"
-                    description="Key-lit side silhouette rim light intensity."
-                    defaultValueText={d.rimLitIntensity.toFixed(2)}
-                    isModified={
-                      Math.abs(s.rimLitIntensity - d.rimLitIntensity) > 0.001
-                    }
-                    onReset={() =>
-                      engine.setLFPStyleSettings({
-                        rimLitIntensity: d.rimLitIntensity,
-                      })
-                    }
-                  >
-                    <SpinBox
-                      value={s.rimLitIntensity}
-                      min={0}
-                      max={2}
-                      step={0.02}
-                      precision={2}
-                      onChange={(v) =>
-                        engine.setLFPStyleSettings({ rimLitIntensity: v })
-                      }
-                    />
-                  </PropertyRow>
-
-                  <PropertyRow
-                    label="Back Rim Intensity"
-                    fieldPath="lfpStyle.rimBackIntensity"
-                    description="Shadow-side backlight silhouette rim intensity."
-                    defaultValueText={d.rimBackIntensity.toFixed(2)}
-                    isModified={
-                      Math.abs(s.rimBackIntensity - d.rimBackIntensity) > 0.001
-                    }
-                    onReset={() =>
-                      engine.setLFPStyleSettings({
-                        rimBackIntensity: d.rimBackIntensity,
-                      })
-                    }
-                  >
-                    <SpinBox
-                      value={s.rimBackIntensity}
-                      min={0}
-                      max={2}
-                      step={0.02}
-                      precision={2}
-                      onChange={(v) =>
-                        engine.setLFPStyleSettings({ rimBackIntensity: v })
-                      }
-                    />
-                  </PropertyRow>
                 </>
               ) : undefined
             }
@@ -725,24 +673,6 @@ export function PlaygroundWorkspace({
                     precision={3}
                     onChange={(v) =>
                       engine.setLFPStyleSettings({ shadowFeather: v })
-                    }
-                  />
-                </PropertyRow>
-
-                <PropertyRow
-                  label="Silhouette Rim"
-                  fieldPath="lfpStyle.rimEnable"
-                  description="Enable screen-space dual-layer character silhouette rim lighting."
-                  defaultValueText="True"
-                  isModified={s.rimEnable !== d.rimEnable}
-                  onReset={() =>
-                    engine.setLFPStyleSettings({ rimEnable: d.rimEnable })
-                  }
-                >
-                  <BoolToggle
-                    checked={s.rimEnable}
-                    onChange={(v) =>
-                      engine.setLFPStyleSettings({ rimEnable: v })
                     }
                   />
                 </PropertyRow>

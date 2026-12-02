@@ -98,7 +98,7 @@ export interface LightningArcOptions {
   /** Scale multiplier for start/end plasma flares (0 hides flares, default 1.0) */
   endpointScale?: number;
 
-  /** Optional dynamic PointLight at the arc midpoint for floor bounce & LFPStyle rim tinting */
+  /** Optional dynamic PointLight at the arc midpoint for floor bounce & local illumination */
   enablePointLight?: boolean;
   pointLightIntensity?: number;
   pointLightDistance?: number;
@@ -516,7 +516,7 @@ interface StrandRange {
  *    - Crisp tapering secondary fork branches splitting off high-curvature bends
  * 2) Soft rotating optical Plasma Anchor Flares at both start and end points
  * 3) Drifting ionized micro-spark diamond motes rising off the arc
- * 4) Optional dynamic flickering PointLight for floor bounce & LFPStyle character rim tinting
+ * 4) Optional dynamic flickering PointLight for floor bounce & local illumination
  */
 export class LightningArc {
   public readonly group = new THREE.Group();
@@ -1448,14 +1448,6 @@ export class LightningSystem {
       this.group.remove(arc.group);
       arc.dispose();
     }
-  }
-
-  public getPointLights(): THREE.PointLight[] {
-    const lights: THREE.PointLight[] = [];
-    for (const arc of this.arcs) {
-      if (arc.pointLight) lights.push(arc.pointLight);
-    }
-    return lights;
   }
 
   public setFogDensity(density: number): void {

@@ -234,7 +234,6 @@ export class DojoEngine {
   private readonly debugDraw = new DebugDraw(14000);
   private readonly notifyRunner = new AnimNotifyRunner();
   private mainDirLight: THREE.DirectionalLight | null = null;
-  private readonly localPointLights: THREE.PointLight[] = [];
 
   // World 2: Isolated Studio Asset Preview Scene (for Model & Animation Editors)
   private readonly previewScene: AssetPreviewScene;
@@ -374,11 +373,7 @@ export class DojoEngine {
     this.scene.add(this.characterRootGroup);
 
     this.lfpUniforms = createLFPStyleSharedUniforms(this.playgroundLfpSettings);
-    this.lfpPipeline = new LFPStylePipeline(
-      this.renderer,
-      this.debugDraw.lineSegments,
-      this.playgroundLfpSettings,
-    );
+    this.lfpPipeline = new LFPStylePipeline(this.renderer, this.debugDraw.lineSegments);
 
     // Create completely isolated Studio Preview Scene for Asset Editors
     this.previewScene = new AssetPreviewScene(
@@ -470,21 +465,16 @@ export class DojoEngine {
     this.physics = await PhysicsWorld.create();
     if (this.isDisposed) return;
 
-    applyLFPStyleToHierarchy(this.physics.gymGroup, this.lfpUniforms, {
-      isCharacter: false,
-    });
+    applyLFPStyleToHierarchy(this.physics.gymGroup, this.lfpUniforms);
     this.scene.add(this.physics.gymGroup);
     this.characterController = new CharacterController(this.physics);
 
     const showcase = createDojoLightningShowcase(this.lightning);
     this.lightningPylonGroup = showcase.pylonGroup;
-    applyLFPStyleToHierarchy(showcase.pylonGroup, this.lfpUniforms, {
-      isCharacter: false,
-    });
+    applyLFPStyleToHierarchy(showcase.pylonGroup, this.lfpUniforms);
     this.scene.add(showcase.pylonGroup);
     this.scene.add(this.lightning.group);
     this.lightning.setFogDensity(0.017);
-    this.localPointLights.push(...this.lightning.getPointLights());
 
     const procedural = createProceduralMannequin();
     this.mountPlaygroundCharacter(procedural);
@@ -544,8 +534,6 @@ export class DojoEngine {
     );
     blueDeckLight.position.set(1.4, 2.5, 6.4);
     this.scene.add(blueDeckLight);
-
-    this.localPointLights.push(orangeDummyLight, blueDeckLight);
   }
 
   private isInPreviewMode(): boolean {
@@ -557,7 +545,6 @@ export class DojoEngine {
       ? this.previewLfpSettings
       : this.playgroundLfpSettings;
     syncLFPStyleSharedUniforms(this.lfpUniforms, active);
-    this.lfpPipeline.applySettings(active);
   }
 
   private mountPlaygroundCharacter(asset: DojoCharacterAsset): void {
@@ -569,7 +556,6 @@ export class DojoEngine {
 
     this.currentAsset = asset;
     applyLFPStyleToHierarchy(asset.rootObject, this.lfpUniforms, {
-      isCharacter: true,
       normalizeRoughnessToLFP: true,
     });
     this.characterRootGroup.add(asset.rootObject);
@@ -764,8 +750,6 @@ export class DojoEngine {
       this.lfpPipeline.render(
         this.previewScene.scene,
         this.previewScene.camera,
-        this.previewScene.mainDirLight,
-        this.previewScene.localPointLights,
         this.previewScene.debugDraw.lineSegments,
       );
     } else {
@@ -792,8 +776,6 @@ export class DojoEngine {
       this.lfpPipeline.render(
         this.scene,
         this.springArm.camera,
-        this.mainDirLight,
-        this.localPointLights,
         this.debugDraw.lineSegments,
       );
     }
@@ -1573,9 +1555,6 @@ export class DojoEngine {
   public addLightningArc(options: LightningArcOptions): LightningArc {
     const arc = this.lightning.addArc(options);
     arc.setFogDensity(0.017);
-    if (arc.pointLight) {
-      this.localPointLights.push(arc.pointLight);
-    }
     return arc;
   }
 
