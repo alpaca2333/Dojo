@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+
+# Build outputs & caches
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Local environment & secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Python (tools/ue-exporter)
+__pycache__/
+*.py[cod]
+.venv/
+
+# Local runtime assets & raw external resources
+# Generated/populated locally via `./scripts/init.sh` or `npm run init`
+/assets/
+/resource/
+/public/assets/imported/
+
+# Temporary / coverage artifacts
+coverage/
+tmp/
+*.tmp

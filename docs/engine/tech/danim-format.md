@@ -1,0 +1,101 @@
+# `.danim` 私有动画格式与运行时技术规范（v1）
+
+本文档记录 Dojo 私有动画资产格式 `.danim` 的选型背景、二进制容器结构、JSON Schema、运行时采样与 Notify 调度机制。
+
+## 1. 格式选型决策：模型用 `.glb`，动画用私有 `.danim`
+
+### 背景 / 问题
+模型资产在 Three.js / WebGL 生态中使用 `.glb` 具备标准、单文件、GPU 缓冲友好、上游工具（UE/Blender/Cascadeur）原生支持的优势；但动画资产若长期裸用单文件 `.glb`，存在三个结构性问题：
+1. **解析与体积冗余**：UE 导出的动画 `.glb` 往往携带完整节点树、未压缩稀疏 `float32` 轨道以及全量骨骼的冗余 `scale=[1,1,1]` / 静态通道，加载时需经 `GLTFLoader` 构造大量临时 `THREE.Bone` 再丢弃。
+2. **动作游戏元数据缺失**：glTF 无法原生表达 `Notify`、`NotifyState`、`Float Curves`、`SyncMarkers`、`Sections`、`RootMotion` 轴向掩码与 `Additive` 配置。
+3. **编辑保存损精度风险**：若动画编辑器需要频繁增删改 Notify/曲线并回写磁盘，不能每次保存都对骨骼关键帧重新编码。
+
+### 选定方案
+- **模型资产**：统一采用 `.glb`（+ `.dmesh.json` 伴生配置）。
+- **动画资产**：采用私有二进制容器 **`.danim`**（`Header + JSON Chunk + Binary Chunk`），由 `src/engine/anim/DanimFormat.ts` 编解码；同时在导入管线保留从 `.glb` 一键烘焙 `.danim` 的通道（后续亦支持 UE 直接导出 `.danim`）。
+
+### 取舍与原因
+- 混合容器结构兼顾了**零拷贝二进制加载速度**与**JSON 元数据向后兼容/易扩展性**。
+- 时间轴编辑器保存时只重新序列化 JSON Chunk，**Binary Chunk 字节级原样复用**，零二次采样精度损失。
+- 以 `resource/ue_test/SchoolGirl_Run_F_Root.glb`（89 骨骼、49 帧、267 轨道，原始 **239.9 KB**）实测：仅靠 v1 均匀采样 + 静态通道/单位缩放裁剪（尚未开启 int16 量化），烘焙为 `.danim` 后体积降至 **66.6 KB**（约原始体积的 27.8%）。
+
+### 影响范围
+- `src/engine/anim/DanimFormat.ts`
+- `src/engine/anim/AnimClip.ts`
+- `src/engine/anim/AnimNotifyRunner.ts`
+- `src/engine/anim/AnimPlayer.ts`
+
+---
+
+## 2. 二进制容器布局（Little-Endian）
+
+```text
++------------------------------------------------------------------+
+| Header (16 bytes)                                                |
+|   [0..3]   magic         uint32 = 0x4D4E4144 ("DANM")            |
+|   [4..5]   version       uint16 = 1                              |
+|   [6..7]   flags         uint16 = 0 (reserved)                   |
+|   [8..11]  jsonByteLen   uint32 (padded to 4-byte boundary)      |
+|   [12..15] binByteLen    uint32 (actual byte length of Binary)   |
++------------------------------------------------------------------+
+| JSON Chunk (jsonByteLen bytes)                                   |
+|   UTF-8 JSON text, right-padded with ASCII 0x20 to 4-byte align  |
++------------------------------------------------------------------+
+| Binary Chunk (binByteLen bytes, padded to 4-byte boundary)       |
+|   Tightly packed 4-byte aligned Float32Array track slices        |
++------------------------------------------------------------------+
+```
+
+- **对齐保证**：JSON Chunk 长度强制补齐 4 字节边界，解码时 Binary Chunk 拷贝至独立 4 字节对齐 `Uint8Array`，确保 `new Float32Array(binary.buffer, offset, len)` 零报错、零二次解析。
+
+---
+
+## 3. JSON Chunk Schema（v1）
+
+核心类型定义位于 `src/engine/anim/DanimFormat.ts`（`DanimDocument`）：
+
+- **基础与混合**：
+  - `version`: `1`
+  - `name`: 动画名称
+  - `duration`: 总时长（秒）
+  - `sampleRate`: 均匀采样帧率（默认 `60`）
+  - `frameCount`: 采样总帧数（`Math.round(duration * sampleRate) + 1`）
+  - `loop`: 是否循环
+  - `blend`: `{ defaultIn, defaultOut, curve: 'linear' | 'smoothstep' | 'cubic' }`
+- **骨骼与轨道**：
+  - `boneNames: string[]`：骨骼名表（与模型松耦合）
+  - `rootBone: string`：根骨骼名（默认 `'root'`）
+  - `tracks: DanimTrackDef[]`：每条轨道引用 `boneIndex`，其 `pos / rot / scale` 通道各自为：
+    - `{ mode: 'omit' }`（如恒为 `[1,1,1]` 的 scale）
+    - `{ mode: 'constant', value: number[] }`（整段无变化的静骨，只占少量 JSON 字节，保留精确静态偏移）
+    - `{ mode: 'sampled', offset: number, encoding: 'f32x3' | 'f32x4' }`（指向 Binary Chunk 的连续采样帧；预留 `encoding` 字段供 v2 扩展 `i16` 量化）
+- **Root Motion**：
+  - `rootMotion`: `{ enabled, axes: { xz, y, yaw }, totalDisplacement, averageSpeed, posBuffer?, rotBuffer? }`
+  - 烘焙时自动检测根骨位移/旋转并预抽离独立缓冲，运行时按 `enabled` 与 `axes` 掩码实时控制抽离行为。
+- **Additive**：
+  - `additive`: `{ mode: 'none' | 'local' | 'mesh', refPose: 'bindPose' | 'firstFrame' }`
+- **事件、曲线与分段**：
+  - `notifies[]`：`{ id, trackId, time, type, label?, triggerMode: 'queued' | 'branchingPoint', minWeight, payload }`
+  - `notifyStates[]`：`{ id, trackId, startTime, duration, type, label?, minWeight, payload }`
+  - `curves[]`：`{ id, name, color, keys: { id, time, value, interp: 'linear' | 'step' }[] }`
+  - `syncMarkers[]`：`{ id, name, time }`（如 `FootPlant_L` / `FootPlant_R`）
+  - `sections[]`：`{ id, name, time, color? }`（如 `Windup` / `Active` / `Recovery`）
+  - `editor`: `{ tracks: { id, label, kind: 'notify' | 'notifyState', color }[] }`（纯编辑器分组视图数据，运行时忽略）
+  - `source?`: `{ fileName?, tool?, bakedAt? }`
+
+---
+
+## 4. 运行时采样与 Notify 生命周期
+
+### 4.1 `O(1)` 均匀采样与按骨名编译映射（`src/engine/anim/AnimClip.ts`）
+- 采样给定时间 `t` 时直接计算 `f = (t / duration) * (frameCount - 1)`，取 `f0 = floor(f)`、`f1 = min(maxIdx, f0 + 1)`、`alpha = f - f0` 进行线性插值（平移/缩放）或最短弧 Slerp（旋转），无需二分查找。
+- 首次在某 `DojoSkeleton` 上采样时，将 `boneNames` 编译为 `Int32Array` 映射表并缓存在 `WeakMap<DojoSkeleton, CompiledBinding>` 中，同时生成 `SkeletonMatchReport` 供编辑器诊断展示。
+- 编辑器修改元数据后调用 `clip.syncMetadataFromDanim()`，立即同步 `loop`、`hasRootMotion`、`rootMotionAxes` 与 `defaultBlend`。
+
+### 4.2 Notify 与 NotifyState 调度（`src/engine/anim/AnimNotifyRunner.ts`）
+- **瞬时 `Notify`**：每帧检测时间区间 `(prevTime, currTime]`（含 `t=0` 起点与循环回绕 `[prevTime, duration] U [0, currTime]`），满足 `weight >= notify.minWeight` 时触发并写入环形日志缓冲。
+- **区间 `NotifyState`**：维护 `activeStates` 集合，进入 `[startTime, startTime + duration]` 触发 `onBegin`，期间每帧触发 `onTick(dt, progress)`，离开区间、切片段、暂停跳帧或被打断时保证触发 `onEnd(interrupted)`，杜绝 Hitbox / 无敌 / 霸体状态泄漏。
+- **暂停 Scrubbing**：调用 `syncForScrub()` 仅同步区间状态（例如让 `HitboxWindow` 判定球随时间轴拖拽实时显隐），不重复刷屏瞬时 `Notify`。
+
+### 4.3 重导动画保留标注（Merge 机制）
+- `bakeDanimFromThreeClip(threeClip, options, existingMetaToMerge)` 支持传入已有 `DanimDocument`：重导同名 `.glb` 时仅替换骨骼轨道与 Binary Chunk，自动继承原有 `notifies / notifyStates / curves / syncMarkers / sections / blend / additive / editor`，并将时间字段 clamp 至新动画时长范围内。

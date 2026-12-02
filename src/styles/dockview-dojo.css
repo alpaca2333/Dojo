@@ -1,0 +1,159 @@
+/* Dojo Borderless Neutral-Gray UE5 Slate Skin for dockview */
+
+.dockview-theme-dojo {
+  color-scheme: dark;
+
+  --dv-background-color: var(--gray-gutter);
+  --dv-group-view-background-color: var(--gray-panel);
+  --dv-tabs-and-actions-container-background-color: var(--gray-tabwell);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--gray-panel);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--gray-tabwell);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--gray-panel);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--gray-tabwell);
+
+  --dv-activegroup-visiblepanel-tab-color: var(--text-primary);
+  --dv-activegroup-hiddenpanel-tab-color: var(--text-secondary);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--text-secondary);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--text-muted);
+
+  /* Zero borders: separation via tonal blocks and 3px --gray-gutter gaps */
+  --dv-tab-divider-color: transparent;
+  --dv-separator-border: transparent;
+  --dv-paneview-header-border-color: transparent;
+  --dv-floating-border: none;
+  --dv-floating-group-border: none;
+  --dv-floating-titlebar-border-bottom: none;
+  --dv-drag-over-border: none;
+  --dv-drag-over-border-color: var(--blue-500);
+
+  --dv-tabs-and-actions-container-height: 26px;
+  --dv-tabs-and-actions-container-font-size: 11px;
+  --dv-tab-font-size: 11px;
+  --dv-tab-margin: 0;
+  --dv-border-radius: 3px;
+  --dv-tab-border-radius: 0px;
+  --dv-spacing-padding: 0px;
+
+  --dv-drag-over-background-color: rgba(47, 129, 247, 0.24);
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--blue-500);
+  --dv-active-sash-transition-duration: 0.1s;
+  --dv-active-sash-transition-delay: 0.12s;
+
+  --dv-icon-hover-background-color: var(--gray-elevated-2);
+  --dv-tabs-container-scrollbar-color: var(--gray-elevated-2);
+  --dv-floating-box-shadow: var(--shadow-float);
+  --dv-floating-titlebar-height: 20px;
+  --dv-floating-titlebar-background-color: var(--gray-elevated-2);
+  --dv-floating-group-dragging-opacity: 0.72;
+  --dv-overlay-z-index: 60;
+}
+
+/* Remove any default borders/outlines from dockview containers */
+.dockview-theme-dojo .dv-groupview {
+  border-radius: 3px;
+  overflow: hidden;
+  border: none !important;
+}
+
+.dockview-theme-dojo .dv-tabs-and-actions-container {
+  border-bottom: none !important;
+  padding-right: 4px;
+}
+
+.dockview-theme-dojo .dv-tabs-container > .dv-tab {
+  position: relative;
+  border: none !important;
+  padding: 0;
+  margin-right: 1px;
+}
+
+.dockview-theme-dojo .dv-tabs-container > .dv-tab:not(.dv-active-tab):hover {
+  background-color: var(--gray-elevated-1);
+}
+
+.dockview-theme-dojo .dv-groupview.dv-active-group .dv-tabs-container > .dv-tab.dv-active-tab::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--blue-500);
+}
+
+.dockview-theme-dojo .dv-groupview.dv-inactive-group .dv-tabs-container > .dv-tab.dv-active-tab::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--gray-elevated-3);
+}
+
+.dockview-theme-dojo .dv-tab:focus-visible::after,
+.dockview-theme-dojo .dv-tab:has(:focus-visible)::after {
+  outline: none !important;
+}
+
+.dockview-theme-dojo .dv-resize-container {
+  border-radius: 6px;
+  border: none !important;
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+.dockview-theme-dojo .dv-floating-titlebar {
+  background: var(--gray-elevated-2);
+  border-bottom: none !important;
+}
+
+/* Custom Tab Content inside dockview */
+.dojo-dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 8px 0 9px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dojo-dock-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.dv-active-tab .dojo-dock-tab-icon {
+  color: var(--text-secondary);
+}
+
+.dojo-dock-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  margin-left: 2px;
+}
+
+.dojo-dock-tab-close:hover {
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+}
+
+.dojo-dock-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  padding-left: 4px;
+}

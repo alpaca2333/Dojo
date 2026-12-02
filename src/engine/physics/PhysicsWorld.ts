@@ -1,0 +1,300 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { DOJO_PALETTE } from '../../theme/palette';
+
+export interface RaycastHit {
+  toi: number;
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+}
+
+export class PhysicsWorld {
+  public static initialized = false;
+  public readonly world: RAPIER.World;
+  public readonly gymGroup = new THREE.Group();
+  public readonly dummyPosition = new THREE.Vector3(0, 0, 5.5);
+
+  private readonly reusableRay = new RAPIER.Ray(
+    { x: 0, y: 0, z: 0 },
+    { x: 0, y: -1, z: 0 },
+  );
+
+  private constructor(world: RAPIER.World) {
+    this.world = world;
+    this.gymGroup.name = 'DojoGymEnvironment';
+    this.buildTestGym();
+  }
+
+  public static async create(): Promise<PhysicsWorld> {
+    if (!PhysicsWorld.initialized) {
+      await RAPIER.init();
+      PhysicsWorld.initialized = true;
+    }
+    const world = new RAPIER.World({ x: 0, y: -16.0, z: 0 });
+    return new PhysicsWorld(world);
+  }
+
+  public step(dt: number): void {
+    if (dt <= 0) return;
+    this.world.timestep = Math.min(dt, 1 / 20);
+    this.world.step();
+  }
+
+  public raycast(
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    maxDist: number,
+    excludeCollider?: RAPIER.Collider,
+  ): RaycastHit | null {
+    this.reusableRay.origin = { x: origin.x, y: origin.y, z: origin.z };
+    this.reusableRay.dir = {
+      x: direction.x,
+      y: direction.y,
+      z: direction.z,
+    };
+
+    const hit = this.world.castRayAndGetNormal(
+      this.reusableRay,
+      maxDist,
+      true,
+      undefined,
+      undefined,
+      excludeCollider,
+    );
+    if (!hit) return null;
+
+    const pt = this.reusableRay.pointAt(hit.timeOfImpact);
+    return {
+      toi: hit.timeOfImpact,
+      point: new THREE.Vector3(pt.x, pt.y, pt.z),
+      normal: new THREE.Vector3(
+        hit.normal.x,
+        hit.normal.y,
+        hit.normal.z,
+      ).normalize(),
+    };
+  }
+
+  private addStaticBox(
+    hx: number,
+    hy: number,
+    hz: number,
+    pos: [number, number, number],
+    rotEuler: [number, number, number] | null,
+    color: number,
+    receiveShadow = true,
+    castShadow = true,
+  ): void {
+    const quat = new THREE.Quaternion();
+    if (rotEuler) {
+      quat.setFromEuler(new THREE.Euler(rotEuler[0], rotEuler[1], rotEuler[2]));
+    }
+
+    const bodyDesc = RAPIER.RigidBodyDesc.fixed()
+      .setTranslation(pos[0], pos[1], pos[2])
+      .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w });
+    const body = this.world.createRigidBody(bodyDesc);
+    const colDesc = RAPIER.ColliderDesc.cuboid(hx, hy, hz).setFriction(0.8);
+    this.world.createCollider(colDesc, body);
+
+    const geom = new THREE.BoxGeometry(hx * 2, hy * 2, hz * 2);
+    const mat = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.6,
+      metalness: 0.06,
+    });
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.quaternion.copy(quat);
+    mesh.receiveShadow = receiveShadow;
+    mesh.castShadow = castShadow;
+
+    // Subtle edge lines so metric geometry is crisp in the viewport
+    const edges = new THREE.EdgesGeometry(geom);
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.12,
+    });
+    mesh.add(new THREE.LineSegments(edges, lineMat));
+
+    this.gymGroup.add(mesh);
+  }
+
+  /**
+   * Builds a UE-style locomotion & combat test gym:
+   * - 60x60m calibrated 1m metric grid floor
+   * - 8-step staircase (tests KCC autostep & Foot IK)
+   * - 18-deg & 28-deg ramps + elevated platform (tests slope KCC & Foot IK normal alignment)
+   * - Combat target dummy cylinder
+   */
+  private buildTestGym(): void {
+    // 1) Main ground collider & metric grid floor
+    const groundBody = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.25, 0),
+    );
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(30, 0.25, 30).setFriction(0.9),
+      groundBody,
+    );
+
+    const floorMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(60, 60),
+      new THREE.MeshStandardMaterial({
+        color: DOJO_PALETTE.gray850,
+        roughness: 0.65,
+        metalness: 0.04,
+      }),
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.receiveShadow = true;
+    this.gymGroup.add(floorMesh);
+
+    const majorGrid = new THREE.GridHelper(
+      60,
+      12,
+      DOJO_PALETTE.blue500,
+      DOJO_PALETTE.gray700,
+    );
+    majorGrid.position.y = 0.003;
+    this.gymGroup.add(majorGrid);
+
+    const meterGrid = new THREE.GridHelper(
+      60,
+      60,
+      DOJO_PALETTE.gray750,
+      DOJO_PALETTE.gray800,
+    );
+    meterGrid.position.y = 0.001;
+    this.gymGroup.add(meterGrid);
+
+    // 2) Staircase on the right (+X = 4.5m, Z from 1m to 4.6m)
+    const stepCount = 8;
+    const stepHeight = 0.18;
+    const stepDepth = 0.44;
+    for (let i = 0; i < stepCount; i++) {
+      const h = (i + 1) * stepHeight;
+      this.addStaticBox(
+        1.4,
+        h * 0.5,
+        stepDepth * 0.5,
+        [4.5, h * 0.5, 1.2 + i * stepDepth],
+        null,
+        i % 2 === 0 ? DOJO_PALETTE.gray750 : DOJO_PALETTE.gray700,
+      );
+    }
+
+    // Elevated top deck connecting staircase and ramps
+    const deckHeight = stepCount * stepHeight; // 1.44m
+    this.addStaticBox(
+      4.5,
+      deckHeight * 0.5,
+      1.8,
+      [1.4, deckHeight * 0.5, 6.4],
+      null,
+      DOJO_PALETTE.gray800,
+    );
+
+    // 3) Gentle 18-deg slope leading down from elevated deck on the left (X = -1.6m)
+    const slopeAngle1 = THREE.MathUtils.degToRad(18);
+    const slopeLen1 = deckHeight / Math.sin(slopeAngle1);
+    const slopeHoriz1 = deckHeight / Math.tan(slopeAngle1);
+    this.addStaticBox(
+      1.4,
+      0.12,
+      slopeLen1 * 0.5,
+      [-1.6, deckHeight * 0.5 - 0.06, 6.4 - 1.8 - slopeHoriz1 * 0.5 + 0.1],
+      [slopeAngle1, 0, 0],
+      DOJO_PALETTE.gray700,
+    );
+
+    // 4) Steeper 28-deg test wedge on far left (X = -5.5m)
+    const wedgeH = 1.2;
+    const slopeAngle2 = THREE.MathUtils.degToRad(28);
+    const slopeLen2 = wedgeH / Math.sin(slopeAngle2);
+    this.addStaticBox(
+      1.3,
+      0.12,
+      slopeLen2 * 0.5,
+      [-5.5, wedgeH * 0.5 - 0.05, 2.5],
+      [slopeAngle2, 0, 0],
+      DOJO_PALETTE.gray600,
+    );
+    this.addStaticBox(
+      1.3,
+      wedgeH * 0.5,
+      1.2,
+      [-5.5, wedgeH * 0.5, 2.5 + (wedgeH / Math.tan(slopeAngle2)) * 0.5 + 1.15],
+      null,
+      DOJO_PALETTE.gray750,
+    );
+
+    // 5) Uneven IK stepping stones near origin (X = 2.2m, Z = -2.2m)
+    this.addStaticBox(
+      0.55,
+      0.09,
+      0.55,
+      [2.0, 0.09, -2.0],
+      null,
+      DOJO_PALETTE.gray750,
+    );
+    this.addStaticBox(
+      0.55,
+      0.19,
+      0.55,
+      [2.7, 0.19, -2.5],
+      null,
+      DOJO_PALETTE.gray700,
+    );
+    this.addStaticBox(
+      0.65,
+      0.12,
+      0.65,
+      [1.8, 0.12, -3.1],
+      [0.12, 0.2, -0.08],
+      DOJO_PALETTE.gray600,
+    );
+
+    // 6) Combat Target Dummy at (0, 0, -4.5)
+    this.dummyPosition.set(0, 0, -4.5);
+    const dummyBody = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed().setTranslation(
+        this.dummyPosition.x,
+        0.9,
+        this.dummyPosition.z,
+      ),
+    );
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cylinder(0.9, 0.28),
+      dummyBody,
+    );
+
+    const dummyGroup = new THREE.Group();
+    dummyGroup.position.copy(this.dummyPosition);
+    const post = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.28, 1.75, 20),
+      new THREE.MeshStandardMaterial({
+        color: DOJO_PALETTE.gray700,
+        roughness: 0.65,
+        metalness: 0.12,
+      }),
+    );
+    post.position.y = 0.875;
+    post.castShadow = true;
+    post.receiveShadow = true;
+    dummyGroup.add(post);
+
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.26, 0.028, 12, 24),
+      new THREE.MeshStandardMaterial({
+        color: DOJO_PALETTE.orange500,
+        emissive: DOJO_PALETTE.orange800,
+        roughness: 0.35,
+      }),
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 1.25;
+    dummyGroup.add(ring);
+    this.gymGroup.add(dummyGroup);
+  }
+}

@@ -1,0 +1,49 @@
+import type { AssetKind } from '../../engine/assets/DojoAssetManager';
+import type { RegisteredAssetEditor } from './types';
+import { ModelEditorView } from './ModelEditorView';
+import { AnimEditorView } from './AnimEditorView';
+import { PoseSchemaEditorView } from './PoseSchemaEditorView';
+import { MotionDbEditorView } from './MotionDbEditorView';
+
+const editorRegistry = new Map<AssetKind, RegisteredAssetEditor>();
+
+export function registerAssetEditor(def: RegisteredAssetEditor): void {
+  editorRegistry.set(def.kind, def);
+}
+
+export function getAssetEditor(kind: AssetKind): RegisteredAssetEditor | undefined {
+  return editorRegistry.get(kind);
+}
+
+export function listRegisteredAssetEditors(): RegisteredAssetEditor[] {
+  return Array.from(editorRegistry.values());
+}
+
+// Built-in Asset Editors
+registerAssetEditor({
+  kind: 'model',
+  title: '模型编辑器',
+  badge: 'MODEL',
+  component: ModelEditorView,
+});
+
+registerAssetEditor({
+  kind: 'animation',
+  title: '动画时间轴编辑器',
+  badge: 'DANIM',
+  component: AnimEditorView,
+});
+
+registerAssetEditor({
+  kind: 'pose_schema',
+  title: 'Pose Search Schema 编辑器',
+  badge: 'SCHEMA',
+  component: PoseSchemaEditorView,
+});
+
+registerAssetEditor({
+  kind: 'motion_db',
+  title: 'Motion Matching Database 编辑器',
+  badge: 'MMDB',
+  component: MotionDbEditorView,
+});

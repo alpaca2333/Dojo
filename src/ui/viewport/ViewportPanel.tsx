@@ -1,0 +1,299 @@
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import type {
+  DebugFlags,
+  DojoEngine,
+  EngineSnapshot,
+  WorkspaceMode,
+} from '../../engine/DojoEngine';
+import {
+  IconCameraReset,
+  IconChevronDown,
+  IconEye,
+  IconSun,
+} from '../icons/DojoIcons';
+import {
+  isDevNativeMenuBypass,
+  useContextMenu,
+} from '../primitives/ContextMenu';
+import { PopoverMenu, PopoverMenuSection } from '../primitives/PopoverMenu';
+import { RichTooltip } from '../primitives/RichTooltip';
+
+export interface ViewportPanelProps {
+  engine: DojoEngine;
+  snap: EngineSnapshot;
+  mode: WorkspaceMode;
+  extraRightControls?: React.ReactNode;
+}
+
+export function ViewportPanel({
+  engine,
+  snap,
+  mode,
+  extraRightControls,
+}: ViewportPanelProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const cleanupRmbRef = useRef<(() => void) | null>(null);
+  const { openContextMenuAt } = useContextMenu();
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    engine.attachViewport(el);
+    return () => {
+      cleanupRmbRef.current?.();
+      cleanupRmbRef.current = null;
+      engine.detachViewport(el);
+    };
+  }, [engine]);
+
+  const viewModeSections = useMemo<PopoverMenuSection[]>(
+    () => [
+      {
+        title: 'View Mode',
+        items: [
+          {
+            id: 'lfp',
+            label: 'Stylized (LFPStyle)',
+            active: snap.lfpStyle.enabled,
+            onSelect: () => engine.setLFPStyleSettings({ enabled: true }),
+          },
+          {
+            id: 'pbr',
+            label: 'Standard PBR',
+            active: !snap.lfpStyle.enabled,
+            onSelect: () => engine.setLFPStyleSettings({ enabled: false }),
+          },
+        ],
+      },
+    ],
+    [engine, snap.lfpStyle.enabled],
+  );
+
+  const showFlagSections = useMemo<PopoverMenuSection[]>(() => {
+    const toggle = (key: keyof DebugFlags) => {
+      engine.setDebugFlags({ [key]: !snap.debugFlags[key] });
+    };
+
+    const common: PopoverMenuSection = {
+      title: 'Character',
+      items: [
+        {
+          id: 'mesh',
+          label: 'Skinned Mesh',
+          checked: snap.debugFlags.showMesh,
+          onSelect: () => toggle('showMesh'),
+        },
+        {
+          id: 'skeleton',
+          label: 'Skeleton',
+          checked: snap.debugFlags.showSkeleton,
+          onSelect: () => toggle('showSkeleton'),
+        },
+        {
+          id: 'axes',
+          label: 'Joint Axes',
+          checked: snap.debugFlags.showJointAxes,
+          onSelect: () => toggle('showJointAxes'),
+        },
+        {
+          id: 'sockets',
+          label: 'Sockets',
+          checked: snap.debugFlags.showSockets,
+          onSelect: () => toggle('showSockets'),
+        },
+      ],
+    };
+
+    if (mode === 'playground') {
+      return [
+        common,
+        {
+          title: 'Simulation',
+          items: [
+            {
+              id: 'capsule',
+              label: 'Collision Capsule',
+              checked: snap.debugFlags.showCapsule,
+              onSelect: () => toggle('showCapsule'),
+            },
+            {
+              id: 'trail',
+              label: 'Motion Trail',
+              checked: snap.debugFlags.showRootMotionTrail,
+              onSelect: () => toggle('showRootMotionTrail'),
+            },
+            {
+              id: 'ikRays',
+              label: 'Foot IK Traces',
+              checked: snap.debugFlags.showIKRays,
+              onSelect: () => toggle('showIKRays'),
+            },
+          ],
+        },
+        {
+          title: 'Motion Matching',
+          items: [
+            {
+              id: 'mmTrajectory',
+              label: 'MM Trajectory',
+              checked: snap.debugFlags.showMMTrajectory,
+              onSelect: () => toggle('showMMTrajectory'),
+            },
+            {
+              id: 'mmPoseFeatures',
+              label: 'MM Pose Features',
+              checked: snap.debugFlags.showMMPoseFeatures,
+              onSelect: () => toggle('showMMPoseFeatures'),
+            },
+          ],
+        },
+      ];
+    }
+
+    return [common];
+  }, [engine, snap.debugFlags, mode]);
+
+  const handleResetCamera = useCallback(() => {
+    if (mode === 'playground') {
+      engine.resetCharacterPosition();
+    } else {
+      engine.resetPreviewCamera();
+    }
+  }, [engine, mode]);
+
+  // In editor viewports, distinguish RMB orbit drag (> 4px) from RMB single click
+  // on pointerup so macOS (which fires contextmenu on mousedown) never pops a menu
+  // while orbiting the camera. Playground mode keeps pure camera control.
+  const handleCanvasPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (mode === 'playground') return;
+      if (e.button !== 2 || isDevNativeMenuBypass(e)) return;
+
+      cleanupRmbRef.current?.();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const pointerId = e.pointerId;
+      let dragged = false;
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onUp, true);
+        window.removeEventListener('pointercancel', onCancel, true);
+        if (cleanupRmbRef.current === cleanup) {
+          cleanupRmbRef.current = null;
+        }
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) {
+          dragged = true;
+        }
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        cleanup();
+        if (dragged) return;
+        openContextMenuAt(ev.clientX, ev.clientY, {
+          sections: [
+            {
+              title: 'Viewport',
+              items: [
+                {
+                  id: 'focus_camera',
+                  label: 'Focus Camera',
+                  icon: <IconCameraReset size={11} />,
+                  shortcut: 'F',
+                  onSelect: handleResetCamera,
+                },
+              ],
+            },
+            ...viewModeSections,
+            ...showFlagSections,
+          ],
+        });
+      };
+
+      const onCancel = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        cleanup();
+      };
+
+      cleanupRmbRef.current = cleanup;
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onUp, true);
+      window.addEventListener('pointercancel', onCancel, true);
+    },
+    [
+      mode,
+      openContextMenuAt,
+      handleResetCamera,
+      viewModeSections,
+      showFlagSections,
+    ],
+  );
+
+  return (
+    <div className="dojo-viewport-panel">
+      <div className="dojo-viewport-toolbar">
+        <div className="dojo-viewport-toolbar-group">
+          <PopoverMenu
+            sections={viewModeSections}
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
+                onClick={toggle}
+              >
+                <IconSun size={13} />
+                <span>{snap.lfpStyle.enabled ? 'Stylized' : 'PBR'}</span>
+                <IconChevronDown size={10} />
+              </button>
+            )}
+          />
+
+          <PopoverMenu
+            sections={showFlagSections}
+            closeOnSelect={false}
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
+                onClick={toggle}
+              >
+                <IconEye size={13} />
+                <span>Show</span>
+                <IconChevronDown size={10} />
+              </button>
+            )}
+          />
+        </div>
+
+        <div className="dojo-viewport-toolbar-group">
+          {extraRightControls}
+          <RichTooltip
+            simpleText={
+              mode === 'playground' ? 'Reset Origin' : 'Focus Camera (F)'
+            }
+          >
+            <button
+              type="button"
+              className="dojo-icon-btn sm"
+              onClick={handleResetCamera}
+            >
+              <IconCameraReset size={13} />
+            </button>
+          </RichTooltip>
+          <span className="dojo-viewport-fps">{snap.fps} FPS</span>
+        </div>
+      </div>
+
+      <div
+        ref={hostRef}
+        className="dojo-viewport-canvas-host"
+        onPointerDown={handleCanvasPointerDown}
+      />
+    </div>
+  );
+}

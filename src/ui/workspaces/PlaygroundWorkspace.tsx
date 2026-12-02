@@ -1,0 +1,1226 @@
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import type { DockviewApi } from 'dockview-react';
+import type { DojoEngine, EngineSnapshot } from '../../engine/DojoEngine';
+import type {
+  AssetCatalog,
+  AssetEntry,
+} from '../../engine/assets/DojoAssetManager';
+import { DEFAULT_LFP_STYLE_SETTINGS } from '../../engine/render/LFPStyleSettings';
+import {
+  DockPanelDef,
+  DojoDockHandle,
+  DojoDockWorkspace,
+} from '../dock/DojoDockWorkspace';
+import { ViewportPanel } from '../viewport/ViewportPanel';
+import {
+  BoolToggle,
+  ObjectPicker,
+  PickerOption,
+  PropertyCategory,
+  PropertyInspector,
+  PropertyRow,
+  SegmentedControl,
+  SpinBox,
+  TelemetryValue,
+} from '../inspector';
+import {
+  IconActivity,
+  IconBolt,
+  IconBone,
+  IconCharacter,
+  IconCompass,
+  IconCube,
+  IconFilm,
+  IconFolder,
+  IconOutliner,
+  IconRefresh,
+  IconReset,
+  IconSearch,
+  IconSliders,
+  IconSparkles,
+  IconSun,
+  IconUpload,
+  IconWorld,
+} from '../icons/DojoIcons';
+import { RichTooltip } from '../primitives/RichTooltip';
+
+type OutlinerNodeId = 'character' | 'shading' | 'lightning' | 'world';
+
+export interface PlaygroundWorkspaceProps {
+  engine: DojoEngine;
+  snap: EngineSnapshot;
+  catalog: AssetCatalog;
+  dockRef: React.RefObject<DojoDockHandle>;
+  onDockStateChange: () => void;
+  renderContentBrowser: () => React.ReactNode;
+  onOpenAsset: (entry: AssetEntry) => void;
+  onToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+export function PlaygroundWorkspace({
+  engine,
+  snap,
+  catalog,
+  dockRef,
+  onDockStateChange,
+  renderContentBrowser,
+  onOpenAsset,
+  onToast,
+}: PlaygroundWorkspaceProps) {
+  const [selectedNode, setSelectedNode] = useState<OutlinerNodeId>('character');
+  const [boneQuery, setBoneQuery] = useState('');
+  const [loadingDb, setLoadingDb] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const motionDbEntries = useMemo(
+    () => catalog.entries.filter((e) => e.kind === 'motion_db'),
+    [catalog.entries],
+  );
+
+  const motionDbOptions = useMemo<PickerOption[]>(
+    () => motionDbEntries.map((d) => ({ value: d.path, label: d.name })),
+    [motionDbEntries],
+  );
+
+  const handleSelectMotionDb = useCallback(
+    async (dbPath: string) => {
+      setLoadingDb(true);
+      try {
+        await engine.loadMotionMatchingDatabase(dbPath);
+        if (dbPath) {
+          onToast(`Loaded ${dbPath}`, 'success');
+        }
+      } catch (err) {
+        onToast(
+          `Database load failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+      } finally {
+        setLoadingDb(false);
+      }
+    },
+    [engine, onToast],
+  );
+
+  const filteredBones = useMemo(() => {
+    const q = boneQuery.trim().toLowerCase();
+    const depthMap = new Map<number, number>();
+    const out: Array<{ index: number; name: string; depth: number }> = [];
+    for (const b of snap.bones) {
+      const depth =
+        b.parentIndex >= 0 ? (depthMap.get(b.parentIndex) ?? 0) + 1 : 0;
+      depthMap.set(b.index, depth);
+      if (!q || b.name.toLowerCase().includes(q)) {
+        out.push({ index: b.index, name: b.name, depth });
+      }
+    }
+    return out;
+  }, [snap.bones, boneQuery]);
+
+  const renderOutliner = useCallback(() => {
+    const items: Array<{
+      id: OutlinerNodeId;
+      label: string;
+      icon: React.ReactNode;
+      meta?: React.ReactNode;
+    }> = [
+      {
+        id: 'character',
+        label: snap.assetName || 'Character',
+        icon: <IconCharacter size={13} />,
+        meta: <span>{snap.boneCount}B</span>,
+      },
+      {
+        id: 'shading',
+        label: 'Shading',
+        icon: <IconSun size={13} />,
+        meta: (
+          <span className="dojo-pill-badge blue">
+            {snap.lfpStyle.enabled ? 'LFP' : 'PBR'}
+          </span>
+        ),
+      },
+      {
+        id: 'lightning',
+        label: 'Lightning VFX',
+        icon: <IconSparkles size={13} />,
+        meta: (
+          <span
+            className={`dojo-status-dot ${snap.lightningEnabled ? 'blue' : 'yellow'}`}
+          />
+        ),
+      },
+      {
+        id: 'world',
+        label: 'World',
+        icon: <IconWorld size={13} />,
+        meta: (
+          <span
+            className={`dojo-status-dot ${snap.isGrounded ? 'green' : 'yellow'}`}
+          />
+        ),
+      },
+    ];
+
+    return (
+      <div className="dojo-panel-surface">
+        <div className="dojo-panel-scroll">
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`dojo-list-item ${selectedNode === item.id ? 'selected' : ''}`}
+              onClick={() => setSelectedNode(item.id)}
+            >
+              <span className="dojo-list-item-main">
+                {item.icon}
+                <span>{item.label}</span>
+              </span>
+              {item.meta && (
+                <span className="dojo-list-item-meta">{item.meta}</span>
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }, [
+    selectedNode,
+    snap.assetName,
+    snap.boneCount,
+    snap.lfpStyle.enabled,
+    snap.lightningEnabled,
+    snap.isGrounded,
+  ]);
+
+  const renderDetails = useCallback(() => {
+    if (selectedNode === 'character') {
+      return (
+        <PropertyInspector>
+          <PropertyCategory title="Character">
+            <PropertyRow
+              label="Asset"
+              fieldPath="character.assetName"
+              description="Currently active skeletal character in Playground."
+              readonly
+            >
+              <TelemetryValue value={snap.assetName} tone="blue" />
+            </PropertyRow>
+
+            <PropertyRow
+              label="Source"
+              description="Load a local .glb/.danim file or restore the procedural mannequin."
+            >
+              <div style={{ display: 'flex', gap: 4, width: '100%' }}>
+                <button
+                  type="button"
+                  className="dojo-btn compact"
+                  style={{ flex: 1 }}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <IconUpload size={11} />
+                  <span>Load</span>
+                </button>
+                <RichTooltip simpleText="Reset to Mannequin">
+                  <button
+                    type="button"
+                    className="dojo-icon-btn sm"
+                    onClick={() => engine.resetToProceduralMannequin()}
+                  >
+                    <IconReset size={11} />
+                  </button>
+                </RichTooltip>
+              </div>
+            </PropertyRow>
+          </PropertyCategory>
+
+          <PropertyCategory title="Animation">
+            <PropertyRow
+              label="Graph Mode"
+              fieldPath="animPlayer.mode"
+              description="Switch between BlendSpace locomotion, PoseSearch Motion Matching, or manual clip inspection."
+              defaultValueText="BlendSpace"
+            >
+              <SegmentedControl
+                value={snap.animMode}
+                options={[
+                  { value: 'locomotion', label: 'BlendSpace' },
+                  { value: 'motion_matching', label: 'Motion' },
+                  { value: 'manual_clip', label: 'Clip' },
+                ]}
+                onChange={(mode) => engine.setAnimMode(mode)}
+              />
+            </PropertyRow>
+
+            <PropertyRow
+              label="State"
+              fieldPath="animPlayer.activeState"
+              description="Active animation state, pose match, or clip."
+              readonly
+            >
+              <TelemetryValue value={snap.activeStateLabel} tone="blue" />
+            </PropertyRow>
+
+            {snap.animMode === 'locomotion' && (
+              <PropertyRow
+                label="Montage"
+                description="Trigger the Root-Motion melee attack montage."
+                shortcut="F / LMB"
+              >
+                <button
+                  type="button"
+                  className="dojo-btn accent compact"
+                  style={{ width: '100%' }}
+                  onClick={() => engine.triggerAttackMontage()}
+                >
+                  <IconBolt size={11} />
+                  <span>Trigger Attack</span>
+                </button>
+              </PropertyRow>
+            )}
+
+            {snap.animMode === 'motion_matching' && (
+              <>
+                <PropertyRow
+                  label="Database"
+                  fieldPath="motionMatching.database"
+                  description="Active Pose Search Database (.dmm.json) queried every frame."
+                >
+                  <div style={{ display: 'flex', gap: 3, width: '100%' }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <ObjectPicker
+                        kind="motion_db"
+                        value={snap.motionMatching.databasePath}
+                        options={motionDbOptions}
+                        placeholder="Select Database"
+                        onChange={(v) => void handleSelectMotionDb(v)}
+                        onLocate={
+                          snap.motionMatching.databasePath
+                            ? () => {
+                                const found = motionDbEntries.find(
+                                  (e) =>
+                                    e.path === snap.motionMatching.databasePath,
+                                );
+                                if (found) onOpenAsset(found);
+                              }
+                            : undefined
+                        }
+                      />
+                    </div>
+                    <RichTooltip simpleText="Reload & Rebuild Database">
+                      <button
+                        type="button"
+                        className="dojo-icon-btn sm"
+                        disabled={loadingDb || !snap.motionMatching.databasePath}
+                        onClick={() =>
+                          void handleSelectMotionDb(
+                            snap.motionMatching.databasePath,
+                          )
+                        }
+                      >
+                        <IconRefresh size={11} />
+                      </button>
+                    </RichTooltip>
+                  </div>
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Search Mode"
+                  fieldPath="motionMatching.searchMode"
+                  description="PCA KD-Tree accelerates kNN search in reduced subspace; Brute Force evaluates every pose."
+                  defaultValueText="PCA KD-Tree"
+                >
+                  <SegmentedControl
+                    value={snap.motionMatching.searchMode}
+                    options={[
+                      { value: 'pca_kdtree', label: 'PCA KD-Tree' },
+                      { value: 'brute_force', label: 'Brute Force' },
+                    ]}
+                    onChange={(m) =>
+                      engine.setMotionMatchingOverrides({ searchMode: m })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Blend Mode"
+                  fieldPath="motionMatching.blendMode"
+                  description="Inertialization decays velocity/pose residuals with single-pose evaluation; Crossfade blends snapshots."
+                  defaultValueText="Inertial"
+                >
+                  <SegmentedControl
+                    value={snap.motionMatching.blendMode}
+                    options={[
+                      { value: 'inertialization', label: 'Inertial' },
+                      { value: 'crossfade', label: 'Crossfade' },
+                    ]}
+                    onChange={(m) =>
+                      engine.setMotionMatchingOverrides({
+                        useInertialization: m === 'inertialization',
+                      })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Blend Time"
+                  fieldPath="motionMatching.blendTime"
+                  description="Duration of transition smoothing on pose jump (seconds)."
+                  defaultValueText="0.20 s"
+                >
+                  <SpinBox
+                    value={snap.motionMatching.blendTime}
+                    min={0.02}
+                    max={0.6}
+                    step={0.01}
+                    precision={2}
+                    unit="s"
+                    onChange={(v) =>
+                      engine.setMotionMatchingOverrides({ blendTime: v })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Continuing Bias"
+                  fieldPath="motionMatching.continuingPoseCostBias"
+                  description="Cost bias applied to the continuing pose (negative favors staying on current animation)."
+                  defaultValueText="-0.010"
+                >
+                  <SpinBox
+                    value={snap.motionMatching.continuingPoseCostBias}
+                    min={-0.5}
+                    max={0.5}
+                    step={0.005}
+                    precision={3}
+                    onChange={(v) =>
+                      engine.setMotionMatchingOverrides({
+                        continuingPoseCostBias: v,
+                      })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Rate Warping"
+                  fieldPath="motionMatching.enablePlayRateWarping"
+                  description="Dynamically scales playback rate by query-to-pose trajectory speed ratio."
+                  defaultValueText="True"
+                >
+                  <BoolToggle
+                    checked={snap.motionMatching.enablePlayRateWarping}
+                    onChange={(v) =>
+                      engine.setMotionMatchingOverrides({
+                        enablePlayRateWarping: v,
+                      })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Search Throttle"
+                  fieldPath="motionMatching.searchThrottleTime"
+                  description="Minimum interval between full database searches (0 = every frame)."
+                  defaultValueText="0.00 s"
+                >
+                  <SpinBox
+                    value={snap.motionMatching.searchThrottleTime}
+                    min={0}
+                    max={0.25}
+                    step={0.01}
+                    precision={2}
+                    unit="s"
+                    onChange={(v) =>
+                      engine.setMotionMatchingOverrides({
+                        searchThrottleTime: v,
+                      })
+                    }
+                  />
+                </PropertyRow>
+              </>
+            )}
+
+            {snap.animMode === 'manual_clip' && (
+              <PropertyRow
+                label="Time"
+                fieldPath="animPlayer.currentTime"
+                description="Scrub playback position of the active clip."
+              >
+                <SpinBox
+                  value={snap.currentTime}
+                  min={0}
+                  max={Math.max(0.01, snap.duration)}
+                  step={0.005}
+                  precision={2}
+                  unit="s"
+                  onChange={(v) => engine.seekManualClip(v)}
+                />
+              </PropertyRow>
+            )}
+          </PropertyCategory>
+
+          <PropertyCategory title="Motion & IK">
+            <PropertyRow
+              label="Root Motion"
+              fieldPath="extractRootMotion"
+              description="Extract root bone displacement to drive character movement."
+              defaultValueText="True"
+              isModified={!snap.extractRootMotion}
+              onReset={() => engine.setExtractRootMotion(true)}
+            >
+              <BoolToggle
+                checked={snap.extractRootMotion}
+                onChange={(v) => engine.setExtractRootMotion(v)}
+              />
+            </PropertyRow>
+
+            {!snap.extractRootMotion && (
+              <PropertyRow
+                label="Lock In Place"
+                fieldPath="lockInPlace"
+                description="Zero out root bone translation when Root Motion extraction is disabled."
+                defaultValueText="False"
+                indent={1}
+                isModified={snap.lockInPlaceWhenNoExtract}
+                onReset={() => engine.setLockInPlaceWhenNoExtract(false)}
+              >
+                <BoolToggle
+                  checked={snap.lockInPlaceWhenNoExtract}
+                  onChange={(v) => engine.setLockInPlaceWhenNoExtract(v)}
+                />
+              </PropertyRow>
+            )}
+
+            <PropertyRow
+              label="Foot IK"
+              fieldPath="enableFootIK"
+              description="Two-bone ground adaptation IK for slopes and stairs."
+              defaultValueText="True"
+              isModified={!snap.enableFootIK}
+              onReset={() => engine.setEnableFootIK(true)}
+            >
+              <BoolToggle
+                checked={snap.enableFootIK}
+                onChange={(v) => engine.setEnableFootIK(v)}
+              />
+            </PropertyRow>
+          </PropertyCategory>
+        </PropertyInspector>
+      );
+    }
+
+    if (selectedNode === 'shading') {
+      const s = snap.lfpStyle;
+      const d = DEFAULT_LFP_STYLE_SETTINGS;
+      return (
+        <PropertyInspector>
+          <PropertyCategory
+            title="Surface Shading"
+            actions={
+              <RichTooltip simpleText="Reset Shading Defaults">
+                <button
+                  type="button"
+                  className="dojo-icon-btn sm"
+                  onClick={() => engine.resetLFPStyleSettings()}
+                >
+                  <IconReset size={11} />
+                </button>
+              </RichTooltip>
+            }
+            advanced={
+              s.enabled ? (
+                <>
+                  <PropertyRow
+                    label="Specular"
+                    fieldPath="lfpStyle.specular"
+                    description="Stylized specular highlight intensity offset."
+                    defaultValueText={d.specular.toFixed(2)}
+                    isModified={Math.abs(s.specular - d.specular) > 0.001}
+                    onReset={() =>
+                      engine.setLFPStyleSettings({ specular: d.specular })
+                    }
+                  >
+                    <SpinBox
+                      value={s.specular}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      precision={2}
+                      onChange={(v) =>
+                        engine.setLFPStyleSettings({ specular: v })
+                      }
+                    />
+                  </PropertyRow>
+
+                  <PropertyRow
+                    label="Subsurface Tint"
+                    fieldPath="lfpStyle.subsurfaceTintStrength"
+                    description="Dark-side ambient tint contribution."
+                    defaultValueText={d.subsurfaceTintStrength.toFixed(2)}
+                    isModified={
+                      Math.abs(
+                        s.subsurfaceTintStrength - d.subsurfaceTintStrength,
+                      ) > 0.001
+                    }
+                    onReset={() =>
+                      engine.setLFPStyleSettings({
+                        subsurfaceTintStrength: d.subsurfaceTintStrength,
+                      })
+                    }
+                  >
+                    <SpinBox
+                      value={s.subsurfaceTintStrength}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      precision={2}
+                      onChange={(v) =>
+                        engine.setLFPStyleSettings({
+                          subsurfaceTintStrength: v,
+                        })
+                      }
+                    />
+                  </PropertyRow>
+
+                  <PropertyRow
+                    label="Lit Rim Intensity"
+                    fieldPath="lfpStyle.rimLitIntensity"
+                    description="Key-lit side silhouette rim light intensity."
+                    defaultValueText={d.rimLitIntensity.toFixed(2)}
+                    isModified={
+                      Math.abs(s.rimLitIntensity - d.rimLitIntensity) > 0.001
+                    }
+                    onReset={() =>
+                      engine.setLFPStyleSettings({
+                        rimLitIntensity: d.rimLitIntensity,
+                      })
+                    }
+                  >
+                    <SpinBox
+                      value={s.rimLitIntensity}
+                      min={0}
+                      max={2}
+                      step={0.02}
+                      precision={2}
+                      onChange={(v) =>
+                        engine.setLFPStyleSettings({ rimLitIntensity: v })
+                      }
+                    />
+                  </PropertyRow>
+
+                  <PropertyRow
+                    label="Back Rim Intensity"
+                    fieldPath="lfpStyle.rimBackIntensity"
+                    description="Shadow-side backlight silhouette rim intensity."
+                    defaultValueText={d.rimBackIntensity.toFixed(2)}
+                    isModified={
+                      Math.abs(s.rimBackIntensity - d.rimBackIntensity) > 0.001
+                    }
+                    onReset={() =>
+                      engine.setLFPStyleSettings({
+                        rimBackIntensity: d.rimBackIntensity,
+                      })
+                    }
+                  >
+                    <SpinBox
+                      value={s.rimBackIntensity}
+                      min={0}
+                      max={2}
+                      step={0.02}
+                      precision={2}
+                      onChange={(v) =>
+                        engine.setLFPStyleSettings({ rimBackIntensity: v })
+                      }
+                    />
+                  </PropertyRow>
+                </>
+              ) : undefined
+            }
+          >
+            <PropertyRow
+              label="Pipeline"
+              fieldPath="lfpStyle.enabled"
+              description="Toggle between LFPStyle stylized cel shading and standard PBR."
+              defaultValueText="Stylized"
+              isModified={s.enabled !== d.enabled}
+              onReset={() => engine.setLFPStyleSettings({ enabled: d.enabled })}
+            >
+              <SegmentedControl
+                value={s.enabled ? 'stylized' : 'pbr'}
+                options={[
+                  { value: 'stylized', label: 'Stylized' },
+                  { value: 'pbr', label: 'PBR' },
+                ]}
+                onChange={(v) =>
+                  engine.setLFPStyleSettings({ enabled: v === 'stylized' })
+                }
+              />
+            </PropertyRow>
+
+            {s.enabled && (
+              <>
+                <PropertyRow
+                  label="Shadow Offset"
+                  fieldPath="lfpStyle.customData0"
+                  description="Shifts the lit/shadow terminator boundary [0..1]."
+                  defaultValueText={d.customData0.toFixed(2)}
+                  isModified={Math.abs(s.customData0 - d.customData0) > 0.001}
+                  onReset={() =>
+                    engine.setLFPStyleSettings({ customData0: d.customData0 })
+                  }
+                >
+                  <SpinBox
+                    value={s.customData0}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    precision={2}
+                    onChange={(v) =>
+                      engine.setLFPStyleSettings({ customData0: v })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Roughness"
+                  fieldPath="lfpStyle.roughnessOverride"
+                  description="Controls terminator softness; 0.5 produces a hard cel cut, > 0.5 widens the transition."
+                  defaultValueText="Material (0.60)"
+                  isModified={s.roughnessOverride >= 0}
+                  onReset={() =>
+                    engine.setLFPStyleSettings({ roughnessOverride: -1 })
+                  }
+                >
+                  <SpinBox
+                    value={s.roughnessOverride < 0 ? 0.6 : s.roughnessOverride}
+                    min={0.48}
+                    max={1.0}
+                    step={0.01}
+                    precision={2}
+                    onChange={(v) =>
+                      engine.setLFPStyleSettings({ roughnessOverride: v })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Shadow Feather"
+                  fieldPath="lfpStyle.shadowFeather"
+                  description="Cast shadow edge penumbra width (0 = crisp toon shadow edge)."
+                  defaultValueText={d.shadowFeather.toFixed(3)}
+                  isModified={
+                    Math.abs(s.shadowFeather - d.shadowFeather) > 0.0005
+                  }
+                  onReset={() =>
+                    engine.setLFPStyleSettings({
+                      shadowFeather: d.shadowFeather,
+                    })
+                  }
+                >
+                  <SpinBox
+                    value={s.shadowFeather}
+                    min={0}
+                    max={0.45}
+                    step={0.005}
+                    precision={3}
+                    onChange={(v) =>
+                      engine.setLFPStyleSettings({ shadowFeather: v })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Silhouette Rim"
+                  fieldPath="lfpStyle.rimEnable"
+                  description="Enable screen-space dual-layer character silhouette rim lighting."
+                  defaultValueText="True"
+                  isModified={s.rimEnable !== d.rimEnable}
+                  onReset={() =>
+                    engine.setLFPStyleSettings({ rimEnable: d.rimEnable })
+                  }
+                >
+                  <BoolToggle
+                    checked={s.rimEnable}
+                    onChange={(v) =>
+                      engine.setLFPStyleSettings({ rimEnable: v })
+                    }
+                  />
+                </PropertyRow>
+              </>
+            )}
+          </PropertyCategory>
+        </PropertyInspector>
+      );
+    }
+
+    if (selectedNode === 'lightning') {
+      return (
+        <PropertyInspector>
+          <PropertyCategory title="Lightning VFX">
+            <PropertyRow
+              label="Enabled"
+              fieldPath="lightning.enabled"
+              description="Toggle procedural multi-arc lightning showcase."
+              defaultValueText="True"
+              isModified={!snap.lightningEnabled}
+              onReset={() => engine.setLightningEnabled(true)}
+            >
+              <BoolToggle
+                checked={snap.lightningEnabled}
+                onChange={(v) => engine.setLightningEnabled(v)}
+              />
+            </PropertyRow>
+
+            <PropertyRow
+              label="Intensity"
+              fieldPath="lightning.intensity"
+              description="HDR emissive brightness multiplier for lightning arcs."
+              defaultValueText="1.00x"
+              isModified={Math.abs(snap.lightningIntensity - 1.0) > 0.01}
+              onReset={() => engine.setLightningIntensity(1.0)}
+            >
+              <SpinBox
+                value={snap.lightningIntensity}
+                min={0.3}
+                max={2.0}
+                step={0.05}
+                precision={2}
+                unit="x"
+                onChange={(v) => engine.setLightningIntensity(v)}
+              />
+            </PropertyRow>
+
+            <PropertyRow
+              label="Surge"
+              description="Fire a synchronized high-voltage arc discharge across all pylons."
+            >
+              <button
+                type="button"
+                className="dojo-btn accent compact"
+                style={{ width: '100%' }}
+                onClick={() => engine.triggerLightningSurge()}
+              >
+                <IconSparkles size={11} />
+                <span>Trigger Surge</span>
+              </button>
+            </PropertyRow>
+          </PropertyCategory>
+        </PropertyInspector>
+      );
+    }
+
+    return (
+      <PropertyInspector>
+        <PropertyCategory title="World & Character State">
+          <PropertyRow
+            label="Position"
+            fieldPath="character.position"
+            description="World space coordinates in meters."
+            readonly
+          >
+            <TelemetryValue
+              value={`${snap.position[0]}, ${snap.position[1]}, ${snap.position[2]}`}
+            />
+          </PropertyRow>
+
+          <PropertyRow
+            label="Grounded"
+            fieldPath="character.isGrounded"
+            description="Ground contact state of the character controller."
+            readonly
+          >
+            <TelemetryValue
+              value={snap.isGrounded ? 'True' : 'False'}
+              tone={snap.isGrounded ? 'green' : 'yellow'}
+              dot={snap.isGrounded ? 'green' : 'yellow'}
+            />
+          </PropertyRow>
+
+          <PropertyRow
+            label="Origin"
+            description="Teleport the character back to world origin (0, 0, 0)."
+          >
+            <button
+              type="button"
+              className="dojo-btn compact"
+              style={{ width: '100%' }}
+              onClick={() => engine.resetCharacterPosition()}
+            >
+              Reset Position
+            </button>
+          </PropertyRow>
+        </PropertyCategory>
+      </PropertyInspector>
+    );
+  }, [
+    selectedNode,
+    snap,
+    engine,
+    motionDbEntries,
+    motionDbOptions,
+    loadingDb,
+    handleSelectMotionDb,
+    onOpenAsset,
+  ]);
+
+  const renderMotionDebuggerPanel = useCallback(() => {
+    const mm = snap.motionMatching;
+    const maxChCost = Math.max(1e-4, ...mm.channelCosts.map((c) => c.cost));
+    return (
+      <PropertyInspector searchable={false}>
+        <PropertyCategory title="Match Status">
+          <PropertyRow label="Database" readonly>
+            <TelemetryValue value={mm.databaseName} tone="green" />
+          </PropertyRow>
+          <PropertyRow label="Active Clip" readonly>
+            <TelemetryValue
+              value={
+                mm.active
+                  ? `${mm.currentClipName} @ ${mm.currentTime.toFixed(2)}s`
+                  : 'Inactive'
+              }
+              tone={mm.active ? 'blue' : 'muted'}
+            />
+          </PropertyRow>
+          <PropertyRow label="Pose Index" readonly>
+            <TelemetryValue
+              value={
+                mm.currentPoseIdx >= 0
+                  ? `#${mm.currentPoseIdx} (${mm.isContinuingPose ? 'Continuing' : 'Jumped'})`
+                  : '-'
+              }
+              tone={mm.isContinuingPose ? 'green' : 'orange'}
+              dot={mm.isContinuingPose ? 'green' : 'orange'}
+            />
+          </PropertyRow>
+          <PropertyRow label="Total Cost" readonly>
+            <TelemetryValue
+              value={`${mm.totalCost.toFixed(4)} (dissim ${mm.dissimilarityCost.toFixed(4)})`}
+            />
+          </PropertyRow>
+          <PropertyRow label="Play Rate" readonly>
+            <TelemetryValue value={`${mm.wantedPlayRate.toFixed(2)}x`} />
+          </PropertyRow>
+          <PropertyRow label="Search Latency" readonly>
+            <TelemetryValue
+              value={`${mm.searchTimeMs.toFixed(3)} ms · ${mm.candidatesEvaluated} evals`}
+              tone="blue"
+            />
+          </PropertyRow>
+          <PropertyRow label="Index" readonly>
+            <TelemetryValue
+              value={`${mm.totalPoses} poses · ${mm.cardinality}D · PCA ${(mm.pcaExplainedVariance * 100).toFixed(1)}%`}
+              tone="muted"
+            />
+          </PropertyRow>
+          <PropertyRow label="Transitions" readonly>
+            <TelemetryValue
+              value={`${mm.jumpCount} jumps · blend ${mm.blendRemaining.toFixed(2)}s`}
+            />
+          </PropertyRow>
+        </PropertyCategory>
+
+        <PropertyCategory
+          title={`Channel Cost Breakdown (${mm.channelCosts.length})`}
+        >
+          {mm.channelCosts.length === 0 ? (
+            <div className="dojo-inspector-empty">
+              Switch Graph Mode to Motion to inspect channel costs
+            </div>
+          ) : (
+            <div className="dojo-mm-cost-list">
+              {mm.channelCosts.map((ch) => {
+                const pct = Math.min(100, (ch.cost / maxChCost) * 100);
+                const hex = `#${ch.colorHex.toString(16).padStart(6, '0')}`;
+                return (
+                  <div key={ch.channelIndex} className="dojo-mm-cost-row">
+                    <div className="dojo-mm-cost-head">
+                      <span className="dojo-mm-cost-label">
+                        <span
+                          className="dojo-mm-color-dot"
+                          style={{ background: hex }}
+                        />
+                        {ch.label}
+                      </span>
+                      <span className="dojo-mono">{ch.cost.toFixed(4)}</span>
+                    </div>
+                    <div className="dojo-mm-cost-bar-bg">
+                      <div
+                        className="dojo-mm-cost-bar-fill"
+                        style={{ width: `${pct}%`, background: hex }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </PropertyCategory>
+
+        <PropertyCategory
+          title={`Recent Jumps (${mm.recentTransitions.length})`}
+          defaultOpen={false}
+        >
+          {mm.recentTransitions.length === 0 ? (
+            <div className="dojo-inspector-empty">No pose jumps yet</div>
+          ) : (
+            <div className="dojo-mm-jump-list">
+              {mm.recentTransitions.slice(0, 12).map((tr) => (
+                <div key={tr.id} className="dojo-mm-jump-row">
+                  <span className="dojo-mm-jump-clip">
+                    {tr.toClip}{' '}
+                    <span className="dojo-mono">@{tr.toTime.toFixed(2)}s</span>
+                  </span>
+                  <span className="dojo-mm-jump-meta dojo-mono">
+                    #{tr.poseIdx} · {tr.totalCost.toFixed(3)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </PropertyCategory>
+      </PropertyInspector>
+    );
+  }, [snap.motionMatching]);
+
+  const renderClipsPanel = useCallback(
+    () => (
+      <div className="dojo-panel-surface">
+        <div className="dojo-panel-scroll">
+          {snap.clips.map((c) => {
+            const selected =
+              snap.animMode === 'manual_clip' && snap.manualClipName === c.name;
+            return (
+              <button
+                key={c.name}
+                type="button"
+                className={`dojo-list-item ${selected ? 'selected' : ''}`}
+                onClick={() => {
+                  engine.setAnimMode('manual_clip');
+                  engine.setManualClip(c.name);
+                }}
+              >
+                <span className="dojo-list-item-main">
+                  <IconFilm size={12} />
+                  <span>{c.name}</span>
+                </span>
+                <span className="dojo-list-item-meta">
+                  {c.hasRootMotion && (
+                    <span className="dojo-pill-badge orange">RM</span>
+                  )}
+                  <span>{c.duration}s</span>
+                </span>
+              </button>
+            );
+          })}
+          {snap.clips.length === 0 && (
+            <div className="dojo-inspector-empty">No clips loaded</div>
+          )}
+        </div>
+      </div>
+    ),
+    [snap.clips, snap.animMode, snap.manualClipName, engine],
+  );
+
+  const renderSkeletonPanel = useCallback(
+    () => (
+      <div className="dojo-panel-surface">
+        <div className="dojo-panel-toolbar">
+          <div className="dojo-inspector-search">
+            <IconSearch size={12} />
+            <input
+              type="text"
+              placeholder={`Filter ${snap.boneCount} bones...`}
+              value={boneQuery}
+              onChange={(e) => setBoneQuery(e.target.value)}
+            />
+          </div>
+        </div>
+        <div className="dojo-panel-scroll">
+          {filteredBones.map((b) => (
+            <div
+              key={b.index}
+              className="dojo-list-item"
+              style={{ paddingLeft: 8 + Math.min(b.depth, 10) * 10, height: 22 }}
+            >
+              <span className="dojo-list-item-main">
+                <IconBone size={11} />
+                <span className="dojo-mono" style={{ fontSize: 10.5 }}>
+                  {b.name}
+                </span>
+              </span>
+              <span className="dojo-list-item-meta">#{b.index}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    ),
+    [filteredBones, snap.boneCount, boneQuery],
+  );
+
+  const renderTelemetryPanel = useCallback(
+    () => (
+      <PropertyInspector searchable={false}>
+        <PropertyCategory title="Performance">
+          <PropertyRow label="Frame Rate" readonly>
+            <TelemetryValue value={`${snap.fps} FPS`} tone="blue" />
+          </PropertyRow>
+          <PropertyRow label="Frame Time" readonly>
+            <TelemetryValue value={`${snap.frameTimeMs.toFixed(1)} ms`} />
+          </PropertyRow>
+        </PropertyCategory>
+
+        <PropertyCategory title="Motion">
+          <PropertyRow label="RM Speed" readonly>
+            <TelemetryValue
+              value={`${snap.lastRootMotionSpeed.toFixed(2)} m/s`}
+              tone="orange"
+            />
+          </PropertyRow>
+          <PropertyRow label="Speed" readonly>
+            <TelemetryValue value={`${snap.speedHorizontal.toFixed(2)} m/s`} />
+          </PropertyRow>
+          <PropertyRow label="Position" readonly>
+            <TelemetryValue
+              value={`${snap.position[0]}, ${snap.position[1]}, ${snap.position[2]}`}
+            />
+          </PropertyRow>
+          <PropertyRow label="Grounded" readonly>
+            <TelemetryValue
+              value={snap.isGrounded ? 'True' : 'False'}
+              tone={snap.isGrounded ? 'green' : 'yellow'}
+              dot={snap.isGrounded ? 'green' : 'yellow'}
+            />
+          </PropertyRow>
+        </PropertyCategory>
+      </PropertyInspector>
+    ),
+    [snap],
+  );
+
+  const panels = useMemo<DockPanelDef[]>(
+    () => [
+      {
+        id: 'outliner',
+        title: 'Outliner',
+        icon: <IconOutliner size={12} />,
+        defaultSidebarSide: 'left',
+        render: renderOutliner,
+      },
+      {
+        id: 'viewport',
+        title: 'Viewport',
+        icon: <IconCube size={12} />,
+        closable: false,
+        minimizable: false,
+        render: () => (
+          <ViewportPanel engine={engine} snap={snap} mode="playground" />
+        ),
+      },
+      {
+        id: 'details',
+        title: 'Details',
+        icon: <IconSliders size={12} />,
+        defaultSidebarSide: 'right',
+        render: renderDetails,
+      },
+      {
+        id: 'motion_debugger',
+        title: 'Motion Match',
+        icon: <IconCompass size={12} />,
+        defaultSidebarSide: 'right',
+        defaultMinimized: true,
+        render: renderMotionDebuggerPanel,
+      },
+      {
+        id: 'clips',
+        title: 'Clips',
+        icon: <IconFilm size={12} />,
+        defaultSidebarSide: 'right',
+        defaultMinimized: true,
+        render: renderClipsPanel,
+      },
+      {
+        id: 'skeleton',
+        title: 'Skeleton',
+        icon: <IconBone size={12} />,
+        defaultSidebarSide: 'right',
+        defaultMinimized: true,
+        render: renderSkeletonPanel,
+      },
+      {
+        id: 'telemetry',
+        title: 'Telemetry',
+        icon: <IconActivity size={12} />,
+        defaultSidebarSide: 'right',
+        defaultMinimized: true,
+        render: renderTelemetryPanel,
+      },
+      {
+        id: 'content_browser',
+        title: 'Content Browser',
+        icon: <IconFolder size={12} />,
+        defaultSidebarSide: 'left',
+        render: renderContentBrowser,
+      },
+    ],
+    [
+      engine,
+      snap,
+      renderOutliner,
+      renderDetails,
+      renderMotionDebuggerPanel,
+      renderClipsPanel,
+      renderSkeletonPanel,
+      renderTelemetryPanel,
+      renderContentBrowser,
+    ],
+  );
+
+  const buildDefaultLayout = useCallback((api: DockviewApi) => {
+    const vp = api.addPanel({
+      id: 'viewport',
+      component: 'slot',
+      title: 'Viewport',
+    });
+    api.addPanel({
+      id: 'outliner',
+      component: 'slot',
+      title: 'Outliner',
+      position: { referencePanel: vp, direction: 'left' },
+      initialWidth: 210,
+    });
+    api.addPanel({
+      id: 'details',
+      component: 'slot',
+      title: 'Details',
+      position: { referencePanel: vp, direction: 'right' },
+      initialWidth: 310,
+    });
+  }, []);
+
+  return (
+    <>
+      <DojoDockWorkspace
+        ref={dockRef}
+        workspaceKey="playground"
+        panels={panels}
+        buildDefaultLayout={buildDefaultLayout}
+        onLayoutStateChange={onDockStateChange}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept=".glb,.gltf,.danim,.json"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void engine.importFiles(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
+    </>
+  );
+}

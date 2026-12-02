@@ -1,0 +1,30 @@
+import type { ComponentType, RefObject } from 'react';
+import type { DojoEngine, EngineSnapshot } from '../../engine/DojoEngine';
+import type {
+  AssetCatalog,
+  AssetEntry,
+  AssetKind,
+} from '../../engine/assets/DojoAssetManager';
+import type { DojoDockHandle } from '../dock/DojoDockWorkspace';
+
+export interface AssetEditorProps {
+  asset: AssetEntry;
+  catalog: AssetCatalog;
+  engine: DojoEngine;
+  snap: EngineSnapshot;
+  isActive: boolean;
+  dockRef: RefObject<DojoDockHandle>;
+  onDockStateChange: () => void;
+  renderContentBrowser: () => React.ReactNode;
+  onDirtyChange: (assetPath: string, dirty: boolean) => void;
+  onCatalogRefresh: () => Promise<void>;
+  onToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
+  onOpenAsset: (entry: AssetEntry) => void;
+}
+
+export interface RegisteredAssetEditor {
+  kind: AssetKind;
+  title: string;
+  badge: string;
+  component: ComponentType<AssetEditorProps>;
+}

@@ -1,0 +1,2371 @@
+:root {
+  /* 7-Step Borderless Neutral Gray Ramp (UE5 Slate inspired × Dojo Charcoal) */
+  --gray-gutter: #0b0b0c;
+  --gray-sunken: #101012;
+  --gray-tabwell: #131315;
+  --gray-panel: #18181b;
+  --gray-panel-alt: #1b1b1f;
+  --gray-elevated-1: #202024;
+  --gray-elevated-2: #28282d;
+  --gray-elevated-3: #323238;
+
+  /* Typography */
+  --text-primary: #ececef;
+  --text-secondary: #9e9ea7;
+  --text-muted: #686872;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto,
+    sans-serif;
+  --font-mono: 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+
+  /* Restrained Accents */
+  --blue-300: #85c2ff;
+  --blue-400: #4da3ff;
+  --blue-500: #2f81f7;
+  --blue-600: #1f6feb;
+  --blue-tint: rgba(47, 129, 247, 0.22);
+  --blue-tint-soft: rgba(47, 129, 247, 0.14);
+
+  --orange-300: #ffb47d;
+  --orange-400: #ff9244;
+  --orange-500: #ff7a1a;
+  --orange-tint: rgba(255, 122, 26, 0.22);
+
+  /* Semantic & Axis Colors */
+  --status-red: #ef4444;
+  --status-green: #22c55e;
+  --status-blue: #3b82f6;
+  --status-yellow: #eab308;
+
+  /* Floating Layer Elevation Shadow (no borders) */
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.45);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.58);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--gray-gutter);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.dojo-icon {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.dojo-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom Subtle Gray Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--gray-elevated-2);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--gray-elevated-3);
+}
+
+/* ==================== App Shell (Zero-Overlay Layout) ==================== */
+
+.dojo-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--gray-gutter);
+  overflow: hidden;
+  position: relative;
+}
+
+.dojo-studio-bar {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--gray-tabwell);
+}
+
+.dojo-studio-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+}
+
+.dojo-studio-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dojo-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 4px;
+  font-weight: 700;
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  color: var(--text-primary);
+}
+
+.dojo-brand-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--blue-500);
+}
+
+.dojo-tab-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 100%;
+  padding-top: 5px;
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.dojo-editor-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding: 0 10px;
+  background: transparent;
+  border: none;
+  border-radius: 4px 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.dojo-editor-tab:hover {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-editor-tab.active {
+  background: var(--gray-panel);
+  color: var(--text-primary);
+}
+
+.dojo-editor-tab.active::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--blue-500);
+  border-radius: 4px 4px 0 0;
+}
+
+.dojo-tab-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-yellow);
+  flex-shrink: 0;
+}
+
+.dojo-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.dojo-tab-close:hover {
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+}
+
+.dojo-main-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  padding: 3px 0;
+  background: var(--gray-gutter);
+}
+
+.dojo-status-bar {
+  height: 26px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 8px;
+  background: var(--gray-tabwell);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.dojo-status-left,
+.dojo-status-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dojo-status-hint {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== Buttons & Icon Buttons (Borderless Tonal) ==================== */
+
+.dojo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 3px;
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.dojo-btn:hover:not(:disabled) {
+  background: var(--gray-elevated-3);
+}
+
+.dojo-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dojo-btn.subtle {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.dojo-btn.subtle:hover:not(:disabled) {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-btn.active {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+}
+
+.dojo-btn.primary {
+  background: var(--blue-500);
+  color: #ffffff;
+}
+
+.dojo-btn.primary:hover:not(:disabled) {
+  background: var(--blue-600);
+}
+
+.dojo-btn.accent {
+  background: var(--orange-tint);
+  color: var(--orange-300);
+}
+
+.dojo-btn.accent:hover:not(:disabled) {
+  background: rgba(255, 122, 26, 0.3);
+}
+
+.dojo-btn.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.dojo-btn.compact {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.dojo-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.dojo-icon-btn:hover:not(:disabled) {
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+}
+
+.dojo-icon-btn.active {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+}
+
+.dojo-icon-btn.sm {
+  width: 20px;
+  height: 20px;
+}
+
+.dojo-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ==================== Rich Tooltip & Popover Menu ==================== */
+
+.dojo-rich-tooltip {
+  position: fixed;
+  z-index: 9999;
+  max-width: 290px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-float);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dojo-tip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dojo-tip-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dojo-tip-path {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.dojo-tip-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.dojo-tip-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  padding-top: 3px;
+}
+
+.dojo-tip-kbd {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  color: var(--text-secondary);
+}
+
+.dojo-tip-simple {
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.dojo-popover-anchor {
+  display: inline-flex;
+  align-items: center;
+}
+
+.dojo-popover-menu {
+  position: fixed;
+  z-index: 9000;
+  padding: 4px;
+  border-radius: 5px;
+  background: var(--gray-elevated-1);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dojo-context-menu {
+  z-index: 9500;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dojo-context-menu .dojo-popover-section + .dojo-popover-section {
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.dojo-popover-item:focus-visible {
+  outline: none;
+  background: var(--gray-elevated-2);
+}
+
+.dojo-popover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dojo-popover-section-title {
+  padding: 3px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.dojo-popover-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dojo-popover-item:hover:not(:disabled) {
+  background: var(--gray-elevated-2);
+}
+
+.dojo-popover-item.active {
+  background: var(--blue-tint-soft);
+  color: var(--blue-300);
+}
+
+.dojo-popover-item.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.dojo-popover-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.dojo-popover-check {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--blue-400);
+  flex-shrink: 0;
+}
+
+.dojo-popover-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue-400);
+}
+
+.dojo-popover-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-popover-shortcut {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* ==================== Dock Workspace, Sidebar Strips & Drawers ==================== */
+
+.dojo-dock-workspace {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  background: var(--gray-gutter);
+}
+
+.dojo-dock-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+
+.dojo-sidebar-strip {
+  width: 28px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 2px;
+  background: var(--gray-tabwell);
+}
+
+.dojo-sidebar-strip.left {
+  margin-right: 3px;
+}
+
+.dojo-sidebar-strip.right {
+  margin-left: 3px;
+}
+
+.dojo-sidebar-tab {
+  width: 24px;
+  padding: 8px 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.dojo-sidebar-tab:hover {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-sidebar-tab.active {
+  background: var(--gray-panel);
+  color: var(--blue-300);
+}
+
+.dojo-sidebar-tab-label {
+  writing-mode: vertical-rl;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.dojo-transient-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: var(--gray-panel);
+  box-shadow: var(--shadow-float);
+}
+
+.dojo-transient-drawer.left {
+  left: 31px;
+  border-radius: 0 5px 5px 0;
+}
+
+.dojo-transient-drawer.right {
+  right: 31px;
+  border-radius: 5px 0 0 5px;
+}
+
+.dojo-drawer-header {
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--gray-elevated-1);
+}
+
+.dojo-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dojo-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.dojo-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dojo-drawer-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.dojo-transient-drawer.left .dojo-drawer-resizer {
+  right: -2px;
+}
+
+.dojo-transient-drawer.right .dojo-drawer-resizer {
+  left: -2px;
+}
+
+/* Bottom Content Drawer (Transient Overlay) */
+.dojo-content-drawer {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 260px;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  border-radius: 6px 6px 0 0;
+  background: var(--gray-panel);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+.dojo-content-drawer-resizer {
+  height: 5px;
+  cursor: ns-resize;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+/* ==================== Viewport Panel (First-Class Dock Panel) ==================== */
+
+.dojo-viewport-panel {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--gray-gutter);
+  overflow: hidden;
+}
+
+.dojo-viewport-toolbar {
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 6px;
+  background: var(--gray-tabwell);
+}
+
+.dojo-viewport-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dojo-viewport-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dojo-viewport-pill-btn:hover,
+.dojo-viewport-pill-btn.open {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-viewport-fps {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding: 0 6px;
+}
+
+.dojo-viewport-canvas-host {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--gray-sunken);
+}
+
+.dojo-viewport-canvas-host canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ==================== UE Details K-V Property Inspector ==================== */
+
+.dojo-inspector {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--gray-panel);
+  overflow: hidden;
+}
+
+.dojo-inspector-toolbar {
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  background: var(--gray-panel);
+}
+
+.dojo-inspector-search {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  color: var(--text-muted);
+}
+
+.dojo-inspector-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11px;
+  user-select: text;
+}
+
+.dojo-inspector-search input::placeholder {
+  color: var(--text-muted);
+}
+
+.dojo-inspector-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dojo-inspector-empty {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.dojo-prop-category {
+  display: flex;
+  flex-direction: column;
+}
+
+.dojo-prop-cat-header {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px 0 6px;
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.dojo-prop-cat-header:hover {
+  background: var(--gray-elevated-2);
+}
+
+.dojo-prop-cat-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dojo-prop-cat-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-prop-cat-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.dojo-prop-cat-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.dojo-prop-advanced-toggle {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: none;
+  background: var(--gray-panel);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.dojo-prop-advanced-toggle:hover {
+  background: var(--gray-elevated-1);
+  color: var(--text-secondary);
+}
+
+.dojo-prop-row {
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  padding: 2px 4px 2px 8px;
+  background: var(--gray-panel);
+  transition: background 0.08s ease;
+}
+
+.dojo-prop-row:nth-child(even) {
+  background: var(--gray-panel-alt);
+}
+
+.dojo-prop-row:hover {
+  background: var(--gray-elevated-1);
+}
+
+.dojo-prop-row.multiline {
+  align-items: flex-start;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.dojo-prop-key-cell {
+  flex-shrink: 0;
+  min-width: 84px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+  overflow: hidden;
+}
+
+.dojo-prop-key-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.dojo-prop-row.modified .dojo-prop-key-label {
+  color: var(--text-primary);
+}
+
+.dojo-prop-row.readonly .dojo-prop-key-label {
+  color: var(--text-muted);
+}
+
+.dojo-prop-col-splitter {
+  width: 6px;
+  align-self: stretch;
+  flex-shrink: 0;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dojo-prop-col-splitter::after {
+  content: '';
+  width: 2px;
+  height: 12px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.dojo-prop-col-splitter:hover::after {
+  background: var(--gray-elevated-3);
+}
+
+.dojo-prop-val-cell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.dojo-prop-reset-cell {
+  width: 20px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dojo-prop-reset-btn {
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--status-yellow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.dojo-prop-reset-btn:hover {
+  background: var(--gray-elevated-2);
+}
+
+/* ==================== Inspector Controls (Borderless Sunken/Elevated Blocks) ==================== */
+
+.dojo-spinbox {
+  position: relative;
+  width: 100%;
+  height: 20px;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  cursor: ew-resize;
+}
+
+.dojo-spinbox:hover {
+  background: #141417;
+}
+
+.dojo-spinbox.editing {
+  cursor: text;
+  box-shadow: inset 0 0 0 1px var(--blue-500);
+}
+
+.dojo-spinbox-axis {
+  width: 2.5px;
+  align-self: stretch;
+  flex-shrink: 0;
+}
+
+.dojo-spinbox-axis.x {
+  background: var(--status-red);
+}
+
+.dojo-spinbox-axis.y {
+  background: var(--status-green);
+}
+
+.dojo-spinbox-axis.z {
+  background: var(--status-blue);
+}
+
+.dojo-spinbox-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--blue-tint);
+  pointer-events: none;
+}
+
+.dojo-spinbox-display {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.dojo-spinbox-unit {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.dojo-spinbox-input {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  padding: 0 6px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  user-select: text;
+}
+
+.dojo-vec3-control {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.dojo-checkbox-box {
+  width: 15px;
+  height: 15px;
+  border: none;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.dojo-checkbox-box:hover {
+  background: var(--gray-elevated-2);
+}
+
+.dojo-checkbox-box.checked {
+  background: var(--blue-500);
+}
+
+.dojo-segmented {
+  width: 100%;
+  height: 20px;
+  padding: 2px;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  display: flex;
+  gap: 2px;
+}
+
+.dojo-segmented-opt {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+.dojo-segmented-opt:hover {
+  color: var(--text-primary);
+}
+
+.dojo-segmented-opt.active {
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+}
+
+.dojo-field-input,
+.dojo-field-select,
+.dojo-field-textarea {
+  width: 100%;
+  height: 20px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11px;
+  outline: none;
+  user-select: text;
+}
+
+.dojo-field-input:focus,
+.dojo-field-select:focus,
+.dojo-field-textarea:focus {
+  box-shadow: inset 0 0 0 1px var(--blue-500);
+}
+
+.dojo-field-textarea {
+  height: auto;
+  min-height: 68px;
+  padding: 5px 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  resize: vertical;
+}
+
+.dojo-field-error {
+  margin-top: 3px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  font-size: 10px;
+}
+
+.dojo-picker-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dojo-picker-btn {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.dojo-picker-btn:hover {
+  background: #141417;
+}
+
+.dojo-picker-value {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+}
+
+.dojo-picker-value span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-picker-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dojo-picker-dot.model {
+  background: var(--blue-400);
+}
+
+.dojo-picker-dot.anim {
+  background: var(--orange-400);
+}
+
+.dojo-picker-dot.bone {
+  background: var(--status-green);
+}
+
+.dojo-picker-dot.socket {
+  background: var(--status-yellow);
+}
+
+.dojo-picker-dot.schema {
+  background: #a78bfa;
+}
+
+.dojo-picker-dot.motion_db {
+  background: #22c55e;
+}
+
+.dojo-picker-popup {
+  position: fixed;
+  z-index: 9100;
+  width: 240px;
+  max-height: 260px;
+  padding: 5px;
+  border-radius: 5px;
+  background: var(--gray-elevated-1);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dojo-picker-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dojo-picker-option {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dojo-picker-option:hover {
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+}
+
+.dojo-picker-option.selected {
+  background: var(--blue-tint-soft);
+  color: var(--blue-300);
+}
+
+.dojo-telemetry-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--text-primary);
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.dojo-telemetry-val:hover {
+  background: var(--gray-elevated-2);
+}
+
+.dojo-telemetry-val.blue {
+  color: var(--blue-400);
+}
+
+.dojo-telemetry-val.orange {
+  color: var(--orange-400);
+}
+
+.dojo-telemetry-val.green {
+  color: var(--status-green);
+}
+
+.dojo-telemetry-val.yellow {
+  color: var(--status-yellow);
+}
+
+.dojo-telemetry-val.muted {
+  color: var(--text-muted);
+}
+
+.dojo-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.dojo-status-dot.green {
+  background: var(--status-green);
+}
+
+.dojo-status-dot.yellow {
+  background: var(--status-yellow);
+}
+
+.dojo-status-dot.red {
+  background: var(--status-red);
+}
+
+.dojo-status-dot.blue {
+  background: var(--blue-400);
+}
+
+.dojo-status-dot.orange {
+  background: var(--orange-400);
+}
+
+/* ==================== Outliner, List & Tree Panels ==================== */
+
+.dojo-panel-surface {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--gray-panel);
+  overflow: hidden;
+}
+
+.dojo-panel-toolbar {
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 0 6px;
+  background: var(--gray-panel);
+}
+
+.dojo-panel-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dojo-list-item {
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+  text-align: left;
+}
+
+.dojo-list-item:hover {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-list-item.selected {
+  background: var(--blue-tint);
+  color: var(--text-primary);
+}
+
+.dojo-list-item-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dojo-list-item-main span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-list-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.dojo-pill-badge {
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  background: var(--gray-elevated-2);
+  color: var(--text-secondary);
+}
+
+.dojo-pill-badge.blue {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+}
+
+.dojo-pill-badge.orange {
+  background: var(--orange-tint);
+  color: var(--orange-300);
+}
+
+.dojo-pill-badge.green {
+  background: rgba(34, 197, 94, 0.18);
+  color: var(--status-green);
+}
+
+.dojo-pill-badge.purple {
+  background: rgba(167, 139, 250, 0.2);
+  color: #c4b5fd;
+}
+
+.dojo-match-bar {
+  height: 4px;
+  width: 100%;
+  border-radius: 2px;
+  background: var(--gray-sunken);
+  overflow: hidden;
+}
+
+.dojo-match-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--status-green);
+}
+
+.dojo-match-bar-fill.warn {
+  background: var(--status-yellow);
+}
+
+/* ==================== Asset Browser (Content Drawer / Dock Panel) ==================== */
+
+.dojo-browser {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--gray-panel);
+  overflow: hidden;
+  position: relative;
+}
+
+.dojo-browser-header {
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--gray-elevated-1);
+}
+
+.dojo-browser-left,
+.dojo-browser-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dojo-browser-crumb {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: var(--gray-sunken);
+  padding: 2px 7px;
+  border-radius: 3px;
+}
+
+.dojo-browser-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 3px;
+  background: var(--gray-gutter);
+}
+
+.dojo-browser-tree {
+  width: 184px;
+  flex-shrink: 0;
+  background: var(--gray-tabwell);
+  overflow-y: auto;
+  padding: 5px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dojo-tree-node {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 3px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.dojo-tree-node:hover {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-tree-node.active {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+}
+
+.dojo-tree-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-tree-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.dojo-browser-grid-wrap {
+  flex: 1;
+  min-width: 0;
+  background: var(--gray-panel);
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.dojo-browser-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.dojo-browser-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 6px;
+}
+
+.dojo-asset-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 4px;
+  background: var(--gray-elevated-1);
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.dojo-asset-card:hover {
+  background: var(--gray-elevated-2);
+}
+
+.dojo-asset-card.selected {
+  background: var(--blue-tint-soft);
+}
+
+.dojo-asset-card-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 4px 4px 0 0;
+}
+
+.dojo-asset-card-bar.model {
+  background: var(--blue-500);
+}
+
+.dojo-asset-card-bar.anim {
+  background: var(--orange-500);
+}
+
+.dojo-asset-card-bar.schema {
+  background: #a78bfa;
+}
+
+.dojo-asset-card-bar.motion_db {
+  background: var(--status-green);
+}
+
+/* ==================== Motion Matching Debugger & Editors ==================== */
+
+.dojo-mm-cost-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+}
+
+.dojo-mm-cost-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dojo-mm-cost-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.dojo-mm-cost-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-mm-color-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dojo-mm-cost-bar-bg {
+  height: 4px;
+  width: 100%;
+  border-radius: 2px;
+  background: var(--gray-sunken);
+  overflow: hidden;
+}
+
+.dojo-mm-cost-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 60ms linear;
+}
+
+.dojo-mm-jump-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px;
+}
+
+.dojo-mm-jump-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  font-size: 10.5px;
+  color: var(--text-primary);
+}
+
+.dojo-mm-jump-clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-mm-jump-meta {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.dojo-mm-pose-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dojo-mm-pose-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--gray-elevated-1);
+  color: var(--text-secondary);
+  font-weight: 600;
+  text-align: left;
+  padding: 4px 8px;
+}
+
+.dojo-mm-pose-table td {
+  padding: 3px 8px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.dojo-mm-pose-table tr:nth-child(even) td {
+  background: #1b1b1f;
+}
+
+.dojo-mm-pose-table tr:hover td {
+  background: var(--gray-elevated-1);
+  cursor: pointer;
+}
+
+.dojo-mm-pose-table tr.selected td {
+  background: var(--blue-tint);
+  color: var(--text-primary);
+}
+
+.dojo-mm-flag-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: 100%;
+}
+
+.dojo-mm-flag-chip {
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  color: var(--text-secondary);
+  font-size: 10px;
+  cursor: pointer;
+  border: none;
+}
+
+.dojo-mm-flag-chip:hover {
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+}
+
+.dojo-mm-flag-chip.active {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+}
+
+.dojo-asset-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.dojo-asset-card-thumb {
+  height: 36px;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.dojo-asset-card-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-asset-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.dojo-asset-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.7;
+}
+
+.dojo-asset-card:hover .dojo-asset-card-actions {
+  opacity: 1;
+}
+
+.dojo-browser-drop-hint {
+  position: absolute;
+  inset: 0;
+  background: rgba(16, 16, 18, 0.9);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--blue-300);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* ==================== Live Notify Monitor ==================== */
+
+.dojo-notify-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px;
+}
+
+.dojo-active-state-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border-radius: 3px;
+  background: var(--orange-tint);
+  color: var(--orange-300);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dojo-notify-log {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+}
+
+.dojo-notify-log-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 2px;
+  background: var(--gray-panel);
+  font-size: 10.5px;
+}
+
+/* ==================== Animation Timeline (Docked Fluid Panel, Borderless) ==================== */
+
+.dojo-timeline {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--gray-panel);
+  overflow: hidden;
+}
+
+.dojo-tl-toolbar {
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--gray-elevated-1);
+}
+
+.dojo-tl-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dojo-tl-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--gray-gutter);
+}
+
+.dojo-tl-grid {
+  display: grid;
+  min-height: 100%;
+  gap: 2px;
+}
+
+.dojo-tl-labels {
+  background: var(--gray-tabwell);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dojo-tl-label-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  background: var(--gray-panel);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.dojo-tl-label-cell.ruler {
+  height: 24px;
+  background: var(--gray-elevated-1);
+}
+
+.dojo-tl-label-cell.meta-row {
+  height: 26px;
+}
+
+.dojo-tl-label-cell.track-row {
+  height: 28px;
+}
+
+.dojo-tl-label-cell.add-track-row {
+  height: 28px;
+  justify-content: flex-start;
+  gap: 4px;
+  background: var(--gray-tabwell);
+}
+
+.dojo-tl-track-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dojo-tl-track-title span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-tl-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dojo-tl-track-ops {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.dojo-tl-lanes-scroll {
+  overflow-x: auto;
+  position: relative;
+  background: var(--gray-sunken);
+}
+
+.dojo-tl-lanes {
+  position: relative;
+  min-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dojo-tl-ruler {
+  position: relative;
+  height: 24px;
+  background: var(--gray-elevated-1);
+  cursor: ew-resize;
+}
+
+.dojo-tl-tick {
+  position: absolute;
+  bottom: 0;
+  height: 6px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.14);
+  pointer-events: none;
+}
+
+.dojo-tl-tick.major {
+  height: 13px;
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.dojo-tl-tick span {
+  position: absolute;
+  top: -10px;
+  left: 4px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.dojo-tl-lane {
+  position: relative;
+  background: repeating-linear-gradient(
+    to right,
+    var(--gray-sunken),
+    var(--gray-sunken) 9.9%,
+    #141418 10%
+  );
+}
+
+.dojo-tl-lane.meta-row {
+  height: 26px;
+}
+
+.dojo-tl-lane.track-row {
+  height: 28px;
+}
+
+.dojo-tl-lane.curve-row {
+  background: #0d0d10;
+}
+
+.dojo-tl-lane.add-track-row {
+  height: 28px;
+  background: var(--gray-tabwell);
+}
+
+.dojo-tl-section {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  background: var(--blue-tint-soft);
+  border-radius: 3px;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--blue-300);
+  cursor: ew-resize;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.dojo-tl-section::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--blue-500);
+}
+
+.dojo-tl-section.selected {
+  background: rgba(47, 129, 247, 0.34);
+}
+
+.dojo-tl-sync {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: ew-resize;
+  z-index: 4;
+}
+
+.dojo-tl-diamond {
+  width: 8px;
+  height: 8px;
+  background: var(--status-green);
+  transform: rotate(45deg);
+  display: inline-block;
+}
+
+.dojo-tl-sync.selected .dojo-tl-diamond {
+  background: #ffffff;
+  box-shadow: 0 0 0 2px var(--status-green);
+}
+
+.dojo-tl-sync-label {
+  font-size: 9.5px;
+  color: var(--status-green);
+  background: var(--gray-tabwell);
+  padding: 1px 4px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.dojo-tl-state {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  background: rgba(255, 122, 26, 0.32);
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  z-index: 3;
+  overflow: hidden;
+}
+
+.dojo-tl-state:hover {
+  background: rgba(255, 122, 26, 0.45);
+}
+
+.dojo-tl-state.active {
+  background: rgba(255, 122, 26, 0.72);
+}
+
+.dojo-tl-state.selected {
+  box-shadow: inset 0 0 0 1.5px #ffffff;
+}
+
+.dojo-tl-state-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: #fff5eb;
+  padding: 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.dojo-tl-state-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.dojo-tl-state-handle.left {
+  left: 0;
+}
+
+.dojo-tl-state-handle.right {
+  right: 0;
+}
+
+.dojo-tl-notify {
+  position: absolute;
+  top: 50%;
+  transform: translate(-5px, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: ew-resize;
+  z-index: 4;
+}
+
+.dojo-tl-notify-pin {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--blue-400);
+}
+
+.dojo-tl-notify.selected .dojo-tl-notify-pin {
+  background: #ffffff;
+  box-shadow: 0 0 0 2px var(--blue-400);
+}
+
+.dojo-tl-notify-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--blue-300);
+  background: rgba(24, 34, 50, 0.94);
+  border-radius: 3px;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+
+.dojo-tl-curve-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.dojo-tl-curve-key {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--status-green);
+  transform: translate(-50%, -50%);
+  cursor: move;
+  z-index: 4;
+}
+
+.dojo-tl-curve-key.selected {
+  background: #ffffff;
+  transform: translate(-50%, -50%) scale(1.3);
+}
+
+.dojo-tl-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--status-red);
+  pointer-events: none;
+  z-index: 8;
+}
+
+.dojo-tl-playhead-head {
+  position: absolute;
+  top: 0;
+  left: -5px;
+  width: 11px;
+  height: 10px;
+  background: var(--status-red);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+/* ==================== Global Drop Overlay & Toast ==================== */
+
+.dojo-drop-overlay {
+  position: fixed;
+  inset: 12px;
+  border-radius: 8px;
+  background: rgba(16, 16, 18, 0.88);
+  box-shadow: inset 0 0 0 2px var(--blue-500);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--blue-300);
+  z-index: 9500;
+  pointer-events: none;
+}
+
+.dojo-toast {
+  position: fixed;
+  bottom: 34px;
+  right: 12px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  z-index: 9600;
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-float);
+}
+
+.dojo-toast.success {
+  background: #172e21;
+  color: #bbf7d0;
+}
+
+.dojo-toast.error {
+  background: #35181a;
+  color: #fecaca;
+}
