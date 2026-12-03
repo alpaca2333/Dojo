@@ -49,6 +49,27 @@ export type AssetKind =
   | 'motion_chooser'
   | 'anim_blueprint';
 
+export type MotionLoadPhase =
+  | 'metadata'
+  | 'downloading'
+  | 'extracting'
+  | 'indexing';
+
+export interface MotionLoadProgress {
+  phase: MotionLoadPhase;
+  /** Normalized progress within the current phase in `[0, 1]`. */
+  phaseProgress: number;
+  completed: number;
+  total: number;
+  /** Cumulative animation bytes downloaded so far (for `downloading` phase). */
+  loadedBytes?: number;
+}
+
+export interface ByteDownloadProgress {
+  loadedBytes: number;
+  totalBytes?: number;
+}
+
 export interface MotionMatchingRuntimeBundle {
   sourceKind: 'database' | 'chooser';
   sourcePath: string;
@@ -57,6 +78,11 @@ export interface MotionMatchingRuntimeBundle {
   primaryDatabasePath: string;
   normalizationSets: Map<string, PoseSearchNormalizationSetDoc>;
   totalBuildTimeMs: number;
+  downloadTimeMs: number;
+  indexBuildTimeMs: number;
+  loadedAnimCount: number;
+  loadedAnimBytes: number;
+  totalPoses: number;
 }
 
 export interface AssetEntry {
@@ -100,6 +126,10 @@ function joinAssetPath(dir: string, fileName: string): string {
 
 function sanitizeBaseName(name: string): string {
   return name.replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5.]+/g, '_');
+}
+
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 export class DojoAssetManager {
@@ -204,7 +234,10 @@ export class DojoAssetManager {
     return (await res.json()) as AssetCatalog;
   }
 
-  public async readFileArrayBuffer(relPath: string): Promise<ArrayBuffer> {
+  public async readFileArrayBuffer(
+    relPath: string,
+    onProgress?: (progress: ByteDownloadProgress) => void,
+  ): Promise<ArrayBuffer> {
     const res = await fetch(
       `/__dojo_assets/file?path=${encodeURIComponent(relPath)}`,
       { cache: 'no-store' },
@@ -212,7 +245,40 @@ export class DojoAssetManager {
     if (!res.ok) {
       throw new Error(`Failed to read "${relPath}" (${res.status})`);
     }
-    return res.arrayBuffer();
+    if (!onProgress || !res.body) {
+      const buf = await res.arrayBuffer();
+      onProgress?.({ loadedBytes: buf.byteLength, totalBytes: buf.byteLength });
+      return buf;
+    }
+
+    const contentLenHeader = res.headers.get('content-length');
+    const parsedTotal = contentLenHeader ? Number(contentLenHeader) : NaN;
+    const totalBytes =
+      Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : undefined;
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loadedBytes = 0;
+    onProgress({ loadedBytes: 0, totalBytes });
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        loadedBytes += value.byteLength;
+        onProgress({ loadedBytes, totalBytes });
+      }
+    }
+
+    const merged = new Uint8Array(loadedBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    onProgress({ loadedBytes, totalBytes: totalBytes ?? loadedBytes });
+    return merged.buffer;
   }
 
   public async readFileText(relPath: string): Promise<string | null> {
@@ -287,8 +353,11 @@ export class DojoAssetManager {
     }
   }
 
-  public async loadModel(modelPath: string): Promise<DojoCharacterAsset> {
-    const buffer = await this.readFileArrayBuffer(modelPath);
+  public async loadModel(
+    modelPath: string,
+    onProgress?: (progress: ByteDownloadProgress) => void,
+  ): Promise<DojoCharacterAsset> {
+    const buffer = await this.readFileArrayBuffer(modelPath, onProgress);
     const metaPath = getModelMetaPath(modelPath);
     const metaText = await this.readFileText(metaPath);
     let rawMeta: Partial<DojoModelMeta> | undefined;
@@ -320,9 +389,19 @@ export class DojoAssetManager {
   }
 
   public async loadAnimation(animPath: string): Promise<DojoAnimClip> {
+    const { clip } = await this.loadAnimationWithSize(animPath);
+    return clip;
+  }
+
+  private async loadAnimationWithSize(
+    animPath: string,
+  ): Promise<{ clip: DojoAnimClip; byteLength: number }> {
     const buffer = await this.readFileArrayBuffer(animPath);
     const danimAsset = decodeDanim(buffer);
-    return DojoAnimClip.fromDanimAsset(danimAsset, animPath);
+    return {
+      clip: DojoAnimClip.fromDanimAsset(danimAsset, animPath),
+      byteLength: buffer.byteLength,
+    };
   }
 
   public async saveAnimation(
@@ -494,21 +573,37 @@ export class DojoAssetManager {
   private async loadAnimationBatch(
     animPaths: string[],
     concurrency = 24,
-  ): Promise<Map<string, DojoAnimClip>> {
+    onProgress?: (progress: {
+      completed: number;
+      total: number;
+      loadedBytes: number;
+    }) => void,
+  ): Promise<{
+    clipsByAnimPath: Map<string, DojoAnimClip>;
+    loadedBytes: number;
+  }> {
     const uniquePaths = Array.from(new Set(animPaths.filter(Boolean)));
     const clipsByAnimPath = new Map<string, DojoAnimClip>();
+    const total = uniquePaths.length;
     let cursor = 0;
+    let completed = 0;
+    let loadedBytes = 0;
+
+    onProgress?.({ completed: 0, total, loadedBytes: 0 });
 
     const worker = async () => {
       while (cursor < uniquePaths.length) {
         const idx = cursor++;
         const animPath = uniquePaths[idx];
         try {
-          const clip = await this.loadAnimation(animPath);
+          const { clip, byteLength } = await this.loadAnimationWithSize(animPath);
           clipsByAnimPath.set(animPath, clip);
+          loadedBytes += byteLength;
         } catch {
           // Skip missing clips gracefully so editors can still inspect and repair
         }
+        completed += 1;
+        onProgress?.({ completed, total, loadedBytes });
       }
     };
 
@@ -518,7 +613,7 @@ export class DojoAssetManager {
       workers.push(worker());
     }
     await Promise.all(workers);
-    return clipsByAnimPath;
+    return { clipsByAnimPath, loadedBytes };
   }
 
   /**
@@ -527,12 +622,21 @@ export class DojoAssetManager {
   public async buildNormalizationSetDoc(
     normDoc: PoseSearchNormalizationSetDoc,
     skeleton: DojoSkeleton,
+    onProgress?: (progress: MotionLoadProgress) => void,
   ): Promise<NormalizationSetBuildResult> {
     const uniqueDbPaths = Array.from(
       new Set(normDoc.databases.map((p) => p.trim()).filter(Boolean)),
     );
 
     const dbDocsByPath = new Map<string, PoseSearchDatabaseDoc>();
+    let metaDone = 0;
+    const metaTotal = Math.max(1, uniqueDbPaths.length);
+    onProgress?.({
+      phase: 'metadata',
+      phaseProgress: 0,
+      completed: 0,
+      total: metaTotal,
+    });
     await Promise.all(
       uniqueDbPaths.map(async (dbPath) => {
         try {
@@ -540,6 +644,14 @@ export class DojoAssetManager {
           dbDocsByPath.set(dbPath, doc);
         } catch {
           // Skip missing db gracefully
+        } finally {
+          metaDone += 1;
+          onProgress?.({
+            phase: 'metadata',
+            phaseProgress: metaDone / metaTotal,
+            completed: metaDone,
+            total: metaTotal,
+          });
         }
       }),
     );
@@ -568,15 +680,40 @@ export class DojoAssetManager {
       }),
     );
 
-    const clipsByAnimPath = await this.loadAnimationBatch(animPaths);
+    const { clipsByAnimPath } = await this.loadAnimationBatch(
+      animPaths,
+      24,
+      onProgress
+        ? ({ completed, total, loadedBytes }) => {
+            onProgress({
+              phase: 'downloading',
+              phaseProgress: total > 0 ? completed / total : 1,
+              completed,
+              total,
+              loadedBytes,
+            });
+          }
+        : undefined,
+    );
     const defaultCompiled = compilePoseSearchSchema(
       createDefaultPoseSearchSchema(),
     );
 
     const rawEntries: ExtractedDatabaseRawFeatures[] = [];
-    for (const dbPath of uniqueDbPaths) {
-      const dbDoc = dbDocsByPath.get(dbPath);
-      if (!dbDoc) continue;
+    const extractPaths = uniqueDbPaths.filter((p) => dbDocsByPath.has(p));
+    if (onProgress) {
+      onProgress({
+        phase: 'extracting',
+        phaseProgress: 0,
+        completed: 0,
+        total: extractPaths.length,
+      });
+      await yieldToMainThread();
+    }
+    let lastYield = performance.now();
+    for (let i = 0; i < extractPaths.length; i++) {
+      const dbPath = extractPaths[i];
+      const dbDoc = dbDocsByPath.get(dbPath)!;
       const compiled =
         (dbDoc.schemaPath ? compiledSchemasByPath.get(dbDoc.schemaPath) : undefined) ??
         defaultCompiled;
@@ -590,9 +727,38 @@ export class DojoAssetManager {
           dbDoc.schemaPath || '',
         ),
       );
+      if (onProgress) {
+        onProgress({
+          phase: 'extracting',
+          phaseProgress:
+            extractPaths.length > 0 ? (i + 1) / extractPaths.length : 1,
+          completed: i + 1,
+          total: extractPaths.length,
+        });
+        if (performance.now() - lastYield >= 50) {
+          await yieldToMainThread();
+          lastYield = performance.now();
+        }
+      }
     }
 
-    return buildNormalizedPoseSearchIndices(rawEntries);
+    if (onProgress) {
+      onProgress({
+        phase: 'indexing',
+        phaseProgress: 0.25,
+        completed: 0,
+        total: rawEntries.length,
+      });
+      await yieldToMainThread();
+    }
+    const result = buildNormalizedPoseSearchIndices(rawEntries);
+    onProgress?.({
+      phase: 'indexing',
+      phaseProgress: 1,
+      completed: rawEntries.length,
+      total: rawEntries.length,
+    });
+    return result;
   }
 
   /**
@@ -603,11 +769,22 @@ export class DojoAssetManager {
   public async loadAndBuildMotionIndex(
     dbPath: string,
     skeleton: DojoSkeleton,
+    onProgress?: (progress: MotionLoadProgress) => void,
   ): Promise<{
     dbDoc: PoseSearchDatabaseDoc;
     schemaDoc: PoseSearchSchemaDoc;
     index: PoseSearchIndex;
+    downloadTimeMs: number;
+    indexBuildTimeMs: number;
+    loadedAnimCount: number;
+    loadedAnimBytes: number;
   }> {
+    onProgress?.({
+      phase: 'metadata',
+      phaseProgress: 0,
+      completed: 0,
+      total: 1,
+    });
     const dbDoc = await this.loadMotionDatabase(dbPath);
     let schemaDoc: PoseSearchSchemaDoc;
     try {
@@ -629,9 +806,25 @@ export class DojoAssetManager {
         )
           ? normDoc
           : { ...normDoc, databases: [...normDoc.databases, dbPath] };
+        let dlStart = 0;
+        let dlEnd = 0;
+        let idxStart = 0;
+        let loadedAnimCount = 0;
+        let loadedAnimBytes = 0;
         const normResult = await this.buildNormalizationSetDoc(
           normWithSelf,
           skeleton,
+          (p) => {
+            if (p.phase === 'downloading') {
+              if (!dlStart) dlStart = performance.now();
+              dlEnd = performance.now();
+              loadedAnimCount = p.completed;
+              loadedAnimBytes = p.loadedBytes ?? loadedAnimBytes;
+            } else if (p.phase === 'extracting' && !idxStart) {
+              idxStart = performance.now();
+            }
+            onProgress?.(p);
+          },
         );
         const normalizedIndex = normResult.indicesByPath.get(dbPath);
         if (normalizedIndex) {
@@ -639,6 +832,12 @@ export class DojoAssetManager {
             dbDoc,
             schemaDoc: normalizedIndex.schema.doc,
             index: normalizedIndex,
+            downloadTimeMs: dlStart ? Math.max(0, dlEnd - dlStart) : 0,
+            indexBuildTimeMs: idxStart
+              ? Math.max(0, performance.now() - idxStart)
+              : normResult.totalBuildTimeMs,
+            loadedAnimCount,
+            loadedAnimBytes,
           };
         }
       } catch {
@@ -647,10 +846,34 @@ export class DojoAssetManager {
     }
 
     const compiled = compilePoseSearchSchema(schemaDoc);
-    const clipsByAnimPath = await this.loadAnimationBatch(
+    const dlStart = performance.now();
+    const { clipsByAnimPath, loadedBytes } = await this.loadAnimationBatch(
       dbDoc.assets.filter((a) => a.enabled && a.animPath).map((a) => a.animPath),
+      24,
+      onProgress
+        ? ({ completed, total, loadedBytes: bytes }) => {
+            onProgress({
+              phase: 'downloading',
+              phaseProgress: total > 0 ? completed / total : 1,
+              completed,
+              total,
+              loadedBytes: bytes,
+            });
+          }
+        : undefined,
     );
+    const downloadTimeMs = performance.now() - dlStart;
 
+    if (onProgress) {
+      onProgress({
+        phase: 'extracting',
+        phaseProgress: 0,
+        completed: 0,
+        total: 1,
+      });
+      await yieldToMainThread();
+    }
+    const idxStart = performance.now();
     const index = buildPoseSearchIndex(
       dbDoc,
       compiled,
@@ -658,7 +881,22 @@ export class DojoAssetManager {
       clipsByAnimPath,
       dbPath,
     );
-    return { dbDoc, schemaDoc, index };
+    const indexBuildTimeMs = performance.now() - idxStart;
+    onProgress?.({
+      phase: 'indexing',
+      phaseProgress: 1,
+      completed: 1,
+      total: 1,
+    });
+    return {
+      dbDoc,
+      schemaDoc,
+      index,
+      downloadTimeMs,
+      indexBuildTimeMs,
+      loadedAnimCount: clipsByAnimPath.size,
+      loadedAnimBytes: loadedBytes,
+    };
   }
 
   /**
@@ -669,12 +907,17 @@ export class DojoAssetManager {
   public async loadAndBuildMotionRuntime(
     assetPath: string,
     skeleton: DojoSkeleton,
+    onProgress?: (progress: MotionLoadProgress) => void,
   ): Promise<MotionMatchingRuntimeBundle> {
     const t0 = performance.now();
     const lower = assetPath.toLowerCase();
 
     if (!lower.endsWith('.dchooser.json')) {
-      const built = await this.loadAndBuildMotionIndex(assetPath, skeleton);
+      const built = await this.loadAndBuildMotionIndex(
+        assetPath,
+        skeleton,
+        onProgress,
+      );
       const indicesByPath = new Map<string, PoseSearchIndex>();
       indicesByPath.set(assetPath, built.index);
       const normalizationSets = new Map<string, PoseSearchNormalizationSetDoc>();
@@ -696,10 +939,21 @@ export class DojoAssetManager {
         primaryDatabasePath: assetPath,
         normalizationSets,
         totalBuildTimeMs: performance.now() - t0,
+        downloadTimeMs: built.downloadTimeMs,
+        indexBuildTimeMs: built.indexBuildTimeMs,
+        loadedAnimCount: built.loadedAnimCount,
+        loadedAnimBytes: built.loadedAnimBytes,
+        totalPoses: built.index.numPoses,
       };
     }
 
     // Chooser runtime loading: gather all referenced databases & normalization sets
+    onProgress?.({
+      phase: 'metadata',
+      phaseProgress: 0,
+      completed: 0,
+      total: 1,
+    });
     const chooserDoc = await this.loadMotionChooser(assetPath);
     const chooserDbPaths = collectChooserDatabasePaths(chooserDoc);
 
@@ -708,6 +962,14 @@ export class DojoAssetManager {
     const normalizationSets = new Map<string, PoseSearchNormalizationSetDoc>();
 
     // Pass 1: Load all Chooser-referenced Database docs
+    let dbMetaDone = 0;
+    const dbMetaTotal = Math.max(1, chooserDbPaths.length);
+    onProgress?.({
+      phase: 'metadata',
+      phaseProgress: 0,
+      completed: 0,
+      total: dbMetaTotal,
+    });
     await Promise.all(
       chooserDbPaths.map(async (dbPath) => {
         try {
@@ -718,6 +980,14 @@ export class DojoAssetManager {
           }
         } catch {
           // Skip missing DB gracefully
+        } finally {
+          dbMetaDone += 1;
+          onProgress?.({
+            phase: 'metadata',
+            phaseProgress: (dbMetaDone / dbMetaTotal) * 0.8,
+            completed: dbMetaDone,
+            total: dbMetaTotal,
+          });
         }
       }),
     );
@@ -783,15 +1053,50 @@ export class DojoAssetManager {
         }
       }),
     );
+    onProgress?.({
+      phase: 'metadata',
+      phaseProgress: 1,
+      completed: dbDocsByPath.size,
+      total: dbDocsByPath.size,
+    });
 
-    const clipsByAnimPath = await this.loadAnimationBatch(animPaths);
+    const dlStart = performance.now();
+    const { clipsByAnimPath, loadedBytes } = await this.loadAnimationBatch(
+      animPaths,
+      24,
+      onProgress
+        ? ({ completed, total, loadedBytes: bytes }) => {
+            onProgress({
+              phase: 'downloading',
+              phaseProgress: total > 0 ? completed / total : 1,
+              completed,
+              total,
+              loadedBytes: bytes,
+            });
+          }
+        : undefined,
+    );
+    const downloadTimeMs = performance.now() - dlStart;
     const defaultCompiled = compilePoseSearchSchema(
       createDefaultPoseSearchSchema(),
     );
 
     // Stage A: Extract raw features once per unique database
+    const dbEntries = Array.from(dbDocsByPath.entries());
     const rawByDbPath = new Map<string, ExtractedDatabaseRawFeatures>();
-    for (const [dbPath, dbDoc] of dbDocsByPath.entries()) {
+    if (onProgress) {
+      onProgress({
+        phase: 'extracting',
+        phaseProgress: 0,
+        completed: 0,
+        total: dbEntries.length,
+      });
+      await yieldToMainThread();
+    }
+    const idxStart = performance.now();
+    let lastYield = idxStart;
+    for (let i = 0; i < dbEntries.length; i++) {
+      const [dbPath, dbDoc] = dbEntries[i];
       const compiled =
         (dbDoc.schemaPath
           ? compiledSchemasByPath.get(dbDoc.schemaPath)
@@ -807,9 +1112,30 @@ export class DojoAssetManager {
           dbDoc.schemaPath || '',
         ),
       );
+      if (onProgress) {
+        onProgress({
+          phase: 'extracting',
+          phaseProgress: dbEntries.length > 0 ? (i + 1) / dbEntries.length : 1,
+          completed: i + 1,
+          total: dbEntries.length,
+        });
+        if (performance.now() - lastYield >= 50) {
+          await yieldToMainThread();
+          lastYield = performance.now();
+        }
+      }
     }
 
     // Stage B: Assemble indices per NormalizationSet, and standalone for ungrouped DBs
+    if (onProgress) {
+      onProgress({
+        phase: 'indexing',
+        phaseProgress: 0.2,
+        completed: 0,
+        total: dbEntries.length,
+      });
+      await yieldToMainThread();
+    }
     const indicesByPath = new Map<string, PoseSearchIndex>();
 
     for (const [nsPath, nsDoc] of normalizationSets.entries()) {
@@ -840,6 +1166,19 @@ export class DojoAssetManager {
         indicesByPath.set(dbPath, assemblePoseSearchIndexFromRaw(raw));
       }
     }
+    const indexBuildTimeMs = performance.now() - idxStart;
+
+    let totalPoses = 0;
+    for (const idx of indicesByPath.values()) {
+      totalPoses += idx.numPoses;
+    }
+
+    onProgress?.({
+      phase: 'indexing',
+      phaseProgress: 1,
+      completed: indicesByPath.size,
+      total: indicesByPath.size,
+    });
 
     const primaryDatabasePath =
       chooserDoc.fallbackDatabasePath?.trim() ||
@@ -855,6 +1194,11 @@ export class DojoAssetManager {
       primaryDatabasePath,
       normalizationSets,
       totalBuildTimeMs: performance.now() - t0,
+      downloadTimeMs,
+      indexBuildTimeMs,
+      loadedAnimCount: clipsByAnimPath.size,
+      loadedAnimBytes: loadedBytes,
+      totalPoses,
     };
   }
 

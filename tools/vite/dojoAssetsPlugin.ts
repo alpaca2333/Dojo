@@ -293,12 +293,16 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
         if (pathname.startsWith('/assets/') && req.method === 'GET') {
           const rel = decodeURIComponent(pathname.slice('/assets/'.length));
           const abs = resolveInsideRoot(rootDir, rel);
-          if (abs && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-            res.statusCode = 200;
-            res.setHeader('Content-Type', getMimeType(abs));
-            res.setHeader('Cache-Control', 'no-store');
-            fs.createReadStream(abs).pipe(res);
-            return;
+          if (abs && fs.existsSync(abs)) {
+            const stat = fs.statSync(abs);
+            if (stat.isFile()) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', getMimeType(abs));
+              res.setHeader('Content-Length', String(stat.size));
+              res.setHeader('Cache-Control', 'no-store');
+              fs.createReadStream(abs).pipe(res);
+              return;
+            }
           }
           res.statusCode = 404;
           res.end('Asset not found');
@@ -343,12 +347,18 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             }
 
             if (req.method === 'GET') {
-              if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+              if (!fs.existsSync(abs)) {
+                sendJson(res, 404, { error: 'File not found' });
+                return;
+              }
+              const stat = fs.statSync(abs);
+              if (!stat.isFile()) {
                 sendJson(res, 404, { error: 'File not found' });
                 return;
               }
               res.statusCode = 200;
               res.setHeader('Content-Type', getMimeType(abs));
+              res.setHeader('Content-Length', String(stat.size));
               res.setHeader('Cache-Control', 'no-store');
               fs.createReadStream(abs).pipe(res);
               return;

@@ -46,7 +46,11 @@ import {
   PreviewCustomDebugOverlay,
   PreviewMultiDebugOverlay,
 } from './preview/AssetPreviewScene';
-import { dojoAssetManager } from './assets/DojoAssetManager';
+import {
+  ByteDownloadProgress,
+  MotionLoadProgress,
+  dojoAssetManager,
+} from './assets/DojoAssetManager';
 import {
   MotionGait,
   MotionMatchingController,
@@ -87,6 +91,22 @@ export const DEFAULT_MOTION_MATCHING_DB_PATH =
   'motion/gasp_dense/CHT_GASP_Dense.dchooser.json';
 const FALLBACK_MOTION_MATCHING_DB_PATH = 'motion/PSD_GASP_DenseAll.dmm.json';
 const SECONDARY_FALLBACK_MM_PATH = 'motion/PSD_Locomotion.dmm.json';
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${(bytes / 1024).toFixed(0)} KB`;
+  }
+  return `${Math.round(bytes)} B`;
+}
+
+function formatMotionAssetLabel(assetPath: string): string {
+  const file = assetPath.split('/').pop() ?? assetPath;
+  return file.replace(/\.(dchooser|dmm)\.json$/i, '');
+}
 
 export type WorkspaceMode =
   | 'playground'
@@ -668,9 +688,41 @@ export class DojoEngine {
     this.lightning.setFogDensity(0.017);
 
     let initialCharacter: DojoCharacterAsset;
+    const initialModelLabel =
+      DEFAULT_PLAYGROUND_MODEL_PATH.split('/').pop() ??
+      DEFAULT_PLAYGROUND_MODEL_PATH;
+    let lastModelProgressUiMs = 0;
+    this.screenMessages.add(`Downloading Model · ${initialModelLabel}`, {
+      key: 'model_loading',
+      duration: Infinity,
+      severity: 'info',
+      detail: '0%',
+      progress: 0,
+    });
+    this.rebuildAndNotifySnapshot();
     try {
       initialCharacter = await dojoAssetManager.loadModel(
         DEFAULT_PLAYGROUND_MODEL_PATH,
+        (p: ByteDownloadProgress) => {
+          if (this.isDisposed) return;
+          const now = performance.now();
+          const hasTotal = typeof p.totalBytes === 'number' && p.totalBytes > 0;
+          const ratio = hasTotal ? Math.min(1, p.loadedBytes / p.totalBytes!) : 0;
+          const done = hasTotal && p.loadedBytes >= p.totalBytes!;
+          if (!done && now - lastModelProgressUiMs < 80) return;
+          lastModelProgressUiMs = now;
+          const detail = hasTotal
+            ? `${formatByteSize(p.loadedBytes)} / ${formatByteSize(p.totalBytes!)} · ${Math.round(ratio * 100)}%`
+            : formatByteSize(p.loadedBytes);
+          this.screenMessages.add(`Downloading Model · ${initialModelLabel}`, {
+            key: 'model_loading',
+            duration: Infinity,
+            severity: 'info',
+            detail,
+            progress: hasTotal ? ratio : undefined,
+          });
+          this.rebuildAndNotifySnapshot();
+        },
       );
       if (this.isDisposed) {
         disposeCharacterAsset(initialCharacter);
@@ -679,6 +731,10 @@ export class DojoEngine {
     } catch {
       if (this.isDisposed) return;
       initialCharacter = createProceduralMannequin();
+    } finally {
+      if (!this.isDisposed) {
+        this.screenMessages.remove('model_loading');
+      }
     }
     this.mountPlaygroundCharacter(initialCharacter);
 
@@ -1925,16 +1981,78 @@ export class DojoEngine {
     const targetAsset = this.currentAsset;
     const targetMatcher = this.motionMatcher;
     this.motionDbLoading = true;
-    const mmLabel = dbPath.split('/').pop() ?? dbPath;
-    this.screenMessages.add(
-      `Loading Motion Matching: ${mmLabel} (T-Pose until ready)...`,
-      { key: 'mm_loading', duration: Infinity, severity: 'info' },
-    );
+    const mmLabel = formatMotionAssetLabel(dbPath);
+    let lastPhase: MotionLoadProgress['phase'] | null = null;
+    let lastUiPushMs = 0;
+
+    this.screenMessages.remove('mm_ready');
+    this.screenMessages.add(`[1/4] Loading Config · ${mmLabel}`, {
+      key: 'mm_loading',
+      duration: Infinity,
+      severity: 'info',
+      detail: '0%',
+      progress: 0,
+    });
     this.rebuildAndNotifySnapshot();
     try {
       const bundle = await dojoAssetManager.loadAndBuildMotionRuntime(
         dbPath,
         targetAsset.skeleton,
+        (p: MotionLoadProgress) => {
+          if (
+            this.isDisposed ||
+            seq !== this.motionDbLoadSeq ||
+            this.currentAsset !== targetAsset ||
+            this.motionMatcher !== targetMatcher
+          ) {
+            return;
+          }
+          const now = performance.now();
+          const phaseChanged = p.phase !== lastPhase;
+          const isPhaseEnd = p.total > 0 && p.completed >= p.total;
+          if (!phaseChanged && !isPhaseEnd && now - lastUiPushMs < 90) {
+            return;
+          }
+          lastPhase = p.phase;
+          lastUiPushMs = now;
+
+          const pct = Math.round(Math.max(0, Math.min(1, p.phaseProgress)) * 100);
+          let text: string;
+          let detail: string;
+          switch (p.phase) {
+            case 'metadata':
+              text = `[1/4] Loading Config · ${mmLabel}`;
+              detail =
+                p.total > 1 ? `${p.completed}/${p.total} DBs · ${pct}%` : `${pct}%`;
+              break;
+            case 'downloading': {
+              text = `[2/4] Downloading Clips · ${mmLabel}`;
+              const bytesText =
+                typeof p.loadedBytes === 'number' && p.loadedBytes > 0
+                  ? ` · ${formatByteSize(p.loadedBytes)}`
+                  : '';
+              detail = `${p.completed}/${p.total}${bytesText} · ${pct}%`;
+              break;
+            }
+            case 'extracting':
+              text = `[3/4] Extracting Features · ${mmLabel}`;
+              detail = `${p.completed}/${p.total} DBs · ${pct}%`;
+              break;
+            case 'indexing':
+              text = `[4/4] Building Index · ${mmLabel}`;
+              detail = `PCA & KD-Tree · ${pct}%`;
+              break;
+          }
+
+          this.screenMessages.add(text, {
+            key: 'mm_loading',
+            duration: Infinity,
+            severity: 'info',
+            detail,
+            progress: p.phaseProgress,
+          });
+          this.rebuildAndNotifySnapshot();
+        },
       );
       if (
         this.isDisposed ||
@@ -1946,6 +2064,18 @@ export class DojoEngine {
       }
       this.motionDbLoading = false;
       this.screenMessages.remove('mm_loading');
+      const dlSec = (bundle.downloadTimeMs / 1000).toFixed(1);
+      const idxSec = (bundle.indexBuildTimeMs / 1000).toFixed(2);
+      const sizeStr =
+        bundle.loadedAnimBytes > 0
+          ? ` (${formatByteSize(bundle.loadedAnimBytes)})`
+          : '';
+      this.screenMessages.add(`MM Ready · ${mmLabel}`, {
+        key: 'mm_ready',
+        duration: 4,
+        severity: 'success',
+        detail: `DL ${dlSec}s${sizeStr} · Index ${idxSec}s`,
+      });
       targetMatcher.setChooserRuntime(bundle);
       if (this.characterController) {
         targetMatcher.resetState(
@@ -2304,7 +2434,47 @@ export class DojoEngine {
       this.resetToProceduralMannequin();
       return;
     }
-    const asset = await dojoAssetManager.loadModel(modelPath);
+    const modelLabel = modelPath.split('/').pop() ?? modelPath;
+    let lastUiMs = 0;
+    this.screenMessages.add(`Downloading Model · ${modelLabel}`, {
+      key: 'model_loading',
+      duration: Infinity,
+      severity: 'info',
+      detail: '0%',
+      progress: 0,
+    });
+    this.rebuildAndNotifySnapshot();
+    let asset: DojoCharacterAsset;
+    try {
+      asset = await dojoAssetManager.loadModel(
+        modelPath,
+        (p: ByteDownloadProgress) => {
+          if (this.isDisposed || seq !== this.playgroundModelLoadSeq) return;
+          const now = performance.now();
+          const hasTotal = typeof p.totalBytes === 'number' && p.totalBytes > 0;
+          const ratio = hasTotal ? Math.min(1, p.loadedBytes / p.totalBytes!) : 0;
+          const done = hasTotal && p.loadedBytes >= p.totalBytes!;
+          if (!done && now - lastUiMs < 80) return;
+          lastUiMs = now;
+          const detail = hasTotal
+            ? `${formatByteSize(p.loadedBytes)} / ${formatByteSize(p.totalBytes!)} · ${Math.round(ratio * 100)}%`
+            : formatByteSize(p.loadedBytes);
+          this.screenMessages.add(`Downloading Model · ${modelLabel}`, {
+            key: 'model_loading',
+            duration: Infinity,
+            severity: 'info',
+            detail,
+            progress: hasTotal ? ratio : undefined,
+          });
+          this.rebuildAndNotifySnapshot();
+        },
+      );
+    } finally {
+      if (!this.isDisposed && seq === this.playgroundModelLoadSeq) {
+        this.screenMessages.remove('model_loading');
+        this.rebuildAndNotifySnapshot();
+      }
+    }
     if (this.isDisposed || seq !== this.playgroundModelLoadSeq) {
       disposeCharacterAsset(asset);
       return;

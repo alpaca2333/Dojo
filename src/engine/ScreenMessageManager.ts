@@ -17,6 +17,16 @@ export interface ScreenMessageOptions {
   severity?: ScreenMessageSeverity;
   /** Optional custom CSS color override (e.g. `#fbbf24`). */
   color?: string;
+  /**
+   * Optional right-aligned secondary metrics text (e.g. `342/717 · 128.4 MB · 48%`).
+   * Rendered in tabular-nums monospace so numbers do not jitter.
+   */
+  detail?: string;
+  /**
+   * Optional determinate progress in `[0, 1]`.
+   * When defined, renders an inline progress bar inside the screen message.
+   */
+  progress?: number;
 }
 
 export interface ScreenMessageItem {
@@ -25,6 +35,8 @@ export interface ScreenMessageItem {
   readonly text: string;
   readonly severity: ScreenMessageSeverity;
   readonly color?: string;
+  readonly detail?: string;
+  readonly progress?: number;
   /** Remaining duration in seconds (`Infinity` for persistent messages). */
   readonly remainingTime: number;
 }
@@ -39,7 +51,14 @@ interface MutableScreenMessage {
   text: string;
   severity: ScreenMessageSeverity;
   color?: string;
+  detail?: string;
+  progress?: number;
   remainingTime: number;
+}
+
+function clampProgress(value: number | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.max(0, Math.min(1, value));
 }
 
 /**
@@ -61,16 +80,29 @@ export class ScreenMessageManager {
     const severity: ScreenMessageSeverity = options?.severity ?? 'info';
     const key = options?.key;
     const color = options?.color;
+    const detail = options?.detail;
+    const progress = clampProgress(options?.progress);
 
     if (key !== undefined) {
       const existingIdx = this.items.findIndex((m) => m.key === key);
       if (existingIdx >= 0) {
         const existing = this.items[existingIdx];
+        const changed =
+          existing.text !== text ||
+          existing.severity !== severity ||
+          existing.color !== color ||
+          existing.detail !== detail ||
+          existing.progress !== progress ||
+          existing.remainingTime !== remainingTime;
         existing.text = text;
         existing.severity = severity;
         existing.color = color;
+        existing.detail = detail;
+        existing.progress = progress;
         existing.remainingTime = remainingTime;
-        this.rebuildSnapshot();
+        if (changed) {
+          this.rebuildSnapshot();
+        }
         return existing.id;
       }
     }
@@ -82,6 +114,8 @@ export class ScreenMessageManager {
       text,
       severity,
       color,
+      detail,
+      progress,
       remainingTime,
     });
     this.rebuildSnapshot();
@@ -144,6 +178,8 @@ export class ScreenMessageManager {
           text: m.text,
           severity: m.severity,
           color: m.color,
+          detail: m.detail,
+          progress: m.progress,
           remainingTime: m.remainingTime,
         }),
       ),
