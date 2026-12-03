@@ -13,6 +13,7 @@ import {
   EngineSnapshot,
 } from './engine/DojoEngine';
 import { EMPTY_ANIM_BLUEPRINT_SNAPSHOT } from './engine/anim/pipeline';
+import { EMPTY_SCREEN_MESSAGES } from './engine/ScreenMessageManager';
 import { DEFAULT_LFP_STYLE_SETTINGS } from './engine/render/LFPStyleSettings';
 import {
   AssetCatalog,
@@ -101,6 +102,7 @@ const EMPTY_SNAPSHOT: EngineSnapshot = {
   lightningIntensity: 1.0,
   motionMatching: EMPTY_MM_SNAPSHOT,
   animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
+  screenMessages: EMPTY_SCREEN_MESSAGES,
 };
 
 const TIME_SCALES = [0.1, 0.25, 0.5, 1.0, 1.5];

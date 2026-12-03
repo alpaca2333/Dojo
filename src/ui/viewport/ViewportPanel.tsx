@@ -19,6 +19,7 @@ import { PopoverMenu, PopoverMenuSection } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
 import { useTabActivity } from '../editors/useAssetEditorLifecycle';
 import { CharacterChooserDebugOverlay } from './CharacterChooserDebugOverlay';
+import { ScreenMessageOverlay } from './ScreenMessageOverlay';
 
 export interface ViewportPanelProps {
   engine: DojoEngine;
@@ -350,6 +351,7 @@ export function ViewportPanel({
         className="dojo-viewport-canvas-host"
         onPointerDown={handleCanvasPointerDown}
       >
+        <ScreenMessageOverlay engine={engine} />
         {mode === 'playground' &&
           snap.debugFlags.showMMChooserDebug &&
           snap.animMode === 'motion_matching' && (

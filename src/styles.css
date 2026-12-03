@@ -13,9 +13,10 @@
   --text-primary: #ececef;
   --text-secondary: #9e9ea7;
   --text-muted: #686872;
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto,
-    sans-serif;
-  --font-mono: 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable',
+    'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Cascadia Code', 'SF Mono',
+    'Consolas', Menlo, 'Microsoft YaHei UI', monospace;
 
   /* Restrained Accents */
   --blue-300: #85c2ff;
@@ -818,6 +819,61 @@ body,
   display: block;
   width: 100%;
   height: 100%;
+}
+
+/* ==================== Viewport On-Screen Messages ==================== */
+
+.dojo-screen-messages {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+  user-select: none;
+}
+
+.dojo-screen-message {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 3px;
+  background: rgba(15, 18, 24, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #7dd3fc;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.dojo-screen-message-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: currentColor;
+}
+
+.dojo-screen-message.severity-info {
+  color: #7dd3fc;
+}
+
+.dojo-screen-message.severity-success {
+  color: #4ade80;
+}
+
+.dojo-screen-message.severity-warning {
+  color: #fbbf24;
+}
+
+.dojo-screen-message.severity-error {
+  color: #f87171;
 }
 
 /* ==================== UE Details K-V Property Inspector ==================== */

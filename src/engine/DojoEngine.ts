@@ -24,6 +24,11 @@ import {
 } from './anim/AnimNotifyRunner';
 import { Pose } from './anim/Pose';
 import {
+  ScreenMessageItem,
+  ScreenMessageManager,
+  ScreenMessageOptions,
+} from './ScreenMessageManager';
+import {
   AnimBlueprintDebugSnapshot,
   AnimBlueprintDoc,
   AnimEvalContext,
@@ -182,6 +187,7 @@ export interface EngineSnapshot {
   lightningIntensity: number;
   motionMatching: MotionMatchingDebugSnapshot;
   animBlueprint: AnimBlueprintDebugSnapshot;
+  screenMessages: readonly ScreenMessageItem[];
 }
 
 export const EMPTY_MM_SNAPSHOT: MotionMatchingDebugSnapshot = {
@@ -309,7 +315,8 @@ function areSnapshotsShallowEqual(
     a.lightningEnabled === b.lightningEnabled &&
     a.lightningIntensity === b.lightningIntensity &&
     a.motionMatching === b.motionMatching &&
-    a.animBlueprint === b.animBlueprint
+    a.animBlueprint === b.animBlueprint &&
+    a.screenMessages === b.screenMessages
   );
 }
 
@@ -410,6 +417,7 @@ export class DojoEngine {
   private timeScale = 1.0;
   private enableFootIK = true;
   private enableFootLock = true;
+  private readonly screenMessages = new ScreenMessageManager();
 
   public debugFlags: DebugFlags = {
     showMesh: true,
@@ -970,6 +978,10 @@ export class DojoEngine {
     const frameStart = performance.now();
     const rawDt = Math.min(0.05, Math.max(0, (now - this.lastTimestamp) / 1000));
     this.lastTimestamp = now;
+
+    if (this.screenMessages.tick(rawDt)) {
+      this.rebuildAndNotifySnapshot();
+    }
 
     this.fpsAccumulator += rawDt;
     this.fpsFrames += 1;
@@ -1905,6 +1917,7 @@ export class DojoEngine {
     if (!this.currentAsset || !this.motionMatcher) return;
     if (!dbPath) {
       this.motionDbLoading = false;
+      this.screenMessages.remove('mm_loading');
       this.motionMatcher.setIndex(null, '');
       this.rebuildAndNotifySnapshot();
       return;
@@ -1912,6 +1925,11 @@ export class DojoEngine {
     const targetAsset = this.currentAsset;
     const targetMatcher = this.motionMatcher;
     this.motionDbLoading = true;
+    const mmLabel = dbPath.split('/').pop() ?? dbPath;
+    this.screenMessages.add(
+      `Loading Motion Matching: ${mmLabel} (T-Pose until ready)...`,
+      { key: 'mm_loading', duration: Infinity, severity: 'info' },
+    );
     this.rebuildAndNotifySnapshot();
     try {
       const bundle = await dojoAssetManager.loadAndBuildMotionRuntime(
@@ -1927,6 +1945,7 @@ export class DojoEngine {
         return;
       }
       this.motionDbLoading = false;
+      this.screenMessages.remove('mm_loading');
       targetMatcher.setChooserRuntime(bundle);
       if (this.characterController) {
         targetMatcher.resetState(
@@ -1938,6 +1957,7 @@ export class DojoEngine {
     } catch (err) {
       if (seq === this.motionDbLoadSeq) {
         this.motionDbLoading = false;
+        this.screenMessages.remove('mm_loading');
         this.rebuildAndNotifySnapshot();
       }
       throw err;
@@ -1965,6 +1985,31 @@ export class DojoEngine {
       this.characterController.position,
       this.characterController.quaternion,
     );
+    this.rebuildAndNotifySnapshot();
+  }
+
+  // ==================== On-Screen Messages (Viewport HUD) ====================
+
+  public addScreenMessage(
+    text: string,
+    options?: ScreenMessageOptions,
+  ): number {
+    const id = this.screenMessages.add(text, options);
+    this.rebuildAndNotifySnapshot();
+    return id;
+  }
+
+  public removeScreenMessage(keyOrId: string | number): boolean {
+    const removed = this.screenMessages.remove(keyOrId);
+    if (removed) {
+      this.rebuildAndNotifySnapshot();
+    }
+    return removed;
+  }
+
+  public clearScreenMessages(): void {
+    if (this.screenMessages.getSnapshot().length === 0) return;
+    this.screenMessages.clear();
     this.rebuildAndNotifySnapshot();
   }
 
@@ -2503,6 +2548,7 @@ export class DojoEngine {
         lightningIntensity: this.lightningIntensity,
         motionMatching: EMPTY_MM_SNAPSHOT,
         animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
+        screenMessages: this.screenMessages.getSnapshot(),
       };
     }
 
@@ -2571,6 +2617,7 @@ export class DojoEngine {
         lightningIntensity: this.lightningIntensity,
         motionMatching: EMPTY_MM_SNAPSHOT,
         animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
+        screenMessages: this.screenMessages.getSnapshot(),
       };
     }
 
@@ -2674,6 +2721,7 @@ export class DojoEngine {
         prev?.animBlueprint,
         this.animPipeline.getDebugSnapshot(this.animEvalCtx),
       ),
+      screenMessages: this.screenMessages.getSnapshot(),
     };
   }
 }
