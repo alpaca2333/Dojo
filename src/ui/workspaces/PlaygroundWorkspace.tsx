@@ -37,6 +37,7 @@ import {
   IconReset,
   IconSearch,
   IconSliders,
+  IconSocket,
   IconSparkles,
   IconSun,
   IconUpload,
@@ -474,6 +475,25 @@ export function PlaygroundWorkspace({
                       { value: 'crouch', label: 'Crouch' },
                     ]}
                     onChange={(v) => engine.setCrouching(v === 'crouch')}
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Rotation Mode"
+                  fieldPath="character.rotationMode"
+                  description="Orient rotates character toward movement direction; Target Lock (Strafe) keeps character facing camera forward for 8-way strafing."
+                  defaultValueText="Orient"
+                  shortcut="T"
+                  isModified={snap.rotationMode === 'strafe'}
+                  onReset={() => engine.setRotationMode('orient_to_movement')}
+                >
+                  <SegmentedControl
+                    value={snap.rotationMode}
+                    options={[
+                      { value: 'orient_to_movement', label: 'Orient' },
+                      { value: 'strafe', label: 'Target Lock' },
+                    ]}
+                    onChange={(m) => engine.setRotationMode(m)}
                   />
                 </PropertyRow>
 
@@ -1280,6 +1300,9 @@ export function PlaygroundWorkspace({
               <span className="dojo-pill-badge">
                 {ctx.speed2D.toFixed(2)} m/s
               </span>
+              {snap.rotationMode === 'strafe' && (
+                <span className="dojo-pill-badge blue">Target Lock</span>
+              )}
               {ctx.isStarting && (
                 <span className="dojo-pill-badge orange">Starting</span>
               )}
@@ -1377,7 +1400,7 @@ export function PlaygroundWorkspace({
         </PropertyCategory>
       </PropertyInspector>
     );
-  }, [snap.motionMatching]);
+  }, [snap.motionMatching, snap.rotationMode]);
 
   const renderClipsPanel = useCallback(
     () => (
@@ -1510,7 +1533,33 @@ export function PlaygroundWorkspace({
         closable: false,
         minimizable: false,
         render: () => (
-          <ViewportPanel engine={engine} snap={snap} mode="playground" />
+          <ViewportPanel
+            engine={engine}
+            snap={snap}
+            mode="playground"
+            extraLeftControls={
+              <RichTooltip
+                simpleText={
+                  snap.rotationMode === 'strafe'
+                    ? 'Target Lock ON — character always faces camera forward (T)'
+                    : 'Target Lock OFF — orient character to movement (T)'
+                }
+              >
+                <button
+                  type="button"
+                  className={`dojo-viewport-pill-btn ${snap.rotationMode === 'strafe' ? 'active' : ''}`}
+                  onClick={() => engine.toggleRotationMode()}
+                >
+                  <IconSocket size={13} />
+                  <span>
+                    {snap.rotationMode === 'strafe'
+                      ? 'Target Lock'
+                      : 'Free Look'}
+                  </span>
+                </button>
+              </RichTooltip>
+            }
+          />
         ),
       },
       {

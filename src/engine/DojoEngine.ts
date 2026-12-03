@@ -53,6 +53,7 @@ import {
   isAbortError,
 } from './assets/DojoAssetManager';
 import {
+  CharacterRotationMode,
   MotionGait,
   MotionMatchingController,
   MotionMatchingDebugSnapshot,
@@ -62,6 +63,7 @@ import {
   drawFeatureVectorDebug,
   drawTransformTrajectoryDebug,
 } from './motionmatching';
+export type { CharacterRotationMode };
 import { DOJO_PALETTE } from '../theme/palette';
 import {
   LFPStyleSettings,
@@ -190,6 +192,7 @@ export interface EngineSnapshot {
   lockInPlaceWhenNoExtract: boolean;
   enableFootIK: boolean;
   enableFootLock: boolean;
+  rotationMode: CharacterRotationMode;
 
   isGrounded: boolean;
   position: [number, number, number];
@@ -322,6 +325,7 @@ function areSnapshotsShallowEqual(
     a.lockInPlaceWhenNoExtract === b.lockInPlaceWhenNoExtract &&
     a.enableFootIK === b.enableFootIK &&
     a.enableFootLock === b.enableFootLock &&
+    a.rotationMode === b.rotationMode &&
     a.isGrounded === b.isGrounded &&
     a.position === b.position &&
     a.speedHorizontal === b.speedHorizontal &&
@@ -344,6 +348,7 @@ function areSnapshotsShallowEqual(
 const _camForward = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _moveInput = new THREE.Vector3();
+const _charForwardScratch = new THREE.Vector3();
 const _charWorldMat = new THREE.Matrix4();
 const _sockBoneCompMat = new THREE.Matrix4();
 const _sockLocalMat = new THREE.Matrix4();
@@ -464,6 +469,7 @@ export class DojoEngine {
   private jumpQueued = false;
   private attackQueued = false;
   private isCrouching = false;
+  private rotationMode: CharacterRotationMode = 'orient_to_movement';
   private wasGrounded = true;
   private airTime = 0;
   private lastAirVerticalSpeed = 0;
@@ -949,6 +955,8 @@ export class DojoEngine {
       } else if (code === 'KeyC' && !e.repeat) {
         this.isCrouching = !this.isCrouching;
         this.rebuildAndNotifySnapshot();
+      } else if (code === 'KeyT' && !e.repeat) {
+        this.toggleRotationMode();
       } else if (code === 'KeyF' || code === 'KeyJ') {
         this.attackQueued = true;
       } else if (code === 'KeyP') {
@@ -1151,8 +1159,25 @@ export class DojoEngine {
     if (_moveInput.lengthSq() > 1e-4) {
       _moveInput.normalize();
     }
-    const isSprinting =
+    const isTargetLock = this.rotationMode === 'strafe';
+    // Camera planar forward yaw from SpringArmCamera (character +Z aligns with camera view dir)
+    const cameraForwardYaw = Math.atan2(
+      -Math.sin(this.springArm.yaw),
+      -Math.cos(this.springArm.yaw),
+    );
+    const desiredFacingYaw = isTargetLock ? cameraForwardYaw : undefined;
+
+    const rawSprintHeld =
       this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+    // GASP Strafe rule: only allow Sprint when moving roughly forward relative to camera facing
+    // (dot >= 0.5, within ±60°); sideways/backward strafing falls back to Run for 8-way strafe clips.
+    const moveForwardDot =
+      _moveInput.lengthSq() > 0.01
+        ? _moveInput.x * -Math.sin(this.springArm.yaw) +
+          _moveInput.z * -Math.cos(this.springArm.yaw)
+        : 1;
+    const isSprinting =
+      rawSprintHeld && (!isTargetLock || moveForwardDot >= 0.5);
     const isWalking =
       this.keysDown.has('AltLeft') || this.keysDown.has('AltRight');
     const isCtrlHeld =
@@ -1234,6 +1259,7 @@ export class DojoEngine {
             didJump: false,
             jumpBlendTime: this.motionMatcher.lastTransitionBlendTime,
             targetMaxSpeed,
+            desiredFacingYaw,
           },
           this.steeredVelScratch,
           this.steeredFacingScratch,
@@ -1253,6 +1279,7 @@ export class DojoEngine {
         targetMaxSpeed,
         effectiveTurnOverride,
         worldMotionOverride,
+        desiredFacingYaw,
       );
       this.rootMotionSteerer.syncWorldVelocity(this.characterController.velocity);
       this.physics.step(simDt);
@@ -1399,6 +1426,21 @@ export class DojoEngine {
             ? 0.8
             : 0;
 
+      let shouldTurnInPlace = false;
+      if (isTargetLock && groundedNow && !isMoving && speed2D < 0.25) {
+        _charForwardScratch
+          .set(0, 0, 1)
+          .applyQuaternion(this.characterController.quaternion);
+        const charYaw = Math.atan2(_charForwardScratch.x, _charForwardScratch.z);
+        let yawDiff = cameraForwardYaw - charYaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        const camYawRate = Math.abs(
+          this.motionMatcher.trajectoryPredictor.getControllerYawRate(),
+        );
+        shouldTurnInPlace = Math.abs(yawDiff) > 0.35 || camYawRate > 0.85;
+      }
+
       const ctx = this.motionContextScratch;
       ctx.movementMode = groundedNow ? 'on_ground' : 'in_air';
       ctx.stance = effectiveCrouching ? 'crouch' : 'stand';
@@ -1408,7 +1450,7 @@ export class DojoEngine {
       ctx.timeToLand = timeToLand;
       ctx.isStarting = isStarting;
       ctx.isPivoting = isPivoting;
-      ctx.shouldTurnInPlace = false;
+      ctx.shouldTurnInPlace = shouldTurnInPlace;
       ctx.shouldSpinTransition = false;
       ctx.justLandedLight = this.landLightTimer > 0;
       ctx.justLandedHeavy = this.landHeavyTimer > 0;
@@ -1428,6 +1470,7 @@ export class DojoEngine {
           targetMaxSpeed,
           controllerYawRad: this.springArm.yaw,
           isGrounded: groundedNow,
+          desiredFacingYawRad: desiredFacingYaw,
         };
       } else {
         this.mmPrePhysicsInputScratch.controller = this.motionMatcher;
@@ -1438,6 +1481,7 @@ export class DojoEngine {
         this.mmPrePhysicsInputScratch.targetMaxSpeed = targetMaxSpeed;
         this.mmPrePhysicsInputScratch.controllerYawRad = this.springArm.yaw;
         this.mmPrePhysicsInputScratch.isGrounded = groundedNow;
+        this.mmPrePhysicsInputScratch.desiredFacingYawRad = desiredFacingYaw;
       }
 
       // Phase 1 (Pre-Physics): Execute compiled AnimPipeline source & blend nodes
@@ -1509,6 +1553,7 @@ export class DojoEngine {
             didJump: this.motionMatcher.didJumpThisFrame,
             jumpBlendTime: this.motionMatcher.lastTransitionBlendTime,
             targetMaxSpeed,
+            desiredFacingYaw,
           },
           this.steeredVelScratch,
           this.steeredFacingScratch,
@@ -1533,6 +1578,7 @@ export class DojoEngine {
         targetMaxSpeed,
         effectiveTurnOverride,
         worldMotionOverride,
+        desiredFacingYaw,
       );
 
       if (simDt > 0) {
@@ -2043,6 +2089,36 @@ export class DojoEngine {
 
   public getCrouching(): boolean {
     return this.isCrouching;
+  }
+
+  public getRotationMode(): CharacterRotationMode {
+    return this.rotationMode;
+  }
+
+  public setRotationMode(mode: CharacterRotationMode): void {
+    if (this.rotationMode === mode) return;
+    this.rotationMode = mode;
+    this.screenMessages.add(
+      mode === 'strafe'
+        ? 'Target Lock (Strafe) · ON'
+        : 'Target Lock (Strafe) · OFF',
+      {
+        key: 'rotation_mode',
+        duration: 2.0,
+        severity: 'info',
+        detail:
+          mode === 'strafe'
+            ? 'Character faces camera forward (T)'
+            : 'Orient to movement (T)',
+      },
+    );
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public toggleRotationMode(): void {
+    this.setRotationMode(
+      this.rotationMode === 'strafe' ? 'orient_to_movement' : 'strafe',
+    );
   }
 
   /**
@@ -2876,6 +2952,7 @@ export class DojoEngine {
         lockInPlaceWhenNoExtract: false,
         enableFootIK: this.enableFootIK,
         enableFootLock: this.enableFootLock,
+        rotationMode: this.rotationMode,
         isGrounded: true,
         position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
         speedHorizontal: 0,
@@ -2930,6 +3007,7 @@ export class DojoEngine {
         lockInPlaceWhenNoExtract: false,
         enableFootIK: false,
         enableFootLock: false,
+        rotationMode: this.rotationMode,
 
         isGrounded: true,
         position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
@@ -3029,6 +3107,7 @@ export class DojoEngine {
       lockInPlaceWhenNoExtract: this.animPlayer.lockInPlaceWhenNoExtract,
       enableFootIK: this.enableFootIK,
       enableFootLock: this.enableFootLock,
+      rotationMode: this.rotationMode,
 
       isGrounded: this.characterController.isGrounded,
       position: this.reuseVec3Tuple(

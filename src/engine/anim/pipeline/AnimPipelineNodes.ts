@@ -186,6 +186,7 @@ export class MotionMatchingPipelineNode implements AnimPipelineNode {
         mm.targetMaxSpeed,
         mm.controllerYawRad,
         mm.isGrounded,
+        mm.desiredFacingYawRad,
       );
       ctx.lastEvaluatedSample = mm.controller.lastEvaluatedSample;
       ctx.didPoseJump = mm.controller.didJumpThisFrame;

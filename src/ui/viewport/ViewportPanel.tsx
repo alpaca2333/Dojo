@@ -359,6 +359,7 @@ export function ViewportPanel({
               engine={engine}
               mm={snap.motionMatching}
               active={effectiveActive}
+              rotationMode={snap.rotationMode}
             />
           )}
       </div>

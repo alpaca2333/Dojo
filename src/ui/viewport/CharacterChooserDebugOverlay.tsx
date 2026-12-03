@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef } from 'react';
 import type {
+  CharacterRotationMode,
   CharacterScreenAnchor,
   DojoEngine,
 } from '../../engine/DojoEngine';
@@ -9,6 +10,7 @@ export interface CharacterChooserDebugOverlayProps {
   engine: DojoEngine;
   mm: MotionMatchingDebugSnapshot;
   active: boolean;
+  rotationMode?: CharacterRotationMode;
 }
 
 /**
@@ -25,6 +27,7 @@ export const CharacterChooserDebugOverlay = memo(
     engine,
     mm,
     active,
+    rotationMode = 'orient_to_movement',
   }: CharacterChooserDebugOverlayProps) {
     const rootRef = useRef<HTMLDivElement | null>(null);
     const cardRef = useRef<HTMLDivElement | null>(null);
@@ -101,6 +104,7 @@ export const CharacterChooserDebugOverlay = memo(
 
     const boolFlags: Array<{ label: string; on: boolean }> = ctx
       ? [
+          { label: 'Target', on: rotationMode === 'strafe' },
           { label: 'Start', on: ctx.isStarting },
           { label: 'Pivot', on: ctx.isPivoting },
           { label: 'TurnIP', on: ctx.shouldTurnInPlace },

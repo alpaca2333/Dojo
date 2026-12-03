@@ -434,6 +434,7 @@ export class MotionMatchingController {
     targetMaxSpeed?: number,
     controllerYawRad?: number,
     isGrounded = true,
+    desiredFacingYawRad?: number,
   ): void {
     this.lastEvaluatedSample = null;
     this.didJumpThisFrame = false;
@@ -456,6 +457,7 @@ export class MotionMatchingController {
       targetMaxSpeed,
       controllerYawRad,
       isGrounded,
+      desiredFacingYawRad,
     );
 
     // 2) Advance currently playing clip time & PoseIndicesHistory

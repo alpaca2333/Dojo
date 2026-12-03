@@ -127,6 +127,7 @@ export class TrajectoryPredictor {
     targetMaxSpeed?: number,
     controllerYawRad?: number,
     isGrounded = true,
+    desiredFacingYawRad?: number,
   ): void {
     if (!this.initialized) {
       this.reset(currentPos, currentFacing);
@@ -245,6 +246,9 @@ export class TrajectoryPredictor {
     const subSteps = 2;
     const stepDt = cfg.predictionSampleInterval / subSteps;
     const baseYawRate = this.smoothedControllerYawRate;
+    const hasLockedFacing =
+      desiredFacingYawRad !== undefined && Number.isFinite(desiredFacingYawRad);
+    let predTargetFacingYaw = hasLockedFacing ? desiredFacingYawRad! : 0;
     let simTime = 0;
 
     for (let i = 1; i <= pCount; i++) {
@@ -260,7 +264,13 @@ export class TrajectoryPredictor {
             if (_acc.lengthSq() > 1e-6) {
               _acc.applyQuaternion(_stepYawQuat);
             }
-            _facing.premultiply(_stepYawQuat).normalize();
+            if (hasLockedFacing) {
+              predTargetFacingYaw = normalizeAngleRad(
+                predTargetFacingYaw + stepYaw,
+              );
+            } else {
+              _facing.premultiply(_stepYawQuat).normalize();
+            }
           }
 
           _velBefore.copy(_vel);
@@ -269,25 +279,51 @@ export class TrajectoryPredictor {
           _pos.addScaledVector(_velBefore, 0.5 * stepDt);
           _pos.addScaledVector(_vel, 0.5 * stepDt);
 
-          // Rotate facing towards acceleration/movement at constant angular velocity
-          // (UE 5.8 FPoseSearchTrajectoryData QInterpConstantTo, calibrated to GASP Reface Starts)
-          const steerVec = _acc.lengthSq() > 1e-4 ? _acc : _vel;
-          const steerSq = steerVec.x * steerVec.x + steerVec.z * steerVec.z;
-          if (steerSq > 0.01) {
+          if (hasLockedFacing) {
+            // Target Lock / Strafe mode: facing stays aligned to camera forward regardless of travel dir
             _fwd.set(0, 0, 1).applyQuaternion(_facing);
             const curYaw = Math.atan2(_fwd.x, _fwd.z);
-            const targetYaw = Math.atan2(steerVec.x, steerVec.z);
-            const diff = normalizeAngleRad(targetYaw - curYaw);
-            const maxStep = cfg.rotateTowardsMovementSpeed * stepDt;
+            const diff = normalizeAngleRad(predTargetFacingYaw - curYaw);
+            const maxStep = 12.0 * stepDt;
             const nextYaw =
               curYaw + THREE.MathUtils.clamp(diff, -maxStep, maxStep);
             _facing.setFromAxisAngle(_up, nextYaw);
+          } else {
+            // Rotate facing towards acceleration/movement at constant angular velocity
+            // (UE 5.8 FPoseSearchTrajectoryData QInterpConstantTo, calibrated to GASP Reface Starts)
+            const steerVec = _acc.lengthSq() > 1e-4 ? _acc : _vel;
+            const steerSq = steerVec.x * steerVec.x + steerVec.z * steerVec.z;
+            if (steerSq > 0.01) {
+              _fwd.set(0, 0, 1).applyQuaternion(_facing);
+              const curYaw = Math.atan2(_fwd.x, _fwd.z);
+              const targetYaw = Math.atan2(steerVec.x, steerVec.z);
+              const diff = normalizeAngleRad(targetYaw - curYaw);
+              const maxStep = cfg.rotateTowardsMovementSpeed * stepDt;
+              const nextYaw =
+                curYaw + THREE.MathUtils.clamp(diff, -maxStep, maxStep);
+              _facing.setFromAxisAngle(_up, nextYaw);
+            }
           }
         } else {
           // Pure ballistic air prediction for 3D Jump schema (no ground clamp at y=0,
           // matching UE 5.8 falling trajectory & Jump/Fall database parabolic arcs)
           _vel.y += -16.0 * stepDt;
           _pos.addScaledVector(_vel, stepDt);
+          if (hasLockedFacing) {
+            if (Math.abs(baseYawRate) > 1e-4) {
+              const stepYaw = baseYawRate * Math.exp(-0.35 * simTime) * stepDt;
+              predTargetFacingYaw = normalizeAngleRad(
+                predTargetFacingYaw + stepYaw,
+              );
+            }
+            _fwd.set(0, 0, 1).applyQuaternion(_facing);
+            const curYaw = Math.atan2(_fwd.x, _fwd.z);
+            const diff = normalizeAngleRad(predTargetFacingYaw - curYaw);
+            const maxStep = 12.0 * stepDt;
+            const nextYaw =
+              curYaw + THREE.MathUtils.clamp(diff, -maxStep, maxStep);
+            _facing.setFromAxisAngle(_up, nextYaw);
+          }
         }
       }
 

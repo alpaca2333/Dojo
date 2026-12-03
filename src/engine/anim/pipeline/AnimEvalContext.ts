@@ -121,6 +121,7 @@ export interface MotionMatchingPrePhysicsInput {
   targetMaxSpeed?: number;
   controllerYawRad?: number;
   isGrounded: boolean;
+  desiredFacingYawRad?: number;
 }
 
 /**

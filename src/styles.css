@@ -775,6 +775,16 @@ body,
   color: var(--text-primary);
 }
 
+.dojo-viewport-pill-btn.active {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+}
+
+.dojo-viewport-pill-btn.active:hover {
+  background: var(--blue-tint);
+  color: var(--text-primary);
+}
+
 .dojo-viewport-model-btn {
   max-width: 196px;
 }
@@ -3516,11 +3526,11 @@ body,
   top: 0;
   left: 0;
   width: 248px;
-  background: rgba(16, 18, 22, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-left: 2px solid #22d3ee;
+  background: rgba(16, 18, 22, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 2px solid rgba(34, 211, 238, 0.85);
   border-radius: 4px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   color: var(--text-primary);
   font-size: 10.5px;
   line-height: 1.3;

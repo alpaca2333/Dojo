@@ -423,6 +423,8 @@ export type MotionMatchingDriveMode =
   | 'raw_root_motion'
   | 'kinematic_cmc';
 
+export type CharacterRotationMode = 'orient_to_movement' | 'strafe';
+
 export interface MotionMatchingRuntimeOverrides {
   searchMode?: PoseSearchMode;
   useInertialization?: boolean;

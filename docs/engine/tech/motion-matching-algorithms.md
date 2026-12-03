@@ -140,6 +140,14 @@
   3. **空中/起跳帧 Physics-First 与消费式 `JustLanded`**（`DojoEngine.ts` + `MotionMatchingController.ts`）：地面帧保持 `Anim → Physics`（Root Motion 驱动）；空中与起跳帧改为 `Physics → Anim`，实现起跳与落地的 **0 帧延迟**同步切换；`JustLanded` 在成功切入 `Lands` 桶后立即消费清零（兜底窗口 `0.12s`），避免重复重播落地并保证落地瞬间输入可立即响应；`getEffectiveBlendTime` 对 `justLanded`（上限 `0.10s`）与 `in_air`（上限 `0.12s`）生效，不再被蓝图默认 `overrides.blendTime` 屏蔽。
 - **影响范围**：`tools/scripts/generateGaspDenseBuckets.mjs`、`assets/motion/gasp_dense/**`、`src/engine/motionmatching/TrajectoryPredictor.ts`、`src/engine/motionmatching/RootMotionSteerer.ts`、`src/engine/motionmatching/MotionMatchingController.ts`、`src/engine/DojoEngine.ts`。
 
+### 4.5 靶向模式（`CharacterRotationMode = 'strafe'` / Target Lock）
+- **背景 / 问题**：此前角色仅支持 `orient_to_movement`（朝向移动方向），无法验证 GASP 数据库中自带的 8 方向侧移/倒退（`F / FL / FR / LL / LR / RL / RR / B / BL / BR`）与原地转体（`TurnInPlace`）动作。
+- **选定方案**：
+  1. **状态与交互**（`DojoEngine.ts` + `PlaygroundWorkspace.tsx`）：新增 `CharacterRotationMode = 'orient_to_movement' | 'strafe'`，支持 Playground 视口工具栏一键切换、Details 面板 `Rotation Mode` 控件及快捷键 `T`。
+  2. **轨迹朝向锁定**（`TrajectoryPredictor.ts`）：靶向模式下传入摄像机平面前向角 `desiredFacingYawRad`（由 `SpringArmCamera.yaw` 实时解析），未来轨迹的位置/速度按 WASD 方向积分，而未来 `facing` 始终对齐摄像机方向（并随 `controllerYawRate` 同步演化），使 Motion Matching 自动匹配 8 方向 Strafe 起步/循环/急停/折返动画。
+  3. **全驱动模式朝向锁定与 GASP 步态规则**（`RootMotionSteerer.ts` + `CharacterController.ts` + `DojoEngine.ts`）：`Steered RM`、`Pure RM`、`CMC` 及 `Locomotion` 均以指数平滑（速率 `16/s`）使角色持续面向摄像机前向，跳过动画残余根旋转叠加；遵循 GASP 规则，靶向模式下仅前进扇区（与摄像机前向夹角 ≤ 60°）允许 `sprint`，侧移/倒退自动回落 `run`；原地静止且视角明显转动时自动激活 `shouldTurnInPlace` 匹配 `TurnInPlace` 桶。
+- **影响范围**：`src/engine/motionmatching/MotionMatchingTypes.ts`、`src/engine/motionmatching/TrajectoryPredictor.ts`、`src/engine/motionmatching/RootMotionSteerer.ts`、`src/engine/motionmatching/MotionMatchingController.ts`、`src/engine/physics/CharacterController.ts`、`src/engine/anim/pipeline/AnimEvalContext.ts`、`src/engine/anim/pipeline/AnimPipelineNodes.ts`、`src/engine/DojoEngine.ts`、`src/ui/workspaces/PlaygroundWorkspace.tsx`、`src/ui/viewport/ViewportPanel.tsx`、`src/ui/viewport/CharacterChooserDebugOverlay.tsx`。
+
 ---
 
 ## 5. 资产 JSON 格式规范

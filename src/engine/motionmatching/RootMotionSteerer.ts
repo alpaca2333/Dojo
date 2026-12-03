@@ -69,6 +69,8 @@ export interface RootMotionSteerInput {
   didJump: boolean;
   jumpBlendTime: number;
   targetMaxSpeed: number;
+  /** Optional world yaw (rad) to lock character facing to (Target Lock / Strafe mode). */
+  desiredFacingYaw?: number;
 }
 
 /**
@@ -130,6 +132,7 @@ export class RootMotionSteerer {
       didJump,
       jumpBlendTime,
       targetMaxSpeed,
+      desiredFacingYaw,
     } = input;
 
     if (dt <= 1e-5) {
@@ -341,7 +344,12 @@ export class RootMotionSteerer {
     const activeClipYawRate = inJumpWindow ? this.smoothedYawRate : rawYawRate;
 
     let nextYaw = curYaw;
-    if (isGrounded && reversing && hasInput) {
+    if (desiredFacingYaw !== undefined && Number.isFinite(desiredFacingYaw)) {
+      // Target Lock / Strafe mode: always face camera forward direction smoothly & tightly
+      const yawDiff = normalizeAngleRad(desiredFacingYaw - curYaw);
+      const alpha = 1 - Math.exp(-16.0 * dt);
+      nextYaw = curYaw + yawDiff * alpha;
+    } else if (isGrounded && reversing && hasInput) {
       // During 180-deg running Pivot, let clip yaw lead + gentle assist toward new input
       const inputYaw = Math.atan2(inDirX, inDirZ);
       const afterClipYaw = curYaw + activeClipYawRate * dt;

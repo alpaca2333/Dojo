@@ -203,6 +203,7 @@ export class CharacterController {
     targetSpeedOverride?: number,
     turnSpeedOverride?: number,
     worldMotionOverride?: CharacterControllerWorldMotionOverride,
+    desiredFacingYawOverride?: number,
   ): void {
     if (dt <= 0) return;
 
@@ -227,18 +228,20 @@ export class CharacterController {
         worldMotionOverride.velocityXZ.z,
       );
     } else {
-      // 1) Apply Root Motion rotation delta first
-      if (useRootMotion) {
+      const hasLockedFacing =
+        desiredFacingYawOverride !== undefined &&
+        Number.isFinite(desiredFacingYawOverride);
+
+      // 1) Apply Root Motion rotation delta first (skipped in Target Lock / Strafe mode)
+      if (useRootMotion && !hasLockedFacing) {
         this.quaternion.multiply(rootMotionDelta.deltaRot).normalize();
       }
 
-      // 2) Smoothly orient character toward world input direction (+Z is character forward)
+      // 2) Smoothly orient character (+Z is character forward)
       const inputLen = Math.min(1, moveInputDir.length());
-      const effectiveTurnSpeed = turnSpeedOverride ?? this.turnSpeed;
-      if (inputLen > 0.01 && !lockSteering && effectiveTurnSpeed > 0) {
-        const targetYaw = Math.atan2(moveInputDir.x, moveInputDir.z);
-        _targetQuat.setFromAxisAngle(_upAxis, targetYaw);
-        const slerpFactor = 1 - Math.exp(-effectiveTurnSpeed * dt);
+      if (hasLockedFacing && !lockSteering) {
+        _targetQuat.setFromAxisAngle(_upAxis, desiredFacingYawOverride!);
+        const slerpFactor = 1 - Math.exp(-16.0 * dt);
         if (this.quaternion.dot(_targetQuat) < 0) {
           _targetQuat.set(
             -_targetQuat.x,
@@ -248,6 +251,22 @@ export class CharacterController {
           );
         }
         this.quaternion.slerp(_targetQuat, slerpFactor).normalize();
+      } else {
+        const effectiveTurnSpeed = turnSpeedOverride ?? this.turnSpeed;
+        if (inputLen > 0.01 && !lockSteering && effectiveTurnSpeed > 0) {
+          const targetYaw = Math.atan2(moveInputDir.x, moveInputDir.z);
+          _targetQuat.setFromAxisAngle(_upAxis, targetYaw);
+          const slerpFactor = 1 - Math.exp(-effectiveTurnSpeed * dt);
+          if (this.quaternion.dot(_targetQuat) < 0) {
+            _targetQuat.set(
+              -_targetQuat.x,
+              -_targetQuat.y,
+              -_targetQuat.z,
+              -_targetQuat.w,
+            );
+          }
+          this.quaternion.slerp(_targetQuat, slerpFactor).normalize();
+        }
       }
 
       // 3) Compute horizontal desired displacement
