@@ -1,4 +1,3 @@
-import React from 'react';
 import { SpinBox } from './SpinBox';
 
 export interface Vec3InputProps {

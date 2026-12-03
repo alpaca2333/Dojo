@@ -751,7 +751,7 @@ export const DojoDockWorkspace = forwardRef<
     (groupId: string) => {
       const api = apiRef.current;
       if (!api) return;
-      const group = api.getGroup(groupId);
+      const group = api.groups.find((g) => g.id === groupId);
       if (!group) return;
 
       if (group.api.location.type === 'floating') {
