@@ -178,7 +178,7 @@ src/engine/motionmatching/
 ### 运行时每帧数据流（Playground `motion_matching` 模式）
 
 ```text
-WASD / Alt(Walk) / Shift(Sprint) / C(Crouch) / Space(Jump) + CharacterController State
+WASD / Alt(Walk) / Shift(Sprint) / Ctrl(Hold Crouch) / C(Toggle Crouch) / Space(Jump) + CharacterController State
         │
         ├──▶ MotionMatchingQueryContext (Mode/Stance/State/Gait/Speed2D/Start/Pivot/Land/Tags)
         │           │

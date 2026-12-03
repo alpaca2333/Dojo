@@ -462,8 +462,8 @@ export function PlaygroundWorkspace({
                 <PropertyRow
                   label="Stance"
                   fieldPath="character.stance"
-                  description="Toggle Standing vs Crouching movement stance (Alt=Walk, WASD=Run, Shift=Sprint, Space=Jump)."
-                  shortcut="C"
+                  description="Standing vs Crouching movement stance (Hold Ctrl=Crouch, C=Toggle Crouch, Alt=Walk, WASD=Run, Shift=Sprint, Space=Jump)."
+                  shortcut="Ctrl / C"
                 >
                   <SegmentedControl
                     value={

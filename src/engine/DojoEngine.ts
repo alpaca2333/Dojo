@@ -819,7 +819,7 @@ export class DojoEngine {
   }
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
-    if (e.metaKey || e.ctrlKey) {
+    if (e.metaKey) {
       return;
     }
     if (
@@ -833,6 +833,29 @@ export class DojoEngine {
     const code = e.code;
 
     if (this.workspaceMode === 'playground') {
+      const isCtrlKey = code === 'ControlLeft' || code === 'ControlRight';
+      const isPlaygroundCtrlMoveKey =
+        isCtrlKey ||
+        code === 'KeyW' ||
+        code === 'KeyA' ||
+        code === 'KeyS' ||
+        code === 'KeyD' ||
+        code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight' ||
+        code === 'ShiftLeft' ||
+        code === 'ShiftRight' ||
+        code === 'AltLeft' ||
+        code === 'AltRight';
+      if (e.ctrlKey) {
+        if (!isPlaygroundCtrlMoveKey) {
+          return;
+        }
+        if (!isCtrlKey) {
+          e.preventDefault();
+        }
+      }
       this.keysDown.add(code);
       if (code === 'Space') {
         e.preventDefault();
@@ -851,6 +874,9 @@ export class DojoEngine {
         this.stepSingleFrame();
       }
     } else {
+      if (e.ctrlKey) {
+        return;
+      }
       if (code === 'KeyF') {
         e.preventDefault();
         this.resetPreviewCamera();
@@ -1037,18 +1063,23 @@ export class DojoEngine {
       this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
     const isWalking =
       this.keysDown.has('AltLeft') || this.keysDown.has('AltRight');
+    const isCtrlHeld =
+      this.keysDown.has('ControlLeft') || this.keysDown.has('ControlRight');
 
     // Auto-uncrouch when sprinting
     if (isSprinting && this.isCrouching && _moveInput.lengthSq() > 0.01) {
       this.isCrouching = false;
     }
+    const effectiveCrouching =
+      (this.isCrouching || isCtrlHeld) &&
+      !(isSprinting && _moveInput.lengthSq() > 0.01);
 
     const activeGait: MotionGait = isSprinting
       ? 'sprint'
       : isWalking
         ? 'walk'
         : 'run';
-    const targetMaxSpeed = this.isCrouching
+    const targetMaxSpeed = effectiveCrouching
       ? activeGait === 'walk'
         ? 1.5
         : 2.1
@@ -1208,7 +1239,7 @@ export class DojoEngine {
 
       const ctx = this.motionContextScratch;
       ctx.movementMode = groundedNow ? 'on_ground' : 'in_air';
-      ctx.stance = this.isCrouching ? 'crouch' : 'stand';
+      ctx.stance = effectiveCrouching ? 'crouch' : 'stand';
       ctx.movementState = isMoving ? 'moving' : 'idle';
       ctx.gait = activeGait;
       ctx.speed2D = speed2D;

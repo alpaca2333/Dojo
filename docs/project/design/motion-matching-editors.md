@@ -103,7 +103,7 @@ assets/
 - `Animation -> Graph Mode` 分段控件为 **`BlendSpace` | `Motion` | `Clip`**。
 - 切换至 `Motion` 后展示：
   - `Source` 选择器：同时支持选择 `.dchooser.json`（`[CHOOSER]` 置顶）与 `.dmm.json`（`[DB]`），支持一键定位打开对应编辑器与 `Reload` 重建；
-  - `Stance`（`Stand` / `Crouch`，快捷键 `C`），配合键盘 `Alt`（Walk）、`WASD`（Run）、`Shift`（Sprint）、`Space`（Jump）验证全状态切换；
+  - `Stance`（`Stand` / `Crouch`，按住 `Ctrl` 蹲伏 / `C` 切换），配合键盘 `Alt`（Walk）、`WASD`（Run）、`Shift`（Sprint）、`Space`（Jump）验证全状态切换；
   - 实时实验参数：`Search Mode`、`Blend Mode`、`Blend Time`、`Continuing Bias`、`Play Rate Warping`、`Search Throttle`。
 
 ### Motion Matching Debugger 面板（Dock Panel / Sidebar）
