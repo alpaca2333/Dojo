@@ -1500,7 +1500,7 @@ export function PlaygroundWorkspace({
         id: 'outliner',
         title: 'Outliner',
         icon: <IconOutliner size={12} />,
-        defaultSidebarSide: 'left',
+        defaultSidebarSide: 'right',
         render: renderOutliner,
       },
       {
@@ -1579,19 +1579,25 @@ export function PlaygroundWorkspace({
       component: 'slot',
       title: 'Viewport',
     });
-    api.addPanel({
+    const outliner = api.addPanel({
       id: 'outliner',
       component: 'slot',
       title: 'Outliner',
-      position: { referencePanel: vp, direction: 'left' },
-      initialWidth: 210,
+      position: { referencePanel: vp, direction: 'right' },
+      initialWidth: 380,
+    });
+    api.addPanel({
+      id: 'content_browser',
+      component: 'slot',
+      title: 'Content Browser',
+      position: { referencePanel: vp, direction: 'below' },
+      initialHeight: 270,
     });
     api.addPanel({
       id: 'details',
       component: 'slot',
       title: 'Details',
-      position: { referencePanel: vp, direction: 'right' },
-      initialWidth: 310,
+      position: { referencePanel: outliner, direction: 'below' },
     });
   }, []);
 
