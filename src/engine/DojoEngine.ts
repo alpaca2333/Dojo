@@ -1157,6 +1157,83 @@ export class DojoEngine {
           ? 7.0
           : 5.0;
 
+    const isMM =
+      this.animPlayer.mode === 'motion_matching' &&
+      Boolean(this.motionMatcher?.getIndex());
+    const mmDriveMode = isMM
+      ? this.motionMatcher.getEffectiveDriveMode()
+      : 'raw_root_motion';
+    const isSteeredMM =
+      isMM &&
+      this.animPlayer.extractRootMotion &&
+      mmDriveMode === 'steered_root_motion';
+    const isKinematicMM = isMM && mmDriveMode === 'kinematic_cmc';
+    const useRMForController =
+      this.animPlayer.extractRootMotion &&
+      !isKinematicMM &&
+      (isMM ||
+        this.animPlayer.isMontagePlaying() ||
+        this.animPlayer.mode === 'manual_clip' ||
+        this.hasLocomotionRootMotion());
+
+    const jumpReq = this.jumpQueued;
+    if (simDt > 0) this.jumpQueued = false;
+
+    const controllerInput =
+      this.animPlayer.mode === 'locomotion' || isMM
+        ? _moveInput
+        : _moveInput.set(0, 0, 0);
+
+    // Airborne and takeoff frames run Physics BEFORE Motion Matching so takeoff
+    // and landing impact trigger Jump/Land transitions on the exact same frame
+    // (0-frame air/ground lag). Grounded locomotion frames keep Anim -> Physics
+    // so ground Root Motion drives the capsule.
+    const physicsFirstThisFrame =
+      isMM &&
+      simDt > 0 &&
+      (!this.characterController.isGrounded || jumpReq);
+
+    if (physicsFirstThisFrame) {
+      let worldMotionOverride:
+        | CharacterControllerWorldMotionOverride
+        | undefined;
+      if (isSteeredMM) {
+        this.rootMotionSteerer.step(
+          {
+            dt: simDt,
+            rawDeltaPos: this.currentPose.rootMotionDelta.deltaPos,
+            rawDeltaRot: this.currentPose.rootMotionDelta.deltaRot,
+            charQuat: this.characterController.quaternion,
+            moveInputDir: controllerInput,
+            isGrounded: false,
+            isPivoting: false,
+            didJump: false,
+            jumpBlendTime: this.motionMatcher.lastTransitionBlendTime,
+            targetMaxSpeed,
+          },
+          this.steeredVelScratch,
+          this.steeredFacingScratch,
+        );
+        worldMotionOverride = this.worldMotionOverrideScratch;
+      }
+
+      const effectiveTurnOverride = isKinematicMM ? 8.0 : undefined;
+      this.characterController.update(
+        simDt,
+        controllerInput,
+        isSprinting,
+        jumpReq,
+        useRMForController,
+        this.currentPose.rootMotionDelta,
+        this.animPlayer.isMontagePlaying(),
+        targetMaxSpeed,
+        effectiveTurnOverride,
+        worldMotionOverride,
+      );
+      this.rootMotionSteerer.syncWorldVelocity(this.characterController.velocity);
+      this.physics.step(simDt);
+    }
+
     // Track landing edge & air vertical velocity (require real airtime so 1-frame KCC micro-bounces never trigger Land)
     const groundedNow = this.characterController.isGrounded;
     if (!groundedNow) {
@@ -1172,10 +1249,10 @@ export class DojoEngine {
         this.lastAirVerticalSpeed <= -1.2
       ) {
         if (Math.abs(this.lastAirVerticalSpeed) >= 7.0) {
-          this.landHeavyTimer = 0.28;
+          this.landHeavyTimer = 0.12;
           this.landLightTimer = 0;
         } else {
-          this.landLightTimer = 0.28;
+          this.landLightTimer = 0.12;
           this.landHeavyTimer = 0;
         }
       }
@@ -1216,13 +1293,6 @@ export class DojoEngine {
     }
 
     // 3) Evaluate Explicit Animation Pose + Root Motion Delta
-    const isMM =
-      this.animPlayer.mode === 'motion_matching' &&
-      Boolean(this.motionMatcher?.getIndex());
-    const mmDriveMode = isMM
-      ? this.motionMatcher.getEffectiveDriveMode()
-      : 'raw_root_motion';
-
     // Lightly filter raw RootMotion velocity in Pure RM mode; Steered RM and CMC
     // already produce smooth velocity, so avoid redundant lag during braking/stops.
     if (simDt > 0) {
@@ -1352,6 +1422,16 @@ export class DojoEngine {
       this.animEvalCtx.animPlayer = this.animPlayer;
       this.animEvalCtx.motionMatchingInput = this.mmPrePhysicsInputScratch;
       this.animPipeline.evaluatePrePhysics(this.currentPose, this.animEvalCtx);
+
+      // Consume JustLanded edge trigger as soon as Motion Matching has entered a Lands bucket
+      // so the character never re-enters a Land clip twice or stalls when the player acts right after landing.
+      if (
+        (this.landLightTimer > 0 || this.landHeavyTimer > 0) &&
+        this.motionMatcher.getActiveDatabaseTags().includes('Lands')
+      ) {
+        this.landLightTimer = 0;
+        this.landHeavyTimer = 0;
+      }
     } else {
       this.animEvalCtx.motionMatchingInput = null;
       this.animPlayer.update(simDt, this.currentPose);
@@ -1387,74 +1467,56 @@ export class DojoEngine {
       this.lastRMSpeed = rm.deltaPos.length() / simDt;
     }
 
-    // 4) Drive Rapier Character Controller
-    const jumpReq = this.jumpQueued;
-    if (simDt > 0) this.jumpQueued = false;
+    // 4) Drive Rapier Character Controller (skipped here if already stepped pre-anim for air/takeoff)
+    if (!physicsFirstThisFrame) {
+      let worldMotionOverride:
+        | CharacterControllerWorldMotionOverride
+        | undefined;
+      if (isSteeredMM && simDt > 0) {
+        this.rootMotionSteerer.step(
+          {
+            dt: simDt,
+            rawDeltaPos: rm.deltaPos,
+            rawDeltaRot: rm.deltaRot,
+            charQuat: this.characterController.quaternion,
+            moveInputDir: controllerInput,
+            isGrounded: groundedNow,
+            isPivoting: isPivotingNow,
+            didJump: this.motionMatcher.didJumpThisFrame,
+            jumpBlendTime: this.motionMatcher.lastTransitionBlendTime,
+            targetMaxSpeed,
+          },
+          this.steeredVelScratch,
+          this.steeredFacingScratch,
+        );
+        worldMotionOverride = this.worldMotionOverrideScratch;
+      }
 
-    const isSteeredMM =
-      isMM &&
-      this.animPlayer.extractRootMotion &&
-      mmDriveMode === 'steered_root_motion';
-    const isKinematicMM = isMM && mmDriveMode === 'kinematic_cmc';
+      const effectiveTurnOverride = isKinematicMM
+        ? 8.0
+        : isMM && useRMForController && !isSteeredMM
+          ? mmTurnSpeedOverride
+          : undefined;
 
-    const useRMForController =
-      this.animPlayer.extractRootMotion &&
-      !isKinematicMM &&
-      (isMM ||
-        this.animPlayer.isMontagePlaying() ||
-        this.animPlayer.mode === 'manual_clip' ||
-        this.hasLocomotionRootMotion());
-
-    const controllerInput =
-      this.animPlayer.mode === 'locomotion' || isMM
-        ? _moveInput
-        : _moveInput.set(0, 0, 0);
-
-    let worldMotionOverride: CharacterControllerWorldMotionOverride | undefined;
-    if (isSteeredMM && simDt > 0) {
-      this.rootMotionSteerer.step(
-        {
-          dt: simDt,
-          rawDeltaPos: rm.deltaPos,
-          rawDeltaRot: rm.deltaRot,
-          charQuat: this.characterController.quaternion,
-          moveInputDir: controllerInput,
-          isGrounded: groundedNow,
-          isPivoting: isPivotingNow,
-          didJump: this.motionMatcher.didJumpThisFrame,
-          jumpBlendTime: this.motionMatcher.lastTransitionBlendTime,
-          targetMaxSpeed,
-        },
-        this.steeredVelScratch,
-        this.steeredFacingScratch,
+      this.characterController.update(
+        simDt,
+        controllerInput,
+        isSprinting,
+        jumpReq,
+        useRMForController,
+        rm,
+        this.animPlayer.isMontagePlaying(),
+        targetMaxSpeed,
+        effectiveTurnOverride,
+        worldMotionOverride,
       );
-      worldMotionOverride = this.worldMotionOverrideScratch;
+
+      if (simDt > 0) {
+        this.rootMotionSteerer.syncWorldVelocity(this.characterController.velocity);
+      }
+
+      this.physics.step(simDt);
     }
-
-    const effectiveTurnOverride = isKinematicMM
-      ? 8.0
-      : isMM && useRMForController && !isSteeredMM
-        ? mmTurnSpeedOverride
-        : undefined;
-
-    this.characterController.update(
-      simDt,
-      controllerInput,
-      isSprinting,
-      jumpReq,
-      useRMForController,
-      rm,
-      this.animPlayer.isMontagePlaying(),
-      targetMaxSpeed,
-      effectiveTurnOverride,
-      worldMotionOverride,
-    );
-
-    if (simDt > 0) {
-      this.rootMotionSteerer.syncWorldVelocity(this.characterController.velocity);
-    }
-
-    this.physics.step(simDt);
 
     this.characterRootGroup.position.copy(this.characterController.position);
     this.characterRootGroup.quaternion.copy(
@@ -2338,6 +2400,12 @@ export class DojoEngine {
     if (!this.characterController) return;
     this.characterController.teleport(0, 0.05, 0);
     this.characterController.quaternion.identity();
+    this.wasGrounded = this.characterController.isGrounded;
+    this.airTime = 0;
+    this.lastAirVerticalSpeed = 0;
+    this.landLightTimer = 0;
+    this.landHeavyTimer = 0;
+    this.pivotHoldTimer = 0;
     this.smoothedCharVel.set(0, 0, 0);
     this.rootMotionSteerer.reset();
     this.animPipeline.reset();

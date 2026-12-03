@@ -178,11 +178,10 @@ export class RootMotionSteerer {
 
     // 2) Construct steered target horizontal velocity by movement regime
     if (!isGrounded) {
-      // Airborne: preserve horizontal launch momentum + light air steering
+      // Airborne: preserve horizontal launch momentum + light air steering.
+      // Never inject clip Root Motion into airborne velocity (e.g. a stationary vertical jump
+      // must stay vertical even if an airborne clip carries residual horizontal root motion).
       _targetVel.copy(this.currentVel);
-      if (prevSpeed < 0.4 && rmSpeed > 0.4) {
-        _targetVel.copy(_rawWorldVel);
-      }
       if (hasInput) {
         const maxAirSpeed = Math.max(prevSpeed, targetMaxSpeed);
         _targetVel.x += inDirX * cfg.airControlAccel * inputLen * dt;

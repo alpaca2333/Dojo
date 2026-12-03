@@ -49,6 +49,62 @@ function writeJson(absPath, data) {
   fs.writeFileSync(absPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
 }
 
+function readDanimHeader(relAnimPath) {
+  const abs = path.join(ASSETS_DIR, relAnimPath);
+  const buf = fs.readFileSync(abs);
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const jsonLen = view.getUint32(8, true);
+  return JSON.parse(buf.subarray(16, 16 + jsonLen).toString('utf8'));
+}
+
+/**
+ * Computes UE 5.8 PoseSearchBranchIn-aligned samplingRange for Jump/Land clips so:
+ * - Land clips skip their [0..~0.5s] (Light) or [0..~1.0s] (Heavy) pre-impact airborne fall
+ *   while still keeping those frames in the `.danim` for accurate past-trajectory feature lookup.
+ * - Jump Start/Off clips skip their [0..~0.3-0.9s] grounded run-up / crouch anticipation so
+ *   airborne queries never jump back onto grounded pre-takeoff frames.
+ */
+function computeBranchInSamplingRange(relAnimPath, sampleRate, isTrueLoop) {
+  if (isTrueLoop) return [0, 0];
+  const doc = readDanimHeader(relAnimPath);
+  const nss = doc.notifyStates ?? [];
+  const branchIn = nss.find(
+    (n) =>
+      n.type === 'AnimNotifyState_PoseSearchBranchIn' ||
+      n.type === 'PoseSearchBranchIn',
+  );
+  const blockTrans = nss.find(
+    (n) =>
+      n.type === 'AnimNotifyState_PoseSearchBlockTransition' ||
+      n.type === 'PoseSearchBlockTransition',
+  );
+
+  let startT = 0;
+  if (branchIn) {
+    startT = Math.max(0, branchIn.startTime);
+    if (blockTrans && Math.ceil(startT * sampleRate) / sampleRate >= blockTrans.startTime) {
+      const aligned =
+        Math.floor(Math.min(branchIn.startTime, blockTrans.startTime - 1e-4) * sampleRate) /
+        sampleRate;
+      // Floor to 4 decimals (not round) so PoseSearchIndex's Math.ceil(minT * sr)
+      // lands on the aligned frame instead of jumping into BlockTransition.
+      startT = Math.max(0, Math.floor(aligned * 10000) / 10000);
+    } else {
+      startT = Math.floor(startT * 10000) / 10000;
+    }
+  } else if (blockTrans && blockTrans.startTime > 1 / sampleRate) {
+    // Clips like Jump_F_Start_Stand lack BranchIn but mark takeoff with BlockTransition:
+    // allow entry only at the takeoff frame right before BlockTransition begins.
+    const aligned =
+      Math.floor((blockTrans.startTime - 1 / sampleRate) * sampleRate) / sampleRate;
+    startT = Math.max(0, Math.floor(aligned * 10000) / 10000);
+  } else {
+    return [0, 0];
+  }
+
+  return [startT, Number(doc.duration.toFixed(4))];
+}
+
 // ==================== 1) 4 GASP Schemas ====================
 
 const SCHEMAS = {
@@ -427,8 +483,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Stand_Idle_Lands_Light',
     schema: 'PSS_GASP_Default',
-    continuingPoseCostBias: -0.15,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.08,
+    blendTime: 0.1,
     tags: ['Lands'],
     clips: matchClips(
       (a) =>
@@ -438,8 +494,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Stand_Idle_Lands_Heavy',
     schema: 'PSS_GASP_Default',
-    continuingPoseCostBias: -0.15,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.08,
+    blendTime: 0.1,
     tags: ['Lands'],
     clips: matchClips(
       (a) =>
@@ -527,8 +583,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Stand_Walk_Lands_Light',
     schema: 'PSS_GASP_Default',
-    continuingPoseCostBias: -0.15,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.08,
+    blendTime: 0.1,
     tags: ['Lands'],
     clips: matchClips(
       (a) => a.folder === 'Jump' && a.baseName.includes('_Land_Walk_Light'),
@@ -537,8 +593,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Stand_Walk_Lands_Heavy',
     schema: 'PSS_GASP_Default',
-    continuingPoseCostBias: -0.15,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.08,
+    blendTime: 0.1,
     tags: ['Lands'],
     clips: matchClips(
       (a) => a.folder === 'Jump' && a.baseName.includes('_Land_Walk_Heavy'),
@@ -618,8 +674,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Stand_Run_Lands_Light',
     schema: 'PSS_GASP_Default',
-    continuingPoseCostBias: -0.15,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.08,
+    blendTime: 0.1,
     tags: ['Lands'],
     clips: matchClips(
       (a) => a.folder === 'Jump' && a.baseName.includes('_Land_Run_Light'),
@@ -628,8 +684,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Stand_Run_Lands_Heavy',
     schema: 'PSS_GASP_Default',
-    continuingPoseCostBias: -0.15,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.08,
+    blendTime: 0.1,
     tags: ['Lands'],
     clips: matchClips(
       (a) => a.folder === 'Jump' && a.baseName.includes('_Land_Run_Heavy'),
@@ -678,8 +734,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Stand_Sprint_Lands_Light',
     schema: 'PSS_GASP_Default',
-    continuingPoseCostBias: -0.15,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.08,
+    blendTime: 0.1,
     tags: ['Lands'],
     clips: matchClips(
       (a) => a.folder === 'Jump' && a.baseName.includes('_Land_Sprint_Light'),
@@ -688,8 +744,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Stand_Sprint_Lands_Heavy',
     schema: 'PSS_GASP_Default',
-    continuingPoseCostBias: -0.15,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.08,
+    blendTime: 0.1,
     tags: ['Lands'],
     clips: matchClips(
       (a) => a.folder === 'Jump' && a.baseName.includes('_Land_Sprint_Heavy'),
@@ -700,8 +756,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Jumps',
     schema: 'PSS_GASP_Jump',
-    continuingPoseCostBias: -0.05,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.5,
+    blendTime: 0.12,
     tags: ['InAir'],
     clips: matchClips(
       (a) =>
@@ -714,8 +770,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Jumps_Far',
     schema: 'PSS_GASP_Jump',
-    continuingPoseCostBias: -0.05,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.5,
+    blendTime: 0.12,
     tags: ['InAir'],
     clips: matchClips(
       (a) =>
@@ -727,8 +783,8 @@ const BUCKET_SPECS = [
   {
     name: 'PSD_Dense_Jumps_FromTraversal',
     schema: 'PSS_GASP_Jump',
-    continuingPoseCostBias: -0.05,
-    blendTime: 0.15,
+    continuingPoseCostBias: -0.5,
+    blendTime: 0.12,
     tags: ['InAir', 'FromTraversal'],
     clips: matchClips(
       (a) =>
@@ -828,6 +884,10 @@ const allDbRelPaths = [];
 for (const spec of BUCKET_SPECS) {
   const rel = dbRelPath(spec.name);
   allDbRelPaths.push(rel);
+  const schemaDoc = SCHEMAS[spec.schema];
+  const sampleRate = schemaDoc?.sampleRate ?? 30;
+  const useBranchInRange =
+    (spec.tags ?? []).includes('Lands') || (spec.tags ?? []).includes('InAir');
   const doc = {
     version: 1,
     name: spec.name,
@@ -853,13 +913,16 @@ for (const spec of BUCKET_SPECS) {
     assets: spec.clips.map((animPath, i) => {
       const fileBase = animPath.split('/').pop() ?? '';
       const isTrueLoop = /_Loop(?:_|\.danim$)/i.test(fileBase);
+      const samplingRange = useBranchInRange
+        ? computeBranchInSamplingRange(animPath, sampleRate, isTrueLoop)
+        : [0, 0];
       return {
         id: `${spec.name}_a${i}`,
         animPath,
         enabled: true,
         disableReselection: true,
         loopingOverride: isTrueLoop ? 'loop' : 'no_loop',
-        samplingRange: [0, 0],
+        samplingRange,
         costBias: 0,
       };
     }),
@@ -1197,19 +1260,19 @@ const chooserDoc = {
         {
           id: 'sp_0',
           enabled: true,
-          cells: { sp_piv: boolC(false) },
+          cells: { sp_piv: boolC(false), sp_ll: boolC(false), sp_lh: boolC(false) },
           output: { type: 'database', databasePath: dbRelPath('PSD_Dense_Stand_Sprint_Loops') },
         },
         {
           id: 'sp_1',
           enabled: true,
-          cells: { sp_start: boolC(true), sp_piv: boolC(false) },
+          cells: { sp_start: boolC(true), sp_piv: boolC(false), sp_ll: boolC(false), sp_lh: boolC(false) },
           output: { type: 'database', databasePath: dbRelPath('PSD_Dense_Stand_Sprint_Starts') },
         },
         {
           id: 'sp_2',
           enabled: true,
-          cells: { sp_piv: boolC(true) },
+          cells: { sp_piv: boolC(true), sp_ll: boolC(false), sp_lh: boolC(false) },
           output: { type: 'database', databasePath: dbRelPath('PSD_Dense_Stand_Sprint_Pivots') },
         },
         {

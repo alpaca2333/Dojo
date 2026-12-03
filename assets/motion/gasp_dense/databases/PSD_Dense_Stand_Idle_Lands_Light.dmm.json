@@ -7,7 +7,7 @@
   "tags": [
     "Lands"
   ],
-  "continuingPoseCostBias": -0.15,
+  "continuingPoseCostBias": -0.08,
   "baseCostBias": 0,
   "loopingCostBias": -0.005,
   "excludeFromDatabaseStart": 0,
@@ -22,7 +22,7 @@
   ],
   "poseReselectHistory": 0.3,
   "searchThrottleTime": 0,
-  "blendTime": 0.15,
+  "blendTime": 0.1,
   "useInertialization": true,
   "playRateRange": [
     0.85,
@@ -36,8 +36,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.467,
+        2.9667
       ],
       "costBias": 0
     },
@@ -48,8 +48,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4666,
+        2.9667
       ],
       "costBias": 0
     },
@@ -60,8 +60,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4996,
+        2.7667
       ],
       "costBias": 0
     },
@@ -72,8 +72,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4666,
+        2.4667
       ],
       "costBias": 0
     },
@@ -84,8 +84,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4709,
+        3.1333
       ],
       "costBias": 0
     },
@@ -96,8 +96,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4753,
+        3.2667
       ],
       "costBias": 0
     },
@@ -108,8 +108,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4652,
+        3.3
       ],
       "costBias": 0
     },
@@ -120,8 +120,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4696,
+        2.6333
       ],
       "costBias": 0
     }

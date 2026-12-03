@@ -284,13 +284,10 @@ export class TrajectoryPredictor {
             _facing.setFromAxisAngle(_up, nextYaw);
           }
         } else {
-          // Ballistic air prediction for 3D Jump schema
+          // Pure ballistic air prediction for 3D Jump schema (no ground clamp at y=0,
+          // matching UE 5.8 falling trajectory & Jump/Fall database parabolic arcs)
           _vel.y += -16.0 * stepDt;
           _pos.addScaledVector(_vel, stepDt);
-          if (_pos.y < 0) {
-            _pos.y = 0;
-            _vel.y = 0;
-          }
         }
       }
 

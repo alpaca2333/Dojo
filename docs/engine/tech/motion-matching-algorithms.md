@@ -132,6 +132,14 @@
 - **`raw_root_motion`（Pure RM）**：直接将单帧 `rootMotionDelta` 应用至胶囊体，供对比基线。
 - **`kinematic_cmc`（CMC）**：仍提取并锁定骨骼根骨，水平位移改由 `CharacterController.integrateKinematicHorizontal`（与 `TrajectoryPredictor` 同源参数）驱动。
 
+### 4.4 起跳与落地零延迟同步及 `BranchIn` 采样对齐
+- **背景 / 问题**：GASP 的 `*_Land_*_Light/Heavy` 动画在开头保留了 `0.5s`（轻落地）至 `1.0s`（重落地）的空中下落轨迹（`*_Jump_*_Start/Off` 开头同样保留了 `0.3s~0.9s` 的地面助跑段），在 UE 5.8 中依赖 `AnimNotifyState_PoseSearchBranchIn` 自动约束数据库 `SamplingRange` 仅允许从触地/蹬地瞬间切入，而其后的缓冲/空中段被 `BlockTransition` 保护；若直接以 `[0, 0]` 全段入库，且叠加空中轨迹在 `y=0` 硬截断、长窗口 `justLanded`（`0.28s`）重复触发、Pre-Physics 1 帧相位差以及 `overrides.blendTime` 屏蔽短融合上限，就会导致角色落地前误切地面助跑、落地后播一段空中下落接落地动画、且操作响应迟钝。
+- **选定方案**：
+  1. **Jump/Land `BranchIn` 采样范围对齐与空中连续偏置**（`tools/scripts/generateGaspDenseBuckets.mjs`）：离线生成 11 个 Jump/Land 桶时，读取 `.danim` 的 `PoseSearchBranchIn`（缺省时取 `PoseSearchBlockTransition` 前 1 帧）写入资产 `samplingRange`，确保仅允许在触地/起跳瞬间切入，同时保留完整 `.danim` 供过去轨迹特征查询与 `Continuing Pose` 播放后续缓冲；将 3 个 `InAir` 桶的 `continuingPoseCostBias` 设为 `-0.5`（吸收 Dojo `-16 m/s²` 游戏重力与 GASP `-9.8 m/s²` 动捕重力在过最高点后的 `0.05~0.15` 轨迹漂移，避免单次起跳在中途被 `Jump_B_Start` / `Jump_Loop_Fall` 多次打断，同时高空长坠落仍可在差值扩大或片尾自动切入 `Jump_Loop_Fall`，落地瞬间由 `interrupt_on_database_change` 立即打断）；同步补齐 `CHT_GASP_Dense` 中 `stand_sprint` 表的 `justLandedLight / justLandedHeavy = false` 互斥条件。
+  2. **纯抛物线空中轨迹预测**（`TrajectoryPredictor.ts`）：移除空中预测在 `y < 0` 强行把位置与垂直速度归零的截断，使其与 `PSS_GASP_Jump` 数据库自由落体样本一致；同时 `RootMotionSteerer` 在空中仅保留起跳动量与玩家空控，不将动画残余水平根位移注入垂直起跳。
+  3. **空中/起跳帧 Physics-First 与消费式 `JustLanded`**（`DojoEngine.ts` + `MotionMatchingController.ts`）：地面帧保持 `Anim → Physics`（Root Motion 驱动）；空中与起跳帧改为 `Physics → Anim`，实现起跳与落地的 **0 帧延迟**同步切换；`JustLanded` 在成功切入 `Lands` 桶后立即消费清零（兜底窗口 `0.12s`），避免重复重播落地并保证落地瞬间输入可立即响应；`getEffectiveBlendTime` 对 `justLanded`（上限 `0.10s`）与 `in_air`（上限 `0.12s`）生效，不再被蓝图默认 `overrides.blendTime` 屏蔽。
+- **影响范围**：`tools/scripts/generateGaspDenseBuckets.mjs`、`assets/motion/gasp_dense/**`、`src/engine/motionmatching/TrajectoryPredictor.ts`、`src/engine/motionmatching/RootMotionSteerer.ts`、`src/engine/motionmatching/MotionMatchingController.ts`、`src/engine/DojoEngine.ts`。
+
 ---
 
 ## 5. 资产 JSON 格式规范

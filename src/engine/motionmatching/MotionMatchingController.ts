@@ -335,18 +335,16 @@ export class MotionMatchingController {
     targetIdx?: PoseSearchIndex | null,
     ctx?: MotionMatchingQueryContext,
   ): number {
-    if (this.overrides.blendTime !== undefined) {
-      return this.overrides.blendTime;
-    }
     const base =
-      targetIdx?.dbDoc.blendTime ?? this.activeIndex?.dbDoc.blendTime ?? 0.2;
-    if (
-      ctx &&
-      (ctx.movementMode === 'in_air' ||
-        ctx.justLandedLight ||
-        ctx.justLandedHeavy)
-    ) {
-      return Math.min(base, 0.15);
+      this.overrides.blendTime ??
+      targetIdx?.dbDoc.blendTime ??
+      this.activeIndex?.dbDoc.blendTime ??
+      0.2;
+    if (ctx && (ctx.justLandedLight || ctx.justLandedHeavy)) {
+      return Math.min(base, 0.1);
+    }
+    if (ctx && ctx.movementMode === 'in_air') {
+      return Math.min(base, 0.12);
     }
     return base;
   }

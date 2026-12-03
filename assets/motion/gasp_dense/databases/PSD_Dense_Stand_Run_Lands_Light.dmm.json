@@ -7,7 +7,7 @@
   "tags": [
     "Lands"
   ],
-  "continuingPoseCostBias": -0.15,
+  "continuingPoseCostBias": -0.08,
   "baseCostBias": 0,
   "loopingCostBias": -0.005,
   "excludeFromDatabaseStart": 0,
@@ -22,7 +22,7 @@
   ],
   "poseReselectHistory": 0.3,
   "searchThrottleTime": 0,
-  "blendTime": 0.15,
+  "blendTime": 0.1,
   "useInertialization": true,
   "playRateRange": [
     0.85,
@@ -36,8 +36,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4664,
+        2.5
       ],
       "costBias": 0
     },
@@ -48,8 +48,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4665,
+        2.2
       ],
       "costBias": 0
     },
@@ -60,8 +60,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4992,
+        2.1333
       ],
       "costBias": 0
     },
@@ -72,8 +72,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4867,
+        2.5333
       ],
       "costBias": 0
     },
@@ -84,8 +84,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.4611,
+        2.6
       ],
       "costBias": 0
     }

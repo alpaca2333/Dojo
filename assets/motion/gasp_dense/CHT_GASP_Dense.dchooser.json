@@ -833,6 +833,14 @@
             "sp_piv": {
               "kind": "bool",
               "value": false
+            },
+            "sp_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sp_lh": {
+              "kind": "bool",
+              "value": false
             }
           },
           "output": {
@@ -851,6 +859,14 @@
             "sp_piv": {
               "kind": "bool",
               "value": false
+            },
+            "sp_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sp_lh": {
+              "kind": "bool",
+              "value": false
             }
           },
           "output": {
@@ -865,6 +881,14 @@
             "sp_piv": {
               "kind": "bool",
               "value": true
+            },
+            "sp_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sp_lh": {
+              "kind": "bool",
+              "value": false
             }
           },
           "output": {

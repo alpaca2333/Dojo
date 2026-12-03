@@ -8,7 +8,7 @@
     "InAir",
     "FromTraversal"
   ],
-  "continuingPoseCostBias": -0.05,
+  "continuingPoseCostBias": -0.5,
   "baseCostBias": 0,
   "loopingCostBias": -0.005,
   "excludeFromDatabaseStart": 0,
@@ -23,7 +23,7 @@
   ],
   "poseReselectHistory": 0.3,
   "searchThrottleTime": 0,
-  "blendTime": 0.15,
+  "blendTime": 0.12,
   "useInertialization": true,
   "playRateRange": [
     0.85,
@@ -37,8 +37,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.5647,
+        1.6
       ],
       "costBias": 0
     },
@@ -49,8 +49,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.6002,
+        1.6333
       ],
       "costBias": 0
     },
@@ -61,8 +61,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.9575,
+        2.0667
       ],
       "costBias": 0
     },
@@ -73,8 +73,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.9373,
+        2.1
       ],
       "costBias": 0
     },

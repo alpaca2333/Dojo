@@ -7,7 +7,7 @@
   "tags": [
     "InAir"
   ],
-  "continuingPoseCostBias": -0.05,
+  "continuingPoseCostBias": -0.5,
   "baseCostBias": 0,
   "loopingCostBias": -0.005,
   "excludeFromDatabaseStart": 0,
@@ -22,7 +22,7 @@
   ],
   "poseReselectHistory": 0.3,
   "searchThrottleTime": 0,
-  "blendTime": 0.15,
+  "blendTime": 0.12,
   "useInertialization": true,
   "playRateRange": [
     0.85,
@@ -36,8 +36,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.0354,
+        1.8667
       ],
       "costBias": 0
     },
@@ -48,8 +48,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.0211,
+        1.9667
       ],
       "costBias": 0
     },
@@ -60,8 +60,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.5647,
+        1.6
       ],
       "costBias": 0
     },
@@ -72,8 +72,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.6002,
+        1.6333
       ],
       "costBias": 0
     },
@@ -84,8 +84,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.9575,
+        2.0667
       ],
       "costBias": 0
     },
@@ -96,8 +96,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.9373,
+        2.1
       ],
       "costBias": 0
     },
@@ -108,8 +108,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.261,
+        2.5333
       ],
       "costBias": 0
     },
@@ -120,8 +120,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.2691,
+        2.4333
       ],
       "costBias": 0
     },
@@ -132,8 +132,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.2989,
+        2.3333
       ],
       "costBias": 0
     },
@@ -144,8 +144,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.3168,
+        2.3333
       ],
       "costBias": 0
     },
@@ -156,8 +156,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.3,
+        2.5
       ],
       "costBias": 0
     },
@@ -168,8 +168,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.0666,
+        2.4333
       ],
       "costBias": 0
     },
@@ -180,8 +180,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.521,
+        2.6333
       ],
       "costBias": 0
     },
@@ -192,8 +192,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.485,
+        2.6333
       ],
       "costBias": 0
     },
@@ -204,8 +204,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.1267,
+        2
       ],
       "costBias": 0
     },
@@ -216,8 +216,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.0001,
+        2
       ],
       "costBias": 0
     },
@@ -240,8 +240,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.0078,
+        2
       ],
       "costBias": 0
     },
@@ -252,8 +252,8 @@
       "disableReselection": true,
       "loopingOverride": "no_loop",
       "samplingRange": [
-        0,
-        0
+        0.0274,
+        2.0667
       ],
       "costBias": 0
     }
