@@ -149,6 +149,150 @@
         0
       ],
       "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a10",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_L_045_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a11",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_L_045_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a12",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_L_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a13",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_L_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a14",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_L_135_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a15",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_L_135_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a16",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_R_045_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a17",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_R_045_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a18",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_R_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a19",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_R_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a20",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_R_135_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Crouch_Walk_Loops_a21",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Crouch_Turn_R_135_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
     }
   ]
 }

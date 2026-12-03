@@ -14,6 +14,8 @@ export interface ModelIKLegChain {
   upper: string;
   mid: string;
   end: string;
+  /** Optional forefoot / ball bone for pivot-around-ball Foot Locking (e.g. ball_l / ball_r) */
+  toe?: string;
 }
 
 export interface ModelIKConfig {
@@ -66,12 +68,14 @@ export function createDefaultModelMeta(
     upper: findBoneNameByCandidates(skeleton, ['thigh_l', 'upleg_l', 'leftupleg']),
     mid: findBoneNameByCandidates(skeleton, ['calf_l', 'leg_l', 'leftleg']),
     end: findBoneNameByCandidates(skeleton, ['foot_l', 'ankle_l', 'leftfoot']),
+    toe: findBoneNameByCandidates(skeleton, ['ball_l', 'toe_l', 'lefttoebase']),
   };
 
   const rightLeg: ModelIKLegChain = {
     upper: findBoneNameByCandidates(skeleton, ['thigh_r', 'upleg_r', 'rightupleg']),
     mid: findBoneNameByCandidates(skeleton, ['calf_r', 'leg_r', 'rightleg']),
     end: findBoneNameByCandidates(skeleton, ['foot_r', 'ankle_r', 'rightfoot']),
+    toe: findBoneNameByCandidates(skeleton, ['ball_r', 'toe_r', 'righttoebase']),
   };
 
   const handR = findBoneNameByCandidates(skeleton, ['hand_r', 'righthand']);
@@ -120,11 +124,13 @@ export function normalizeModelMeta(
         upper: raw.ik?.leftLeg?.upper ?? defaults.ik.leftLeg.upper,
         mid: raw.ik?.leftLeg?.mid ?? defaults.ik.leftLeg.mid,
         end: raw.ik?.leftLeg?.end ?? defaults.ik.leftLeg.end,
+        toe: raw.ik?.leftLeg?.toe ?? defaults.ik.leftLeg.toe,
       },
       rightLeg: {
         upper: raw.ik?.rightLeg?.upper ?? defaults.ik.rightLeg.upper,
         mid: raw.ik?.rightLeg?.mid ?? defaults.ik.rightLeg.mid,
         end: raw.ik?.rightLeg?.end ?? defaults.ik.rightLeg.end,
+        toe: raw.ik?.rightLeg?.toe ?? defaults.ik.rightLeg.toe,
       },
     },
     sockets: Array.isArray(raw.sockets) ? raw.sockets : defaults.sockets,

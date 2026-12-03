@@ -61,6 +61,7 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 - **临时抽屉形态**：通过底部状态栏按钮或 `Cmd/Ctrl + Space` 瞬时滑出，支持拖拽顶边调高，点击外部或 `Esc` 收回。
 - **正式 Dock Panel 形态**：点击抽屉右上角 `Dock in Layout` 即可停靠进当前工作区布局树底部（与 Viewport 垂直平分空间、零遮挡）。
 - **核心能力**：左侧递归目录树与资产计数、面包屑与目录前进/后退历史栈、新建目录、类型分段过滤（`All / Models / Anims / Motion`）、实时检索、三档缩放滑块（含 `Ctrl + Wheel`）、拖拽/按钮导入外部 `.glb / .gltf / .danim`、双击打开专属编辑界面、重命名与删除。
+- **文件夹与资产视觉区分**：遵循 UE5 Content Browser 范式——**文件夹**采用无外框的实心暖金渐变大图标（`IconUeFolder`，占瓦片宽度的 90%，无卡片背景、无底色条，居中名称，仅 Hover / 选中时浮现柔和底色）；**资产**保留正方形暗色缩略框 + 类型色条 + 左上角类型徽章，无缩略图时默认类型图标按瓦片宽度等比放大（56% `tileWidth`）并细化线宽，保证两者在同网格内一眼区分。
 - **全局鼠标侧键劫持与分层路由（`src/ui/navigation/mouseNavInterceptor.ts`）**：
   - 采用 **DOM 事件拦截（`mousedown` / `mouseup` / `auxclick` 的 `button 3 & 4` + `keydown` 的 `BrowserBack` / `BrowserForward` / `Alt + ArrowLeft/Right`）+ History 三槽同 URL 哨兵（`back ← center → forward`）** 双层机制，兼容绕过 DOM 直接走系统 `WM_APPCOMMAND` 的鼠标驱动，彻底防止误触浏览器的页面后退/前进离开 Dojo。
   - 按上下文优先级路由：**Content Drawer 打开态（优先级 30） > 鼠标悬停或焦点所在的 Docked 资源浏览器（优先级 20，执行文件夹目录前进/后退） > 全局工作区与已打开资产页签访问历史（优先级 0，执行页签切换前进/后退）**。

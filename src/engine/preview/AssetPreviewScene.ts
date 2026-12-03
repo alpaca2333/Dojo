@@ -16,6 +16,11 @@ import {
   AnimNotifyCallbacks,
 } from '../anim/AnimNotifyRunner';
 import { Pose } from '../anim/Pose';
+import {
+  AnimBlueprintDoc,
+  AnimEvalContext,
+  AnimPipeline,
+} from '../anim/pipeline';
 import { sampleClipRootTransformExtended } from '../motionmatching/PoseSearchIndex';
 import { DOJO_PALETTE } from '../../theme/palette';
 import {
@@ -188,10 +193,14 @@ export class AssetPreviewScene {
 
   private readonly previewCharPos = new THREE.Vector3(0, 0, 0);
   private readonly previewCharQuat = new THREE.Quaternion();
+  private readonly previewCharVel = new THREE.Vector3(0, 0, 0);
   private readonly trailPoints: THREE.Vector3[] = [];
   private readonly maxTrailPoints = 140;
   private trailTimer = 0;
   private customDebugOverlay: PreviewCustomDebugOverlay | null = null;
+  private previewPipeline: AnimPipeline | null = null;
+  private readonly previewEvalCtx = new AnimEvalContext();
+  private previewDidTeleport = false;
 
   // Orbit / Pan / Zoom Studio Camera state
   public cameraEnabled = false;
@@ -830,6 +839,8 @@ export class AssetPreviewScene {
     this.previewCharPos.set(0, 0, 0);
     this.previewCharQuat.identity();
     this.trailPoints.length = 0;
+    this.previewDidTeleport = true;
+    this.previewPipeline?.reset();
     this.characterRoot.position.copy(this.previewCharPos);
     this.characterRoot.quaternion.copy(this.previewCharQuat);
     this.characterRoot.updateMatrixWorld(true);
@@ -837,6 +848,25 @@ export class AssetPreviewScene {
       this.multiPlayTime = 0;
       this.evaluateMultiPreviewActors(true);
     }
+  }
+
+  public setPreviewAnimBlueprint(doc: AnimBlueprintDoc | null): void {
+    if (!doc) {
+      this.previewPipeline = null;
+      return;
+    }
+    if (!this.previewPipeline) {
+      this.previewPipeline = new AnimPipeline(doc);
+    } else {
+      this.previewPipeline.loadBlueprint(doc);
+    }
+    if (this.characterAsset) {
+      this.previewEvalCtx.bindSkeleton(
+        this.characterAsset.skeleton,
+        this.characterAsset.meta,
+      );
+    }
+    this.previewDidTeleport = true;
   }
 
   public clearNotifyLogs(): void {
@@ -1007,6 +1037,7 @@ export class AssetPreviewScene {
         if (this.previewCharPos.length() > 4.5) {
           this.previewCharPos.set(0, 0, 0);
           this.trailPoints.length = 0;
+          this.previewDidTeleport = true;
         }
       }
     }
@@ -1023,6 +1054,7 @@ export class AssetPreviewScene {
         this.previewCharPos.set(0, 0, 0);
         this.previewCharQuat.identity();
         this.trailPoints.length = 0;
+        this.previewDidTeleport = true;
       }
 
       this.lastCurveValues = evalSample.clip.evaluateAllCurves(
@@ -1062,7 +1094,43 @@ export class AssetPreviewScene {
     this.mainDirLight.target.updateMatrixWorld();
     this.mainDirLight.updateMatrixWorld();
 
-    this.pose.computeComponentSpace(this.characterAsset.skeleton);
+    if (this.previewPipeline) {
+      if (this.previewEvalCtx.skeleton !== this.characterAsset.skeleton) {
+        this.previewEvalCtx.bindSkeleton(
+          this.characterAsset.skeleton,
+          this.characterAsset.meta,
+        );
+      }
+      this.target.x = this.previewCharPos.x;
+      this.target.z = this.previewCharPos.z;
+      this.updateCameraTransform();
+      this.previewEvalCtx.dt = simDt;
+      this.previewEvalCtx.physics = null;
+      this.previewEvalCtx.characterCollider = undefined;
+      this.previewEvalCtx.curveValues = this.lastCurveValues;
+      this.previewEvalCtx.allowFootIK = false;
+      this.previewEvalCtx.allowFootLock = true;
+      this.previewEvalCtx.showIKRays = false;
+      this.previewEvalCtx.showFootLockDebug = true;
+      this.previewEvalCtx.didTeleport = this.previewDidTeleport;
+      this.previewDidTeleport = false;
+      if (simDt > 1e-5) {
+        this.previewCharVel.copy(_worldDelta).divideScalar(simDt);
+      } else {
+        this.previewCharVel.set(0, 0, 0);
+      }
+      this.previewEvalCtx.syncWorldTransform(
+        this.previewCharPos,
+        this.previewCharQuat,
+        _charWorldMat,
+        this.previewCharVel,
+        true,
+      );
+      this.previewPipeline.evaluatePostPhysics(this.pose, this.previewEvalCtx);
+      this.previewPipeline.drawDebug(this.debugDraw, this.previewEvalCtx);
+    } else {
+      this.pose.computeComponentSpace(this.characterAsset.skeleton);
+    }
     for (const sm of this.characterAsset.skinnedMeshes) {
       this.pose.applyToSkinnedMesh(sm, this.characterAsset.skeleton);
     }

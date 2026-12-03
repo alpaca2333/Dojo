@@ -23,7 +23,16 @@ import {
   AnimNotifyCallbacks,
 } from './anim/AnimNotifyRunner';
 import { Pose } from './anim/Pose';
-import { solveTwoBoneIK } from './anim/IK';
+import {
+  AnimBlueprintDebugSnapshot,
+  AnimBlueprintDoc,
+  AnimEvalContext,
+  AnimPipeline,
+  EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
+  FootLockNodeParams,
+  MotionMatchingPrePhysicsInput,
+  createDefaultAnimBlueprintDoc,
+} from './anim/pipeline';
 import { BoneRetargetingMode, DojoSkeleton } from './anim/Skeleton';
 import {
   AssetPreviewScene,
@@ -67,6 +76,8 @@ import {
 } from './vfx/LightningEffect';
 
 export const DEFAULT_PLAYGROUND_MODEL_PATH = 'models/SKM_UEFN_Mannequin.glb';
+export const DEFAULT_ANIM_BLUEPRINT_PATH =
+  'motion/ABP_GASP_Locomotion.dabp.json';
 export const DEFAULT_MOTION_MATCHING_DB_PATH =
   'motion/gasp_dense/CHT_GASP_Dense.dchooser.json';
 const FALLBACK_MOTION_MATCHING_DB_PATH = 'motion/PSD_GASP_DenseAll.dmm.json';
@@ -79,7 +90,8 @@ export type WorkspaceMode =
   | 'schema_editor'
   | 'motion_db_editor'
   | 'normalization_set_editor'
-  | 'chooser_editor';
+  | 'chooser_editor'
+  | 'anim_blueprint_editor';
 
 export interface DebugFlags {
   showMesh: boolean;
@@ -89,6 +101,7 @@ export interface DebugFlags {
   showCapsule: boolean;
   showRootMotionTrail: boolean;
   showIKRays: boolean;
+  showFootLockDebug: boolean;
   showMMTrajectory: boolean;
   showMMPoseFeatures: boolean;
   showMMChooserDebug: boolean;
@@ -150,6 +163,7 @@ export interface EngineSnapshot {
   extractRootMotion: boolean;
   lockInPlaceWhenNoExtract: boolean;
   enableFootIK: boolean;
+  enableFootLock: boolean;
 
   isGrounded: boolean;
   position: [number, number, number];
@@ -167,6 +181,7 @@ export interface EngineSnapshot {
   lightningEnabled: boolean;
   lightningIntensity: number;
   motionMatching: MotionMatchingDebugSnapshot;
+  animBlueprint: AnimBlueprintDebugSnapshot;
 }
 
 export const EMPTY_MM_SNAPSHOT: MotionMatchingDebugSnapshot = {
@@ -279,6 +294,7 @@ function areSnapshotsShallowEqual(
     a.extractRootMotion === b.extractRootMotion &&
     a.lockInPlaceWhenNoExtract === b.lockInPlaceWhenNoExtract &&
     a.enableFootIK === b.enableFootIK &&
+    a.enableFootLock === b.enableFootLock &&
     a.isGrounded === b.isGrounded &&
     a.position === b.position &&
     a.speedHorizontal === b.speedHorizontal &&
@@ -292,7 +308,8 @@ function areSnapshotsShallowEqual(
     a.lfpStyle === b.lfpStyle &&
     a.lightningEnabled === b.lightningEnabled &&
     a.lightningIntensity === b.lightningIntensity &&
-    a.motionMatching === b.motionMatching
+    a.motionMatching === b.motionMatching &&
+    a.animBlueprint === b.animBlueprint
   );
 }
 
@@ -300,18 +317,6 @@ const _camForward = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _moveInput = new THREE.Vector3();
 const _charWorldMat = new THREE.Matrix4();
-const _invCharWorldMat = new THREE.Matrix4();
-const _invCharQuat = new THREE.Quaternion();
-const _rayOrigin = new THREE.Vector3();
-const _downDir = new THREE.Vector3(0, -1, 0);
-const _footCompPos = new THREE.Vector3();
-const _footWorldPos = new THREE.Vector3();
-const _targetWorldPos = new THREE.Vector3();
-const _targetCompPos = new THREE.Vector3();
-const _normalComp = new THREE.Vector3();
-const _poleForwardComp = new THREE.Vector3(0, 0.15, 1).normalize();
-const _pelvisPos = new THREE.Vector3();
-const _normalTip = new THREE.Vector3();
 const _sockBoneCompMat = new THREE.Matrix4();
 const _sockLocalMat = new THREE.Matrix4();
 const _sockWorldMat = new THREE.Matrix4();
@@ -333,15 +338,6 @@ const _lightUp = new THREE.Vector3()
   .normalize();
 const _snappedShadowTarget = new THREE.Vector3();
 const _originVec = new THREE.Vector3(0, 0, 0);
-
-interface LimbChainIndices {
-  thighL: number;
-  calfL: number;
-  footL: number;
-  thighR: number;
-  calfR: number;
-  footR: number;
-}
 
 export class DojoEngine {
   private hostContainer: HTMLElement | null = null;
@@ -386,6 +382,16 @@ export class DojoEngine {
   private animPlayer!: AnimPlayer;
   private motionMatcher!: MotionMatchingController;
   private currentPose!: Pose;
+  private readonly animPipeline = new AnimPipeline(
+    createDefaultAnimBlueprintDoc(),
+    DEFAULT_ANIM_BLUEPRINT_PATH,
+  );
+  private readonly animEvalCtx = new AnimEvalContext();
+  private activeBlueprintPath = DEFAULT_ANIM_BLUEPRINT_PATH;
+  private blueprintLoadSeq = 0;
+  private blueprintLoadedOnce = false;
+  private pendingPipelineTeleport = false;
+  private mmPrePhysicsInputScratch: MotionMatchingPrePhysicsInput | null = null;
   private activeMotionDbPath = DEFAULT_MOTION_MATCHING_DB_PATH;
   private motionDbLoadSeq = 0;
   private motionDbLoading = false;
@@ -393,17 +399,7 @@ export class DojoEngine {
   private workspaceMode: WorkspaceMode = 'playground';
   private previewOwnerId: string | null = null;
   private readonly previewCameraByOwner = new Map<string, PreviewCameraState>();
-  private soleHeight = 0.075;
   private lastCurveValues: Record<string, number> = {};
-
-  private ikIndices: LimbChainIndices = {
-    thighL: -1,
-    calfL: -1,
-    footL: -1,
-    thighR: -1,
-    calfR: -1,
-    footR: -1,
-  };
 
   // Simulation controls (Playground)
   private isDisposed = false;
@@ -413,9 +409,7 @@ export class DojoEngine {
   private pendingStepFrames = 0;
   private timeScale = 1.0;
   private enableFootIK = true;
-  private smoothedPelvisOffsetY = 0;
-  private smoothedFootOffsetL = 0;
-  private smoothedFootOffsetR = 0;
+  private enableFootLock = true;
 
   public debugFlags: DebugFlags = {
     showMesh: true,
@@ -425,6 +419,7 @@ export class DojoEngine {
     showCapsule: false,
     showRootMotionTrail: true,
     showIKRays: false,
+    showFootLockDebug: false,
     showMMTrajectory: true,
     showMMPoseFeatures: true,
     showMMChooserDebug: true,
@@ -810,39 +805,17 @@ export class DojoEngine {
       });
     }
 
-    this.soleHeight = asset.meta?.ik.soleHeight ?? 0.075;
-    this.resolveIKBoneIndices(asset.meta);
-    this.smoothedPelvisOffsetY = 0;
-    this.smoothedFootOffsetL = 0;
-    this.smoothedFootOffsetR = 0;
-  }
+    this.animEvalCtx.bindSkeleton(asset.skeleton, asset.meta);
+    this.animPipeline.reset();
+    this.pendingPipelineTeleport = true;
+    this.mmPrePhysicsInputScratch = null;
 
-  private resolveIKBoneIndices(meta?: DojoModelMeta): void {
-    const skel = this.currentAsset.skeleton;
-    const find = (explicit: string | undefined, candidates: string[]) => {
-      if (explicit) {
-        const idx = skel.findBoneIndex(explicit);
-        if (idx >= 0) return idx;
-      }
-      for (const c of candidates) {
-        const exact = skel.findBoneIndex(c);
-        if (exact >= 0) return exact;
-      }
-      for (const b of skel.bones) {
-        const low = b.name.toLowerCase();
-        if (candidates.some((c) => low.endsWith(c))) return b.index;
-      }
-      return -1;
-    };
-
-    this.ikIndices = {
-      thighL: find(meta?.ik.leftLeg.upper, ['thigh_l', 'upleg_l', 'leftupleg']),
-      calfL: find(meta?.ik.leftLeg.mid, ['calf_l', 'leg_l', 'leftleg']),
-      footL: find(meta?.ik.leftLeg.end, ['foot_l', 'ankle_l', 'leftfoot']),
-      thighR: find(meta?.ik.rightLeg.upper, ['thigh_r', 'upleg_r', 'rightupleg']),
-      calfR: find(meta?.ik.rightLeg.mid, ['calf_r', 'leg_r', 'rightleg']),
-      footR: find(meta?.ik.rightLeg.end, ['foot_r', 'ankle_r', 'rightfoot']),
-    };
+    if (!this.blueprintLoadedOnce && this.activeBlueprintPath) {
+      this.blueprintLoadedOnce = true;
+      void this.loadAnimBlueprint(this.activeBlueprintPath, false).catch(() => {
+        // Keep built-in default blueprint doc if disk asset is missing
+      });
+    }
   }
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
@@ -1249,27 +1222,47 @@ export class DojoEngine {
       ctx.justTraversed = false;
       ctx.currentDatabaseTags = activeTags;
 
-      this.motionMatcher.update(
-        simDt,
-        this.characterController.position,
-        this.characterController.quaternion,
-        this.smoothedCharVel,
-        _moveInput,
-        isSprinting,
-        this.animPlayer.extractRootMotion,
-        this.currentPose,
-        ctx,
-        targetMaxSpeed,
-        this.springArm.yaw,
-        groundedNow,
-      );
+      if (!this.mmPrePhysicsInputScratch) {
+        this.mmPrePhysicsInputScratch = {
+          controller: this.motionMatcher,
+          charPos: this.characterController.position,
+          charFacing: this.characterController.quaternion,
+          charVelocity: this.smoothedCharVel,
+          desiredInputDir: _moveInput,
+          isSprinting,
+          extractRootMotion: this.animPlayer.extractRootMotion,
+          motionContext: ctx,
+          targetMaxSpeed,
+          controllerYawRad: this.springArm.yaw,
+          isGrounded: groundedNow,
+        };
+      } else {
+        this.mmPrePhysicsInputScratch.controller = this.motionMatcher;
+        this.mmPrePhysicsInputScratch.isSprinting = isSprinting;
+        this.mmPrePhysicsInputScratch.extractRootMotion =
+          this.animPlayer.extractRootMotion;
+        this.mmPrePhysicsInputScratch.motionContext = ctx;
+        this.mmPrePhysicsInputScratch.targetMaxSpeed = targetMaxSpeed;
+        this.mmPrePhysicsInputScratch.controllerYawRad = this.springArm.yaw;
+        this.mmPrePhysicsInputScratch.isGrounded = groundedNow;
+      }
+
+      // Phase 1 (Pre-Physics): Execute compiled AnimPipeline source & blend nodes
+      this.animEvalCtx.dt = simDt;
+      this.animEvalCtx.extractRootMotion = this.animPlayer.extractRootMotion;
+      this.animEvalCtx.animPlayer = this.animPlayer;
+      this.animEvalCtx.motionMatchingInput = this.mmPrePhysicsInputScratch;
+      this.animPipeline.evaluatePrePhysics(this.currentPose, this.animEvalCtx);
     } else {
+      this.animEvalCtx.motionMatchingInput = null;
       this.animPlayer.update(simDt, this.currentPose);
+      this.animEvalCtx.lastEvaluatedSample = this.animPlayer.lastEvaluatedSample;
     }
     const rm = this.currentPose.rootMotionDelta;
 
     const evalSample = isMM
-      ? this.motionMatcher.lastEvaluatedSample
+      ? (this.animEvalCtx.lastEvaluatedSample ??
+        this.motionMatcher.lastEvaluatedSample)
       : this.animPlayer.lastEvaluatedSample;
     if (evalSample) {
       this.lastCurveValues = evalSample.clip.evaluateAllCurves(
@@ -1373,25 +1366,28 @@ export class DojoEngine {
 
     this.updateShadowFrustum(this.characterController.position);
 
-    // 5) Compute FK ComponentSpace Matrices
-    this.currentPose.computeComponentSpace(skeleton);
+    // 5) Phase 2 (Post-Physics): FK + FootLockNode -> GroundFootIKNode -> LegIKSolverNode
+    this.animEvalCtx.dt = simDt;
+    this.animEvalCtx.physics = this.physics;
+    this.animEvalCtx.characterCollider = this.characterController.collider;
+    this.animEvalCtx.curveValues = this.lastCurveValues;
+    this.animEvalCtx.allowFootIK = this.enableFootIK;
+    this.animEvalCtx.allowFootLock = this.enableFootLock;
+    this.animEvalCtx.showIKRays = this.debugFlags.showIKRays;
+    this.animEvalCtx.showFootLockDebug = this.debugFlags.showFootLockDebug;
+    this.animEvalCtx.didTeleport = this.pendingPipelineTeleport;
+    this.pendingPipelineTeleport = false;
+    this.animEvalCtx.syncWorldTransform(
+      this.characterController.position,
+      this.characterController.quaternion,
+      _charWorldMat,
+      this.characterController.velocity,
+      this.characterController.isGrounded,
+      this.characterController.floorNormal,
+    );
+    this.animPipeline.evaluatePostPhysics(this.currentPose, this.animEvalCtx);
 
-    // 6) Post-Animation Foot Two-Bone IK Pass
-    const ikAllowed =
-      this.enableFootIK &&
-      (this.currentAsset.meta?.ik.enabled ?? true) &&
-      this.characterController.isGrounded;
-
-    if (ikAllowed) {
-      this.applyFootIKPass(simDt > 0 ? simDt : 1 / 60);
-    } else if (simDt > 0) {
-      const decay = Math.exp(-12 * simDt);
-      this.smoothedPelvisOffsetY *= decay;
-      this.smoothedFootOffsetL *= decay;
-      this.smoothedFootOffsetR *= decay;
-    }
-
-    // 7) Upload Final Pose to SkinnedMesh(es)
+    // 6) Upload Final Pose to SkinnedMesh(es)
     for (const sm of this.currentAsset.skinnedMeshes) {
       this.currentPose.applyToSkinnedMesh(sm, skeleton);
     }
@@ -1458,153 +1454,6 @@ export class DojoEngine {
     this.mainDirLight.position.copy(_snappedShadowTarget).add(_keyLightOffset);
     this.mainDirLight.target.updateMatrixWorld();
     this.mainDirLight.updateMatrixWorld();
-  }
-
-  private applyFootIKPass(dt: number): void {
-    const { thighL, calfL, footL, thighR, calfR, footR } = this.ikIndices;
-    if (
-      thighL < 0 ||
-      calfL < 0 ||
-      footL < 0 ||
-      thighR < 0 ||
-      calfR < 0 ||
-      footR < 0
-    ) {
-      return;
-    }
-
-    const skeleton = this.currentAsset.skeleton;
-    const charPos = this.characterController.position;
-    const soleHeight = this.soleHeight;
-
-    const probeFoot = (footIdx: number) => {
-      this.currentPose.getComponentPosition(footIdx, _footCompPos);
-      _footWorldPos.copy(_footCompPos).applyMatrix4(_charWorldMat);
-
-      _rayOrigin.set(_footWorldPos.x, charPos.y + 0.9, _footWorldPos.z);
-      const hit = this.physics.raycast(
-        _rayOrigin,
-        _downDir,
-        1.45,
-        this.characterController.collider,
-      );
-
-      if (this.debugFlags.showIKRays) {
-        const endPt = hit
-          ? hit.point
-          : _rayOrigin.clone().addScaledVector(_downDir, 1.45);
-        this.debugDraw.addLine(
-          _rayOrigin,
-          endPt,
-          hit ? DOJO_PALETTE.green500 : DOJO_PALETTE.gray500,
-        );
-        if (hit) {
-          _normalTip.copy(hit.point).addScaledVector(hit.normal, 0.22);
-          this.debugDraw.addLine(hit.point, _normalTip, DOJO_PALETTE.yellow500);
-        }
-      }
-
-      if (!hit) return null;
-      const groundDeltaY = hit.point.y - charPos.y;
-      return {
-        groundDeltaY,
-        animCompY: _footCompPos.y,
-        animWorldPos: _footWorldPos.clone(),
-        hitPoint: hit.point,
-        hitNormal: hit.normal,
-      };
-    };
-
-    const hitL = probeFoot(footL);
-    const hitR = probeFoot(footR);
-    if (!hitL && !hitR) return;
-
-    const smooth = 1 - Math.exp(-18 * dt);
-    const targetOffsetL = hitL
-      ? THREE.MathUtils.clamp(hitL.groundDeltaY, -0.38, 0.38)
-      : 0;
-    const targetOffsetR = hitR
-      ? THREE.MathUtils.clamp(hitR.groundDeltaY, -0.38, 0.38)
-      : 0;
-
-    this.smoothedFootOffsetL = THREE.MathUtils.lerp(
-      this.smoothedFootOffsetL,
-      targetOffsetL,
-      smooth,
-    );
-    this.smoothedFootOffsetR = THREE.MathUtils.lerp(
-      this.smoothedFootOffsetR,
-      targetOffsetR,
-      smooth,
-    );
-
-    const desiredPelvisDrop = Math.min(
-      0,
-      this.smoothedFootOffsetL,
-      this.smoothedFootOffsetR,
-    );
-    this.smoothedPelvisOffsetY = THREE.MathUtils.lerp(
-      this.smoothedPelvisOffsetY,
-      desiredPelvisDrop,
-      1 - Math.exp(-14 * dt),
-    );
-
-    if (
-      skeleton.pelvisBoneIndex >= 0 &&
-      Math.abs(this.smoothedPelvisOffsetY) > 1e-4
-    ) {
-      this.currentPose.getLocalPos(skeleton.pelvisBoneIndex, _pelvisPos);
-      _pelvisPos.y += this.smoothedPelvisOffsetY;
-      this.currentPose.setLocalPos(skeleton.pelvisBoneIndex, _pelvisPos);
-      this.currentPose.computeComponentSpace(skeleton, skeleton.pelvisBoneIndex);
-    }
-
-    _invCharWorldMat.copy(_charWorldMat).invert();
-    _invCharQuat.copy(this.characterController.quaternion).invert();
-
-    const solveLeg = (
-      upper: number,
-      mid: number,
-      end: number,
-      probe: ReturnType<typeof probeFoot>,
-      smoothedOffset: number,
-      curveOverrideName: string,
-    ) => {
-      if (!probe) return;
-      this.currentPose.getComponentPosition(end, _footCompPos);
-      _footWorldPos.copy(_footCompPos).applyMatrix4(_charWorldMat);
-
-      const curveWeight = this.lastCurveValues[curveOverrideName];
-      const heightAboveStance = Math.max(0, probe.animCompY - soleHeight);
-      const ikWeight =
-        curveWeight !== undefined
-          ? THREE.MathUtils.clamp(curveWeight, 0, 1)
-          : THREE.MathUtils.clamp(1 - heightAboveStance * 3.2, 0.2, 1.0);
-
-      const desiredWorldY = Math.max(
-        _footWorldPos.y,
-        charPos.y + smoothedOffset + probe.animCompY,
-      );
-      _targetWorldPos.set(_footWorldPos.x, desiredWorldY, _footWorldPos.z);
-      _targetCompPos.copy(_targetWorldPos).applyMatrix4(_invCharWorldMat);
-      _normalComp
-        .copy(probe.hitNormal)
-        .applyQuaternion(_invCharQuat)
-        .normalize();
-
-      solveTwoBoneIK(this.currentPose, skeleton, {
-        upperBoneIdx: upper,
-        midBoneIdx: mid,
-        endBoneIdx: end,
-        targetCompPos: _targetCompPos,
-        poleCompDir: _poleForwardComp,
-        endAlignNormalComp: _normalComp,
-        weight: ikWeight,
-      });
-    };
-
-    solveLeg(thighL, calfL, footL, hitL, this.smoothedFootOffsetL, 'FootIK_L');
-    solveLeg(thighR, calfR, footR, hitR, this.smoothedFootOffsetR, 'FootIK_R');
   }
 
   private computeSocketWorldMatrix(
@@ -1681,6 +1530,9 @@ export class DojoEngine {
       }
     }
 
+    // Pipeline Post-Physics 3D Debug Visualization (FootLock anchors + Ground IK rays)
+    this.animPipeline.drawDebug(this.debugDraw, this.animEvalCtx);
+
     // Motion Matching 3D Debug Visualization (Query Trajectory vs Matched Pose Features)
     if (
       this.animPlayer?.mode === 'motion_matching' &&
@@ -1750,6 +1602,7 @@ export class DojoEngine {
       }
       this.previewScene.setCustomDebugOverlay(null);
       this.previewScene.setMultiDebugOverlay(null);
+      this.previewScene.setPreviewAnimBlueprint(null);
       this.previewScene.clearMultiPreview();
       this.previewOwnerId = ownerId;
 
@@ -1793,6 +1646,7 @@ export class DojoEngine {
       this.previewOwnerId = null;
       this.previewScene.setCustomDebugOverlay(null);
       this.previewScene.setMultiDebugOverlay(null);
+      this.previewScene.setPreviewAnimBlueprint(null);
       this.previewScene.clearMultiPreview();
     }
   }
@@ -1908,6 +1762,10 @@ export class DojoEngine {
     overlay: PreviewMultiDebugOverlay | null,
   ): void {
     this.previewScene.setMultiDebugOverlay(overlay);
+  }
+
+  public setPreviewAnimBlueprint(doc: AnimBlueprintDoc | null): void {
+    this.previewScene.setPreviewAnimBlueprint(doc);
   }
 
   public getPreviewSkeleton(): DojoSkeleton | null {
@@ -2070,6 +1928,8 @@ export class DojoEngine {
     if (!this.motionMatcher || !this.characterController) return;
     this.smoothedCharVel.set(0, 0, 0);
     this.rootMotionSteerer.reset();
+    this.animPipeline.reset();
+    this.pendingPipelineTeleport = true;
     this.motionMatcher.resetState(
       this.characterController.position,
       this.characterController.quaternion,
@@ -2111,6 +1971,8 @@ export class DojoEngine {
   public setAnimMode(mode: AnimGraphMode): void {
     if (!this.animPlayer) return;
     this.animPlayer.mode = mode;
+    this.animPipeline.reset();
+    this.pendingPipelineTeleport = true;
     if (mode === 'motion_matching' && this.motionMatcher && this.characterController) {
       this.motionMatcher.resetState(
         this.characterController.position,
@@ -2176,6 +2038,83 @@ export class DojoEngine {
     this.rebuildAndNotifySnapshot();
   }
 
+  public setEnableFootLock(enabled: boolean): void {
+    this.enableFootLock = enabled;
+    this.animPipeline.setFootLockEnabled(enabled);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setFootLockParams(patch: Partial<FootLockNodeParams>): void {
+    this.animPipeline.patchFootLockParams(patch);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public getActiveAnimBlueprintPath(): string {
+    return this.activeBlueprintPath;
+  }
+
+  public applyAnimBlueprintDoc(
+    doc: AnimBlueprintDoc,
+    assetPath?: string,
+    syncMotionSource = true,
+  ): void {
+    if (assetPath !== undefined) {
+      this.activeBlueprintPath = assetPath;
+    }
+    this.animPipeline.loadBlueprint(doc, assetPath);
+
+    const flNode = this.animPipeline.getFootLockNode();
+    if (flNode) {
+      this.enableFootLock = flNode.enabled;
+    }
+
+    const mmParams = this.animPipeline.getMotionMatchingParams();
+    const inertParams = this.animPipeline.getInertializationParams();
+    if (this.motionMatcher) {
+      const overridePatch: Partial<MotionMatchingRuntimeOverrides> = {};
+      if (mmParams) {
+        overridePatch.driveMode = mmParams.driveMode;
+        overridePatch.searchMode = mmParams.searchMode;
+        overridePatch.enablePlayRateWarping = mmParams.enablePlayRateWarping;
+      }
+      if (inertParams) {
+        overridePatch.useInertialization = inertParams.mode === 'inertialization';
+        overridePatch.blendTime = inertParams.blendTime;
+      }
+      if (Object.keys(overridePatch).length > 0) {
+        this.motionMatcher.setOverrides(overridePatch);
+      }
+      if (
+        syncMotionSource &&
+        mmParams?.sourcePath &&
+        mmParams.sourcePath !== this.activeMotionDbPath
+      ) {
+        void this.loadMotionMatchingDatabase(mmParams.sourcePath).catch(() => {});
+      }
+    }
+
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public async loadAnimBlueprint(
+    assetPath: string,
+    syncMotionSource = true,
+  ): Promise<void> {
+    const seq = ++this.blueprintLoadSeq;
+    this.activeBlueprintPath = assetPath;
+    if (!assetPath) {
+      this.applyAnimBlueprintDoc(
+        createDefaultAnimBlueprintDoc(),
+        '',
+        syncMotionSource,
+      );
+      return;
+    }
+    const doc = await dojoAssetManager.loadAnimBlueprint(assetPath);
+    if (this.isDisposed || seq !== this.blueprintLoadSeq) return;
+    this.applyAnimBlueprintDoc(doc, assetPath, syncMotionSource);
+  }
+
   public triggerAttackMontage(): void {
     if (!this.animPlayer) return;
     if (this.animPlayer.attackClipName) {
@@ -2195,6 +2134,8 @@ export class DojoEngine {
     this.characterController.quaternion.identity();
     this.smoothedCharVel.set(0, 0, 0);
     this.rootMotionSteerer.reset();
+    this.animPipeline.reset();
+    this.pendingPipelineTeleport = true;
     this.trailPoints.length = 0;
     if (this.motionMatcher) {
       this.motionMatcher.resetState(
@@ -2439,6 +2380,38 @@ export class DojoEngine {
     return next;
   }
 
+  private reuseAnimBlueprintSnapshot(
+    prev: AnimBlueprintDebugSnapshot | undefined,
+    next: AnimBlueprintDebugSnapshot,
+  ): AnimBlueprintDebugSnapshot {
+    if (
+      prev &&
+      prev.assetPath === next.assetPath &&
+      prev.name === next.name &&
+      prev.valid === next.valid &&
+      prev.issueCount === next.issueCount &&
+      prev.compiledNodes === next.compiledNodes &&
+      prev.footLockNodeId === next.footLockNodeId &&
+      prev.footLockEnabled === next.footLockEnabled &&
+      prev.footLockParams === next.footLockParams &&
+      prev.groundFootIKEnabled === next.groundFootIKEnabled &&
+      prev.pelvisOffsetY === next.pelvisOffsetY &&
+      prev.leftFoot.state === next.leftFoot.state &&
+      prev.leftFoot.lockAlpha === next.leftFoot.lockAlpha &&
+      prev.leftFoot.contactValue === next.leftFoot.contactValue &&
+      prev.leftFoot.offsetDistance === next.leftFoot.offsetDistance &&
+      prev.leftFoot.usedCurve === next.leftFoot.usedCurve &&
+      prev.rightFoot.state === next.rightFoot.state &&
+      prev.rightFoot.lockAlpha === next.rightFoot.lockAlpha &&
+      prev.rightFoot.contactValue === next.rightFoot.contactValue &&
+      prev.rightFoot.offsetDistance === next.rightFoot.offsetDistance &&
+      prev.rightFoot.usedCurve === next.rightFoot.usedCurve
+    ) {
+      return prev;
+    }
+    return next;
+  }
+
   private rebuildAndNotifySnapshot(): void {
     const next = this.buildSnapshot(Boolean(this.currentAsset));
     if (areSnapshotsShallowEqual(this.snapshotCache, next)) {
@@ -2483,6 +2456,7 @@ export class DojoEngine {
         extractRootMotion: true,
         lockInPlaceWhenNoExtract: false,
         enableFootIK: this.enableFootIK,
+        enableFootLock: this.enableFootLock,
         isGrounded: true,
         position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
         speedHorizontal: 0,
@@ -2497,6 +2471,7 @@ export class DojoEngine {
         lightningEnabled: this.lightningEnabled,
         lightningIntensity: this.lightningIntensity,
         motionMatching: EMPTY_MM_SNAPSHOT,
+        animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
       };
     }
 
@@ -2534,6 +2509,7 @@ export class DojoEngine {
         extractRootMotion: this.previewScene.extractRootMotion,
         lockInPlaceWhenNoExtract: false,
         enableFootIK: false,
+        enableFootLock: false,
 
         isGrounded: true,
         position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
@@ -2563,6 +2539,7 @@ export class DojoEngine {
         lightningEnabled: this.lightningEnabled,
         lightningIntensity: this.lightningIntensity,
         motionMatching: EMPTY_MM_SNAPSHOT,
+        animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
       };
     }
 
@@ -2630,6 +2607,7 @@ export class DojoEngine {
       extractRootMotion: this.animPlayer.extractRootMotion,
       lockInPlaceWhenNoExtract: this.animPlayer.lockInPlaceWhenNoExtract,
       enableFootIK: this.enableFootIK,
+      enableFootLock: this.enableFootLock,
 
       isGrounded: this.characterController.isGrounded,
       position: this.reuseVec3Tuple(
@@ -2661,6 +2639,10 @@ export class DojoEngine {
       lightningEnabled: this.lightningEnabled,
       lightningIntensity: this.lightningIntensity,
       motionMatching: mmSnap,
+      animBlueprint: this.reuseAnimBlueprintSnapshot(
+        prev?.animBlueprint,
+        this.animPipeline.getDebugSnapshot(this.animEvalCtx),
+      ),
     };
   }
 }

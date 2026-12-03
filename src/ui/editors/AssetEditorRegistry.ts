@@ -6,6 +6,7 @@ import { PoseSchemaEditorView } from './PoseSchemaEditorView';
 import { MotionDbEditorView } from './MotionDbEditorView';
 import { NormalizationSetEditorView } from './NormalizationSetEditorView';
 import { ChooserEditorView } from './ChooserEditorView';
+import { AnimBlueprintEditorView } from './AnimBlueprintEditorView';
 
 const editorRegistry = new Map<AssetKind, RegisteredAssetEditor>();
 
@@ -62,4 +63,11 @@ registerAssetEditor({
   title: 'Motion Matching Chooser 编辑器',
   badge: 'CHOOSER',
   component: ChooserEditorView,
+});
+
+registerAssetEditor({
+  kind: 'anim_blueprint',
+  title: '动画蓝图编辑器',
+  badge: 'ABP',
+  component: AnimBlueprintEditorView,
 });

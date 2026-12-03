@@ -8,6 +8,7 @@ import {
   IconActivity,
   IconArrowLeft,
   IconArrowRight,
+  IconBlueprint,
   IconChevronDown,
   IconClose,
   IconCompass,
@@ -23,6 +24,7 @@ import {
   IconSchema,
   IconSearch,
   IconTrash,
+  IconUeFolder,
   IconUpload,
 } from '../icons/DojoIcons';
 import { SegmentedControl } from '../inspector';
@@ -74,7 +76,6 @@ function getZoomMetrics(zoom: number): {
   minCardWidth: number;
   cardHeight: number;
   metaHeight: number;
-  iconSize: number;
 } {
   if (zoom < 34) {
     const t = zoom / 33;
@@ -83,7 +84,6 @@ function getZoomMetrics(zoom: number): {
       minCardWidth: Math.round(168 + t * 52),
       cardHeight: Math.round(52 + t * 10),
       metaHeight: 0,
-      iconSize: 12,
     };
   }
   if (zoom < 68) {
@@ -95,7 +95,6 @@ function getZoomMetrics(zoom: number): {
       minCardWidth: tileSize,
       cardHeight: tileSize + metaHeight,
       metaHeight,
-      iconSize: Math.round(30 + t * 10),
     };
   }
   const t = (zoom - 68) / 32;
@@ -106,7 +105,6 @@ function getZoomMetrics(zoom: number): {
     minCardWidth: tileSize,
     cardHeight: tileSize + metaHeight,
     metaHeight,
-    iconSize: Math.round(40 + t * 16),
   };
 }
 
@@ -126,7 +124,8 @@ function matchesKindFilter(
       entry.kind === 'pose_schema' ||
       entry.kind === 'motion_db' ||
       entry.kind === 'normalization_set' ||
-      entry.kind === 'motion_chooser'
+      entry.kind === 'motion_chooser' ||
+      entry.kind === 'anim_blueprint'
     );
   }
   return entry.kind === kindFilter;
@@ -174,6 +173,12 @@ function getAssetTypeMeta(kind: AssetEntry['kind']): {
         badgeLabel: 'CHOOSER',
         fullTypeLabel: 'Motion Chooser',
       };
+    case 'anim_blueprint':
+      return {
+        accentClass: 'ue-abp',
+        badgeLabel: 'ABP',
+        fullTypeLabel: 'Anim Blueprint',
+      };
   }
 }
 
@@ -219,7 +224,6 @@ export const AssetBrowser = memo(function AssetBrowser({
     minCardWidth,
     cardHeight: baseCardHeight,
     metaHeight,
-    iconSize,
   } = useMemo(() => getZoomMetrics(zoom), [zoom]);
 
   useEffect(() => {
@@ -510,6 +514,12 @@ export const AssetBrowser = memo(function AssetBrowser({
   const tileWidth = tier === 'compact' ? 0 : Math.min(minCardWidth, innerWidth);
   const cardHeight =
     tier === 'compact' ? baseCardHeight : tileWidth + metaHeight;
+  const assetIconSize =
+    tier === 'compact' ? 12 : Math.max(44, Math.round(tileWidth * 0.56));
+  const folderIconSize =
+    tier === 'compact'
+      ? Math.round(32 + (zoom / 33) * 6)
+      : Math.max(76, Math.round(tileWidth * 0.9));
   const rowStride = cardHeight + GRID_GAP;
   const totalRows = Math.ceil(gridItems.length / columns);
   const startRow = Math.max(0, Math.floor(scrollTop / rowStride) - OVERSCAN_ROWS);
@@ -672,6 +682,37 @@ export const AssetBrowser = memo(function AssetBrowser({
     }
   };
 
+  const handleCreateAnimBlueprint = async (baseDir: string = selectedDir) => {
+    const raw = window.prompt(
+      'New Animation Blueprint Name:',
+      'ABP_NewLocomotion',
+    );
+    if (!raw) return;
+    const clean = raw.trim().replace(/[\\/]+/g, '');
+    if (!clean) return;
+    const defaultSource =
+      catalog.entries.find((e) => e.kind === 'motion_chooser')?.path ??
+      catalog.entries.find((e) => e.kind === 'motion_db')?.path ??
+      'motion/gasp_dense/CHT_GASP_Dense.dchooser.json';
+    try {
+      const createdPath = await dojoAssetManager.createAnimBlueprint(
+        baseDir || 'motion',
+        clean,
+        defaultSource,
+      );
+      await onRefresh();
+      onToast(`Created assets/${createdPath}`, 'success');
+      const refreshed = await dojoAssetManager.listAssets();
+      const createdEntry = refreshed.entries.find((e) => e.path === createdPath);
+      if (createdEntry) onOpenAsset(createdEntry);
+    } catch (err) {
+      onToast(
+        `Create anim blueprint failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  };
+
   const handleRename = async (entry: AssetEntry) => {
     const raw = window.prompt('Rename Asset:', entry.name);
     if (!raw) return;
@@ -814,6 +855,12 @@ export const AssetBrowser = memo(function AssetBrowser({
                     label: 'Motion Matching Chooser...',
                     icon: <IconCompass size={11} />,
                     onSelect: () => void handleCreateMotionChooser(),
+                  },
+                  {
+                    id: 'new_anim_blueprint',
+                    label: 'Animation Blueprint...',
+                    icon: <IconBlueprint size={11} />,
+                    onSelect: () => void handleCreateAnimBlueprint(),
                   },
                 ],
               },
@@ -1111,6 +1158,13 @@ export const AssetBrowser = memo(function AssetBrowser({
                       onSelect: () =>
                         void handleCreateMotionChooser(selectedDir),
                     },
+                    {
+                      id: 'new_anim_blueprint_ctx',
+                      label: 'New Animation Blueprint...',
+                      icon: <IconBlueprint size={11} />,
+                      onSelect: () =>
+                        void handleCreateAnimBlueprint(selectedDir),
+                    },
                   ],
                 },
                 {
@@ -1201,19 +1255,21 @@ export const AssetBrowser = memo(function AssetBrowser({
                       return (
                         <div
                           key={key}
-                          className={`dojo-asset-card compact ue-folder ${isSelected ? 'selected' : ''}`}
+                          className={`dojo-folder-tile compact ${isSelected ? 'selected' : ''}`}
                           style={{ height: cardHeight }}
                           title={`assets/${item.path} (${item.count} items · Double-click to open)`}
                           onClick={() => setSelectedKey(key)}
                           onDoubleClick={() => navigateToDir(item.path)}
                           onContextMenu={onFolderCtxMenu}
                         >
-                          <span className="dojo-asset-card-accent-left ue-folder" />
-                          <div className="dojo-asset-card-name multiline">
-                            {item.name}
-                          </div>
-                          <div className="dojo-asset-compact-foot">
-                            <span className="dojo-pill-badge ue-folder">DIR</span>
+                          <IconUeFolder
+                            size={folderIconSize}
+                            className="dojo-ue-folder-svg compact"
+                          />
+                          <div className="dojo-folder-tile-compact-body">
+                            <div className="dojo-folder-tile-name left">
+                              {item.name}
+                            </div>
                             <span className="dojo-tree-count">{item.count}</span>
                           </div>
                         </div>
@@ -1223,25 +1279,22 @@ export const AssetBrowser = memo(function AssetBrowser({
                     return (
                       <div
                         key={key}
-                        className={`dojo-asset-card ${tier} ue-folder ${isSelected ? 'selected' : ''}`}
+                        className={`dojo-folder-tile ${tier} ${isSelected ? 'selected' : ''}`}
                         style={{ height: cardHeight }}
-                        title={`assets/${item.path} (Double-click to open)`}
+                        title={`assets/${item.path} (${item.count} items · Double-click to open)`}
                         onClick={() => setSelectedKey(key)}
                         onDoubleClick={() => navigateToDir(item.path)}
                         onContextMenu={onFolderCtxMenu}
                       >
-                        <div className="dojo-asset-card-thumb ue-folder">
-                          <IconFolder size={iconSize} />
+                        <div className="dojo-folder-tile-thumb">
+                          <IconUeFolder
+                            size={folderIconSize}
+                            className="dojo-ue-folder-svg"
+                          />
                         </div>
-                        <span className="dojo-asset-card-bar ue-folder" />
-                        <div className="dojo-asset-card-meta">
-                          <div className="dojo-asset-card-name multiline">
+                        <div className="dojo-folder-tile-meta">
+                          <div className="dojo-folder-tile-name">
                             {item.name}
-                          </div>
-                          <div className="dojo-asset-card-foot">
-                            <span className="dojo-asset-type-label ue-folder">
-                              Folder · {item.count}
-                            </span>
                           </div>
                         </div>
                       </div>
@@ -1358,17 +1411,19 @@ export const AssetBrowser = memo(function AssetBrowser({
                             decoding="async"
                           />
                         ) : entry.kind === 'model' ? (
-                          <IconCube size={iconSize} />
+                          <IconCube size={assetIconSize} />
                         ) : entry.kind === 'animation' ? (
-                          <IconFilm size={iconSize} />
+                          <IconFilm size={assetIconSize} />
                         ) : entry.kind === 'pose_schema' ? (
-                          <IconSchema size={iconSize} />
+                          <IconSchema size={assetIconSize} />
                         ) : entry.kind === 'normalization_set' ? (
-                          <IconActivity size={iconSize} />
+                          <IconActivity size={assetIconSize} />
                         ) : entry.kind === 'motion_chooser' ? (
-                          <IconCompass size={iconSize} />
+                          <IconCompass size={assetIconSize} />
+                        ) : entry.kind === 'anim_blueprint' ? (
+                          <IconBlueprint size={assetIconSize} />
                         ) : (
-                          <IconDatabase size={iconSize} />
+                          <IconDatabase size={assetIconSize} />
                         )}
 
                         <div className="dojo-asset-thumb-badges">

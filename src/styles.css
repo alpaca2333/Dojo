@@ -1967,11 +1967,6 @@ body,
   background: #1d607d;
 }
 
-.dojo-asset-card-bar.ue-folder,
-.dojo-asset-card-accent-left.ue-folder {
-  background: #d4a843;
-}
-
 .dojo-pill-badge.ue-model {
   background: rgba(241, 163, 241, 0.18);
   color: #f6bef6;
@@ -1990,11 +1985,6 @@ body,
 .dojo-pill-badge.ue-mmdb {
   background: rgba(29, 96, 125, 0.34);
   color: #5cb8df;
-}
-
-.dojo-pill-badge.ue-folder {
-  background: rgba(212, 168, 67, 0.2);
-  color: #f0c966;
 }
 
 .dojo-pill-badge.ue-meta {
@@ -2254,6 +2244,7 @@ body,
   flex: none;
   width: 100%;
   aspect-ratio: 1 / 1;
+  box-sizing: border-box;
   background:
     radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.035), transparent 72%),
     var(--gray-sunken);
@@ -2262,6 +2253,118 @@ body,
   justify-content: center;
   color: var(--text-secondary);
   overflow: hidden;
+}
+
+.dojo-asset-card-thumb:not(.has-image) {
+  padding-top: 8px;
+}
+
+.dojo-asset-card-thumb > .dojo-icon {
+  stroke-width: 1.15;
+}
+
+.dojo-asset-card.large .dojo-asset-card-thumb > .dojo-icon {
+  stroke-width: 1.05;
+}
+
+/* UE5 Content Browser frameless folder tile (no square card box, larger graphic) */
+.dojo-folder-tile {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background 0.12s ease;
+}
+
+.dojo-folder-tile:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.dojo-folder-tile.selected {
+  background: var(--blue-tint-soft);
+  box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.55);
+}
+
+.dojo-folder-tile-thumb {
+  position: relative;
+  flex: none;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 4px;
+}
+
+.dojo-ue-folder-svg {
+  display: block;
+  flex-shrink: 0;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.52));
+  transition: filter 0.12s ease;
+}
+
+.dojo-folder-tile:hover .dojo-ue-folder-svg {
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.58)) brightness(1.08);
+}
+
+.dojo-ue-folder-svg.compact {
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.45));
+}
+
+.dojo-folder-tile-meta {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 9px 5px 4px;
+  box-sizing: border-box;
+}
+
+.dojo-folder-tile-name {
+  width: 100%;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.dojo-folder-tile-name.left {
+  text-align: left;
+  font-size: 11px;
+}
+
+.dojo-folder-tile.compact {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 4px 8px;
+}
+
+.dojo-folder-tile-compact-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .dojo-asset-card-thumb.ue-model {
@@ -2278,10 +2381,6 @@ body,
 
 .dojo-asset-card-thumb.ue-mmdb {
   color: #4aa5cd;
-}
-
-.dojo-asset-card-thumb.ue-folder {
-  color: #d4a843;
 }
 
 .dojo-asset-card-thumb.has-image {
@@ -3524,5 +3623,350 @@ body,
   color: var(--text-muted);
   flex-shrink: 0;
 }
+
+/* ==================== Anim Blueprint Asset Accent & Graph Editor ==================== */
+
+.dojo-asset-card-bar.ue-abp,
+.dojo-asset-card-accent-left.ue-abp {
+  background: #f59e0b;
+}
+
+.dojo-pill-badge.ue-abp {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
+.dojo-asset-card-thumb.ue-abp {
+  color: #fbbf24;
+}
+
+.dojo-abp-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--gray-sunken);
+  overflow: hidden;
+}
+
+.dojo-abp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--gray-panel);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+}
+
+.dojo-abp-toolbar-left,
+.dojo-abp-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dojo-abp-zoom-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  min-width: 34px;
+  text-align: right;
+}
+
+.dojo-abp-canvas {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background: #0d0e11;
+  cursor: grab;
+  touch-action: none;
+}
+
+.dojo-abp-canvas:active {
+  cursor: grabbing;
+}
+
+.dojo-abp-grid-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+}
+
+.dojo-abp-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+.dojo-abp-wires-svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 4000px;
+  height: 3000px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.dojo-abp-wire-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14px;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.dojo-abp-wire {
+  fill: none;
+  stroke-width: 2.2px;
+  pointer-events: none;
+}
+
+.dojo-abp-wire.local {
+  stroke: var(--blue-400);
+}
+
+.dojo-abp-wire.component {
+  stroke: #34d399;
+}
+
+.dojo-abp-wire.physics-sync {
+  stroke: var(--orange-400);
+  stroke-dasharray: 6 4;
+}
+
+.dojo-abp-wire.pending {
+  stroke: #fbbf24;
+  stroke-dasharray: 5 4;
+}
+
+.dojo-abp-wire.selected {
+  stroke: #ffffff;
+  stroke-width: 3.2px;
+}
+
+.dojo-abp-sync-pill-bg {
+  fill: #1b1611;
+  stroke: rgba(255, 146, 68, 0.72);
+  stroke-width: 1px;
+}
+
+.dojo-abp-sync-pill-text {
+  fill: #ffb47d;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.dojo-abp-node {
+  position: absolute;
+  background: rgba(24, 24, 28, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  cursor: default;
+  overflow: visible;
+}
+
+.dojo-abp-node.selected {
+  border-color: var(--blue-400);
+  box-shadow: 0 0 0 1px var(--blue-400), 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+.dojo-abp-node.bypassed {
+  opacity: 0.58;
+}
+
+.dojo-abp-node.unreachable {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.dojo-abp-node-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 5px 5px 0 0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: move;
+  background: var(--gray-elevated-2);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.dojo-abp-node.cat-source .dojo-abp-node-header {
+  background: linear-gradient(90deg, rgba(47, 129, 247, 0.34), rgba(32, 32, 36, 0.95));
+}
+
+.dojo-abp-node.cat-blend .dojo-abp-node-header {
+  background: linear-gradient(90deg, rgba(168, 85, 247, 0.34), rgba(32, 32, 36, 0.95));
+}
+
+.dojo-abp-node.cat-ik .dojo-abp-node-header {
+  background: linear-gradient(90deg, rgba(34, 197, 94, 0.3), rgba(32, 32, 36, 0.95));
+}
+
+.dojo-abp-node.cat-output .dojo-abp-node-header {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.36), rgba(32, 32, 36, 0.95));
+}
+
+.dojo-abp-node-tag {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.36);
+  color: var(--text-primary);
+}
+
+.dojo-abp-node-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-abp-node-rank {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+.dojo-abp-node-power {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.dojo-abp-node-power.on {
+  background: var(--status-green);
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.6);
+}
+
+.dojo-abp-node-power.off {
+  background: #52525b;
+}
+
+.dojo-abp-node-body {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 0;
+}
+
+.dojo-abp-pins-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.dojo-abp-pin-row {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.dojo-abp-pin-row.in {
+  padding-right: 6px;
+}
+
+.dojo-abp-pin-row.out {
+  padding-left: 6px;
+  justify-content: flex-end;
+}
+
+.dojo-abp-pin-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid #0d0e11;
+  cursor: crosshair;
+  flex-shrink: 0;
+  transition: transform 0.1s ease;
+}
+
+.dojo-abp-pin-row.in .dojo-abp-pin-dot {
+  margin-left: -6px;
+}
+
+.dojo-abp-pin-row.out .dojo-abp-pin-dot {
+  margin-right: -6px;
+}
+
+.dojo-abp-pin-dot:hover {
+  transform: scale(1.3);
+}
+
+.dojo-abp-pin-dot.local {
+  background: var(--blue-400);
+}
+
+.dojo-abp-pin-dot.component {
+  background: #34d399;
+}
+
+.dojo-abp-node-footer {
+  padding: 4px 8px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 0 0 5px 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-abp-issues-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.dojo-abp-issue-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  background: rgba(255, 122, 26, 0.1);
+  font-size: 10.5px;
+  color: var(--text-primary);
+}
+
+.dojo-abp-exec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dojo-abp-exec-divider {
+  margin: 4px 0;
+  padding: 3px 8px;
+  border-radius: 3px;
+  background: rgba(255, 122, 26, 0.14);
+  color: #ffb47d;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  text-align: center;
+}
+
 
 

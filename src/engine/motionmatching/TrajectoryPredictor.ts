@@ -14,7 +14,7 @@ import {
  *   (matches GASP Walk Stop 0.13s/0.15m, Run Stop 0.28s/0.62m, Sprint Stop 0.33s/1.14m)
  * - RotateTowardsMovementSpeed ~ 4.4 rad/s constant rate (matches GASP Reface Start 90/180)
  * - BendVelocityTowardsAcceleration = 0.0 (UE 5.8 default, preserves turn curvature)
- * - MaxControllerYawRate = 75 deg/s (UE 5.8 default 70 deg/s, predicts curved camera steering)
+ * - MaxControllerYawRate = 110 deg/s (covers GASP Run/Sprint Turn 90 curved arcs)
  */
 export const DEFAULT_TRAJECTORY_CONFIG: TrajectoryPredictorConfig = {
   historyCount: 10,
@@ -29,7 +29,7 @@ export const DEFAULT_TRAJECTORY_CONFIG: TrajectoryPredictorConfig = {
   brakingFriction: 0.8,
   rotateTowardsMovementSpeed: 4.4,
   bendVelocityTowardsAcceleration: 0.0,
-  maxControllerYawRate: THREE.MathUtils.degToRad(75),
+  maxControllerYawRate: THREE.MathUtils.degToRad(110),
 };
 
 const _vel = new THREE.Vector3();
@@ -144,7 +144,7 @@ export class TrajectoryPredictor {
           controllerYawRad - this.lastControllerYaw,
         );
         const maxRate =
-          cfg.maxControllerYawRate ?? THREE.MathUtils.degToRad(75);
+          cfg.maxControllerYawRate ?? THREE.MathUtils.degToRad(110);
         const rawRate = THREE.MathUtils.clamp(
           deltaYaw / dt,
           -maxRate,
@@ -255,7 +255,7 @@ export class TrajectoryPredictor {
           // Rotate desired acceleration & facing by controller yaw rate (UE 5.8 curved arc prediction)
           if (Math.abs(baseYawRate) > 1e-4) {
             // Gently decay predicted turn rate over long horizon to avoid tight spirals at +1.2s
-            const stepYaw = baseYawRate * Math.exp(-0.55 * simTime) * stepDt;
+            const stepYaw = baseYawRate * Math.exp(-0.35 * simTime) * stepDt;
             _stepYawQuat.setFromAxisAngle(_up, stepYaw);
             if (_acc.lengthSq() > 1e-6) {
               _acc.applyQuaternion(_stepYawQuat);

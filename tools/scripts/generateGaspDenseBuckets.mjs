@@ -478,7 +478,8 @@ const BUCKET_SPECS = [
       (a) =>
         a.baseName.startsWith('M_Neutral_Walk_Loop_') ||
         a.baseName.startsWith('M_Neutral_Walk_Shuffle_') ||
-        a.baseName.startsWith('M_Neutral_Transition_Run_to_Walk_'),
+        a.baseName.startsWith('M_Neutral_Transition_Run_to_Walk_') ||
+        /^M_Neutral_Walk_Turn_[LR]_090_/.test(a.baseName),
     ),
   },
   {
@@ -568,7 +569,8 @@ const BUCKET_SPECS = [
         a.baseName.startsWith('M_Neutral_Run_Loop_') ||
         a.baseName.startsWith('M_Neutral_Run_Shuffle_') ||
         a.baseName.startsWith('M_Neutral_Transition_Walk_to_Run_') ||
-        a.baseName.startsWith('M_Neutral_Transition_Sprint_to_Run_'),
+        a.baseName.startsWith('M_Neutral_Transition_Sprint_to_Run_') ||
+        /^M_Neutral_Run_Turn_[LR]_(090|135)_/.test(a.baseName),
     ),
   },
   {
@@ -645,7 +647,8 @@ const BUCKET_SPECS = [
       (a) =>
         a.baseName.startsWith('M_Neutral_Sprint_Loop_') ||
         a.baseName.startsWith('M_Neutral_Transition_Run_to_Sprint_') ||
-        a.baseName.startsWith('M_Neutral_Transition_Walk_to_Sprint_'),
+        a.baseName.startsWith('M_Neutral_Transition_Walk_to_Sprint_') ||
+        /^M_Neutral_Sprint_Turn_[LR]_090_/.test(a.baseName),
     ),
   },
   {
@@ -788,7 +791,11 @@ const BUCKET_SPECS = [
     continuingPoseCostBias: -0.01,
     blendTime: 0.35,
     tags: ['Loops', 'Crouch'],
-    clips: matchClips((a) => a.baseName.startsWith('M_Neutral_Crouch_Loop_')),
+    clips: matchClips(
+      (a) =>
+        a.baseName.startsWith('M_Neutral_Crouch_Loop_') ||
+        /^M_Neutral_Crouch_Turn_[LR]_(045|090|135)_/.test(a.baseName),
+    ),
   },
   {
     name: 'PSD_Dense_Crouch_Walk_Pivots',

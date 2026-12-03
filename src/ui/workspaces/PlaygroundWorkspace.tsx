@@ -121,6 +121,49 @@ export function PlaygroundWorkspace({
     [motionSourceEntries],
   );
 
+  const blueprintEntries = useMemo(
+    () => catalog.entries.filter((e) => e.kind === 'anim_blueprint'),
+    [catalog.entries],
+  );
+
+  const blueprintEntryByPath = useMemo(() => {
+    const map = new Map<string, AssetEntry>();
+    for (const bp of blueprintEntries) {
+      map.set(bp.path, bp);
+    }
+    return map;
+  }, [blueprintEntries]);
+
+  const blueprintOptions = useMemo<PickerOption[]>(
+    () =>
+      blueprintEntries.map((bp) => ({
+        value: bp.path,
+        label: bp.name,
+        sublabel: 'ABP',
+      })),
+    [blueprintEntries],
+  );
+
+  const handleSelectBlueprint = useCallback(
+    async (bpPath: string) => {
+      try {
+        await engine.loadAnimBlueprint(bpPath);
+        onToast(
+          bpPath
+            ? `Loaded Anim Blueprint ${bpPath}`
+            : 'Reverted to built-in default Anim Pipeline',
+          'success',
+        );
+      } catch (err) {
+        onToast(
+          `Blueprint load failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+      }
+    },
+    [engine, onToast],
+  );
+
   const handleSelectModel = useCallback(
     async (modelPath: string) => {
       try {
@@ -590,6 +633,30 @@ export function PlaygroundWorkspace({
 
           <PropertyCategory title="Motion & IK">
             <PropertyRow
+              label="Anim Blueprint"
+              fieldPath="animBlueprint.assetPath"
+              description="Active programmable animation pipeline (.dabp.json) driving pre-physics evaluation and post-physics Foot Lock / IK."
+            >
+              <ObjectPicker
+                kind="anim_blueprint"
+                value={snap.animBlueprint.assetPath}
+                options={blueprintOptions}
+                placeholder={snap.animBlueprint.name || 'Built-in Pipeline'}
+                onChange={(v) => void handleSelectBlueprint(v)}
+                onLocate={
+                  snap.animBlueprint.assetPath
+                    ? () => {
+                        const found = blueprintEntryByPath.get(
+                          snap.animBlueprint.assetPath,
+                        );
+                        if (found) onOpenAsset(found);
+                      }
+                    : undefined
+                }
+              />
+            </PropertyRow>
+
+            <PropertyRow
               label="Root Motion"
               fieldPath="extractRootMotion"
               description="Extract root bone displacement to drive character movement."
@@ -633,6 +700,178 @@ export function PlaygroundWorkspace({
                 onChange={(v) => engine.setEnableFootIK(v)}
               />
             </PropertyRow>
+
+            <PropertyRow
+              label="Foot Locking"
+              fieldPath="enableFootLock"
+              description="World-space stance foot locking via FootLockNode (eliminates sliding across Steered RM / Pure RM / CMC)."
+              defaultValueText="True"
+              isModified={!snap.enableFootLock}
+              onReset={() => engine.setEnableFootLock(true)}
+            >
+              <BoolToggle
+                checked={snap.enableFootLock}
+                onChange={(v) => engine.setEnableFootLock(v)}
+              />
+            </PropertyRow>
+
+            {snap.enableFootLock && snap.animBlueprint.footLockNodeId && (
+              <>
+                <PropertyRow
+                  label="Lock Mode"
+                  fieldPath="footLock.mode"
+                  description="Pivot Ball locks ball_l/r for natural heel lift; Pos+Rot pins world orientation; Pos Only pins ankle XZ."
+                  defaultValueText="Pivot Ball"
+                  indent={1}
+                >
+                  <SegmentedControl
+                    value={snap.animBlueprint.footLockParams.mode}
+                    options={[
+                      { value: 'pivot_ball', label: 'Pivot Ball' },
+                      { value: 'lock_pos_rot', label: 'Pos+Rot' },
+                      { value: 'lock_pos_only', label: 'Pos Only' },
+                    ]}
+                    onChange={(mode) => engine.setFootLockParams({ mode })}
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Signal Source"
+                  fieldPath="footLock.signalSource"
+                  description="Auto reads contact_l/r curves when present and falls back to foot height + speed kinematics."
+                  defaultValueText="Auto"
+                  indent={1}
+                >
+                  <SegmentedControl
+                    value={snap.animBlueprint.footLockParams.signalSource}
+                    options={[
+                      { value: 'auto', label: 'Auto' },
+                      { value: 'curve', label: 'Curve' },
+                      { value: 'kinematic', label: 'Kinematic' },
+                    ]}
+                    onChange={(signalSource) =>
+                      engine.setFootLockParams({ signalSource })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Unplant Radius"
+                  fieldPath="footLock.unplantRadius"
+                  description="Maximum horizontal deviation from FK foot before safety unlock triggers."
+                  defaultValueText="0.38 m"
+                  indent={1}
+                >
+                  <SpinBox
+                    value={snap.animBlueprint.footLockParams.unplantRadius}
+                    min={0.1}
+                    max={0.85}
+                    step={0.02}
+                    precision={2}
+                    unit="m"
+                    onChange={(unplantRadius) =>
+                      engine.setFootLockParams({ unplantRadius })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Unplant Angle"
+                  fieldPath="footLock.unplantAngleDeg"
+                  description="Maximum yaw/rotation deviation in Pos+Rot mode before safety unlock triggers."
+                  defaultValueText="45 deg"
+                  indent={1}
+                >
+                  <SpinBox
+                    value={snap.animBlueprint.footLockParams.unplantAngleDeg}
+                    min={10}
+                    max={120}
+                    step={5}
+                    precision={0}
+                    unit="°"
+                    onChange={(unplantAngleDeg) =>
+                      engine.setFootLockParams({ unplantAngleDeg })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Release Time"
+                  fieldPath="footLock.releaseDuration"
+                  description="Damped spring decay duration when releasing a locked foot back to FK."
+                  defaultValueText="0.08 s"
+                  indent={1}
+                >
+                  <SpinBox
+                    value={snap.animBlueprint.footLockParams.releaseDuration}
+                    min={0.02}
+                    max={0.3}
+                    step={0.01}
+                    precision={2}
+                    unit="s"
+                    onChange={(releaseDuration) =>
+                      engine.setFootLockParams({ releaseDuration })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Debug Anchors"
+                  fieldPath="debugFlags.showFootLockDebug"
+                  description="Draw world lock anchor rings and FK-to-lock pull lines in the 3D viewport."
+                  defaultValueText="False"
+                  indent={1}
+                >
+                  <BoolToggle
+                    checked={snap.debugFlags.showFootLockDebug}
+                    onChange={(showFootLockDebug) =>
+                      engine.setDebugFlags({ showFootLockDebug })
+                    }
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Foot State"
+                  description="Real-time Left / Right foot lock state, contact curve value, and pull offset."
+                  readonly
+                  indent={1}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: 4,
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span
+                      className={`dojo-pill-badge ${
+                        snap.animBlueprint.leftFoot.state === 'locked'
+                          ? 'green'
+                          : snap.animBlueprint.leftFoot.state === 'releasing'
+                            ? 'orange'
+                            : ''
+                      }`}
+                    >
+                      L:{snap.animBlueprint.leftFoot.state.toUpperCase()} (
+                      {snap.animBlueprint.leftFoot.contactValue.toFixed(2)})
+                    </span>
+                    <span
+                      className={`dojo-pill-badge ${
+                        snap.animBlueprint.rightFoot.state === 'locked'
+                          ? 'green'
+                          : snap.animBlueprint.rightFoot.state === 'releasing'
+                            ? 'orange'
+                            : ''
+                      }`}
+                    >
+                      R:{snap.animBlueprint.rightFoot.state.toUpperCase()} (
+                      {snap.animBlueprint.rightFoot.contactValue.toFixed(2)})
+                    </span>
+                  </div>
+                </PropertyRow>
+              </>
+            )}
           </PropertyCategory>
         </PropertyInspector>
       );
@@ -921,6 +1160,9 @@ export function PlaygroundWorkspace({
     handleResetToMannequin,
     motionSourceByPath,
     motionSourceOptions,
+    blueprintEntryByPath,
+    blueprintOptions,
+    handleSelectBlueprint,
     loadingDb,
     handleSelectMotionDb,
     onOpenAsset,

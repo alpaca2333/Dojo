@@ -1,3 +1,5 @@
+import { useId } from 'react';
+
 export interface IconProps {
   size?: number;
   className?: string;
@@ -318,6 +320,77 @@ export function IconFolder({ size = 14, className }: IconProps) {
   );
 }
 
+/**
+ * UE5 Content Browser style filled folder tile graphic (warm ochre-gold with
+ * recessed tab crease and soft bevel, no outer card frame).
+ */
+export function IconUeFolder({ size = 88, className }: IconProps) {
+  const uid = useId();
+  const tabGradId = `${uid}-tab`;
+  const bodyGradId = `${uid}-body`;
+  const bevelGradId = `${uid}-bevel`;
+  const height = Math.round(size * (82 / 104));
+
+  return (
+    <svg
+      width={size}
+      height={height}
+      viewBox="0 0 104 82"
+      fill="none"
+      className={className ? `dojo-icon ${className}` : 'dojo-icon'}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={tabGradId} x1="25" y1="3" x2="25" y2="25" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#9f7d46" />
+          <stop offset="52%" stopColor="#866737" />
+          <stop offset="100%" stopColor="#463317" />
+        </linearGradient>
+        <linearGradient id={bodyGradId} x1="68" y1="10" x2="10" y2="79" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#96743f" />
+          <stop offset="48%" stopColor="#a7834a" />
+          <stop offset="100%" stopColor="#b08b4f" />
+        </linearGradient>
+        <linearGradient id={bevelGradId} x1="52" y1="11" x2="52" y2="78" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#f5dfb3" stopOpacity="0.34" />
+          <stop offset="75%" stopColor="#f5dfb3" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {/* Back tab with recessed shadow crease */}
+      <path
+        d="M2 7.2C2 4.88 3.88 3 6.2 3H38.6C39.82 3 40.98 3.53 41.78 4.45L47.1 10.55C47.34 10.82 47.43 11.18 47.36 11.54L44.8 25.4H2V7.2Z"
+        fill={`url(#${tabGradId})`}
+      />
+      {/* Subtle top edge highlight on back tab */}
+      <path
+        d="M6.2 3.55H38.6C39.65 3.55 40.66 4.01 41.35 4.8L46.45 10.65"
+        stroke="#e8cb94"
+        strokeOpacity="0.24"
+        strokeWidth="1"
+        strokeLinecap="round"
+      />
+      {/* Main front flap rising smoothly on the right shoulder */}
+      <path
+        d="M2 20.6C2 19.44 2.94 18.5 4.1 18.5H39.1C40.38 18.5 41.58 17.92 42.38 16.92L47.05 11.08C47.25 10.83 47.55 10.68 47.88 10.68H97.8C100.12 10.68 102 12.56 102 14.88V76.9C102 77.5 101.5 78 100.9 78H3.1C2.5 78 2 77.5 2 76.9V20.6Z"
+        fill={`url(#${bodyGradId})`}
+      />
+      {/* Soft top-rim inner highlight */}
+      <path
+        d="M2.6 76.8V20.6C2.6 19.77 3.27 19.1 4.1 19.1H39.1C40.56 19.1 41.94 18.44 42.85 17.3L47.52 11.46C47.61 11.35 47.74 11.28 47.88 11.28H97.8C99.79 11.28 101.4 12.89 101.4 14.88V76.8"
+        stroke={`url(#${bevelGradId})`}
+        strokeWidth="1.2"
+        fill="none"
+      />
+      {/* Crisp dark bottom rim */}
+      <path
+        d="M2 76.8H102C102 77.74 101.24 78.5 100.3 78.5H3.7C2.76 78.5 2 77.74 2 76.8Z"
+        fill="#5a421f"
+        fillOpacity="0.65"
+      />
+    </svg>
+  );
+}
+
 export function IconPlus({ size = 13, className }: IconProps) {
   return (
     <svg {...baseProps(size, className)}>
@@ -461,6 +534,17 @@ export function IconCompass({ size = 14, className }: IconProps) {
     <svg {...baseProps(size, className)}>
       <circle cx="8" cy="8" r="5.6" />
       <path d="M10.4 5.6L9 9L5.6 10.4L7 7L10.4 5.6Z" />
+    </svg>
+  );
+}
+
+export function IconBlueprint({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="2" y="3" width="4.2" height="3.6" rx="0.8" />
+      <rect x="2" y="9.4" width="4.2" height="3.6" rx="0.8" />
+      <rect x="9.8" y="6.2" width="4.2" height="3.6" rx="0.8" />
+      <path d="M6.2 4.8H8V8H9.8M6.2 11.2H8V8" />
     </svg>
   );
 }

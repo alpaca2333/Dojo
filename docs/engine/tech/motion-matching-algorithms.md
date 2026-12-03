@@ -93,7 +93,7 @@
 - **未来预测（Prediction）**：固定采样间隔 `0.15s`、8 个样本（覆盖 `[0s, +1.20s]`），基于当前速度 \(v\)、期望输入方向与目标速度 \(v_{\text{target}}\) 逐步积分：
   - **加速态**（有输入）：结合地面摩擦牵引转向与加速度限幅，支持 `bendVelocityTowardsAcceleration` 将初始速度方向向加速度方向弯曲以获得更灵敏的急转预测；
   - **刹车态**（无输入）：采用与 UE 一致的子步进摩擦 + 恒定刹车减速度积分，速度反向时立即归零防倒滑；
-  - **朝向预测**：对标 UE 5.8 `QInterpConstantTo`，向期望加速度/移动方向以恒定角速度 `rotateTowardsMovementSpeed = 4.4 rad/s`（约 `252°/s`，标定自 GASP Walk/Run/Sprint `Reface_Start_F_*_090/180` 实际根旋转曲线）旋转，消除大角差指数 Slerp 过冲导致的 180° 起步失配。
+  - **朝向预测**：对标 UE 5.8 `QInterpConstantTo`，向期望加速度/移动方向以恒定角速度 `rotateTowardsMovementSpeed = 4.4 rad/s`（约 `252°/s`，标定自 GASP Walk/Run/Sprint `Reface_Start_F_*_090/180` 实际根旋转曲线）旋转，消除大角差指数 Slerp 过冲导致的 180° 起步失配；同时相机转向预测角速度上限设为 `110°/s`（衰减系数 `0.35`）并将 Walk/Run/Sprint/Crouch 的 `*_Turn_045/090/135` 弧线片段纳入对应 `Loops` 桶，使鼠标滑转绕弯与 90° 拐弯能够直接命中真实弯道动画。
 
 ---
 

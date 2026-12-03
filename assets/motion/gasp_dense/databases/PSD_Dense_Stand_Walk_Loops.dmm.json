@@ -244,6 +244,54 @@
         0
       ],
       "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_Loops_a18",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_L_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_Loops_a19",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_L_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_Loops_a20",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_R_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_Loops_a21",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_R_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
     }
   ]
 }

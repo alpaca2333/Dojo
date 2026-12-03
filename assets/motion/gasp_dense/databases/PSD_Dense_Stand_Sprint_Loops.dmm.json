@@ -67,7 +67,7 @@
     },
     {
       "id": "PSD_Dense_Stand_Sprint_Loops_a3",
-      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Run_to_Sprint_Lfoot.danim",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_090_Lfoot.danim",
       "enabled": true,
       "disableReselection": true,
       "loopingOverride": "no_loop",
@@ -79,7 +79,7 @@
     },
     {
       "id": "PSD_Dense_Stand_Sprint_Loops_a4",
-      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Run_to_Sprint_Rfoot.danim",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_090_Rfoot.danim",
       "enabled": true,
       "disableReselection": true,
       "loopingOverride": "no_loop",
@@ -91,7 +91,7 @@
     },
     {
       "id": "PSD_Dense_Stand_Sprint_Loops_a5",
-      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Walk_to_Sprint_Lfoot.danim",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_090_Lfoot.danim",
       "enabled": true,
       "disableReselection": true,
       "loopingOverride": "no_loop",
@@ -103,6 +103,54 @@
     },
     {
       "id": "PSD_Dense_Stand_Sprint_Loops_a6",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Loops_a7",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Run_to_Sprint_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Loops_a8",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Run_to_Sprint_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Loops_a9",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Walk_to_Sprint_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Loops_a10",
       "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Walk_to_Sprint_Rfoot.danim",
       "enabled": true,
       "disableReselection": true,

@@ -34,6 +34,11 @@ import {
   collectChooserDatabasePaths,
   createDefaultPoseSearchChooser,
 } from '../motionmatching/PoseSearchChooser';
+import {
+  AnimBlueprintDoc,
+  createDefaultAnimBlueprintDoc,
+  normalizeAnimBlueprintDoc,
+} from '../anim/pipeline/AnimBlueprintTypes';
 
 export type AssetKind =
   | 'model'
@@ -41,7 +46,8 @@ export type AssetKind =
   | 'pose_schema'
   | 'motion_db'
   | 'normalization_set'
-  | 'motion_chooser';
+  | 'motion_chooser'
+  | 'anim_blueprint';
 
 export interface MotionMatchingRuntimeBundle {
   sourceKind: 'database' | 'chooser';
@@ -443,6 +449,41 @@ export class DojoAssetManager {
     const relPath = joinAssetPath(destDir, `${cleanName}.dchooser.json`);
     const doc = createDefaultPoseSearchChooser(cleanName, fallbackDatabasePath);
     await this.saveMotionChooser(relPath, doc);
+    return relPath;
+  }
+
+  public async loadAnimBlueprint(relPath: string): Promise<AnimBlueprintDoc> {
+    const text = await this.readFileText(relPath);
+    if (!text) {
+      throw new Error(`Animation Blueprint not found: "${relPath}"`);
+    }
+    const parsed = JSON.parse(text) as Partial<AnimBlueprintDoc>;
+    const fallbackName =
+      relPath
+        .split('/')
+        .pop()
+        ?.replace(/\.dabp\.json$/i, '') ?? 'ABP_Untitled';
+    return normalizeAnimBlueprintDoc(parsed, fallbackName);
+  }
+
+  public async saveAnimBlueprint(
+    relPath: string,
+    doc: AnimBlueprintDoc,
+  ): Promise<void> {
+    await this.writeFileJson(relPath, doc);
+  }
+
+  public async createAnimBlueprint(
+    dir: string,
+    name: string,
+    motionSourcePath = 'motion/gasp_dense/CHT_GASP_Dense.dchooser.json',
+  ): Promise<string> {
+    const cleanName =
+      sanitizeBaseName(name.replace(/\.dabp\.json$/i, '')) || 'ABP_NewBlueprint';
+    const destDir = dir || 'motion';
+    const relPath = joinAssetPath(destDir, `${cleanName}.dabp.json`);
+    const doc = createDefaultAnimBlueprintDoc(cleanName, motionSourcePath);
+    await this.saveAnimBlueprint(relPath, doc);
     return relPath;
   }
 

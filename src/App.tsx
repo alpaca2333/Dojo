@@ -12,6 +12,7 @@ import {
   EMPTY_MM_SNAPSHOT,
   EngineSnapshot,
 } from './engine/DojoEngine';
+import { EMPTY_ANIM_BLUEPRINT_SNAPSHOT } from './engine/anim/pipeline';
 import { DEFAULT_LFP_STYLE_SETTINGS } from './engine/render/LFPStyleSettings';
 import {
   AssetCatalog,
@@ -25,6 +26,7 @@ import { PlaygroundWorkspace } from './ui/workspaces/PlaygroundWorkspace';
 import type { DojoDockHandle } from './ui/dock/DojoDockWorkspace';
 import {
   IconActivity,
+  IconBlueprint,
   IconChevronDown,
   IconClose,
   IconCompass,
@@ -69,6 +71,7 @@ const EMPTY_SNAPSHOT: EngineSnapshot = {
   extractRootMotion: true,
   lockInPlaceWhenNoExtract: false,
   enableFootIK: true,
+  enableFootLock: true,
   isGrounded: true,
   position: [0, 0, 0],
   speedHorizontal: 0,
@@ -86,6 +89,7 @@ const EMPTY_SNAPSHOT: EngineSnapshot = {
     showCapsule: false,
     showRootMotionTrail: true,
     showIKRays: false,
+    showFootLockDebug: false,
     showMMTrajectory: true,
     showMMPoseFeatures: true,
     showMMChooserDebug: true,
@@ -96,6 +100,7 @@ const EMPTY_SNAPSHOT: EngineSnapshot = {
   lightningEnabled: true,
   lightningIntensity: 1.0,
   motionMatching: EMPTY_MM_SNAPSHOT,
+  animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
 };
 
 const TIME_SCALES = [0.1, 0.25, 0.5, 1.0, 1.5];
@@ -854,6 +859,8 @@ export function App() {
                     <IconActivity size={12} />
                   ) : tab.kind === 'motion_chooser' ? (
                     <IconCompass size={12} />
+                  ) : tab.kind === 'anim_blueprint' ? (
+                    <IconBlueprint size={12} />
                   ) : (
                     <IconDatabase size={12} />
                   )}

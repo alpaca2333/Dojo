@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "name": "ABP_GASP_Locomotion",
+  "description": "GASP two-phase programmable animation pipeline with Motion Matching, Inertialization, Pivot-Around-Ball Foot Locking, Ground Foot IK, and Soft-IK Leg Solver.",
+  "previewModelPath": "models/SKM_UEFN_Mannequin.glb",
+  "previewAnimPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_F.danim",
+  "nodes": [
+    {
+      "id": "node_mm",
+      "type": "motion_matching",
+      "label": "Motion Matching",
+      "enabled": true,
+      "position": [
+        40,
+        5
+      ],
+      "params": {
+        "sourcePath": "motion/gasp_dense/CHT_GASP_Dense.dchooser.json",
+        "driveMode": "steered_root_motion",
+        "searchMode": "pca_kdtree",
+        "enablePlayRateWarping": true
+      }
+    },
+    {
+      "id": "node_inertial",
+      "type": "inertialization",
+      "label": "Inertialization",
+      "enabled": true,
+      "position": [
+        332,
+        10
+      ],
+      "params": {
+        "mode": "inertialization",
+        "blendTime": 0.2
+      }
+    },
+    {
+      "id": "node_foot_lock",
+      "type": "foot_lock",
+      "label": "Foot Locking",
+      "enabled": true,
+      "position": [
+        576,
+        177
+      ],
+      "params": {
+        "mode": "pivot_ball",
+        "signalSource": "auto",
+        "leftContactCurve": "contact_l",
+        "rightContactCurve": "contact_r",
+        "leftDisableCurve": "disableleftfootik",
+        "rightDisableCurve": "disablerightfootik",
+        "lockThreshold": 0.7,
+        "unlockThreshold": 0.35,
+        "kinematicSpeedThreshold": 0.38,
+        "kinematicHeightThreshold": 0.13,
+        "unplantRadius": 0.38,
+        "unplantAngleDeg": 45,
+        "releaseDuration": 0.08,
+        "lockWeight": 1
+      }
+    },
+    {
+      "id": "node_ground_ik",
+      "type": "ground_foot_ik",
+      "label": "Ground Foot IK",
+      "enabled": true,
+      "position": [
+        833,
+        71
+      ],
+      "params": {
+        "rayStartOffset": 0.9,
+        "rayLength": 1.45,
+        "maxFootOffset": 0.38,
+        "footSmoothSpeed": 18,
+        "pelvisSmoothSpeed": 14,
+        "disablePelvisCurve": "disablepelvisadjustment",
+        "alignFootToSlope": true,
+        "weight": 1
+      }
+    },
+    {
+      "id": "node_leg_ik",
+      "type": "leg_ik_solver",
+      "label": "Leg IK Solver",
+      "enabled": true,
+      "position": [
+        1103,
+        80
+      ],
+      "params": {
+        "softExtensionStart": 0.94,
+        "maxExtensionRatio": 0.996,
+        "useDynamicKneePole": true,
+        "weight": 1
+      }
+    },
+    {
+      "id": "node_output",
+      "type": "output_pose",
+      "label": "Output Pose",
+      "enabled": true,
+      "position": [
+        1375,
+        84
+      ],
+      "params": {}
+    }
+  ],
+  "connections": [
+    {
+      "id": "conn_1",
+      "fromNodeId": "node_mm",
+      "fromPin": "pose",
+      "toNodeId": "node_inertial",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_2",
+      "fromNodeId": "node_inertial",
+      "fromPin": "pose",
+      "toNodeId": "node_foot_lock",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_3",
+      "fromNodeId": "node_foot_lock",
+      "fromPin": "pose",
+      "toNodeId": "node_ground_ik",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_4",
+      "fromNodeId": "node_ground_ik",
+      "fromPin": "pose",
+      "toNodeId": "node_leg_ik",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_5",
+      "fromNodeId": "node_leg_ik",
+      "fromPin": "pose",
+      "toNodeId": "node_output",
+      "toPin": "pose"
+    }
+  ]
+}

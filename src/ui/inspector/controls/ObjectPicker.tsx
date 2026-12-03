@@ -28,7 +28,8 @@ export interface ObjectPickerProps {
     | 'motion_db'
     | 'normalization_set'
     | 'motion_chooser'
-    | 'motion_source';
+    | 'motion_source'
+    | 'anim_blueprint';
   placeholder?: string;
   allowClear?: boolean;
   variant?: 'inspector' | 'toolbar';

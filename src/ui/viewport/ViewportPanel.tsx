@@ -136,6 +136,12 @@ export function ViewportPanel({
               checked: snap.debugFlags.showIKRays,
               onSelect: () => toggle('showIKRays'),
             },
+            {
+              id: 'footLockDebug',
+              label: 'Foot Lock Anchors',
+              checked: snap.debugFlags.showFootLockDebug,
+              onSelect: () => toggle('showFootLockDebug'),
+            },
           ],
         },
         {

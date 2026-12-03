@@ -15,7 +15,8 @@ export interface ScannedAssetEntry {
     | 'pose_schema'
     | 'motion_db'
     | 'normalization_set'
-    | 'motion_chooser';
+    | 'motion_chooser'
+    | 'anim_blueprint';
   size: number;
   mtimeMs: number;
   metaPath?: string;
@@ -119,6 +120,9 @@ function scanAssetsDirectory(rootDir: string): AssetListResponse {
         } else if (lower.endsWith('.dchooser.json')) {
           kind = 'motion_chooser';
           ext = '.dchooser.json';
+        } else if (lower.endsWith('.dabp.json')) {
+          kind = 'anim_blueprint';
+          ext = '.dabp.json';
         }
 
         if (kind) {

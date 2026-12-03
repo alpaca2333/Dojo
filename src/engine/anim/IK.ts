@@ -27,6 +27,11 @@ const _newLocalRot = new THREE.Quaternion();
 const _origLocalRot = new THREE.Quaternion();
 const _upVec = new THREE.Vector3(0, 1, 0);
 const _tiltQuat = new THREE.Quaternion();
+const _polePosA = new THREE.Vector3();
+const _polePosB = new THREE.Vector3();
+const _polePosC = new THREE.Vector3();
+const _poleAC = new THREE.Vector3();
+const _poleAB = new THREE.Vector3();
 
 export interface TwoBoneIKParams {
   upperBoneIdx: number;
@@ -36,9 +41,58 @@ export interface TwoBoneIKParams {
   targetCompPos: THREE.Vector3;
   /** Pole vector direction in Character Component Space (e.g. knee forward +Z) */
   poleCompDir: THREE.Vector3;
+  /** Optional desired end-effector rotation in Component Space (overrides original FK rotation when provided) */
+  desiredEndCompRot?: THREE.Quaternion;
   /** Optional ground normal in Character Component Space to align the foot */
   endAlignNormalComp?: THREE.Vector3;
+  /** Soft-IK knee pop damping start ratio of full limb length (default 0.94, <= 0 disables) */
+  softExtensionStart?: number;
+  /** Maximum reach ratio of full limb length (default 0.996) */
+  maxExtensionRatio?: number;
   weight: number;
+}
+
+/**
+ * Extracts the current knee/elbow bend pole direction from the FK pose in Component Space.
+ * Preserves authentic knee orientation during strafing, turning, and crouching, falling back
+ * to `fallbackPole` only when the limb is nearly straight. Zero allocations.
+ */
+export function computeDynamicKneePole(
+  pose: Pose,
+  upperBoneIdx: number,
+  midBoneIdx: number,
+  endBoneIdx: number,
+  fallbackPole: THREE.Vector3,
+  outPole: THREE.Vector3,
+): THREE.Vector3 {
+  if (upperBoneIdx < 0 || midBoneIdx < 0 || endBoneIdx < 0) {
+    return outPole.copy(fallbackPole).normalize();
+  }
+  pose.getComponentPosition(upperBoneIdx, _polePosA);
+  pose.getComponentPosition(midBoneIdx, _polePosB);
+  pose.getComponentPosition(endBoneIdx, _polePosC);
+
+  _poleAC.subVectors(_polePosC, _polePosA);
+  const acLenSq = _poleAC.lengthSq();
+  if (acLenSq < 1e-6) {
+    return outPole.copy(fallbackPole).normalize();
+  }
+  _poleAB.subVectors(_polePosB, _polePosA);
+  const proj = _poleAB.dot(_poleAC) / acLenSq;
+  outPole.copy(_poleAB).addScaledVector(_poleAC, -proj);
+
+  const bendSq = outPole.lengthSq();
+  // Smooth blend toward fallback when the knee is almost fully straight (< 1.5cm bend)
+  if (bendSq < 1e-5) {
+    return outPole.copy(fallbackPole).normalize();
+  }
+  const bendLen = Math.sqrt(bendSq);
+  outPole.multiplyScalar(1 / bendLen);
+  if (bendLen < 0.035) {
+    const t = THREE.MathUtils.clamp((bendLen - 0.005) / 0.03, 0, 1);
+    outPole.lerp(fallbackPole, 1 - t).normalize();
+  }
+  return outPole;
 }
 
 function setBoneCompRotation(
@@ -104,13 +158,30 @@ export function solveTwoBoneIK(
   const lenBC = _bc.length();
   if (lenAB < 1e-5 || lenBC < 1e-5) return;
 
-  // Clamp target reach smoothly within triangle inequality bounds
+  // Clamp target reach smoothly within triangle inequality bounds + Soft-IK damping
+  const fullLen = lenAB + lenBC;
   const minReach = Math.abs(lenAB - lenBC) + 1e-4;
-  const maxReach = (lenAB + lenBC) * 0.999;
+  const maxExtRatio = THREE.MathUtils.clamp(
+    params.maxExtensionRatio ?? 0.996,
+    0.8,
+    0.9995,
+  );
+  const maxReach = fullLen * maxExtRatio;
 
   _at.subVectors(params.targetCompPos, _posA);
   let dist = _at.length();
   if (dist < 1e-5) return;
+
+  const softStartRatio = params.softExtensionStart ?? 0.94;
+  if (softStartRatio > 0 && softStartRatio < maxExtRatio) {
+    const softStart = fullLen * softStartRatio;
+    if (dist > softStart) {
+      const margin = Math.max(1e-4, maxReach - softStart);
+      const excess = dist - softStart;
+      // C1-smooth asymptotic soft-extension curve prevents knee popping
+      dist = softStart + margin * (1 - Math.exp(-excess / margin));
+    }
+  }
   dist = THREE.MathUtils.clamp(dist, minReach, maxReach);
 
   _uHat.copy(_at).normalize();
@@ -168,7 +239,10 @@ export function solveTwoBoneIK(
   setBoneCompRotation(pose, skeleton, midBoneIdx, _compRot, weight);
   pose.computeComponentSpace(skeleton, midBoneIdx);
 
-  // 3) Align end bone (foot) to ground slope normal while preserving yaw/forward
+  // 3) Align end bone (foot) to desired rotation and/or ground slope normal
+  if (params.desiredEndCompRot) {
+    _origEndCompRot.copy(params.desiredEndCompRot).normalize();
+  }
   if (params.endAlignNormalComp) {
     _tiltQuat.setFromUnitVectors(_upVec, params.endAlignNormalComp);
     _origEndCompRot.premultiply(_tiltQuat).normalize();
