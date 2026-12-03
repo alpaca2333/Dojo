@@ -406,8 +406,9 @@ function createFootLockLegRuntime(): FootLockLegRuntime {
 
 /**
  * World-space Stance Foot Locking Node (UE 5.8 AnimNode_FootPlacement inspired).
- * - Default mode: `lock_pos_only` (pins ankle position in world space while letting animation
- *   drive foot rotation). Also supports `pivot_ball` (pins ball_l/r) and `lock_pos_rot`.
+ * - Default mode: `pivot_ball` (pins ball_l/r in world space and derives ankle target from the
+ *   ball->foot offset so the heel lifts naturally during toe-off). Also supports `lock_pos_rot`
+ *   and `lock_pos_only`.
  * - Signal source: `auto` prefers `.danim` `contact_l` / `contact_r` (100% present on GASP)
  *   and respects `disableleftfootik` / `disablerightfootik`, falling back to kinematic height
  *   + planar speed heuristics for external/procedural animations.

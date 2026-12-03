@@ -62,9 +62,9 @@
 1. **信号源 `auto`（曲线优先 + 运动学回退）**：
    - 718 / 718 个 GASP `.danim` 全部自带 `contact_l` / `contact_r`（0..1），68 个特殊动画自带 `disableleftfootik` / `disablerightfootik`；
    - 存在曲线时直接读取并用**滞回阈值**（锁 `>= 0.70`、解 `<= 0.35`）防抖；无曲线的外部/程序化动画自动回退到脚部离地高度 + 水平速率判定；同时支持手动切换 `curve` / `kinematic` 对比。
-2. **默认 `lock_pos_only` 锁定模式**：
-   - 默认仅在世界空间锁定脚踝位置（`lock_pos_only`），保留动画自身的脚部旋转；
-   - 同步保留 `pivot_ball`（世界空间锁定前脚掌骨骼 `ball_l` / `ball_r` 并由 `ball -> foot` 向量反推脚踝目标，使蹬地时脚跟自然抬起）与 `lock_pos_rot`（全锁世界位置与朝向）供实时切换对比。
+2. **默认 `pivot_ball` 锁定模式**：
+   - 默认在世界空间锁定前脚掌骨骼 `ball_l` / `ball_r`，并由 `ball -> foot` 向量反推脚踝目标（无脚掌骨时自动回退脚踝），使蹬地时脚跟自然抬起；
+   - 同步保留 `lock_pos_rot`（全锁世界位置与朝向）与 `lock_pos_only`（仅锁脚踝世界位置、保留动画自身脚部旋转）供实时切换对比。
 3. **防撕裂安全解锁与二阶临界阻尼弹簧释放**：
    - 落锁增加**离地高度门控（Ground Proximity Guard）**：防止 Motion Matching 切动作期间 `contact` 曲线先于骨骼 Inertialization 变为 `1.0` 时在半空误锁；
    - 锁定接近 `unplantRadius` 边缘（`78%~100%`）时施加柔性拖曳缓冲；超出 `unplantRadius`（默认 `0.38m`）或 `unplantAngleDeg`（默认 `45°`）触发安全解锁并置防抖锁存，杜绝“超限弹开 → 立刻二次重锁”抽搐循环；
