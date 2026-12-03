@@ -219,10 +219,24 @@ export class MotionMatchingController {
     }
     this.ensurePcaScratch(maxPca);
 
-    const primary =
-      (params.primaryDatabasePath
-        ? this.indicesByPath.get(params.primaryDatabasePath)
-        : undefined) ?? this.indicesByPath.values().next().value ?? null;
+    const primaryCandidate = params.primaryDatabasePath
+      ? this.indicesByPath.get(params.primaryDatabasePath)
+      : undefined;
+    let primary: PoseSearchIndex | null =
+      primaryCandidate && primaryCandidate.numPoses > 0 && primaryCandidate.cardinality > 0
+        ? primaryCandidate
+        : null;
+    if (!primary) {
+      for (const idx of this.indicesByPath.values()) {
+        if (idx.numPoses > 0 && idx.cardinality > 0) {
+          primary = idx;
+          break;
+        }
+      }
+    }
+    if (!primary) {
+      primary = primaryCandidate ?? this.indicesByPath.values().next().value ?? null;
+    }
 
     this.activeIndex = primary;
     this.activeDatabasePath = primary
@@ -499,14 +513,27 @@ export class MotionMatchingController {
       }
     }
 
-    // Fallback to primary or active index if chooser returned no valid indexed buckets
+    // Fallback to primary, active, or any valid non-empty index if chooser returned no valid buckets
     if (this.candidateIndicesScratch.length === 0) {
-      const fallback =
-        (this.primaryDatabasePath
-          ? this.indicesByPath.get(this.primaryDatabasePath)
-          : undefined) ??
-        this.activeIndex ??
-        this.indicesByPath.values().next().value;
+      const primaryFb = this.primaryDatabasePath
+        ? this.indicesByPath.get(this.primaryDatabasePath)
+        : undefined;
+      let fallback: PoseSearchIndex | undefined =
+        primaryFb && primaryFb.numPoses > 0 && primaryFb.cardinality > 0
+          ? primaryFb
+          : this.activeIndex &&
+              this.activeIndex.numPoses > 0 &&
+              this.activeIndex.cardinality > 0
+            ? this.activeIndex
+            : undefined;
+      if (!fallback) {
+        for (const idx of this.indicesByPath.values()) {
+          if (idx.numPoses > 0 && idx.cardinality > 0) {
+            fallback = idx;
+            break;
+          }
+        }
+      }
       if (fallback && fallback.numPoses > 0 && fallback.cardinality > 0) {
         this.candidateIndicesScratch.push(fallback);
       }

@@ -10,6 +10,7 @@ export interface RaycastHit {
 
 export class PhysicsWorld {
   public static initialized = false;
+  private static initPromise: Promise<void> | null = null;
   public readonly world: RAPIER.World;
   public readonly gymGroup = new THREE.Group();
   public readonly dummyPosition = new THREE.Vector3(0, 0, 5.5);
@@ -27,8 +28,17 @@ export class PhysicsWorld {
 
   public static async create(): Promise<PhysicsWorld> {
     if (!PhysicsWorld.initialized) {
-      await RAPIER.init();
-      PhysicsWorld.initialized = true;
+      if (!PhysicsWorld.initPromise) {
+        PhysicsWorld.initPromise = RAPIER.init()
+          .then(() => {
+            PhysicsWorld.initialized = true;
+          })
+          .catch((err) => {
+            PhysicsWorld.initPromise = null;
+            throw err;
+          });
+      }
+      await PhysicsWorld.initPromise;
     }
     const world = new RAPIER.World({ x: 0, y: -16.0, z: 0 });
     return new PhysicsWorld(world);

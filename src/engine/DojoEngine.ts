@@ -50,6 +50,7 @@ import {
   ByteDownloadProgress,
   MotionLoadProgress,
   dojoAssetManager,
+  isAbortError,
 } from './assets/DojoAssetManager';
 import {
   MotionGait,
@@ -423,6 +424,9 @@ export class DojoEngine {
   private motionDbLoadSeq = 0;
   private motionDbLoading = false;
   private playgroundModelLoadSeq = 0;
+  private readonly disposeAbortController = new AbortController();
+  private motionDbAbortController: AbortController | null = null;
+  private modelLoadAbortController: AbortController | null = null;
   private workspaceMode: WorkspaceMode = 'playground';
   private previewOwnerId: string | null = null;
   private readonly previewCameraByOwner = new Map<string, PreviewCameraState>();
@@ -723,13 +727,14 @@ export class DojoEngine {
           });
           this.rebuildAndNotifySnapshot();
         },
+        this.disposeAbortController.signal,
       );
       if (this.isDisposed) {
         disposeCharacterAsset(initialCharacter);
         return;
       }
-    } catch {
-      if (this.isDisposed) return;
+    } catch (err) {
+      if (this.isDisposed || isAbortError(err)) return;
       initialCharacter = createProceduralMannequin();
     } finally {
       if (!this.isDisposed) {
@@ -834,37 +839,51 @@ export class DojoEngine {
 
     if (this.activeMotionDbPath) {
       const wantedDbPath = this.activeMotionDbPath;
-      void this.loadMotionMatchingDatabase(wantedDbPath).catch(() => {
+      const showFinalLoadFailure = (reason: unknown) => {
+        if (this.isDisposed || this.currentAsset !== asset || isAbortError(reason)) {
+          return;
+        }
         if (
-          wantedDbPath === DEFAULT_MOTION_MATCHING_DB_PATH &&
-          this.currentAsset === asset &&
-          !this.isDisposed
-        ) {
-          void this.loadMotionMatchingDatabase(
-            FALLBACK_MOTION_MATCHING_DB_PATH,
-          ).catch(() => {
-            if (this.currentAsset === asset && !this.isDisposed) {
-              void this.loadMotionMatchingDatabase(
-                SECONDARY_FALLBACK_MM_PATH,
-              ).catch(() => {
-                if (
-                  this.currentAsset === asset &&
-                  this.animPlayer?.mode === 'motion_matching' &&
-                  asset.clips.length > 0
-                ) {
-                  this.animPlayer.mode = 'locomotion';
-                  this.rebuildAndNotifySnapshot();
-                }
-              });
-            }
-          });
-        } else if (
-          this.currentAsset === asset &&
           this.animPlayer?.mode === 'motion_matching' &&
           asset.clips.length > 0
         ) {
           this.animPlayer.mode = 'locomotion';
-          this.rebuildAndNotifySnapshot();
+        } else {
+          this.screenMessages.add(
+            `MM Load Failed · ${formatMotionAssetLabel(wantedDbPath)}`,
+            {
+              key: 'mm_error',
+              duration: 12,
+              severity: 'error',
+              detail:
+                reason instanceof Error ? reason.message : 'Network or asset error',
+            },
+          );
+        }
+        this.rebuildAndNotifySnapshot();
+      };
+
+      void this.loadMotionMatchingDatabase(wantedDbPath).catch((err) => {
+        if (this.isDisposed || this.currentAsset !== asset || isAbortError(err)) {
+          return;
+        }
+        if (wantedDbPath === DEFAULT_MOTION_MATCHING_DB_PATH) {
+          void this.loadMotionMatchingDatabase(
+            FALLBACK_MOTION_MATCHING_DB_PATH,
+          ).catch((err2) => {
+            if (
+              this.isDisposed ||
+              this.currentAsset !== asset ||
+              isAbortError(err2)
+            ) {
+              return;
+            }
+            void this.loadMotionMatchingDatabase(
+              SECONDARY_FALLBACK_MM_PATH,
+            ).catch(showFinalLoadFailure);
+          });
+        } else {
+          showFinalLoadFailure(err);
         }
       });
     }
@@ -996,6 +1015,11 @@ export class DojoEngine {
 
   public dispose(): void {
     this.isDisposed = true;
+    this.motionDbAbortController?.abort();
+    this.motionDbAbortController = null;
+    this.modelLoadAbortController?.abort();
+    this.modelLoadAbortController = null;
+    this.disposeAbortController.abort();
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
@@ -2031,23 +2055,36 @@ export class DojoEngine {
 
   public async loadMotionMatchingDatabase(dbPath: string): Promise<void> {
     const seq = ++this.motionDbLoadSeq;
+    this.motionDbAbortController?.abort();
+    this.motionDbAbortController = null;
     this.activeMotionDbPath = dbPath;
-    if (!this.currentAsset || !this.motionMatcher) return;
+    if (!this.currentAsset || !this.motionMatcher || this.isDisposed) return;
     if (!dbPath) {
       this.motionDbLoading = false;
       this.screenMessages.remove('mm_loading');
+      this.screenMessages.remove('mm_error');
       this.motionMatcher.setIndex(null, '');
       this.rebuildAndNotifySnapshot();
       return;
     }
     const targetAsset = this.currentAsset;
     const targetMatcher = this.motionMatcher;
+    const loadAbort = new AbortController();
+    this.motionDbAbortController = loadAbort;
+    const onDisposeAbort = () => loadAbort.abort();
+    this.disposeAbortController.signal.addEventListener(
+      'abort',
+      onDisposeAbort,
+      { once: true },
+    );
+
     this.motionDbLoading = true;
     const mmLabel = formatMotionAssetLabel(dbPath);
     let lastPhase: MotionLoadProgress['phase'] | null = null;
     let lastUiPushMs = 0;
 
     this.screenMessages.remove('mm_ready');
+    this.screenMessages.remove('mm_error');
     this.screenMessages.add(`[1/4] Loading Config · ${mmLabel}`, {
       key: 'mm_loading',
       duration: Infinity,
@@ -2115,6 +2152,7 @@ export class DojoEngine {
           });
           this.rebuildAndNotifySnapshot();
         },
+        loadAbort.signal,
       );
       if (
         this.isDisposed ||
@@ -2124,6 +2162,12 @@ export class DojoEngine {
       ) {
         return;
       }
+      if (bundle.totalPoses <= 0 || bundle.indicesByPath.size === 0) {
+        throw new Error(
+          `No valid poses indexed for "${mmLabel}" (failed DBs: ${bundle.failedDbCount}, failed clips: ${bundle.failedAnimCount}/${bundle.expectedAnimCount})`,
+        );
+      }
+
       this.motionDbLoading = false;
       this.screenMessages.remove('mm_loading');
       const dlSec = (bundle.downloadTimeMs / 1000).toFixed(1);
@@ -2132,12 +2176,33 @@ export class DojoEngine {
         bundle.loadedAnimBytes > 0
           ? ` (${formatByteSize(bundle.loadedAnimBytes)})`
           : '';
-      this.screenMessages.add(`MM Ready · ${mmLabel}`, {
-        key: 'mm_ready',
-        duration: 4,
-        severity: 'success',
-        detail: `DL ${dlSec}s${sizeStr} · Index ${idxSec}s`,
-      });
+      const hasPartialFailure =
+        bundle.failedDbCount > 0 ||
+        bundle.failedAnimCount > 0 ||
+        bundle.failedSchemaCount > 0;
+      if (hasPartialFailure) {
+        const missParts: string[] = [];
+        if (bundle.failedDbCount > 0) missParts.push(`${bundle.failedDbCount} DB`);
+        if (bundle.failedSchemaCount > 0) {
+          missParts.push(`${bundle.failedSchemaCount} Schema`);
+        }
+        if (bundle.failedAnimCount > 0) {
+          missParts.push(`${bundle.failedAnimCount} Clip`);
+        }
+        this.screenMessages.add(`MM Partial · ${mmLabel}`, {
+          key: 'mm_ready',
+          duration: 8,
+          severity: 'warning',
+          detail: `Missing ${missParts.join(', ')} · DL ${dlSec}s`,
+        });
+      } else {
+        this.screenMessages.add(`MM Ready · ${mmLabel}`, {
+          key: 'mm_ready',
+          duration: 4,
+          severity: 'success',
+          detail: `DL ${dlSec}s${sizeStr} · Index ${idxSec}s`,
+        });
+      }
       targetMatcher.setChooserRuntime(bundle);
       if (this.characterController) {
         targetMatcher.resetState(
@@ -2147,12 +2212,25 @@ export class DojoEngine {
       }
       this.rebuildAndNotifySnapshot();
     } catch (err) {
-      if (seq === this.motionDbLoadSeq) {
-        this.motionDbLoading = false;
-        this.screenMessages.remove('mm_loading');
-        this.rebuildAndNotifySnapshot();
+      if (
+        this.isDisposed ||
+        seq !== this.motionDbLoadSeq ||
+        isAbortError(err)
+      ) {
+        return;
       }
+      this.motionDbLoading = false;
+      this.screenMessages.remove('mm_loading');
+      this.rebuildAndNotifySnapshot();
       throw err;
+    } finally {
+      this.disposeAbortController.signal.removeEventListener(
+        'abort',
+        onDisposeAbort,
+      );
+      if (this.motionDbAbortController === loadAbort) {
+        this.motionDbAbortController = null;
+      }
     }
   }
 
@@ -2378,7 +2456,10 @@ export class DojoEngine {
       );
       return;
     }
-    const doc = await dojoAssetManager.loadAnimBlueprint(assetPath);
+    const doc = await dojoAssetManager.loadAnimBlueprint(
+      assetPath,
+      this.disposeAbortController.signal,
+    );
     if (this.isDisposed || seq !== this.blueprintLoadSeq) return;
     this.applyAnimBlueprintDoc(doc, assetPath, syncMotionSource);
   }
@@ -2498,10 +2579,21 @@ export class DojoEngine {
 
   public async loadPlaygroundModel(modelPath: string): Promise<void> {
     const seq = ++this.playgroundModelLoadSeq;
+    this.modelLoadAbortController?.abort();
+    this.modelLoadAbortController = null;
     if (!modelPath) {
       this.resetToProceduralMannequin();
       return;
     }
+    const modelAbort = new AbortController();
+    this.modelLoadAbortController = modelAbort;
+    const onDisposeAbort = () => modelAbort.abort();
+    this.disposeAbortController.signal.addEventListener(
+      'abort',
+      onDisposeAbort,
+      { once: true },
+    );
+
     const modelLabel = modelPath.split('/').pop() ?? modelPath;
     let lastUiMs = 0;
     this.screenMessages.add(`Downloading Model · ${modelLabel}`, {
@@ -2536,8 +2628,21 @@ export class DojoEngine {
           });
           this.rebuildAndNotifySnapshot();
         },
+        modelAbort.signal,
       );
+    } catch (err) {
+      if (this.isDisposed || seq !== this.playgroundModelLoadSeq || isAbortError(err)) {
+        return;
+      }
+      throw err;
     } finally {
+      this.disposeAbortController.signal.removeEventListener(
+        'abort',
+        onDisposeAbort,
+      );
+      if (this.modelLoadAbortController === modelAbort) {
+        this.modelLoadAbortController = null;
+      }
       if (!this.isDisposed && seq === this.playgroundModelLoadSeq) {
         this.screenMessages.remove('model_loading');
         this.rebuildAndNotifySnapshot();

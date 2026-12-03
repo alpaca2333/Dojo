@@ -83,6 +83,10 @@ export interface MotionMatchingRuntimeBundle {
   loadedAnimCount: number;
   loadedAnimBytes: number;
   totalPoses: number;
+  expectedAnimCount: number;
+  failedDbCount: number;
+  failedSchemaCount: number;
+  failedAnimCount: number;
 }
 
 export interface AssetEntry {
@@ -130,6 +134,80 @@ function sanitizeBaseName(name: string): string {
 
 function yieldToMainThread(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+const FETCH_MAX_RETRIES = 3;
+const METADATA_FETCH_CONCURRENCY = 6;
+const ANIM_FETCH_CONCURRENCY = 8;
+
+function createAbortError(): Error {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  return (err as { name?: string }).name === 'AbortError';
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+class NonRetryableHttpError extends Error {
+  public readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'NonRetryableHttpError';
+    this.status = status;
+  }
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  workerFn: (item: T, index: number) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (items.length === 0) return;
+  throwIfAborted(signal);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < items.length) {
+      throwIfAborted(signal);
+      const idx = cursor++;
+      if (idx >= items.length) break;
+      await workerFn(items[idx], idx);
+    }
+  };
+  const count = Math.max(1, Math.min(concurrency, items.length));
+  const workers: Promise<void>[] = [];
+  for (let i = 0; i < count; i++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
 }
 
 export class DojoAssetManager {
@@ -237,60 +315,142 @@ export class DojoAssetManager {
   public async readFileArrayBuffer(
     relPath: string,
     onProgress?: (progress: ByteDownloadProgress) => void,
+    signal?: AbortSignal,
   ): Promise<ArrayBuffer> {
-    const res = await fetch(
-      `/__dojo_assets/file?path=${encodeURIComponent(relPath)}`,
-      { cache: 'no-store' },
-    );
-    if (!res.ok) {
-      throw new Error(`Failed to read "${relPath}" (${res.status})`);
-    }
-    if (!onProgress || !res.body) {
-      const buf = await res.arrayBuffer();
-      onProgress?.({ loadedBytes: buf.byteLength, totalBytes: buf.byteLength });
-      return buf;
-    }
+    const url = `/__dojo_assets/file?path=${encodeURIComponent(relPath)}`;
+    let lastError: unknown = null;
 
-    const contentLenHeader = res.headers.get('content-length');
-    const parsedTotal = contentLenHeader ? Number(contentLenHeader) : NaN;
-    const totalBytes =
-      Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : undefined;
+    for (let attempt = 0; attempt <= FETCH_MAX_RETRIES; attempt++) {
+      throwIfAborted(signal);
+      try {
+        const res = await fetch(url, { cache: 'no-cache', signal });
+        if (!res.ok) {
+          const msg = `Failed to read "${relPath}" (${res.status})`;
+          if (!isRetryableHttpStatus(res.status)) {
+            throw new NonRetryableHttpError(msg, res.status);
+          }
+          lastError = new Error(msg);
+        } else if (!onProgress || !res.body) {
+          const buf = await res.arrayBuffer();
+          const contentLenHeader = res.headers.get('content-length');
+          const hasEncoding = Boolean(res.headers.get('content-encoding'));
+          const parsedTotal = contentLenHeader ? Number(contentLenHeader) : NaN;
+          if (
+            !hasEncoding &&
+            Number.isFinite(parsedTotal) &&
+            parsedTotal > 0 &&
+            buf.byteLength !== parsedTotal
+          ) {
+            throw new Error(
+              `Truncated read for "${relPath}" (${buf.byteLength}/${parsedTotal} bytes)`,
+            );
+          }
+          onProgress?.({ loadedBytes: buf.byteLength, totalBytes: buf.byteLength });
+          return buf;
+        } else {
+          const contentLenHeader = res.headers.get('content-length');
+          const hasEncoding = Boolean(res.headers.get('content-encoding'));
+          const parsedTotal = contentLenHeader ? Number(contentLenHeader) : NaN;
+          const totalBytes =
+            Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : undefined;
 
-    const reader = res.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let loadedBytes = 0;
-    onProgress({ loadedBytes: 0, totalBytes });
+          const reader = res.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let loadedBytes = 0;
+          onProgress({ loadedBytes: 0, totalBytes });
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) {
-        chunks.push(value);
-        loadedBytes += value.byteLength;
-        onProgress({ loadedBytes, totalBytes });
+          try {
+            while (true) {
+              throwIfAborted(signal);
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && value.byteLength > 0) {
+                chunks.push(value);
+                loadedBytes += value.byteLength;
+                onProgress({ loadedBytes, totalBytes });
+              }
+            }
+          } catch (readErr) {
+            void reader.cancel().catch(() => {});
+            throw readErr;
+          }
+
+          if (!hasEncoding && totalBytes !== undefined && loadedBytes !== totalBytes) {
+            throw new Error(
+              `Truncated stream for "${relPath}" (${loadedBytes}/${totalBytes} bytes)`,
+            );
+          }
+
+          const merged = new Uint8Array(loadedBytes);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          onProgress({ loadedBytes, totalBytes: totalBytes ?? loadedBytes });
+          return merged.buffer;
+        }
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) {
+          throw createAbortError();
+        }
+        if (err instanceof NonRetryableHttpError) {
+          throw err;
+        }
+        lastError = err;
+      }
+
+      if (attempt < FETCH_MAX_RETRIES) {
+        const backoffMs = 120 * Math.pow(2, attempt) + Math.floor(Math.random() * 60);
+        await sleepWithSignal(backoffMs, signal);
       }
     }
 
-    const merged = new Uint8Array(loadedBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    onProgress({ loadedBytes, totalBytes: totalBytes ?? loadedBytes });
-    return merged.buffer;
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(`Failed to read "${relPath}"`);
   }
 
-  public async readFileText(relPath: string): Promise<string | null> {
-    const res = await fetch(
-      `/__dojo_assets/file?path=${encodeURIComponent(relPath)}`,
-      { cache: 'no-store' },
-    );
-    if (res.status === 404) return null;
-    if (!res.ok) {
-      throw new Error(`Failed to read "${relPath}" (${res.status})`);
+  public async readFileText(
+    relPath: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const url = `/__dojo_assets/file?path=${encodeURIComponent(relPath)}`;
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt <= FETCH_MAX_RETRIES; attempt++) {
+      throwIfAborted(signal);
+      try {
+        const res = await fetch(url, { cache: 'no-cache', signal });
+        if (res.status === 404) return null;
+        if (!res.ok) {
+          const msg = `Failed to read "${relPath}" (${res.status})`;
+          if (!isRetryableHttpStatus(res.status)) {
+            throw new NonRetryableHttpError(msg, res.status);
+          }
+          lastError = new Error(msg);
+        } else {
+          return await res.text();
+        }
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) {
+          throw createAbortError();
+        }
+        if (err instanceof NonRetryableHttpError) {
+          throw err;
+        }
+        lastError = err;
+      }
+
+      if (attempt < FETCH_MAX_RETRIES) {
+        const backoffMs = 120 * Math.pow(2, attempt) + Math.floor(Math.random() * 60);
+        await sleepWithSignal(backoffMs, signal);
+      }
     }
-    return res.text();
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(`Failed to read "${relPath}"`);
   }
 
   public async writeFileBytes(
@@ -356,10 +516,17 @@ export class DojoAssetManager {
   public async loadModel(
     modelPath: string,
     onProgress?: (progress: ByteDownloadProgress) => void,
+    signal?: AbortSignal,
   ): Promise<DojoCharacterAsset> {
-    const buffer = await this.readFileArrayBuffer(modelPath, onProgress);
+    const buffer = await this.readFileArrayBuffer(modelPath, onProgress, signal);
     const metaPath = getModelMetaPath(modelPath);
-    const metaText = await this.readFileText(metaPath);
+    let metaText: string | null = null;
+    try {
+      metaText = await this.readFileText(metaPath, signal);
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted) throw createAbortError();
+      metaText = null;
+    }
     let rawMeta: Partial<DojoModelMeta> | undefined;
     if (metaText) {
       try {
@@ -369,6 +536,7 @@ export class DojoAssetManager {
       }
     }
 
+    throwIfAborted(signal);
     const fileName = modelPath.split('/').pop() ?? modelPath;
     const baseName = fileName.replace(/\.(glb|gltf)$/i, '');
     return this.loader.loadCharacterFromGlbBuffer(
@@ -388,15 +556,19 @@ export class DojoAssetManager {
     return metaPath;
   }
 
-  public async loadAnimation(animPath: string): Promise<DojoAnimClip> {
-    const { clip } = await this.loadAnimationWithSize(animPath);
+  public async loadAnimation(
+    animPath: string,
+    signal?: AbortSignal,
+  ): Promise<DojoAnimClip> {
+    const { clip } = await this.loadAnimationWithSize(animPath, signal);
     return clip;
   }
 
   private async loadAnimationWithSize(
     animPath: string,
+    signal?: AbortSignal,
   ): Promise<{ clip: DojoAnimClip; byteLength: number }> {
-    const buffer = await this.readFileArrayBuffer(animPath);
+    const buffer = await this.readFileArrayBuffer(animPath, undefined, signal);
     const danimAsset = decodeDanim(buffer);
     return {
       clip: DojoAnimClip.fromDanimAsset(danimAsset, animPath),
@@ -412,8 +584,11 @@ export class DojoAssetManager {
     await this.writeFileBytes(animPath, encoded);
   }
 
-  public async loadPoseSchema(relPath: string): Promise<PoseSearchSchemaDoc> {
-    const text = await this.readFileText(relPath);
+  public async loadPoseSchema(
+    relPath: string,
+    signal?: AbortSignal,
+  ): Promise<PoseSearchSchemaDoc> {
+    const text = await this.readFileText(relPath, signal);
     if (!text) {
       throw new Error(`Pose Search Schema not found: "${relPath}"`);
     }
@@ -441,8 +616,9 @@ export class DojoAssetManager {
 
   public async loadMotionDatabase(
     relPath: string,
+    signal?: AbortSignal,
   ): Promise<PoseSearchDatabaseDoc> {
-    const text = await this.readFileText(relPath);
+    const text = await this.readFileText(relPath, signal);
     if (!text) {
       throw new Error(`Motion Matching Database not found: "${relPath}"`);
     }
@@ -471,8 +647,9 @@ export class DojoAssetManager {
 
   public async loadNormalizationSet(
     relPath: string,
+    signal?: AbortSignal,
   ): Promise<PoseSearchNormalizationSetDoc> {
-    const text = await this.readFileText(relPath);
+    const text = await this.readFileText(relPath, signal);
     if (!text) {
       throw new Error(`Normalization Set not found: "${relPath}"`);
     }
@@ -501,8 +678,9 @@ export class DojoAssetManager {
 
   public async loadMotionChooser(
     relPath: string,
+    signal?: AbortSignal,
   ): Promise<PoseSearchChooserDoc> {
-    const text = await this.readFileText(relPath);
+    const text = await this.readFileText(relPath, signal);
     if (!text) {
       throw new Error(`Motion Chooser not found: "${relPath}"`);
     }
@@ -531,8 +709,11 @@ export class DojoAssetManager {
     return relPath;
   }
 
-  public async loadAnimBlueprint(relPath: string): Promise<AnimBlueprintDoc> {
-    const text = await this.readFileText(relPath);
+  public async loadAnimBlueprint(
+    relPath: string,
+    signal?: AbortSignal,
+  ): Promise<AnimBlueprintDoc> {
+    const text = await this.readFileText(relPath, signal);
     if (!text) {
       throw new Error(`Animation Blueprint not found: "${relPath}"`);
     }
@@ -567,53 +748,63 @@ export class DojoAssetManager {
   }
 
   /**
-   * Loads a batch of unique animation paths with bounded concurrency to avoid
-   * saturating browser connection pools on 700+ clip sets.
+   * Loads a batch of unique animation paths with bounded concurrency & automatic retries
+   * to avoid saturating HTTP/1.1 connection pools on 700+ clip sets.
    */
   private async loadAnimationBatch(
     animPaths: string[],
-    concurrency = 24,
+    concurrency = ANIM_FETCH_CONCURRENCY,
     onProgress?: (progress: {
       completed: number;
       total: number;
       loadedBytes: number;
     }) => void,
+    signal?: AbortSignal,
   ): Promise<{
     clipsByAnimPath: Map<string, DojoAnimClip>;
     loadedBytes: number;
+    expectedCount: number;
+    failedPaths: string[];
   }> {
     const uniquePaths = Array.from(new Set(animPaths.filter(Boolean)));
     const clipsByAnimPath = new Map<string, DojoAnimClip>();
+    const failedPaths: string[] = [];
     const total = uniquePaths.length;
-    let cursor = 0;
     let completed = 0;
     let loadedBytes = 0;
 
     onProgress?.({ completed: 0, total, loadedBytes: 0 });
 
-    const worker = async () => {
-      while (cursor < uniquePaths.length) {
-        const idx = cursor++;
-        const animPath = uniquePaths[idx];
+    await runWithConcurrency(
+      uniquePaths,
+      concurrency,
+      async (animPath) => {
         try {
-          const { clip, byteLength } = await this.loadAnimationWithSize(animPath);
+          const { clip, byteLength } = await this.loadAnimationWithSize(
+            animPath,
+            signal,
+          );
           clipsByAnimPath.set(animPath, clip);
           loadedBytes += byteLength;
-        } catch {
-          // Skip missing clips gracefully so editors can still inspect and repair
+        } catch (err) {
+          if (isAbortError(err) || signal?.aborted) {
+            throw createAbortError();
+          }
+          // Skip missing/unreadable clips after retries so editors can still inspect & repair
+          failedPaths.push(animPath);
         }
         completed += 1;
         onProgress?.({ completed, total, loadedBytes });
-      }
-    };
+      },
+      signal,
+    );
 
-    const workers: Promise<void>[] = [];
-    const count = Math.min(concurrency, uniquePaths.length);
-    for (let i = 0; i < count; i++) {
-      workers.push(worker());
-    }
-    await Promise.all(workers);
-    return { clipsByAnimPath, loadedBytes };
+    return {
+      clipsByAnimPath,
+      loadedBytes,
+      expectedCount: total,
+      failedPaths,
+    };
   }
 
   /**
@@ -623,7 +814,9 @@ export class DojoAssetManager {
     normDoc: PoseSearchNormalizationSetDoc,
     skeleton: DojoSkeleton,
     onProgress?: (progress: MotionLoadProgress) => void,
+    signal?: AbortSignal,
   ): Promise<NormalizationSetBuildResult> {
+    throwIfAborted(signal);
     const uniqueDbPaths = Array.from(
       new Set(normDoc.databases.map((p) => p.trim()).filter(Boolean)),
     );
@@ -637,23 +830,29 @@ export class DojoAssetManager {
       completed: 0,
       total: metaTotal,
     });
-    await Promise.all(
-      uniqueDbPaths.map(async (dbPath) => {
+    await runWithConcurrency(
+      uniqueDbPaths,
+      METADATA_FETCH_CONCURRENCY,
+      async (dbPath) => {
         try {
-          const doc = await this.loadMotionDatabase(dbPath);
+          const doc = await this.loadMotionDatabase(dbPath, signal);
           dbDocsByPath.set(dbPath, doc);
-        } catch {
-          // Skip missing db gracefully
+        } catch (err) {
+          if (isAbortError(err) || signal?.aborted) throw createAbortError();
+          // Skip missing db gracefully after retries
         } finally {
           metaDone += 1;
-          onProgress?.({
-            phase: 'metadata',
-            phaseProgress: metaDone / metaTotal,
-            completed: metaDone,
-            total: metaTotal,
-          });
+          if (!signal?.aborted) {
+            onProgress?.({
+              phase: 'metadata',
+              phaseProgress: metaDone / metaTotal,
+              completed: metaDone,
+              total: metaTotal,
+            });
+          }
         }
-      }),
+      },
+      signal,
     );
 
     const schemaPaths = new Set<string>();
@@ -665,24 +864,31 @@ export class DojoAssetManager {
       }
     }
 
-    const compiledSchemasByPath = new Map<string, ReturnType<typeof compilePoseSearchSchema>>();
-    await Promise.all(
-      Array.from(schemaPaths).map(async (sPath) => {
+    const compiledSchemasByPath = new Map<
+      string,
+      ReturnType<typeof compilePoseSearchSchema>
+    >();
+    await runWithConcurrency(
+      Array.from(schemaPaths),
+      METADATA_FETCH_CONCURRENCY,
+      async (sPath) => {
         try {
-          const sDoc = await this.loadPoseSchema(sPath);
+          const sDoc = await this.loadPoseSchema(sPath, signal);
           compiledSchemasByPath.set(sPath, compilePoseSearchSchema(sDoc));
-        } catch {
+        } catch (err) {
+          if (isAbortError(err) || signal?.aborted) throw createAbortError();
           compiledSchemasByPath.set(
             sPath,
             compilePoseSearchSchema(createDefaultPoseSearchSchema()),
           );
         }
-      }),
+      },
+      signal,
     );
 
     const { clipsByAnimPath } = await this.loadAnimationBatch(
       animPaths,
-      24,
+      ANIM_FETCH_CONCURRENCY,
       onProgress
         ? ({ completed, total, loadedBytes }) => {
             onProgress({
@@ -694,7 +900,9 @@ export class DojoAssetManager {
             });
           }
         : undefined,
+      signal,
     );
+    throwIfAborted(signal);
     const defaultCompiled = compilePoseSearchSchema(
       createDefaultPoseSearchSchema(),
     );
@@ -709,9 +917,11 @@ export class DojoAssetManager {
         total: extractPaths.length,
       });
       await yieldToMainThread();
+      throwIfAborted(signal);
     }
     let lastYield = performance.now();
     for (let i = 0; i < extractPaths.length; i++) {
+      throwIfAborted(signal);
       const dbPath = extractPaths[i];
       const dbDoc = dbDocsByPath.get(dbPath)!;
       const compiled =
@@ -737,6 +947,7 @@ export class DojoAssetManager {
         });
         if (performance.now() - lastYield >= 50) {
           await yieldToMainThread();
+          throwIfAborted(signal);
           lastYield = performance.now();
         }
       }
@@ -750,6 +961,7 @@ export class DojoAssetManager {
         total: rawEntries.length,
       });
       await yieldToMainThread();
+      throwIfAborted(signal);
     }
     const result = buildNormalizedPoseSearchIndices(rawEntries);
     onProgress?.({
@@ -770,6 +982,7 @@ export class DojoAssetManager {
     dbPath: string,
     skeleton: DojoSkeleton,
     onProgress?: (progress: MotionLoadProgress) => void,
+    signal?: AbortSignal,
   ): Promise<{
     dbDoc: PoseSearchDatabaseDoc;
     schemaDoc: PoseSearchSchemaDoc;
@@ -778,20 +991,27 @@ export class DojoAssetManager {
     indexBuildTimeMs: number;
     loadedAnimCount: number;
     loadedAnimBytes: number;
+    expectedAnimCount: number;
+    failedAnimCount: number;
+    failedSchemaCount: number;
   }> {
+    throwIfAborted(signal);
     onProgress?.({
       phase: 'metadata',
       phaseProgress: 0,
       completed: 0,
       total: 1,
     });
-    const dbDoc = await this.loadMotionDatabase(dbPath);
+    const dbDoc = await this.loadMotionDatabase(dbPath, signal);
     let schemaDoc: PoseSearchSchemaDoc;
+    let failedSchemaCount = 0;
     try {
       schemaDoc = dbDoc.schemaPath
-        ? await this.loadPoseSchema(dbDoc.schemaPath)
+        ? await this.loadPoseSchema(dbDoc.schemaPath, signal)
         : createDefaultPoseSearchSchema();
-    } catch {
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted) throw createAbortError();
+      failedSchemaCount = 1;
       schemaDoc = createDefaultPoseSearchSchema();
     }
 
@@ -800,6 +1020,7 @@ export class DojoAssetManager {
       try {
         const normDoc = await this.loadNormalizationSet(
           dbDoc.normalizationSetPath.trim(),
+          signal,
         );
         const normWithSelf: PoseSearchNormalizationSetDoc = normDoc.databases.includes(
           dbPath,
@@ -825,9 +1046,16 @@ export class DojoAssetManager {
             }
             onProgress?.(p);
           },
+          signal,
         );
         const normalizedIndex = normResult.indicesByPath.get(dbPath);
         if (normalizedIndex) {
+          const enabledPaths = new Set(
+            dbDoc.assets.filter((a) => a.enabled && a.animPath).map((a) => a.animPath),
+          );
+          const missingInDb = Array.from(enabledPaths).filter(
+            (p) => !normalizedIndex.clipsByAnimPath.has(p),
+          ).length;
           return {
             dbDoc,
             schemaDoc: normalizedIndex.schema.doc,
@@ -838,31 +1066,38 @@ export class DojoAssetManager {
               : normResult.totalBuildTimeMs,
             loadedAnimCount,
             loadedAnimBytes,
+            expectedAnimCount: enabledPaths.size,
+            failedAnimCount: missingInDb,
+            failedSchemaCount,
           };
         }
-      } catch {
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) throw createAbortError();
         // Fallback to standalone self-normalization if NormalizationSet cannot be read
       }
     }
 
     const compiled = compilePoseSearchSchema(schemaDoc);
     const dlStart = performance.now();
-    const { clipsByAnimPath, loadedBytes } = await this.loadAnimationBatch(
-      dbDoc.assets.filter((a) => a.enabled && a.animPath).map((a) => a.animPath),
-      24,
-      onProgress
-        ? ({ completed, total, loadedBytes: bytes }) => {
-            onProgress({
-              phase: 'downloading',
-              phaseProgress: total > 0 ? completed / total : 1,
-              completed,
-              total,
-              loadedBytes: bytes,
-            });
-          }
-        : undefined,
-    );
+    const { clipsByAnimPath, loadedBytes, expectedCount, failedPaths } =
+      await this.loadAnimationBatch(
+        dbDoc.assets.filter((a) => a.enabled && a.animPath).map((a) => a.animPath),
+        ANIM_FETCH_CONCURRENCY,
+        onProgress
+          ? ({ completed, total, loadedBytes: bytes }) => {
+              onProgress({
+                phase: 'downloading',
+                phaseProgress: total > 0 ? completed / total : 1,
+                completed,
+                total,
+                loadedBytes: bytes,
+              });
+            }
+          : undefined,
+        signal,
+      );
     const downloadTimeMs = performance.now() - dlStart;
+    throwIfAborted(signal);
 
     if (onProgress) {
       onProgress({
@@ -872,6 +1107,7 @@ export class DojoAssetManager {
         total: 1,
       });
       await yieldToMainThread();
+      throwIfAborted(signal);
     }
     const idxStart = performance.now();
     const index = buildPoseSearchIndex(
@@ -896,6 +1132,9 @@ export class DojoAssetManager {
       indexBuildTimeMs,
       loadedAnimCount: clipsByAnimPath.size,
       loadedAnimBytes: loadedBytes,
+      expectedAnimCount: expectedCount,
+      failedAnimCount: failedPaths.length,
+      failedSchemaCount,
     };
   }
 
@@ -908,7 +1147,9 @@ export class DojoAssetManager {
     assetPath: string,
     skeleton: DojoSkeleton,
     onProgress?: (progress: MotionLoadProgress) => void,
+    signal?: AbortSignal,
   ): Promise<MotionMatchingRuntimeBundle> {
+    throwIfAborted(signal);
     const t0 = performance.now();
     const lower = assetPath.toLowerCase();
 
@@ -917,6 +1158,7 @@ export class DojoAssetManager {
         assetPath,
         skeleton,
         onProgress,
+        signal,
       );
       const indicesByPath = new Map<string, PoseSearchIndex>();
       indicesByPath.set(assetPath, built.index);
@@ -925,10 +1167,11 @@ export class DojoAssetManager {
         try {
           const ns = await this.loadNormalizationSet(
             built.dbDoc.normalizationSetPath.trim(),
+            signal,
           );
           normalizationSets.set(built.dbDoc.normalizationSetPath.trim(), ns);
-        } catch {
-          // ignore
+        } catch (err) {
+          if (isAbortError(err) || signal?.aborted) throw createAbortError();
         }
       }
       return {
@@ -944,6 +1187,10 @@ export class DojoAssetManager {
         loadedAnimCount: built.loadedAnimCount,
         loadedAnimBytes: built.loadedAnimBytes,
         totalPoses: built.index.numPoses,
+        expectedAnimCount: built.expectedAnimCount,
+        failedDbCount: 0,
+        failedSchemaCount: built.failedSchemaCount,
+        failedAnimCount: built.failedAnimCount,
       };
     }
 
@@ -954,14 +1201,16 @@ export class DojoAssetManager {
       completed: 0,
       total: 1,
     });
-    const chooserDoc = await this.loadMotionChooser(assetPath);
+    const chooserDoc = await this.loadMotionChooser(assetPath, signal);
     const chooserDbPaths = collectChooserDatabasePaths(chooserDoc);
 
     const dbDocsByPath = new Map<string, PoseSearchDatabaseDoc>();
     const normSetPaths = new Set<string>();
     const normalizationSets = new Map<string, PoseSearchNormalizationSetDoc>();
+    const failedDbPaths: string[] = [];
+    const failedSchemaPaths: string[] = [];
 
-    // Pass 1: Load all Chooser-referenced Database docs
+    // Pass 1: Load all Chooser-referenced Database docs (bounded concurrency + retries)
     let dbMetaDone = 0;
     const dbMetaTotal = Math.max(1, chooserDbPaths.length);
     onProgress?.({
@@ -970,38 +1219,47 @@ export class DojoAssetManager {
       completed: 0,
       total: dbMetaTotal,
     });
-    await Promise.all(
-      chooserDbPaths.map(async (dbPath) => {
+    await runWithConcurrency(
+      chooserDbPaths,
+      METADATA_FETCH_CONCURRENCY,
+      async (dbPath) => {
         try {
-          const doc = await this.loadMotionDatabase(dbPath);
+          const doc = await this.loadMotionDatabase(dbPath, signal);
           dbDocsByPath.set(dbPath, doc);
           if (doc.normalizationSetPath?.trim()) {
             normSetPaths.add(doc.normalizationSetPath.trim());
           }
-        } catch {
-          // Skip missing DB gracefully
+        } catch (err) {
+          if (isAbortError(err) || signal?.aborted) throw createAbortError();
+          failedDbPaths.push(dbPath);
         } finally {
           dbMetaDone += 1;
-          onProgress?.({
-            phase: 'metadata',
-            phaseProgress: (dbMetaDone / dbMetaTotal) * 0.8,
-            completed: dbMetaDone,
-            total: dbMetaTotal,
-          });
+          if (!signal?.aborted) {
+            onProgress?.({
+              phase: 'metadata',
+              phaseProgress: (dbMetaDone / dbMetaTotal) * 0.8,
+              completed: dbMetaDone,
+              total: dbMetaTotal,
+            });
+          }
         }
-      }),
+      },
+      signal,
     );
 
     // Pass 2: Load all referenced NormalizationSets and any additional member DBs needed for exact MAD
-    await Promise.all(
-      Array.from(normSetPaths).map(async (nsPath) => {
+    await runWithConcurrency(
+      Array.from(normSetPaths),
+      METADATA_FETCH_CONCURRENCY,
+      async (nsPath) => {
         try {
-          const nsDoc = await this.loadNormalizationSet(nsPath);
+          const nsDoc = await this.loadNormalizationSet(nsPath, signal);
           normalizationSets.set(nsPath, nsDoc);
-        } catch {
-          // Skip missing NormSet gracefully
+        } catch (err) {
+          if (isAbortError(err) || signal?.aborted) throw createAbortError();
         }
-      }),
+      },
+      signal,
     );
 
     const extraDbPaths: string[] = [];
@@ -1014,19 +1272,23 @@ export class DojoAssetManager {
       }
     }
     if (extraDbPaths.length > 0) {
-      await Promise.all(
-        Array.from(new Set(extraDbPaths)).map(async (dbPath) => {
+      await runWithConcurrency(
+        Array.from(new Set(extraDbPaths)),
+        METADATA_FETCH_CONCURRENCY,
+        async (dbPath) => {
           try {
-            const doc = await this.loadMotionDatabase(dbPath);
+            const doc = await this.loadMotionDatabase(dbPath, signal);
             dbDocsByPath.set(dbPath, doc);
-          } catch {
-            // Skip missing DB gracefully
+          } catch (err) {
+            if (isAbortError(err) || signal?.aborted) throw createAbortError();
+            failedDbPaths.push(dbPath);
           }
-        }),
+        },
+        signal,
       );
     }
 
-    // Pass 3: Deduplicate and load all Schemas & Clips in parallel
+    // Pass 3: Deduplicate and load all Schemas & Clips with bounded concurrency
     const schemaPaths = new Set<string>();
     const animPaths: string[] = [];
     for (const dbDoc of dbDocsByPath.values()) {
@@ -1040,18 +1302,23 @@ export class DojoAssetManager {
       string,
       ReturnType<typeof compilePoseSearchSchema>
     >();
-    await Promise.all(
-      Array.from(schemaPaths).map(async (sPath) => {
+    await runWithConcurrency(
+      Array.from(schemaPaths),
+      METADATA_FETCH_CONCURRENCY,
+      async (sPath) => {
         try {
-          const sDoc = await this.loadPoseSchema(sPath);
+          const sDoc = await this.loadPoseSchema(sPath, signal);
           compiledSchemasByPath.set(sPath, compilePoseSearchSchema(sDoc));
-        } catch {
+        } catch (err) {
+          if (isAbortError(err) || signal?.aborted) throw createAbortError();
+          failedSchemaPaths.push(sPath);
           compiledSchemasByPath.set(
             sPath,
             compilePoseSearchSchema(createDefaultPoseSearchSchema()),
           );
         }
-      }),
+      },
+      signal,
     );
     onProgress?.({
       phase: 'metadata',
@@ -1061,9 +1328,14 @@ export class DojoAssetManager {
     });
 
     const dlStart = performance.now();
-    const { clipsByAnimPath, loadedBytes } = await this.loadAnimationBatch(
+    const {
+      clipsByAnimPath,
+      loadedBytes,
+      expectedCount: expectedAnimCount,
+      failedPaths: failedAnimPaths,
+    } = await this.loadAnimationBatch(
       animPaths,
-      24,
+      ANIM_FETCH_CONCURRENCY,
       onProgress
         ? ({ completed, total, loadedBytes: bytes }) => {
             onProgress({
@@ -1075,8 +1347,10 @@ export class DojoAssetManager {
             });
           }
         : undefined,
+      signal,
     );
     const downloadTimeMs = performance.now() - dlStart;
+    throwIfAborted(signal);
     const defaultCompiled = compilePoseSearchSchema(
       createDefaultPoseSearchSchema(),
     );
@@ -1092,10 +1366,12 @@ export class DojoAssetManager {
         total: dbEntries.length,
       });
       await yieldToMainThread();
+      throwIfAborted(signal);
     }
     const idxStart = performance.now();
     let lastYield = idxStart;
     for (let i = 0; i < dbEntries.length; i++) {
+      throwIfAborted(signal);
       const [dbPath, dbDoc] = dbEntries[i];
       const compiled =
         (dbDoc.schemaPath
@@ -1121,6 +1397,7 @@ export class DojoAssetManager {
         });
         if (performance.now() - lastYield >= 50) {
           await yieldToMainThread();
+          throwIfAborted(signal);
           lastYield = performance.now();
         }
       }
@@ -1135,10 +1412,12 @@ export class DojoAssetManager {
         total: dbEntries.length,
       });
       await yieldToMainThread();
+      throwIfAborted(signal);
     }
     const indicesByPath = new Map<string, PoseSearchIndex>();
 
     for (const [nsPath, nsDoc] of normalizationSets.entries()) {
+      throwIfAborted(signal);
       const memberSet = new Set<string>(
         nsDoc.databases.map((p) => p.trim()).filter(Boolean),
       );
@@ -1162,6 +1441,7 @@ export class DojoAssetManager {
     }
 
     for (const [dbPath, raw] of rawByDbPath.entries()) {
+      throwIfAborted(signal);
       if (!indicesByPath.has(dbPath)) {
         indicesByPath.set(dbPath, assemblePoseSearchIndexFromRaw(raw));
       }
@@ -1173,6 +1453,22 @@ export class DojoAssetManager {
       totalPoses += idx.numPoses;
     }
 
+    if (
+      failedDbPaths.length > 0 ||
+      failedSchemaPaths.length > 0 ||
+      failedAnimPaths.length > 0
+    ) {
+      console.warn(
+        `[DojoAssetManager] Partial Motion Matching load for "${assetPath}": ` +
+          `failedDbs=${failedDbPaths.length}, failedSchemas=${failedSchemaPaths.length}, failedAnims=${failedAnimPaths.length}/${expectedAnimCount}`,
+        {
+          failedDbPaths: failedDbPaths.slice(0, 8),
+          failedSchemaPaths: failedSchemaPaths.slice(0, 8),
+          failedAnimPaths: failedAnimPaths.slice(0, 8),
+        },
+      );
+    }
+
     onProgress?.({
       phase: 'indexing',
       phaseProgress: 1,
@@ -1180,8 +1476,16 @@ export class DojoAssetManager {
       total: indicesByPath.size,
     });
 
+    const fallbackPath = chooserDoc.fallbackDatabasePath?.trim() || '';
+    const hasPoses = (p: string) => {
+      const idx = indicesByPath.get(p);
+      return Boolean(idx && idx.numPoses > 0 && idx.cardinality > 0);
+    };
     const primaryDatabasePath =
-      chooserDoc.fallbackDatabasePath?.trim() ||
+      (fallbackPath && hasPoses(fallbackPath) ? fallbackPath : '') ||
+      chooserDbPaths.find(hasPoses) ||
+      Array.from(indicesByPath.keys()).find(hasPoses) ||
+      fallbackPath ||
       chooserDbPaths.find((p) => indicesByPath.has(p)) ||
       Array.from(indicesByPath.keys())[0] ||
       '';
@@ -1199,6 +1503,10 @@ export class DojoAssetManager {
       loadedAnimCount: clipsByAnimPath.size,
       loadedAnimBytes: loadedBytes,
       totalPoses,
+      expectedAnimCount,
+      failedDbCount: failedDbPaths.length,
+      failedSchemaCount: failedSchemaPaths.length,
+      failedAnimCount: failedAnimPaths.length,
     };
   }
 

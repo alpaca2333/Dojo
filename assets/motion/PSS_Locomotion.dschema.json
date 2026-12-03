@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "name": "PSS_Locomotion",
+  "sampleRate": 30,
+  "dataPreprocessor": "normalize",
+  "channels": [
+    {
+      "id": "ch_trajectory",
+      "type": "trajectory",
+      "label": "Trajectory",
+      "weight": 7,
+      "samples": [
+        {
+          "id": "ts_past",
+          "offset": -0.4,
+          "flags": [
+            "positionXZ"
+          ],
+          "weight": 0.4,
+          "color": "#ef4444"
+        },
+        {
+          "id": "ts_now",
+          "offset": 0,
+          "flags": [
+            "velocityXZ",
+            "facingXZ"
+          ],
+          "weight": 2,
+          "color": "#2f81f7"
+        },
+        {
+          "id": "ts_future_near",
+          "offset": 0.35,
+          "flags": [
+            "positionXZ",
+            "facingXZ"
+          ],
+          "weight": 0.7,
+          "color": "#4da3ff"
+        },
+        {
+          "id": "ts_future_far",
+          "offset": 0.7,
+          "flags": [
+            "positionXZ",
+            "velocityXZ",
+            "facingXZ"
+          ],
+          "weight": 0.5,
+          "color": "#7cc4fa"
+        }
+      ]
+    },
+    {
+      "id": "ch_pose",
+      "type": "pose",
+      "label": "Pose",
+      "weight": 1,
+      "inputQueryPose": "useContinuingPose",
+      "useCharacterSpaceVelocities": true,
+      "sampledBones": [
+        {
+          "id": "pb_foot_l",
+          "boneName": "foot_l",
+          "flags": [
+            "position",
+            "velocity"
+          ],
+          "weight": 1,
+          "normalizationGroup": "feet",
+          "color": "#22c55e"
+        },
+        {
+          "id": "pb_foot_r",
+          "boneName": "foot_r",
+          "flags": [
+            "position",
+            "velocity"
+          ],
+          "weight": 1,
+          "normalizationGroup": "feet",
+          "color": "#22c55e"
+        },
+        {
+          "id": "pb_pelvis",
+          "boneName": "pelvis",
+          "flags": [
+            "velocity"
+          ],
+          "weight": 0.5,
+          "normalizationGroup": "",
+          "color": "#eab308"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "name": "PSD_Locomotion",
+  "schemaPath": "motion/PSS_Locomotion.dschema.json",
+  "previewModelPath": "",
+  "continuingPoseCostBias": -0.01,
+  "baseCostBias": 0,
+  "loopingCostBias": -0.005,
+  "excludeFromDatabaseStart": 0,
+  "excludeFromDatabaseEnd": -0.25,
+  "searchMode": "pca_kdtree",
+  "numberOfPrincipalComponents": 4,
+  "kdTreeMaxLeafSize": 16,
+  "kdTreeQueryNumNeighbors": 200,
+  "poseJumpThresholdTime": [
+    -0.15,
+    0.15
+  ],
+  "poseReselectHistory": 0.3,
+  "searchThrottleTime": 0,
+  "blendTime": 0.2,
+  "useInertialization": true,
+  "playRateRange": [
+    0.85,
+    1.15
+  ],
+  "assets": [
+    {
+      "id": "dba_0",
+      "animPath": "animations/locomotion/MM_Idle.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_1",
+      "animPath": "animations/locomotion/MM_Walk_F_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_2",
+      "animPath": "animations/locomotion/MM_Walk_ArcL_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_3",
+      "animPath": "animations/locomotion/MM_Walk_ArcR_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_4",
+      "animPath": "animations/locomotion/MM_Run_F_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_5",
+      "animPath": "animations/locomotion/MM_Run_ArcL_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_6",
+      "animPath": "animations/locomotion/MM_Run_ArcR_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_7",
+      "animPath": "animations/locomotion/MM_Start_Run_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_8",
+      "animPath": "animations/locomotion/MM_Stop_Run_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_9",
+      "animPath": "animations/locomotion/MM_Turn_L90_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_10",
+      "animPath": "animations/locomotion/MM_Turn_R90_RM.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    }
+  ]
+}

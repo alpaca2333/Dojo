@@ -12,7 +12,7 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 
 - `GET /assets/<relPath>`：直接提供 `assets/` 下的静态文件访问。
 - `GET /__dojo_assets/list`：递归扫描 `assets/`，返回目录列表 `folders[]` 与资产索引 `entries[]`（自动识别 `.glb/.gltf` 模型与 `.danim` 动画，并将同级 `.dmesh.json` 归并到对应模型的 `metaPath`）。
-- `GET /__dojo_assets/file?path=<relPath>`：读取文件原始字节流（设置 `Cache-Control: no-store` 确保编辑后立刻读到最新内容）。
+- `GET /__dojo_assets/file?path=<relPath>`：读取文件原始字节流，附带基于 `(size, mtimeNs)` 的 `ETag` 与 `Cache-Control: no-cache`（支持 `If-None-Match` 返回 `304`，保证磁盘编辑即时生效的同时避免刷新时重复全量拉取数百个未变更 `.danim`），并挂载流 `error` / 连接 `close` 清理。客户端 `DojoAssetManager` 对批量元数据/动画加载实施有界并发（6/8 路）、瞬态错误指数退避重试、截断校验与 `AbortSignal` 取消，避免高并发连接池耗尽导致 Motion Matching 部分数据库或动作静默缺失。
 - `PUT /__dojo_assets/file?path=<relPath>`：写入或覆写文件（自动递归创建父目录）。
 - `DELETE /__dojo_assets/file?path=<relPath>`：删除文件或目录；删除模型 `.glb/.gltf` 时自动同步清理同级 `.dmesh.json`。
 - `POST /__dojo_assets/mkdir`：Body `{ path }` 创建子目录。
