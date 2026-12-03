@@ -2147,6 +2147,17 @@ export class DojoEngine {
   }
 
   /**
+   * Queues a jump from an external input source (on-screen button, gamepad, ...).
+   * Mirrors the Space-key path: the jump is consumed on the next simulated frame.
+   */
+  public requestJump(): void {
+    this.jumpQueued = true;
+    if (this.isCrouching) {
+      this.isCrouching = false;
+    }
+  }
+
+  /**
    * Feeds the on-screen analog movement stick.
    * Axes are screen-space: +x = camera right, +y = camera forward. Magnitude is
    * clamped to 1 and only determines movement intent; the gait / target speed is

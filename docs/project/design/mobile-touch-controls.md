@@ -12,7 +12,7 @@ Dojo 的 React 编辑器依赖桌面键鼠：
 - 角色移动完全由 `WASD / 方向键 + Shift` 的**数字输入**驱动，手机没有物理键盘；
 - 触屏没有鼠标右键拖拽相机，也没有 Shift 冲刺键。
 
-首个阶段目标：**检测到手机时只保留 3D Viewport，并提供屏幕移动摇杆、步态切换与 Target Lock 控件**。
+首个阶段目标：**检测到手机时只保留 3D Viewport，并提供屏幕移动摇杆、步态切换、Target Lock 与跳跃控件**。
 
 步态选择不依赖摇杆推程：摇杆只负责方向（过死区即全速），Walk / Run / Sprint 由独立控件显式切换。这样手感可预期，也避免拇指推程与动画分桶互相干扰。
 
@@ -101,9 +101,9 @@ engine.setVirtualMoveGait('walk' | 'run' | 'sprint');
 - 死区内输出 `(0, 0)`；一旦越过死区，方向立即以**满模长**输出，摇杆推程不再影响速度或 Gait。
 - 摇杆视觉上仍可自由偏移，但只表达方向，不承担速度档位。
 
-### 4.3 右侧控件：Gait 与 Target Lock
+### 4.3 右侧控件：Gait、Target Lock 与 Jump
 
-右侧竖排控件由 `dojo-mobile-right-controls` 统一承载：顶部为 `TARGET LOCK` 开关，下方为 `WALK / RUN / SPRINT` 三档按钮。
+右侧竖排控件由 `dojo-mobile-right-controls` 统一承载，自上而下为 `TARGET LOCK` 开关、`WALK / RUN / SPRINT` 三档按钮、圆形 `JUMP` 按钮（最靠近右拇指）。
 
 **Gait：**
 
@@ -129,10 +129,17 @@ engine.setVirtualMoveGait('walk' | 'run' | 'sprint');
 - Target Lock 下 Sprint 受上述 ±60° 方向阈值约束，斜后 / 正后方向自动回退 Run。
 - 使用 `pointerup` 触发而非 `click`：切换类操作不能同时绑定 pointerdown 与 click（否则会来回切两次）；pointerup 同样支持第二根手指在摇杆保持时点按，键盘 / 辅助技术仍走 `click`（`detail === 0`）。
 
+**Jump：**
+
+- 圆形 `JUMP` 按钮在 `pointerdown` 立即调用 `engine.requestJump()`，与桌面 `Space` 完全同源：设置 `jumpQueued`，下一模拟帧被 `CharacterController` / Motion Matching 消费；蹲伏状态下会同时解除蹲伏。
+- 边沿触发：按下一次只请求一次跳跃，`click` 仅用于键盘 / 辅助技术（`detail === 0`），避免触屏 pointerdown 后再合成 click 造成二段跳。
+- 支持第二根手指在摇杆保持移动时点按跳跃；同时跳跃方向沿用当前摇杆输入。
+
 ### 4.4 双指操作与事件隔离
 
 - 摇杆**不使用 `setPointerCapture`**，而是在 `window` 上跟踪当前 `pointerId` 的 `pointermove / pointerup / pointercancel`。触摸 pointer capture 在部分移动浏览器上会干扰第二根手指对 Gait 控件的点按。
 - Gait 控件的 `pointerdown` 会 `stopPropagation()`，避免触摸被下方 canvas 或摇杆逻辑处理。
+- Jump 按钮同样在 `pointerdown` 阶段 `stopPropagation()` 并立即触发，摇杆的 window 级 pointer 跟踪只处理自己的 `pointerId`，因此双指同时移动 + 跳跃互不干扰。
 - 移动端 Toast 改为顶部居中且 `pointer-events: none`。桌面原 Toast 位于右下角，会与右下角的 Gait 控件重叠并吞掉点按。
 
 ### 4.5 摇杆组件（`MobileJoystick`）
@@ -149,9 +156,11 @@ src/ui/mobile/mobileDetection.ts       # 设备能力判定 + 响应式 Hook + ?
 src/ui/mobile/MobileJoystick.tsx       # 方向摇杆（零 React 高频重渲染）
 src/ui/mobile/MobileGaitSelector.tsx   # Walk / Run / Sprint 步态切换控件
 src/ui/mobile/MobileTargetLockButton.tsx # Target Lock / Free Look 切换
+src/ui/mobile/MobileJumpButton.tsx     # 跳跃按钮（边沿触发）
 src/ui/mobile/MobileViewportShell.tsx  # 仅 Viewport 的移动端外壳 + Gait 状态
 src/ui/viewport/ViewportPanel.tsx      # 新增 chromeless：隐藏工具栏 / 调试 HUD
-src/engine/DojoEngine.ts               # setVirtualMoveInput / setVirtualMoveGait
+src/ui/icons/DojoIcons.tsx             # 新增 IconJump
+src/engine/DojoEngine.ts               # setVirtualMoveInput / setVirtualMoveGait / requestJump
 src/engine/camera/SpringArmCamera.ts   # 触摸 / coarse pointer 禁用指针锁定
 src/styles/mobile-controls.css         # 移动外壳、摇杆、Gait 控件与安全区样式
 src/App.tsx                            # 移动端分支渲染
@@ -169,5 +178,5 @@ index.html                             # viewport meta（禁缩放 + 安全区�
 ## 7. 后续规划
 
 - 右侧相机摇杆（yaw / pitch）与单指拖拽视角；
-- 跳跃 / 攻击触屏按钮（复用 `jumpQueued`、`attackQueued`）；
+- 攻击触屏按钮（复用 `attackQueued`）；
 - 横屏 / 竖屏 HUD 自适应与可自定义摇杆位置、大小。

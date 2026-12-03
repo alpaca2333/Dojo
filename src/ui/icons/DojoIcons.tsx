@@ -53,6 +53,16 @@ export function IconStepBack({ size = 14, className }: IconProps) {
   );
 }
 
+export function IconJump({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M8 13V4" />
+      <path d="M4.6 7.4L8 4L11.4 7.4" />
+      <path d="M3.5 13H12.5" />
+    </svg>
+  );
+}
+
 export function IconLoop({ size = 14, className }: IconProps) {
   return (
     <svg {...baseProps(size, className)}>

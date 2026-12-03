@@ -7,6 +7,7 @@ import type {
 import { ViewportPanel } from '../viewport/ViewportPanel';
 import { MobileGaitSelector } from './MobileGaitSelector';
 import { MobileJoystick } from './MobileJoystick';
+import { MobileJumpButton } from './MobileJumpButton';
 import { MobileTargetLockButton } from './MobileTargetLockButton';
 
 export interface MobileViewportShellProps {
@@ -36,6 +37,10 @@ export const MobileViewportShell = memo(function MobileViewportShell({
     engine.toggleRotationMode();
   }, [engine]);
 
+  const handleJump = useCallback(() => {
+    engine.requestJump();
+  }, [engine]);
+
   return (
     <div className="dojo-mobile-shell">
       <div className="dojo-mobile-viewport">
@@ -53,6 +58,7 @@ export const MobileViewportShell = memo(function MobileViewportShell({
           onToggle={handleToggleTargetLock}
         />
         <MobileGaitSelector value={gait} onChange={handleGaitChange} />
+        <MobileJumpButton onJump={handleJump} />
       </div>
     </div>
   );
