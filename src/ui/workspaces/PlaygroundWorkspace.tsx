@@ -721,7 +721,7 @@ export function PlaygroundWorkspace({
                   label="Lock Mode"
                   fieldPath="footLock.mode"
                   description="Pivot Ball locks ball_l/r for natural heel lift; Pos+Rot pins world orientation; Pos Only pins ankle XZ."
-                  defaultValueText="Pivot Ball"
+                  defaultValueText="Pos Only"
                   indent={1}
                 >
                   <SegmentedControl

@@ -154,7 +154,7 @@ export interface AnimNodeTypeMeta {
 }
 
 export const DEFAULT_FOOT_LOCK_PARAMS: FootLockNodeParams = {
-  mode: 'pivot_ball',
+  mode: 'lock_pos_only',
   signalSource: 'auto',
   leftContactCurve: 'contact_l',
   rightContactCurve: 'contact_r',
