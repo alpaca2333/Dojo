@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "seed:mm": "node tools/seed_motion_matching_assets.mjs",
     "seed:test": "node tools/seed_test_assets.mjs",
-    "verify:mm": "node tools/verify_motion_matching.mjs"
+    "verify:mm": "node tools/verify_motion_matching.mjs",
+    "verify:cc": "node tools/verify_character_controller.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",
