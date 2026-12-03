@@ -125,7 +125,7 @@
   - 将单帧原始 Root Motion 转为世界水平速度 \(\mathbf{v}_{\text{rm}}\)，保留其速率大小 \(s_{\text{rm}} = \|\mathbf{v}_{\text{rm}}\|\)，按运动态构造目标速度 \(\mathbf{v}_{\text{target}}\)：
     - **常规地面移动**：以 `directionSteeringStrength`（默认 `0.94`）将动画方向对齐至玩家输入方向，避免离散动画漂移；
     - **180° 折返 Pivot**：保留沿新输入轴的轴向减速/反向加速分量，并将侧向漂移衰减至 `22%`；
-    - **离手刹车 Stop**：沿上一帧连续动量方向执行**单调无滞后制动**——禁止切片段时反向加速（`min(prevSpeed, rmSpeed)`），并以 `[minBrakingDecel, maxBrakingDecel]`（`[6.0, 18.0] m/s²`）紧贴 Stop 片段真实减速度，同时跳过 `smoothedCharVel` 的二次指数滤波滞后，彻底消除停步拖长以及在 `Run_Stop` 与 `Walk_Stop`（`1.0 m/s` 边界）间的高频往复抖动；
+    - **离手刹车 Stop**：沿上一帧连续动量方向执行**单调无滞后制动**——禁止切片段时反向加速（`min(prevSpeed, rmSpeed)`），并以 `[minBrakingDecel, maxBrakingDecel]`（`[8.0, 34.0] m/s²`，覆盖 GASP `Run_Stop` `30.2 m/s²` 与 `Sprint_Stop` `27.5 m/s²` 峰值减速度）无钳制紧贴真实刹车曲线，同时配合 `TrajectoryPredictor` 标定参数（`acceleration = 6.8 m/s²`、`brakingDeceleration = 17.5 m/s²`、`brakingFriction = 0.8`），消除急停末段速度残留导致误跳 `Walk_Stop`；
     - **空中状态**：保持起跳水平动量并叠加轻度空中控制加速度。
   - 速度状态更新：常规移动使用极坐标分离追踪（速率指数平滑 + 方向角速度限幅 `maxVelocityTurnRate`，且在 Pose Jump 窗口内降低速率跟踪刚度平滑跨片段速度跳变）；折返与低速启停使用矢量指数追踪避免兜大圈；帧末与物理碰撞后速度同步，保证贴墙滑行一致。
   - 朝向驱动（Root-Rotation-First）：当命中片段自身包含显著根旋转（如 `Reface_Start_F_L_180/090`、`TurnInPlace`）时，优先由片段自身的 `deltaRot` 1:1 驱动胶囊体旋转并仅施以微小残差闭环，避免外部强转抢跑破坏 Continuing Pose 导致 `B_Start → L_Start → F_Start` 级联跳变；当片段无根旋转（如直跑 Loop 弯道转向）时，按与 `TrajectoryPredictor` 同源的恒定角速度（起步 `4.4 rad/s`、巡航 `6.8 rad/s`）平滑旋转对齐。

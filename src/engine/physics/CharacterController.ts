@@ -269,7 +269,7 @@ export class CharacterController {
       const dirX = moveInputDir.x / inputLen;
       const dirZ = moveInputDir.z / inputLen;
       const groundFriction = 5.0;
-      const accel = 8.0 * inputLen;
+      const accel = 6.8 * inputLen;
       const fric = Math.min(dt * groundFriction, 1.0);
       this.kinematicHorizVel.x -=
         (this.kinematicHorizVel.x - dirX * curSpd) * fric;
@@ -294,8 +294,8 @@ export class CharacterController {
       this.kinematicHorizVel.z,
     );
     if (curSpd > 0.01) {
-      const brakingDecel = 12.0;
-      const brakingFriction = 1.5;
+      const brakingDecel = 17.5;
+      const brakingFriction = 0.8;
       const prevX = this.kinematicHorizVel.x;
       const prevZ = this.kinematicHorizVel.z;
       const revX = (-brakingDecel * prevX) / curSpd;

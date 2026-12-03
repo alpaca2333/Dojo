@@ -6,11 +6,13 @@ import {
 } from './MotionMatchingTypes';
 
 /**
- * Default trajectory prediction parameters calibrated to UE 5.8 GASP CMC
- * (converted from cm/s to Dojo meters/s):
- * - Acceleration ~ 8.0 m/s^2 (800 cm/s^2)
- * - GroundFriction ~ 4.5 (smooth lateral turning arcs)
- * - BrakingDeceleration ~ 4.5 m/s^2 + BrakingFriction ~ 1.5 (~0.55s / ~1.1m Run Stop arc)
+ * Default trajectory prediction parameters calibrated directly to GASP `.danim`
+ * Root Motion curves (Walk / Run / Sprint Starts & Stops in Dojo meters/s):
+ * - Acceleration ~ 6.8 m/s^2 (matches Walk/Run/Sprint Start 0.35s & 0.70s curves)
+ * - GroundFriction ~ 5.0 (smooth lateral turning arcs)
+ * - BrakingDeceleration ~ 17.5 m/s^2 + BrakingFriction ~ 0.8
+ *   (matches GASP Walk Stop 0.13s/0.15m, Run Stop 0.28s/0.62m, Sprint Stop 0.33s/1.14m)
+ * - RotateTowardsMovementSpeed ~ 4.4 rad/s constant rate (matches GASP Reface Start 90/180)
  * - BendVelocityTowardsAcceleration = 0.0 (UE 5.8 default, preserves turn curvature)
  * - MaxControllerYawRate = 75 deg/s (UE 5.8 default 70 deg/s, predicts curved camera steering)
  */
@@ -21,10 +23,10 @@ export const DEFAULT_TRAJECTORY_CONFIG: TrajectoryPredictorConfig = {
   predictionSampleInterval: 0.1,
   maxWalkSpeed: 2.0,
   maxRunSpeed: 5.0,
-  acceleration: 8.0,
+  acceleration: 6.8,
   groundFriction: 5.0,
-  brakingDeceleration: 12.0,
-  brakingFriction: 1.5,
+  brakingDeceleration: 17.5,
+  brakingFriction: 0.8,
   rotateTowardsMovementSpeed: 4.4,
   bendVelocityTowardsAcceleration: 0.0,
   maxControllerYawRate: THREE.MathUtils.degToRad(75),
