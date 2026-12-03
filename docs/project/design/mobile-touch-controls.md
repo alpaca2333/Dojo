@@ -29,10 +29,12 @@ const isMobile =
 ```
 
 - `pointer: coarse` + `hover: none` 表示主输入设备是触摸而非鼠标；带触摸屏但主指针为鼠标的二合一笔电仍进入桌面编辑器。
-- 监听媒体查询 `change` 与 `orientationchange`，Chrome DevTools 设备模拟切换时无需刷新。
+- 同时要求视口 `max-width: 1024px`：即使某台触屏 PC 的输入设备报告 coarse / 无 hover，桌面大屏也不会进入移动外壳（手机横竖屏与常见平板仍覆盖）。
+- 监听指针与尺寸媒体查询的 `change` 以及 `orientationchange`，Chrome DevTools 设备模拟切换、窗口缩放时无需刷新。
 - 调试覆盖参数（仅影响前端外壳，不改变引擎行为）：
-  - `?mobile=1`：强制移动端外壳；
+  - `?mobile=1`：设备模拟时强制移动端外壳（仍受 `max-width: 1024px` 尺寸守卫约束）；
   - `?mobile=0`：强制桌面外壳。
+- **普通桌面（鼠标 / 触控板）不会渲染移动外壳或摇杆**。若在电脑上看到摇杆，检查地址栏是否残留 `?mobile=1`，或关闭 DevTools 的设备模拟。
 
 ## 3. 仅保留 Viewport 的移动端外壳
 
