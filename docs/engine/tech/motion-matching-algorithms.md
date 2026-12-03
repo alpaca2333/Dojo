@@ -44,18 +44,21 @@
    - `PoseSearchModifyCost`：累加 `payload.costAddend` 至该帧 `FPoseMetadata.costAddend`。
 4. 叠加数据库级 `baseCostBias`、循环动画的 `loopingCostBias` 以及单条资产的 `costBias`。
 
-### 2.2 MAD 均值绝对偏差标准化（对标 UE 5.8 `FMeanDeviationCalculator`）
+### 2.2 MAD 均值绝对偏差标准化与 NormalizationSet 跨桶统一归一化（对标 UE 5.8 `FMeanDeviationCalculator` & `NormalizeWithCommonSchema`）
 与标准差（对异常值平方敏感）不同，UE 5.8 采用 **Mean Absolute Deviation（欧氏中心平均距离）** 保留分布外点特征：
-1. 将具有相同 `(atomicType, cardinality, normalizationGroup)` 的渠道归入同一归一化组（未指定 `normalizationGroup` 时单渠道独立成组）。
-2. 对组内所有特征切片 \(X \in \mathbb{R}^{M \times c}\)，计算均值向量 \(\mu = \frac{1}{M}\sum_i x_i\)，再计算平均欧氏偏离度：
+1. **单库模式**：将具有相同 `(atomicType, cardinality, normalizationGroup)` 的渠道归入同一归一化组（未指定 `normalizationGroup` 时单渠道独立成组）。
+2. **NormalizationSet 两阶段跨桶模式**（`extractDatabaseRawFeatures` → `buildNormalizedPoseSearchIndices`）：
+   - 阶段 A 对集合内所有成员 Database 分别提取未归一化的原始特征矩阵 `values`；
+   - 阶段 B 按公共物理特征语义键 `computeCommonChannelNormalizationKey(ch)`（指定 `normalizationGroup` 时按 `(source, kind, cardinality, stripY, normalize, normalizationGroup)`，否则附加 `(sampleTimeOffset, boneName, headingAxis)`）池化所有成员库中对应渠道的原始采样，计算统一的共享 MAD：
    \[
-   \text{dev} = \frac{1}{M} \sum_{i=1}^{M} \|x_i - \mu\|_2
+   \mu = \frac{1}{M}\sum_{i=1}^{M} x_i, \qquad \text{dev} = \frac{1}{M} \sum_{i=1}^{M} \|x_i - \mu\|_2
    \]
-3. 若 \(\text{dev} \le 0.1\)（UE `MinFeatureMeanDeviation = 0.1f`），则置 \(\text{dev} = 1.0\) 防止除零放大噪声。
+   其中 \(M\) 为跨所有匹配成员库与组内渠道的总样本行数；若 \(\text{dev} \le 0.1\)（UE `MinFeatureMeanDeviation = 0.1f`），置 \(\text{dev} = 1.0\) 防止除零放大噪声；
+   - 将共享 `deviations` 回填给各成员库后再独立完成 `weightsSqrt`、Jacobi PCA 与 KD-Tree 装配。
 
 ### 2.3 权重预处理（`WeightsSqrt`）
 1. 从各渠道填充原始维度权重 \(w_d \ge 0\)。
-2. 当 `dataPreprocessor === 'normalize'` 时，将权重向量归一化使其总和为 1：\(w_d \leftarrow w_d / \sum_j w_j\)。
+2. 当 `dataPreprocessor === 'normalize'` 或 `'normalize_with_common_schema'` 时，将权重向量归一化使其总和为 1：\(w_d \leftarrow w_d / \sum_j w_j\)（确保不同权重总量级的 Schema 如 `PSS_Stop` 与 `PSS_Default` 代价尺度可直比）。
 3. 取平方根并除以偏离度：
    \[
    \text{weightsSqrt}[d] = \begin{cases}
@@ -90,7 +93,7 @@
 - **未来预测（Prediction）**：固定采样间隔 `0.15s`、8 个样本（覆盖 `[0s, +1.20s]`），基于当前速度 \(v\)、期望输入方向与目标速度 \(v_{\text{target}}\) 逐步积分：
   - **加速态**（有输入）：结合地面摩擦牵引转向与加速度限幅，支持 `bendVelocityTowardsAcceleration` 将初始速度方向向加速度方向弯曲以获得更灵敏的急转预测；
   - **刹车态**（无输入）：采用与 UE 一致的子步进摩擦 + 恒定刹车减速度积分，速度反向时立即归零防倒滑；
-  - **朝向预测**：向移动方向或期望输入方向以 `rotateTowardsMovementSpeed` 指数平滑 Slerp 旋转。
+  - **朝向预测**：对标 UE 5.8 `QInterpConstantTo`，向期望加速度/移动方向以恒定角速度 `rotateTowardsMovementSpeed = 4.4 rad/s`（约 `252°/s`，标定自 GASP Walk/Run/Sprint `Reface_Start_F_*_090/180` 实际根旋转曲线）旋转，消除大角差指数 Slerp 过冲导致的 180° 起步失配。
 
 ---
 
@@ -115,6 +118,19 @@
   a_0 = \text{clamp}\left(\frac{-8 v_0 t_1 - 20 x_0}{t_1^2}, -\infty, 0\right) \quad (\text{按 } x_0 \text{ 符号约束})
   \]
   每帧推进 \(t \leftarrow t + \Delta t\)，在 \(t < t_1\) 时将衰减残差叠加至新姿态的局部位置与旋转上，实现零跳变、单姿态求值、支持无限连续打断的平滑过渡。
+
+### 4.3 位移驱动模式与 Root Motion 方向引导（`RootMotionSteerer.ts`）
+支持三种运行时可切换驱动模式（`MotionMatchingDriveMode`）：
+- **`steered_root_motion`（默认）**：
+  - 将单帧原始 Root Motion 转为世界水平速度 \(\mathbf{v}_{\text{rm}}\)，保留其速率大小 \(s_{\text{rm}} = \|\mathbf{v}_{\text{rm}}\|\)，按运动态构造目标速度 \(\mathbf{v}_{\text{target}}\)：
+    - **常规地面移动**：以 `directionSteeringStrength`（默认 `0.94`）将动画方向对齐至玩家输入方向，避免离散动画漂移；
+    - **180° 折返 Pivot**：保留沿新输入轴的轴向减速/反向加速分量，并将侧向漂移衰减至 `22%`；
+    - **离手刹车 Stop**：沿上一帧连续动量方向执行**单调无滞后制动**——禁止切片段时反向加速（`min(prevSpeed, rmSpeed)`），并以 `[minBrakingDecel, maxBrakingDecel]`（`[6.0, 18.0] m/s²`）紧贴 Stop 片段真实减速度，同时跳过 `smoothedCharVel` 的二次指数滤波滞后，彻底消除停步拖长以及在 `Run_Stop` 与 `Walk_Stop`（`1.0 m/s` 边界）间的高频往复抖动；
+    - **空中状态**：保持起跳水平动量并叠加轻度空中控制加速度。
+  - 速度状态更新：常规移动使用极坐标分离追踪（速率指数平滑 + 方向角速度限幅 `maxVelocityTurnRate`，且在 Pose Jump 窗口内降低速率跟踪刚度平滑跨片段速度跳变）；折返与低速启停使用矢量指数追踪避免兜大圈；帧末与物理碰撞后速度同步，保证贴墙滑行一致。
+  - 朝向驱动（Root-Rotation-First）：当命中片段自身包含显著根旋转（如 `Reface_Start_F_L_180/090`、`TurnInPlace`）时，优先由片段自身的 `deltaRot` 1:1 驱动胶囊体旋转并仅施以微小残差闭环，避免外部强转抢跑破坏 Continuing Pose 导致 `B_Start → L_Start → F_Start` 级联跳变；当片段无根旋转（如直跑 Loop 弯道转向）时，按与 `TrajectoryPredictor` 同源的恒定角速度（起步 `4.4 rad/s`、巡航 `6.8 rad/s`）平滑旋转对齐。
+- **`raw_root_motion`（Pure RM）**：直接将单帧 `rootMotionDelta` 应用至胶囊体，供对比基线。
+- **`kinematic_cmc`（CMC）**：仍提取并锁定骨骼根骨，水平位移改由 `CharacterController.integrateKinematicHorizontal`（与 `TrajectoryPredictor` 同源参数）驱动。
 
 ---
 
@@ -161,10 +177,12 @@
 ```json
 {
   "version": 1,
-  "name": "PSD_Locomotion",
-  "schemaPath": "motion/PSS_Locomotion.dschema.json",
-  "previewModelPath": "",
-  "continuingPoseCostBias": -0.01,
+  "name": "PSD_Dense_Stand_Run_Pivots",
+  "schemaPath": "motion/gasp_dense/schemas/PSS_GASP_Default.dschema.json",
+  "previewModelPath": "models/SKM_UEFN_Mannequin.glb",
+  "normalizationSetPath": "motion/gasp_dense/PSN_GASP_Dense_All.dnorm.json",
+  "tags": ["Pivots"],
+  "continuingPoseCostBias": -0.05,
   "baseCostBias": 0.0,
   "loopingCostBias": -0.005,
   "excludeFromDatabaseStart": 0.0,
@@ -176,18 +194,61 @@
   "poseJumpThresholdTime": [-0.15, 0.15],
   "poseReselectHistory": 0.3,
   "searchThrottleTime": 0.0,
-  "blendTime": 0.2,
+  "blendTime": 0.25,
   "useInertialization": true,
   "playRateRange": [0.85, 1.15],
   "assets": [
     {
       "id": "dba_0",
-      "animPath": "animations/locomotion/MM_Idle.danim",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_F_B_Lfoot.danim",
       "enabled": true,
-      "disableReselection": false,
+      "disableReselection": true,
       "samplingRange": [0, 0],
       "costBias": 0.0
     }
   ]
 }
 ```
+
+### 5.3 Normalization Set（`*.dnorm.json`）
+```json
+{
+  "version": 1,
+  "name": "PSN_GASP_Dense_All",
+  "databases": [
+    "motion/gasp_dense/databases/PSD_Dense_Stand_Idles.dmm.json",
+    "motion/gasp_dense/databases/PSD_Dense_Stand_Run_Starts.dmm.json",
+    "motion/gasp_dense/databases/PSD_Dense_Stand_Run_Loops.dmm.json"
+  ]
+}
+```
+
+### 5.4 Motion Matching Chooser（`*.dchooser.json`）
+```json
+{
+  "version": 1,
+  "name": "CHT_GASP_Dense",
+  "mode": "all_results",
+  "fallbackDatabasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Idles.dmm.json",
+  "rootTableId": "root",
+  "tables": [
+    {
+      "id": "root",
+      "name": "Root (Dense)",
+      "columns": [
+        { "id": "c_mode", "label": "Movement Mode", "field": "movementMode", "kind": "enum", "enumOptions": ["on_ground", "in_air"] }
+      ],
+      "rows": [
+        {
+          "id": "r_stand_runs",
+          "enabled": true,
+          "cells": { "c_mode": { "kind": "enum", "op": "equal", "value": "on_ground" } },
+          "output": { "type": "nested", "tableId": "stand_runs" }
+        }
+      ]
+    }
+  ]
+}
+```
+
+> 注：UE GASP 中的 `Speed2D` 阈值单位为 cm/s（`20 / 100 / 550`），在 Dojo（米制）中统一换算为 **`0.20 / 1.00 / 5.50 m/s`**；`tools/scripts/generateGaspDenseBuckets.mjs` 可一键基于 `assets/animations/GASP/` 重建完整的 4 Schema + 35 桶 + `PSN_GASP_Dense_All` + `CHT_GASP_Dense`。

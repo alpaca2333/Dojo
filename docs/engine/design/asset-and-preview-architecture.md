@@ -61,6 +61,7 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
 ### 取舍与原因
 - **共享渲染器 vs 多 Canvas/多 Context**：浏览器对同时活跃的 WebGL Context 数量有限制，且 LFPStyle 后处理管线与着色器缓存较重；单渲染器 + 双独立 Scene 既实现了逻辑与视觉 100% 隔离，又保持了零上下文切换成本与统一着色表现。
 - **预览态 Root Motion 行为**：`AssetPreviewScene` 不依赖物理世界，预览带 Root Motion 的动画时直接累加角色局部变换并在循环回绕或越出舞台半径（4.5m）时自动归位原点。
+- **PSDB 多角色同屏预览对象池**：为对标 UE `FDatabasePreviewActor` 多选对比能力，`AssetPreviewScene` 内置 `multiActorPool`（上限 `MAX_MULTI_PREVIEW_ACTORS = 50`）。通过 `SkeletonUtils.clone()` 复用主模型的 GPU `BufferGeometry` / `Material` / `Texture`，仅克隆独立 `THREE.Skeleton` 与 `Pose` 缓冲；切换选区时零销毁复用池槽位，仅在切换模型或退出销毁时释放 `skeleton.dispose()`（绝不误释共享几何与材质），同时配合 `65536` 线段容量的零分配 `DebugDraw` 与动态阴影视锥适配。
 
 ### 影响范围
 - `src/engine/preview/AssetPreviewScene.ts`
@@ -78,3 +79,35 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
 - **`AssetPreviewScene`**（`src/engine/preview/AssetPreviewScene.ts`）：独立工作室预览台，承接所有模型/动画编辑器的实时预览、Socket/骨骼高亮与 Hitbox 可视化。
 - **`AnimNotifyRunner`**（`src/engine/anim/AnimNotifyRunner.ts`）：独立于 `AnimPlayer` 的事件与状态区间调度器，保障 `Notify` 跨帧精确触发与 `NotifyState` 的 `onBegin / onTick / onEnd(interrupted)` 闭环。
 - **`DojoEngine`**（`src/engine/DojoEngine.ts`）：顶层引擎协调器，负责主循环调度、Playground/Preview 双世界路由及通过 `useSyncExternalStore` 快照驱动 React UI。
+
+---
+
+## 4. 页签保活与资产编辑器统一生命周期规范
+
+### 背景 / 问题
+早期实现中，`App.tsx` 仅条件挂载当前激活页签（切页即卸载），且各资产编辑器将「从磁盘加载资产 / 构建索引」与「激活预览场景」耦合在同一 `useEffect(..., [asset.path, isActive])` 中。结果每次从 PSDB 等重资产编辑器切到 Playground 再切回，都会重新拉取上百个 `.danim` 文件、重建 PCA KD-Tree 索引，同时丢失未保存修改、筛选条件、多选状态与相机视角。
+
+### 选定方案
+1. **Shell 级 Keep-Alive 页签宿主机（`src/App.tsx`）**：
+   - `Playground` 与所有已打开的资产编辑器页签保持挂载（非激活页签通过 `.dojo-tab-pane.hidden` 隐藏，仅在用户关闭页签时卸载）；
+   - 通过 `KeepAlivePlaygroundTab` / `KeepAliveAssetEditorTab` 自定义 `React.memo` 比较器屏蔽非激活页签的 20Hz/60Hz `snap` 重绘，保证后台页签零 React 渲染开销；
+   - 通过 `TabActivityContext`（`useTabActivity()`）向子树广播激活态：`ViewportPanel` 据此自动完成单 WebGL `<canvas>` 的挂载/卸载切换；`DojoDockWorkspace` 据此避免隐藏期 0×0 布局覆盖 `localStorage`，并在重新可见时触发一次 `api.layout()` 同步窗口尺寸。
+2. **预览场景归属权与相机记忆（`DojoEngine` + `AssetPreviewScene`）**：
+   - `DojoEngine` 维护 `previewOwnerId` 与 `previewCameraByOwner`：切回 `Playground`（World 1）时**绝不清空** `AssetPreviewScene`（World 2）的模型、多选角色、叠加层与相机；
+   - `activatePreviewSession(ownerId, mode)` 在同一归属者返回时直接返回 `{ resumed: true }`（0ms 无损恢复）；在跨预览编辑器切换时自动保存前任相机、清理前任瞬态叠加层，并恢复当前编辑器的历史相机；仅在页签真正关闭时由 `releasePreviewSession(ownerId)` 释放。
+3. **统一编辑器生命周期 Hook（`src/ui/editors/useAssetEditorLifecycle.ts`）**：
+   - **所有既有与未来新增的资产编辑器必须使用 `useAssetEditorLifecycle`**，严格拆分：
+     - `loadAsset(signal)`：仅在页签首次挂载（或 `assetPath` 变化）时执行一次，严禁依赖 `isActive`；
+     - `onActivate(ctx, signal)`：切回页签时按 `ctx.resumed` 决定 0ms 直接复用或从内存状态恢复 3D 预览（不重读磁盘资产、不重建索引）；
+     - `onDeactivate()`：切离页签时按需记录播放进度等轻量状态；
+     - `onSave()`：自动按 `isActive` 隔离绑定 `Cmd/Ctrl + S`。
+
+### 取舍与原因
+- **Keep-Alive + 内存冻结 vs 序列化缓存恢复**：对于包含 WebGL/Three.js 对象引用、大型 `Float32Array` 索引（如 16,000+ Pose 的 `PoseSearchIndex`）与 Dockview 状态的编辑器，保持挂载并冻结非激活态重渲染比外部状态序列化更简单、零反序列化延迟且天然保留未保存的脏状态与滚动位置；每个页签关闭即完整卸载并释放 `releasePreviewSession`，内存边界清晰可控。
+
+### 影响范围
+- `src/App.tsx`、`src/styles.css`
+- `src/engine/DojoEngine.ts`、`src/engine/preview/AssetPreviewScene.ts`
+- `src/ui/viewport/ViewportPanel.tsx`、`src/ui/dock/DojoDockWorkspace.tsx`
+- `src/ui/editors/useAssetEditorLifecycle.ts`
+- `src/ui/editors/MotionDbEditorView.tsx`、`ModelEditorView.tsx`、`AnimEditorView.tsx`、`PoseSchemaEditorView.tsx`

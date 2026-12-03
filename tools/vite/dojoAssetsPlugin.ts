@@ -9,10 +9,17 @@ export interface ScannedAssetEntry {
   name: string;
   fileName: string;
   ext: string;
-  kind: 'model' | 'animation' | 'pose_schema' | 'motion_db';
+  kind:
+    | 'model'
+    | 'animation'
+    | 'pose_schema'
+    | 'motion_db'
+    | 'normalization_set'
+    | 'motion_chooser';
   size: number;
   mtimeMs: number;
   metaPath?: string;
+  thumbnailPath?: string;
 }
 
 export interface AssetListResponse {
@@ -62,6 +69,9 @@ function getMimeType(filePath: string): string {
   if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
   if (lower.endsWith('.glb')) return 'model/gltf-binary';
   if (lower.endsWith('.gltf')) return 'model/gltf+json';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
   return 'application/octet-stream';
 }
 
@@ -89,7 +99,7 @@ function scanAssetsDirectory(rootDir: string): AssetListResponse {
       } else if (d.isFile()) {
         allFiles.add(childRel);
         const lower = d.name.toLowerCase();
-        let kind: 'model' | 'animation' | 'pose_schema' | 'motion_db' | null = null;
+        let kind: ScannedAssetEntry['kind'] | null = null;
         let ext = '';
         if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
           kind = 'model';
@@ -103,6 +113,12 @@ function scanAssetsDirectory(rootDir: string): AssetListResponse {
         } else if (lower.endsWith('.dmm.json')) {
           kind = 'motion_db';
           ext = '.dmm.json';
+        } else if (lower.endsWith('.dnorm.json')) {
+          kind = 'normalization_set';
+          ext = '.dnorm.json';
+        } else if (lower.endsWith('.dchooser.json')) {
+          kind = 'motion_chooser';
+          ext = '.dchooser.json';
         }
 
         if (kind) {
@@ -125,13 +141,20 @@ function scanAssetsDirectory(rootDir: string): AssetListResponse {
 
   walk(rootDir, '');
 
+  const THUMB_EXTS = ['.thumb.png', '.thumb.webp', '.thumb.jpg', '.png', '.webp', '.jpg', '.jpeg'];
   for (const entry of entries) {
+    const basePrefix = entry.dir ? `${entry.dir}/${entry.name}` : entry.name;
     if (entry.kind === 'model') {
-      const candidate = entry.dir
-        ? `${entry.dir}/${entry.name}.dmesh.json`
-        : `${entry.name}.dmesh.json`;
+      const candidate = `${basePrefix}.dmesh.json`;
       if (allFiles.has(candidate)) {
         entry.metaPath = candidate;
+      }
+    }
+    for (const thumbExt of THUMB_EXTS) {
+      const thumbCandidate = `${basePrefix}${thumbExt}`;
+      if (allFiles.has(thumbCandidate)) {
+        entry.thumbnailPath = thumbCandidate;
+        break;
       }
     }
   }
@@ -166,6 +189,97 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
     },
 
     configureServer(server) {
+      const sseClients = new Set<ServerResponse>();
+      const pendingPaths = new Set<string>();
+      let revision = 0;
+      let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+      let watcher: fs.FSWatcher | null = null;
+
+      const broadcastChange = () => {
+        debounceTimer = null;
+        revision += 1;
+        const paths = Array.from(pendingPaths);
+        pendingPaths.clear();
+        if (sseClients.size === 0) return;
+
+        const payload = JSON.stringify({
+          revision,
+          paths,
+          ts: Date.now(),
+        });
+        const frame = `event: assets-changed\ndata: ${payload}\n\n`;
+        for (const client of Array.from(sseClients)) {
+          try {
+            client.write(frame);
+          } catch {
+            sseClients.delete(client);
+          }
+        }
+      };
+
+      const scheduleBroadcast = (rawRelPath?: string) => {
+        if (rawRelPath) {
+          const normalized = toPosix(rawRelPath).replace(/^\/+/, '');
+          const segments = normalized.split('/');
+          if (segments.some((s) => s.startsWith('.'))) {
+            return;
+          }
+          if (pendingPaths.size < 64) {
+            pendingPaths.add(normalized);
+          }
+        }
+        if (debounceTimer) {
+          clearTimeout(debounceTimer);
+        }
+        debounceTimer = setTimeout(broadcastChange, 200);
+      };
+
+      try {
+        watcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
+          scheduleBroadcast(typeof filename === 'string' ? filename : undefined);
+        });
+        watcher.on('error', () => {
+          // Keep dev server alive if watcher encounters transient OS errors
+        });
+      } catch {
+        try {
+          watcher = fs.watch(rootDir, (_eventType, filename) => {
+            scheduleBroadcast(typeof filename === 'string' ? filename : undefined);
+          });
+          watcher.on('error', () => {});
+        } catch {
+          watcher = null;
+        }
+      }
+
+      const heartbeatTimer = setInterval(() => {
+        for (const client of Array.from(sseClients)) {
+          try {
+            client.write(': ping\n\n');
+          } catch {
+            sseClients.delete(client);
+          }
+        }
+      }, 25000);
+
+      server.httpServer?.once('close', () => {
+        if (debounceTimer) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+        }
+        clearInterval(heartbeatTimer);
+        watcher?.close();
+        watcher = null;
+        for (const client of Array.from(sseClients)) {
+          try {
+            client.end();
+          } catch {
+            // ignore
+          }
+        }
+        sseClients.clear();
+      });
+
       server.middlewares.use(async (req, res, next) => {
         const rawUrl = req.url ?? '';
         const parsed = new URL(rawUrl, 'http://localhost');
@@ -193,6 +307,23 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
         }
 
         try {
+          if (pathname === '/__dojo_assets/events' && req.method === 'GET') {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders?.();
+            sseClients.add(res);
+            res.write(
+              `event: connected\ndata: ${JSON.stringify({ revision })}\n\n`,
+            );
+            req.on('close', () => {
+              sseClients.delete(res);
+            });
+            return;
+          }
+
           if (pathname === '/__dojo_assets/list' && req.method === 'GET') {
             const payload = scanAssetsDirectory(rootDir);
             sendJson(res, 200, payload);

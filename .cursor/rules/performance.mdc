@@ -1,0 +1,26 @@
+---
+description: 编辑器与引擎实时渲染性能编码准则（虚拟化、状态隔离、高频同步与热路径零分配）
+alwaysApply: true
+---
+
+# 性能与渲染编码准则
+
+Dojo 是 3D 实时渲染引擎与资产编辑器融合的桌面级应用，UI 与 WebGL 渲染共享浏览器主线程。任何列表膨胀、无节制 React 级联重绘或热路径 `O(N²)` 都会直接拖垮 3D 视口帧率。
+
+## 1. 数据量缩放红线
+
+- **长列表必须虚拟化**：凡是可能承载资产、动画、Pose、骨骼、日志等无界或 > 50 条数据的列表、表格、下拉选择器，**禁止全量 `.map()` 渲染 DOM**，必须使用通用虚拟化组件 `VirtualList`（`src/ui/primitives/VirtualList.tsx`）或窗口切片（如 `AssetBrowser` 网格虚拟化）。
+- **禁止渲染期 `O(N²)` 查找**：禁止在 `.map()` 循环中调用 `.find()` / `.filter()` / `.includes()` 扫描另一数组；必须预先通过 `useMemo` 或构造函数构建 `Map` / `Set` 实现 `O(1)` 查询。
+- **派生数组必须 memo 化**：下拉选项列表、过滤结果、统计聚合等禁止在面板 `render()` 函数体内裸算，必须提取到组件顶层 `useMemo`。
+
+## 2. 高频引擎状态与 React 渲染隔离
+
+- **快照结构共享与变更跳过**：`DojoEngine.buildSnapshot()` 中的低频结构数据（`bones`、`clips`、`debugFlags`、`lfpStyle`、空集合）必须保持引用稳定（结构共享），且快照内容未发生实际变化时跳过通知，避免空转重绘。
+- **高频状态细粒度订阅**：订阅 FPS、播放进度等高频变化的叶子组件优先使用 `useEngineSelector`（`src/engine/useEngineSelector.ts`），不要让整个工作区或静态面板树跟着高频数值一起重渲染。
+- **Dock 面板级渲染隔离**：`DojoDockWorkspace` 内部通过 per-panel store 按面板 ID 隔离更新；各编辑器传入的静态面板 `render` 必须保持 `useCallback` 引用稳定，严禁把未使用的 `snap` 字段塞入静态面板依赖数组。
+- **禁止在 `render` 中直接传内联回调函数给重型 `memo` 子组件**：传给 `AssetBrowser`、`VirtualList` 等子组件的回调必须用 `useCallback` 稳定引用。
+
+## 3. 3D 渲染与热路径准则
+
+- **每帧 `requestAnimationFrame` 热路径零分配 / `O(1)`**：在 `tick()`、3D Debug Overlay、Motion Matching 检索等每帧执行的路径中，禁止对全量资产数组做线性扫描（必须通过 `Map` 索引 `O(1)` 定位），并复用临时向量/四元数缓冲对象。
+- **双渲染器与特效开销控制**：保持主场景与预览场景共享单 WebGLRenderer；避免在低功耗/编辑器面板叠加不必要的全屏 CSS `backdrop-filter` 模糊层导致合成器掉帧。

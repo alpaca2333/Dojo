@@ -340,19 +340,26 @@ export function compilePoseSearchSchema(
 
 /**
  * Encodes a 3D vector into a feature vector buffer (with optional XZ projection
- * and normalization / unit clamping matching UE FFeatureVectorHelper::EncodeVector).
+ * and normalization / unit-disk clamping matching UE 5.8 FFeatureVectorHelper::EncodeVector
+ * & UPoseSearchFeatureChannel_Velocity::bNormalize -> GetClampedToMaxSize(1.f)).
  */
 export function encodeFeatureVector3(
   out: Float32Array,
   offset: number,
   v: THREE.Vector3,
   stripY: boolean,
-  normalize: boolean,
+  normalize: boolean | 'clamp_unit',
 ): void {
   if (stripY) {
     let x = v.x;
     let z = v.z;
-    if (normalize) {
+    if (normalize === 'clamp_unit') {
+      const len = Math.hypot(x, z);
+      if (len > 1.0) {
+        x /= len;
+        z /= len;
+      }
+    } else if (normalize) {
       const len = Math.hypot(x, z);
       if (len > 1e-5) {
         x /= len;
@@ -368,7 +375,14 @@ export function encodeFeatureVector3(
     let x = v.x;
     let y = v.y;
     let z = v.z;
-    if (normalize) {
+    if (normalize === 'clamp_unit') {
+      const len = Math.hypot(x, y, z);
+      if (len > 1.0) {
+        x /= len;
+        y /= len;
+        z /= len;
+      }
+    } else if (normalize) {
       const len = Math.hypot(x, y, z);
       if (len > 1e-5) {
         x /= len;

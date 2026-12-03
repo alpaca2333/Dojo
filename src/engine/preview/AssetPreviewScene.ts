@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { DebugDraw } from '../debug/DebugDraw';
 import {
   DojoCharacterAsset,
@@ -15,11 +16,18 @@ import {
   AnimNotifyCallbacks,
 } from '../anim/AnimNotifyRunner';
 import { Pose } from '../anim/Pose';
+import { sampleClipRootTransformExtended } from '../motionmatching/PoseSearchIndex';
 import { DOJO_PALETTE } from '../../theme/palette';
 import {
   applyLFPStyleToHierarchy,
   LFPStyleSharedUniforms,
 } from '../render/LFPStyleMaterial';
+import {
+  createProceduralSkyRig,
+  ProceduralSkyRig,
+} from '../render/ProceduralSky';
+
+export const MAX_MULTI_PREVIEW_ACTORS = 50;
 
 export interface PreviewDebugFlags {
   showMesh: boolean;
@@ -29,6 +37,13 @@ export interface PreviewDebugFlags {
   showRootMotionTrail: boolean;
 }
 
+export interface PreviewCameraState {
+  yaw: number;
+  pitch: number;
+  distance: number;
+  target: [number, number, number];
+}
+
 export type PreviewCustomDebugOverlay = (
   debugDraw: DebugDraw,
   rootPos: THREE.Vector3,
@@ -36,6 +51,54 @@ export type PreviewCustomDebugOverlay = (
   activeClip: DojoAnimClip | null,
   currentTime: number,
 ) => void;
+
+export interface MultiPreviewActorSpec {
+  id: string;
+  clip: DojoAnimClip;
+  clipName: string;
+  firstSampleTime: number;
+  lastSampleTime: number;
+  looping: boolean;
+  colorHex: number;
+  indexAssetIdx: number;
+  firstPoseIdx: number;
+  poseCount: number;
+  /** Pose timestamps matching poseIndices (sorted ascending) */
+  trajectoryTimes: Float32Array;
+  /** Indexed pose indices parallel to trajectoryTimes */
+  trajectoryPoseIndices: Int32Array;
+  /** Precomputed relative root positions along the clip */
+  trajectoryPoints: THREE.Vector3[];
+  /** Precomputed relative root rotations along the clip */
+  trajectoryFacings: THREE.Quaternion[];
+  /** Planar root speed per sample */
+  trajectorySpeeds: Float32Array;
+  /** BlockTransition flag per sample */
+  trajectoryBlockTransitions: boolean[];
+  /** Root transform at firstSampleTime (used for O(1) continuous world transform) */
+  startRootPos: THREE.Vector3;
+  invStartRootRot: THREE.Quaternion;
+}
+
+export interface MultiPreviewActorState {
+  spec: MultiPreviewActorSpec;
+  currentTime: number;
+  currentPoseIdx: number;
+  worldPos: THREE.Vector3;
+  worldQuat: THREE.Quaternion;
+}
+
+export type PreviewMultiDebugOverlay = (
+  debugDraw: DebugDraw,
+  actors: readonly MultiPreviewActorState[],
+) => void;
+
+interface MultiActorPoolSlot {
+  root: THREE.Group;
+  skinnedMeshes: THREE.SkinnedMesh[];
+  pose: Pose;
+  state: MultiPreviewActorState;
+}
 
 const _offset = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
@@ -50,7 +113,36 @@ const _sockEuler = new THREE.Euler(0, 0, 0, 'XYZ');
 const _sockScale = new THREE.Vector3();
 const _hitboxWorldPos = new THREE.Vector3();
 const _worldDelta = new THREE.Vector3();
+const _multiRootPos = new THREE.Vector3();
+const _multiRootRot = new THREE.Quaternion();
+const _multiBoundsCenter = new THREE.Vector3();
 const _previewKeyLightOffset = new THREE.Vector3(3.5, 6.2, 4.2);
+
+function findNearestPoseLocalIndex(
+  times: Float32Array,
+  targetTime: number,
+): number {
+  const n = times.length;
+  if (n <= 1 || targetTime <= times[0]) return 0;
+  if (targetTime >= times[n - 1]) return n - 1;
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (times[mid] < targetTime) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (
+    lo > 0 &&
+    Math.abs(times[lo - 1] - targetTime) <= Math.abs(times[lo] - targetTime)
+  ) {
+    return lo - 1;
+  }
+  return lo;
+}
 
 /**
  * Isolated Studio Preview Scene for Model & Animation Asset Editors.
@@ -59,18 +151,29 @@ const _previewKeyLightOffset = new THREE.Vector3(3.5, 6.2, 4.2);
 export class AssetPreviewScene {
   public readonly scene = new THREE.Scene();
   public readonly camera: THREE.PerspectiveCamera;
-  public readonly debugDraw = new DebugDraw(14000);
+  public readonly debugDraw = new DebugDraw(65536);
   public readonly mainDirLight: THREE.DirectionalLight;
 
   private readonly domElement: HTMLElement;
   private readonly lfpUniforms: LFPStyleSharedUniforms;
+  private skyRig: ProceduralSkyRig | null = null;
   private readonly characterRoot = new THREE.Group();
+  private readonly multiPreviewGroup = new THREE.Group();
   private readonly notifyRunner = new AnimNotifyRunner();
 
   private characterAsset: DojoCharacterAsset | null = null;
   private animPlayer: AnimPlayer | null = null;
   private pose: Pose | null = null;
   private activeClip: DojoAnimClip | null = null;
+
+  // Multi-actor preview pool (for UE-style PSDB multi-selection)
+  private readonly multiActorPool: MultiActorPoolSlot[] = [];
+  private multiPreviewSpecs: MultiPreviewActorSpec[] = [];
+  private readonly activeMultiStates: MultiPreviewActorState[] = [];
+  private multiPlayTime = 0;
+  private multiMaxDuration = 1;
+  private multiDebugOverlay: PreviewMultiDebugOverlay | null = null;
+  private currentShadowHalfExtent = 3.2;
 
   // Preview-only playback & inspection state
   public paused = false;
@@ -112,17 +215,34 @@ export class AssetPreviewScene {
     domElement: HTMLElement,
     lfpUniforms: LFPStyleSharedUniforms,
     onNotifyChanged: () => void,
+    renderer?: THREE.WebGLRenderer,
   ) {
     this.domElement = domElement;
     this.lfpUniforms = lfpUniforms;
     this.onNotifyChanged = onNotifyChanged;
 
     this.camera = new THREE.PerspectiveCamera(42, aspect, 0.05, 100);
-    this.scene.background = new THREE.Color(0x16161a);
-    this.scene.fog = new THREE.FogExp2(0x16161a, 0.032);
+    if (renderer) {
+      this.skyRig = createProceduralSkyRig(renderer, {
+        zenithColor: 0x3b4d66,
+        horizonColor: 0x8ea3bd,
+        groundColor: 0x4c5461,
+        sunDirection: new THREE.Vector3(3.5, 6.2, 4.2),
+        sunColor: 0xfff6e8,
+        sunIntensity: 0.65,
+        radius: 55,
+      });
+      this.scene.add(this.skyRig.dome);
+      this.scene.environment = this.skyRig.envMap;
+      this.scene.environmentIntensity = 0.9;
+    }
+    this.scene.background = new THREE.Color(0x6c7d94);
+    this.scene.fog = new THREE.Fog(0x7c8fa8, 22, 68);
 
     this.mainDirLight = this.setupStudioStage();
     this.scene.add(this.characterRoot);
+    this.multiPreviewGroup.visible = false;
+    this.scene.add(this.multiPreviewGroup);
 
     this.bindCameraEvents();
     this.updateCameraTransform();
@@ -132,18 +252,18 @@ export class AssetPreviewScene {
   }
 
   private setupStudioStage(): THREE.DirectionalLight {
-    // Neutral studio hemisphere
-    const hemi = new THREE.HemisphereLight(0xf6f7fb, 0x24262e, 0.85);
+    // Bright studio hemisphere skylight
+    const hemi = new THREE.HemisphereLight(0xeef5ff, 0x6f7887, 1.2);
     hemi.position.set(0, 12, 0);
     this.scene.add(hemi);
 
     // Key directional light with tight high-res shadow frustum around character
-    const dir = new THREE.DirectionalLight(0xffffff, 2.35);
+    const dir = new THREE.DirectionalLight(0xfff9f0, 2.55);
     dir.position.set(3.5, 6.2, 4.2);
     dir.castShadow = true;
     dir.shadow.mapSize.set(2048, 2048);
     dir.shadow.camera.near = 0.5;
-    dir.shadow.camera.far = 22;
+    dir.shadow.camera.far = 36;
     const d = 3.2;
     dir.shadow.camera.left = -d;
     dir.shadow.camera.right = d;
@@ -168,11 +288,11 @@ export class AssetPreviewScene {
     const stageGroup = new THREE.Group();
     stageGroup.name = 'PreviewStudioStage';
 
-    const floorGeom = new THREE.CylinderGeometry(8.5, 8.5, 0.06, 64);
+    const floorGeom = new THREE.CylinderGeometry(14.0, 14.0, 0.06, 64);
     const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x1d1e23,
-      roughness: 0.88,
-      metalness: 0.05,
+      color: 0x666f7d,
+      roughness: 0.8,
+      metalness: 0.04,
     });
     const floor = new THREE.Mesh(floorGeom, floorMat);
     floor.position.y = -0.03;
@@ -195,7 +315,7 @@ export class AssetPreviewScene {
     this.scene.add(stageGroup);
 
     // Studio reference grid (1m major / 0.5m minor)
-    const grid = new THREE.GridHelper(14, 28, 0x343846, 0x22242c);
+    const grid = new THREE.GridHelper(24, 48, 0x343846, 0x22242c);
     grid.position.y = 0.001;
     this.scene.add(grid);
 
@@ -261,7 +381,7 @@ export class AssetPreviewScene {
     this.distance = THREE.MathUtils.clamp(
       this.distance * Math.exp(e.deltaY * 0.0012),
       0.65,
-      9.0,
+      24.0,
     );
     this.updateCameraTransform();
   };
@@ -284,6 +404,23 @@ export class AssetPreviewScene {
     this.pitch = pitch;
     this.distance = distance;
     this.target.set(this.previewCharPos.x, 0.96, this.previewCharPos.z);
+    this.updateCameraTransform();
+  }
+
+  public getCameraState(): PreviewCameraState {
+    return {
+      yaw: this.yaw,
+      pitch: this.pitch,
+      distance: this.distance,
+      target: [this.target.x, this.target.y, this.target.z],
+    };
+  }
+
+  public setCameraState(state: PreviewCameraState): void {
+    this.yaw = state.yaw;
+    this.pitch = state.pitch;
+    this.distance = state.distance;
+    this.target.set(state.target[0], state.target[1], state.target[2]);
     this.updateCameraTransform();
   }
 
@@ -311,6 +448,16 @@ export class AssetPreviewScene {
     asset: DojoCharacterAsset,
     preserveClip = true,
   ): void {
+    this.disposeMultiActorPool();
+    this.multiPreviewSpecs = [];
+    this.activeMultiStates.length = 0;
+    this.multiPreviewGroup.visible = false;
+    this.characterRoot.visible = true;
+
+    const prevClip = this.activeClip;
+    const prevTime = this.animPlayer?.manualTime ?? 0;
+    const prevPaused = this.paused;
+
     const prev = this.characterAsset;
     this.characterRoot.clear();
     if (prev && prev !== asset) {
@@ -332,14 +479,265 @@ export class AssetPreviewScene {
     this.highlightedBoneName = null;
     this.resetTransform();
 
-    if (preserveClip && this.activeClip) {
+    if (preserveClip && prevClip) {
+      this.activeClip = prevClip;
       this.animPlayer.showBindPose = false;
-      this.animPlayer.setManualOverrideClip(this.activeClip);
+      this.animPlayer.setManualOverrideClip(prevClip);
+      this.animPlayer.seekManualClip(prevTime);
+      this.paused = prevPaused;
     } else {
       this.activeClip = null;
       this.animPlayer.showBindPose = true;
     }
     this.evaluateImmediate();
+  }
+
+  // ==================== Multi-Actor Preview Pool (UE PSDB Style) ====================
+
+  private setShadowFrustumHalfExtent(halfExtent: number): void {
+    const clamped = THREE.MathUtils.clamp(halfExtent, 3.2, 10.5);
+    if (Math.abs(clamped - this.currentShadowHalfExtent) < 0.05) return;
+    this.currentShadowHalfExtent = clamped;
+    const cam = this.mainDirLight.shadow.camera;
+    cam.left = -clamped;
+    cam.right = clamped;
+    cam.top = clamped;
+    cam.bottom = -clamped;
+    cam.updateProjectionMatrix();
+  }
+
+  private ensureMultiActorSlot(index: number): MultiActorPoolSlot | null {
+    if (index < this.multiActorPool.length) {
+      return this.multiActorPool[index];
+    }
+    if (!this.characterAsset) return null;
+
+    // Ensure source rootObject is visible before cloning so cloned hierarchy starts visible
+    const prevVis = this.characterAsset.rootObject.visible;
+    this.characterAsset.rootObject.visible = true;
+
+    while (this.multiActorPool.length <= index) {
+      const clonedModel = SkeletonUtils.clone(this.characterAsset.rootObject);
+      const skinnedMeshes: THREE.SkinnedMesh[] = [];
+      clonedModel.traverse((obj) => {
+        if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+          const sm = obj as THREE.SkinnedMesh;
+          sm.castShadow = true;
+          sm.receiveShadow = true;
+          sm.frustumCulled = false;
+          skinnedMeshes.push(sm);
+        }
+      });
+
+      const slotRoot = new THREE.Group();
+      slotRoot.name = `MultiPreviewActor_${this.multiActorPool.length}`;
+      slotRoot.add(clonedModel);
+      slotRoot.visible = false;
+      this.multiPreviewGroup.add(slotRoot);
+
+      const dummySpec = this.multiPreviewSpecs[0];
+      const slot: MultiActorPoolSlot = {
+        root: slotRoot,
+        skinnedMeshes,
+        pose: new Pose(this.characterAsset.skeleton.boneCount),
+        state: {
+          spec: dummySpec,
+          currentTime: 0,
+          currentPoseIdx: 0,
+          worldPos: new THREE.Vector3(),
+          worldQuat: new THREE.Quaternion(),
+        },
+      };
+      this.multiActorPool.push(slot);
+    }
+
+    this.characterAsset.rootObject.visible = prevVis;
+    return this.multiActorPool[index];
+  }
+
+  private disposeMultiActorPool(): void {
+    for (let i = 0; i < this.multiActorPool.length; i++) {
+      const slot = this.multiActorPool[i];
+      // Dispose only per-instance skeleton boneTexture; NEVER dispose shared geometries/materials
+      for (const sm of slot.skinnedMeshes) {
+        sm.skeleton?.dispose();
+      }
+      this.multiPreviewGroup.remove(slot.root);
+    }
+    this.multiActorPool.length = 0;
+  }
+
+  public setMultiPreviewClips(
+    specs: MultiPreviewActorSpec[],
+    options?: {
+      resetPlayTime?: boolean;
+      autoPlay?: boolean;
+      seekTime?: number;
+    },
+  ): void {
+    if (!this.characterAsset || specs.length === 0) {
+      this.clearMultiPreview();
+      return;
+    }
+
+    const capped =
+      specs.length > MAX_MULTI_PREVIEW_ACTORS
+        ? specs.slice(0, MAX_MULTI_PREVIEW_ACTORS)
+        : specs;
+    this.multiPreviewSpecs = capped;
+
+    let maxDur = 0;
+    for (let i = 0; i < capped.length; i++) {
+      const span = Math.max(
+        0,
+        capped[i].lastSampleTime - capped[i].firstSampleTime,
+      );
+      if (span > maxDur) maxDur = span;
+    }
+    this.multiMaxDuration = Math.max(0.001, maxDur);
+
+    if (options?.seekTime !== undefined) {
+      this.multiPlayTime = THREE.MathUtils.clamp(
+        options.seekTime,
+        0,
+        this.multiMaxDuration,
+      );
+    } else if (options?.resetPlayTime ?? true) {
+      this.multiPlayTime = 0;
+    } else {
+      this.multiPlayTime = THREE.MathUtils.clamp(
+        this.multiPlayTime,
+        0,
+        this.multiMaxDuration,
+      );
+    }
+
+    if (options?.autoPlay !== undefined) {
+      this.paused = !options.autoPlay;
+    }
+
+    this.characterRoot.visible = false;
+    this.multiPreviewGroup.visible = true;
+
+    this.activeMultiStates.length = 0;
+    for (let i = 0; i < capped.length; i++) {
+      const slot = this.ensureMultiActorSlot(i);
+      if (!slot) continue;
+      slot.state.spec = capped[i];
+      this.activeMultiStates.push(slot.state);
+    }
+    for (let i = capped.length; i < this.multiActorPool.length; i++) {
+      this.multiActorPool[i].root.visible = false;
+    }
+
+    this.evaluateMultiPreviewActors(true);
+  }
+
+  public clearMultiPreview(): void {
+    if (this.multiPreviewSpecs.length === 0 && !this.multiPreviewGroup.visible) {
+      return;
+    }
+    this.multiPreviewSpecs = [];
+    this.activeMultiStates.length = 0;
+    this.multiPlayTime = 0;
+    this.multiMaxDuration = 1;
+    for (let i = 0; i < this.multiActorPool.length; i++) {
+      this.multiActorPool[i].root.visible = false;
+    }
+    this.multiPreviewGroup.visible = false;
+    this.characterRoot.visible = true;
+    this.setShadowFrustumHalfExtent(3.2);
+  }
+
+  public isMultiPreviewActive(): boolean {
+    return this.multiPreviewSpecs.length > 0;
+  }
+
+  public setMultiDebugOverlay(overlay: PreviewMultiDebugOverlay | null): void {
+    this.multiDebugOverlay = overlay;
+  }
+
+  public getMultiActorStates(): readonly MultiPreviewActorState[] {
+    return this.activeMultiStates;
+  }
+
+  private evaluateMultiPreviewActors(showMesh: boolean): void {
+    if (!this.characterAsset || this.multiPreviewSpecs.length === 0) return;
+    const skeleton = this.characterAsset.skeleton;
+    const count = this.activeMultiStates.length;
+
+    let minX = 0;
+    let maxX = 0;
+    let minZ = 0;
+    let maxZ = 0;
+
+    for (let i = 0; i < count; i++) {
+      const slot = this.multiActorPool[i];
+      const st = slot.state;
+      const spec = st.spec;
+
+      const curT = THREE.MathUtils.clamp(
+        spec.firstSampleTime + this.multiPlayTime,
+        spec.firstSampleTime,
+        spec.lastSampleTime,
+      );
+      st.currentTime = curT;
+
+      const localIdx = findNearestPoseLocalIndex(spec.trajectoryTimes, curT);
+      st.currentPoseIdx =
+        spec.trajectoryPoseIndices.length > 0
+          ? spec.trajectoryPoseIndices[localIdx]
+          : spec.firstPoseIdx;
+
+      // Sample skeletal pose with root motion extracted so slot.root owns world placement
+      spec.clip.sample(skeleton, curT, curT, true, slot.pose);
+      slot.pose.computeComponentSpace(skeleton);
+      for (let m = 0; m < slot.skinnedMeshes.length; m++) {
+        slot.pose.applyToSkinnedMesh(slot.skinnedMeshes[m], skeleton);
+      }
+
+      // Compute smooth continuous world transform relative to startRootTransform
+      sampleClipRootTransformExtended(
+        spec.clip,
+        skeleton,
+        curT,
+        _multiRootPos,
+        _multiRootRot,
+      );
+      st.worldPos
+        .subVectors(_multiRootPos, spec.startRootPos)
+        .applyQuaternion(spec.invStartRootRot);
+      st.worldQuat
+        .copy(spec.invStartRootRot)
+        .multiply(_multiRootRot)
+        .normalize();
+
+      slot.root.position.copy(st.worldPos);
+      slot.root.quaternion.copy(st.worldQuat);
+      slot.root.visible = showMesh;
+      slot.root.updateMatrixWorld(true);
+
+      if (i === 0) {
+        minX = maxX = st.worldPos.x;
+        minZ = maxZ = st.worldPos.z;
+      } else {
+        if (st.worldPos.x < minX) minX = st.worldPos.x;
+        if (st.worldPos.x > maxX) maxX = st.worldPos.x;
+        if (st.worldPos.z < minZ) minZ = st.worldPos.z;
+        if (st.worldPos.z > maxZ) maxZ = st.worldPos.z;
+      }
+    }
+
+    // Fit directional shadow frustum around active multi-preview actors
+    _multiBoundsCenter.set((minX + maxX) * 0.5, 0, (minZ + maxZ) * 0.5);
+    const radius = Math.hypot((maxX - minX) * 0.5, (maxZ - minZ) * 0.5);
+    this.setShadowFrustumHalfExtent(radius + 2.4);
+    this.mainDirLight.target.position.copy(_multiBoundsCenter);
+    this.mainDirLight.position
+      .copy(_multiBoundsCenter)
+      .add(_previewKeyLightOffset);
+    this.mainDirLight.target.updateMatrixWorld();
+    this.mainDirLight.updateMatrixWorld();
   }
 
   public getCharacterAsset(): DojoCharacterAsset | null {
@@ -379,8 +777,23 @@ export class AssetPreviewScene {
     }
   }
 
-  public seek(time: number): void {
+  public seek(time: number, pausePlayback = true): void {
+    if (this.multiPreviewSpecs.length > 0) {
+      if (pausePlayback) {
+        this.paused = true;
+      }
+      this.multiPlayTime = THREE.MathUtils.clamp(
+        time,
+        0,
+        this.multiMaxDuration,
+      );
+      this.evaluateMultiPreviewActors(true);
+      return;
+    }
     if (!this.animPlayer) return;
+    if (pausePlayback) {
+      this.paused = true;
+    }
     if (time <= 0.001) {
       this.resetTransform();
     }
@@ -389,6 +802,16 @@ export class AssetPreviewScene {
   }
 
   public stepFrames(deltaFrames: number): void {
+    if (this.multiPreviewSpecs.length > 0) {
+      this.paused = true;
+      const sr = this.multiPreviewSpecs[0]?.clip.sampleRate ?? 30;
+      const stepSec = 1 / Math.max(1, sr);
+      let nextTime = this.multiPlayTime + deltaFrames * stepSec;
+      if (nextTime < 0) nextTime = 0;
+      if (nextTime > this.multiMaxDuration) nextTime = this.multiMaxDuration;
+      this.seek(nextTime, true);
+      return;
+    }
     if (!this.animPlayer) return;
     const clip = this.animPlayer.getActiveManualClip();
     if (!clip) return;
@@ -410,6 +833,10 @@ export class AssetPreviewScene {
     this.characterRoot.position.copy(this.previewCharPos);
     this.characterRoot.quaternion.copy(this.previewCharQuat);
     this.characterRoot.updateMatrixWorld(true);
+    if (this.multiPreviewSpecs.length > 0) {
+      this.multiPlayTime = 0;
+      this.evaluateMultiPreviewActors(true);
+    }
   }
 
   public clearNotifyLogs(): void {
@@ -421,6 +848,9 @@ export class AssetPreviewScene {
   }
 
   public getCurrentTime(): number {
+    if (this.multiPreviewSpecs.length > 0) {
+      return this.multiPlayTime;
+    }
     return this.animPlayer?.manualTime ?? 0;
   }
 
@@ -441,6 +871,26 @@ export class AssetPreviewScene {
     manualClipName: string;
     matchReport: SkeletonMatchReport | null;
   } {
+    if (this.multiPreviewSpecs.length > 0 && this.characterAsset) {
+      const first = this.multiPreviewSpecs[0];
+      const count = this.multiPreviewSpecs.length;
+      const dur = this.multiMaxDuration;
+      const cur = this.multiPlayTime;
+      return {
+        activeLabel:
+          count === 1
+            ? first.clipName
+            : `${count} Clips (${first.clipName} +${count - 1})`,
+        normalizedTime: dur > 1e-4 ? THREE.MathUtils.clamp(cur / dur, 0, 1) : 0,
+        duration: dur,
+        currentTime: cur,
+        sampleRate: first.clip.sampleRate ?? 30,
+        manualClipName: first.clipName,
+        matchReport: first.clip.getSkeletonMatchReport(
+          this.characterAsset.skeleton,
+        ),
+      };
+    }
     if (!this.animPlayer || !this.characterAsset) {
       return {
         activeLabel: 'No Preview Asset',
@@ -493,6 +943,43 @@ export class AssetPreviewScene {
   public update(rawDt: number, debugFlags: PreviewDebugFlags): void {
     this.debugDraw.clear();
     if (!this.characterAsset || !this.animPlayer || !this.pose) {
+      this.debugDraw.flush();
+      return;
+    }
+
+    // Multi-actor preview mode (UE PoseSearchDatabaseEditor multi-selection)
+    if (this.multiPreviewSpecs.length > 0) {
+      const simDt = this.paused ? 0 : rawDt * this.timeScale;
+      if (simDt > 0 && this.multiMaxDuration > 1e-4) {
+        this.multiPlayTime += simDt;
+        if (this.multiPlayTime > this.multiMaxDuration) {
+          this.multiPlayTime = this.multiPlayTime % this.multiMaxDuration;
+        }
+      }
+
+      this.evaluateMultiPreviewActors(debugFlags.showMesh);
+
+      const skeleton = this.characterAsset.skeleton;
+      const highlightIdx = this.highlightedBoneName
+        ? skeleton.findBoneIndex(this.highlightedBoneName)
+        : -1;
+      if (debugFlags.showSkeleton || highlightIdx >= 0) {
+        for (let i = 0; i < this.activeMultiStates.length; i++) {
+          const slot = this.multiActorPool[i];
+          this.debugDraw.drawSkeleton(
+            slot.pose,
+            skeleton,
+            slot.root.matrixWorld,
+            debugFlags.showJointAxes,
+            highlightIdx,
+          );
+        }
+      }
+
+      if (this.multiDebugOverlay) {
+        this.multiDebugOverlay(this.debugDraw, this.activeMultiStates);
+      }
+
       this.debugDraw.flush();
       return;
     }
@@ -737,6 +1224,9 @@ export class AssetPreviewScene {
     this.domElement.removeEventListener('pointerup', this.onPointerUp);
     this.domElement.removeEventListener('wheel', this.onWheel);
     this.domElement.removeEventListener('contextmenu', this.onContextMenu);
+    this.disposeMultiActorPool();
+    this.skyRig?.dispose();
+    this.skyRig = null;
     disposeCharacterAsset(this.characterAsset);
     this.characterAsset = null;
   }

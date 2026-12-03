@@ -17,6 +17,7 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 - `DELETE /__dojo_assets/file?path=<relPath>`：删除文件或目录；删除模型 `.glb/.gltf` 时自动同步清理同级 `.dmesh.json`。
 - `POST /__dojo_assets/mkdir`：Body `{ path }` 创建子目录。
 - `POST /__dojo_assets/rename`：Body `{ from, to }` 重命名资产；重命名模型时自动同步重命名同级 `.dmesh.json`。
+- `GET /__dojo_assets/events`：基于 Node 递归 `fs.watch(assets/, { recursive: true })` 的 Server-Sent Events（SSE）实时变更推送流（200ms 防抖合并批量写入，25s 心跳保活）；前端 `DojoAssetManager.subscribeAssetChanges()` 订阅后自动触发目录热刷新，并配合窗口 `focus / visibilitychange` 兜底，使 UE 命令行批量导出或外部磁盘增删改无需手动刷新即可实时同步到资产浏览器与各编辑器下拉列表。
 - **构建产物同步**：在 Vite `closeBundle` 钩子中将 `assets/` 完整复制至 `dist/assets/`，保证生产静态部署也可读取只读资产。
 
 ### 安全约束

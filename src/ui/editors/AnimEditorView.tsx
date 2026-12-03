@@ -1,4 +1,4 @@
-import React, {
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -7,7 +7,15 @@ import React, {
 } from 'react';
 import type { DockviewApi } from 'dockview-react';
 import { AssetEditorProps } from './types';
-import { dojoAssetManager } from '../../engine/assets/DojoAssetManager';
+import {
+  LifecycleSignal,
+  useAssetEditorLifecycle,
+} from './useAssetEditorLifecycle';
+import { DEFAULT_PLAYGROUND_MODEL_PATH } from '../../engine/DojoEngine';
+import {
+  AssetEntry,
+  dojoAssetManager,
+} from '../../engine/assets/DojoAssetManager';
 import {
   DanimAdditiveMode,
   DanimAdditiveRefPose,
@@ -78,27 +86,45 @@ export function AnimEditorView({
   onToast,
   onOpenAsset,
 }: AssetEditorProps) {
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [doc, setDoc] = useState<DanimDocument | null>(null);
   const [selection, setSelection] = useState<TimelineSelection>(null);
-  const [previewModelPath, setPreviewModelPath] = useState<string>(
-    snap.assetPath ?? '',
-  );
+  const [previewModelPath, setPreviewModelPath] = useState<string>('');
+  const [switchingModel, setSwitchingModel] = useState(false);
   const [payloadText, setPayloadText] = useState('{}');
   const [payloadError, setPayloadError] = useState<string | null>(null);
 
   const clipRef = useRef<DojoAnimClip | null>(null);
   const binarySizeRef = useRef<number>(0);
+  const previewModelPathRef = useRef(previewModelPath);
+  previewModelPathRef.current = previewModelPath;
+  const modelLoadSeqRef = useRef(0);
+  const savedPlayTimeRef = useRef(0);
+  const savedPausedRef = useRef(false);
 
   const modelEntries = useMemo(
     () => catalog.entries.filter((e) => e.kind === 'model'),
     [catalog.entries],
   );
+  const modelEntriesRef = useRef(modelEntries);
+  modelEntriesRef.current = modelEntries;
+
+  const modelEntryByPath = useMemo(() => {
+    const map = new Map<string, AssetEntry>();
+    for (let i = 0; i < modelEntries.length; i++) {
+      map.set(modelEntries[i].path, modelEntries[i]);
+    }
+    return map;
+  }, [modelEntries]);
 
   const modelOptions = useMemo<PickerOption[]>(
-    () => modelEntries.map((m) => ({ value: m.path, label: m.name })),
+    () =>
+      modelEntries.map((m) => ({
+        value: m.path,
+        label: m.name,
+        sublabel: m.dir || undefined,
+      })),
     [modelEntries],
   );
 
@@ -112,59 +138,6 @@ export function AnimEditorView({
     }
     return out;
   }, [snap.modelMeta?.sockets, snap.bones]);
-
-  useEffect(() => {
-    if (!isActive) return;
-    let cancelled = false;
-
-    const load = async () => {
-      setLoading(true);
-      try {
-        engine.setWorkspaceMode('anim_editor');
-
-        const currentPreviewPath = engine.getPreviewAssetPath();
-        if (!currentPreviewPath && modelEntries.length > 0) {
-          const firstModel = modelEntries[0];
-          const charAsset = await dojoAssetManager.loadModel(firstModel.path);
-          if (cancelled) return;
-          engine.mountPreviewCharacter(charAsset, false);
-          engine.resetPreviewCamera();
-          setPreviewModelPath(firstModel.path);
-        } else if (currentPreviewPath) {
-          setPreviewModelPath(currentPreviewPath);
-        }
-
-        const clip = await dojoAssetManager.loadAnimation(asset.path);
-        if (cancelled) return;
-        clipRef.current = clip;
-        binarySizeRef.current = clip.danim?.binary.byteLength ?? 0;
-
-        if (clip.danim) {
-          setDoc({ ...clip.danim.doc });
-        }
-        setSelection(null);
-        setDirty(false);
-        onDirtyChange(asset.path, false);
-
-        engine.setEditorClip(clip, true);
-      } catch (err) {
-        if (!cancelled) {
-          onToast(
-            `Load failed: ${err instanceof Error ? err.message : String(err)}`,
-            'error',
-          );
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    void load();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [asset.path, isActive]);
 
   const mutateDoc = useCallback(
     (updater: (prev: DanimDocument) => DanimDocument) => {
@@ -204,6 +177,152 @@ export function AnimEditorView({
     }
   }, [asset.path, doc, saving, onDirtyChange, onCatalogRefresh, onToast]);
 
+  const resolveFallbackModelPath = useCallback((): string => {
+    const models = modelEntriesRef.current;
+    if (models.length === 0) return '';
+    const preferred = models.find(
+      (m) => m.path === DEFAULT_PLAYGROUND_MODEL_PATH,
+    );
+    return (preferred ?? models[0]).path;
+  }, []);
+
+  const mountPreviewModelByPath = useCallback(
+    async (
+      modelPath: string,
+      preserveClip: boolean,
+      signal?: LifecycleSignal,
+    ): Promise<boolean> => {
+      const seq = ++modelLoadSeqRef.current;
+      const currentlyMounted = engine.getPreviewAssetPath() ?? '';
+
+      if (!modelPath) {
+        if (currentlyMounted !== '') {
+          engine.resetPreviewToProceduralMannequin(preserveClip);
+        }
+        setPreviewModelPath('');
+        setSwitchingModel(false);
+        return true;
+      }
+
+      if (currentlyMounted === modelPath) {
+        setPreviewModelPath(modelPath);
+        setSwitchingModel(false);
+        return true;
+      }
+
+      setSwitchingModel(true);
+      try {
+        const charAsset = await dojoAssetManager.loadModel(modelPath);
+        if (signal?.cancelled || seq !== modelLoadSeqRef.current) {
+          return false;
+        }
+        engine.mountPreviewCharacter(charAsset, preserveClip);
+        setPreviewModelPath(modelPath);
+        return true;
+      } finally {
+        if (seq === modelLoadSeqRef.current) {
+          setSwitchingModel(false);
+        }
+      }
+    },
+    [engine],
+  );
+
+  const mountFallbackPreviewModel = useCallback(
+    async (preserveClip: boolean, signal?: LifecycleSignal): Promise<void> => {
+      const currentPreviewPath = engine.getPreviewAssetPath() ?? '';
+      if (currentPreviewPath) {
+        setPreviewModelPath(currentPreviewPath);
+        return;
+      }
+      const fallbackPath = resolveFallbackModelPath();
+      if (!fallbackPath) {
+        setPreviewModelPath('');
+        return;
+      }
+      try {
+        await mountPreviewModelByPath(fallbackPath, preserveClip, signal);
+      } catch {
+        if (!signal?.cancelled) {
+          engine.resetPreviewToProceduralMannequin(preserveClip);
+          setPreviewModelPath('');
+        }
+      }
+    },
+    [engine, mountPreviewModelByPath, resolveFallbackModelPath],
+  );
+
+  const { loading } = useAssetEditorLifecycle({
+    assetPath: asset.path,
+    workspaceMode: 'anim_editor',
+    engine,
+    isActive,
+    loadAsset: async (signal) => {
+      const clip = await dojoAssetManager.loadAnimation(asset.path);
+      if (signal.cancelled) return;
+      clipRef.current = clip;
+      binarySizeRef.current = clip.danim?.binary.byteLength ?? 0;
+
+      const savedPreviewPath = clip.danim?.doc.editor.previewModelPath;
+      if (savedPreviewPath !== undefined) {
+        try {
+          await mountPreviewModelByPath(savedPreviewPath, false, signal);
+        } catch {
+          if (signal.cancelled) return;
+          onToast(
+            `Preview model "${savedPreviewPath}" not found, using fallback`,
+            'info',
+          );
+          await mountFallbackPreviewModel(false, signal);
+        }
+      } else {
+        await mountFallbackPreviewModel(false, signal);
+      }
+      if (signal.cancelled) return;
+
+      if (clip.danim) {
+        setDoc({ ...clip.danim.doc });
+      }
+      setSelection(null);
+      setDirty(false);
+      onDirtyChange(asset.path, false);
+
+      engine.setEditorClip(clip, true);
+    },
+    onActivate: async (ctx, signal) => {
+      if (ctx.resumed) return;
+      if (!ctx.isInitialActivation) {
+        const wantedModel = previewModelPathRef.current;
+        try {
+          await mountPreviewModelByPath(wantedModel, false, signal);
+          if (signal.cancelled) return;
+        } catch {
+          if (signal.cancelled) return;
+          engine.resetPreviewToProceduralMannequin(false);
+          setPreviewModelPath('');
+        }
+        if (clipRef.current) {
+          engine.setEditorClip(clipRef.current, !savedPausedRef.current);
+          engine.seekEditorClip(savedPlayTimeRef.current, savedPausedRef.current);
+        }
+      }
+      if (!ctx.restoredCamera) {
+        engine.resetPreviewCamera();
+      }
+    },
+    onDeactivate: () => {
+      savedPlayTimeRef.current = engine.getPreviewCurrentTime();
+      savedPausedRef.current = engine.getSnapshot().paused;
+    },
+    onSave: handleSave,
+    onLoadError: (err) => {
+      onToast(
+        `Load failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    },
+  });
+
   const handleDeleteSelection = useCallback(() => {
     if (!selection) return;
     if (selection.kind === 'notify') {
@@ -242,11 +361,6 @@ export function AnimEditorView({
   useEffect(() => {
     if (!isActive) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        void handleSave();
-        return;
-      }
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -263,7 +377,7 @@ export function AnimEditorView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isActive, handleSave, selection, handleDeleteSelection]);
+  }, [isActive, selection, handleDeleteSelection]);
 
   const selectedNotify =
     selection?.kind === 'notify'
@@ -302,23 +416,63 @@ export function AnimEditorView({
 
   const handleSwitchPreviewModel = useCallback(
     async (modelPath: string) => {
-      setPreviewModelPath(modelPath);
-      if (!modelPath) {
-        engine.resetPreviewToProceduralMannequin(true);
-        return;
-      }
+      const alreadySaved = doc?.editor.previewModelPath === modelPath;
+      const alreadyMounted = (engine.getPreviewAssetPath() ?? '') === modelPath;
+      if (alreadySaved && alreadyMounted) return;
+
       try {
-        const charAsset = await dojoAssetManager.loadModel(modelPath);
-        engine.mountPreviewCharacter(charAsset, true);
+        const applied = await mountPreviewModelByPath(modelPath, true);
+        if (!applied) return;
+        if (!alreadySaved) {
+          mutateDoc((p) => ({
+            ...p,
+            editor: {
+              ...p.editor,
+              previewModelPath: modelPath,
+            },
+          }));
+        }
       } catch (err) {
+        setPreviewModelPath(engine.getPreviewAssetPath() ?? '');
         onToast(
           `Switch preview failed: ${err instanceof Error ? err.message : String(err)}`,
           'error',
         );
       }
     },
-    [engine, onToast],
+    [
+      doc?.editor.previewModelPath,
+      engine,
+      mountPreviewModelByPath,
+      mutateDoc,
+      onToast,
+    ],
   );
+
+  const handleResetPreviewModel = useCallback(async () => {
+    const fallbackPath = resolveFallbackModelPath();
+    try {
+      const applied = await mountPreviewModelByPath(fallbackPath, true);
+      if (!applied) return;
+    } catch {
+      engine.resetPreviewToProceduralMannequin(true);
+      setPreviewModelPath('');
+    }
+    mutateDoc((p) => {
+      const nextEditor = { ...p.editor };
+      delete nextEditor.previewModelPath;
+      return {
+        ...p,
+        editor: nextEditor,
+      };
+    });
+  }, [engine, mountPreviewModelByPath, mutateDoc, resolveFallbackModelPath]);
+
+  const handleLocatePreviewModel = useCallback(() => {
+    if (!previewModelPath) return;
+    const found = modelEntryByPath.get(previewModelPath);
+    if (found) onOpenAsset(found);
+  }, [previewModelPath, modelEntryByPath, onOpenAsset]);
 
   const activeNotifyStateIds = useMemo(
     () => new Set(snap.activeNotifyStates.map((s) => s.id)),
@@ -353,67 +507,92 @@ export function AnimEditorView({
     [mutateDoc],
   );
 
-  const renderPreviewNotifiesPanel = useCallback(() => {
+  const renderBoneMatchRow = useCallback(() => {
     const report = snap.activeClipMatchReport;
+    if (!report) return null;
     const ratio =
-      report && report.totalTrackCount > 0
+      report.totalTrackCount > 0
         ? report.matchedCount / report.totalTrackCount
         : 1;
+    const unmatched = report.unmatchedTracks;
+    const unmatchedSummary =
+      unmatched.length > 0
+        ? unmatched.slice(0, 12).join(', ') +
+          (unmatched.length > 12 ? ` (+${unmatched.length - 12} more)` : '')
+        : '';
 
+    return (
+      <PropertyRow
+        label="Bone Match"
+        description={
+          unmatched.length > 0
+            ? `Unmatched tracks (${unmatched.length}): ${unmatchedSummary}`
+            : 'Animation tracks matched to preview skeleton bones.'
+        }
+        readonly
+      >
+        <div
+          style={{
+            width: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <TelemetryValue
+            value={`${report.matchedCount} / ${report.totalTrackCount}`}
+            tone={ratio >= 0.99 ? 'green' : 'yellow'}
+            dot={ratio >= 0.99 ? 'green' : 'yellow'}
+          />
+          <div className="dojo-match-bar">
+            <div
+              className={`dojo-match-bar-fill ${ratio < 0.99 ? 'warn' : ''}`}
+              style={{ width: `${Math.round(ratio * 100)}%` }}
+            />
+          </div>
+          {unmatched.length > 0 && (
+            <RichTooltip
+              meta={{
+                title: 'Unmatched Tracks',
+                description: unmatchedSummary,
+              }}
+            >
+              <div className="dojo-match-unmatched">
+                {unmatched.length} unmatched: {unmatched.slice(0, 3).join(', ')}
+                {unmatched.length > 3 ? ` +${unmatched.length - 3}` : ''}
+              </div>
+            </RichTooltip>
+          )}
+        </div>
+      </PropertyRow>
+    );
+  }, [snap.activeClipMatchReport]);
+
+  const renderPreviewNotifiesPanel = useCallback(() => {
     return (
       <PropertyInspector searchable={false}>
         <PropertyCategory title="Preview Mesh">
           <PropertyRow
             label="Model"
-            description="Skeletal mesh used to preview this animation."
+            fieldPath="doc.editor.previewModelPath"
+            description="Skeletal mesh used to preview this animation. Saved with the .danim asset."
+            defaultValueText="Auto"
+            isModified={doc?.editor.previewModelPath !== undefined}
+            onReset={() => void handleResetPreviewModel()}
           >
             <ObjectPicker
               kind="model"
               value={previewModelPath}
               options={modelOptions}
-              placeholder="Mannequin"
+              placeholder="Mannequin (Procedural)"
+              loading={switchingModel}
+              locateLabel="Open Model Asset"
               onChange={(v) => void handleSwitchPreviewModel(v)}
-              onLocate={
-                previewModelPath
-                  ? () => {
-                      const found = modelEntries.find(
-                        (m) => m.path === previewModelPath,
-                      );
-                      if (found) onOpenAsset(found);
-                    }
-                  : undefined
-              }
+              onLocate={previewModelPath ? handleLocatePreviewModel : undefined}
             />
           </PropertyRow>
 
-          {report && (
-            <PropertyRow
-              label="Bone Match"
-              description="Animation tracks matched to preview skeleton bones."
-              readonly
-            >
-              <div
-                style={{
-                  width: '100%',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 4,
-                }}
-              >
-                <TelemetryValue
-                  value={`${report.matchedCount} / ${report.totalTrackCount}`}
-                  tone={ratio >= 0.99 ? 'green' : 'yellow'}
-                  dot={ratio >= 0.99 ? 'green' : 'yellow'}
-                />
-                <div className="dojo-match-bar">
-                  <div
-                    className={`dojo-match-bar-fill ${ratio < 0.99 ? 'warn' : ''}`}
-                    style={{ width: `${Math.round(ratio * 100)}%` }}
-                  />
-                </div>
-              </div>
-            </PropertyRow>
-          )}
+          {renderBoneMatchRow()}
         </PropertyCategory>
 
         <PropertyCategory title="Live Notifies">
@@ -453,14 +632,16 @@ export function AnimEditorView({
       </PropertyInspector>
     );
   }, [
-    snap.activeClipMatchReport,
+    doc?.editor.previewModelPath,
     snap.activeNotifyStates,
     snap.recentNotifyLogs,
     previewModelPath,
+    switchingModel,
     modelOptions,
-    modelEntries,
     handleSwitchPreviewModel,
-    onOpenAsset,
+    handleResetPreviewModel,
+    handleLocatePreviewModel,
+    renderBoneMatchRow,
   ]);
 
   const renderDetailsPanel = useCallback(() => {
@@ -1095,6 +1276,30 @@ export function AnimEditorView({
           </PropertyRow>
         </PropertyCategory>
 
+        <PropertyCategory title="Preview Mesh">
+          <PropertyRow
+            label="Preview Model"
+            fieldPath="doc.editor.previewModelPath"
+            description="Skeletal mesh used to preview this animation. Saved with the .danim asset."
+            defaultValueText="Auto"
+            isModified={doc.editor.previewModelPath !== undefined}
+            onReset={() => void handleResetPreviewModel()}
+          >
+            <ObjectPicker
+              kind="model"
+              value={previewModelPath}
+              options={modelOptions}
+              placeholder="Mannequin (Procedural)"
+              loading={switchingModel}
+              locateLabel="Open Model Asset"
+              onChange={(v) => void handleSwitchPreviewModel(v)}
+              onLocate={previewModelPath ? handleLocatePreviewModel : undefined}
+            />
+          </PropertyRow>
+
+          {renderBoneMatchRow()}
+        </PropertyCategory>
+
         <PropertyCategory title="Root Motion">
           <PropertyRow
             label="Enabled"
@@ -1266,7 +1471,14 @@ export function AnimEditorView({
     payloadText,
     payloadError,
     socketAndBoneOptions,
+    previewModelPath,
+    switchingModel,
+    modelOptions,
     handleDeleteSelection,
+    handleSwitchPreviewModel,
+    handleResetPreviewModel,
+    handleLocatePreviewModel,
+    renderBoneMatchRow,
     mutateDoc,
     applyPayloadJson,
   ]);
@@ -1314,6 +1526,69 @@ export function AnimEditorView({
     handleSave,
   ]);
 
+  const renderViewportPanel = useCallback(() => {
+    const report = snap.activeClipMatchReport;
+    const matchRatio =
+      report && report.totalTrackCount > 0
+        ? report.matchedCount / report.totalTrackCount
+        : 1;
+    const currentLabel =
+      (previewModelPath && modelEntryByPath.get(previewModelPath)?.name) ||
+      previewModelPath ||
+      'Mannequin (Procedural)';
+    const previewModelTooltip = report
+      ? `Preview Mesh: ${currentLabel} (${report.matchedCount}/${report.totalTrackCount} bones)`
+      : `Preview Mesh: ${currentLabel}`;
+
+    return (
+      <ViewportPanel
+        engine={engine}
+        snap={snap}
+        mode="anim_editor"
+        extraLeftControls={
+          <ObjectPicker
+            variant="toolbar"
+            kind="model"
+            value={previewModelPath}
+            options={modelOptions}
+            placeholder="Mannequin"
+            loading={switchingModel}
+            statusTone={matchRatio < 0.99 ? 'warn' : 'ok'}
+            tooltip={previewModelTooltip}
+            locateLabel="Open Model Asset"
+            onChange={(v) => void handleSwitchPreviewModel(v)}
+            onLocate={previewModelPath ? handleLocatePreviewModel : undefined}
+          />
+        }
+        extraRightControls={
+          <RichTooltip simpleText="Save .danim (Cmd/Ctrl + S)">
+            <button
+              type="button"
+              className={`dojo-btn compact ${dirty ? 'primary' : 'subtle'}`}
+              disabled={saving}
+              onClick={() => void handleSave()}
+            >
+              <IconSave size={11} />
+              <span>{saving ? 'Saving' : dirty ? 'Save *' : 'Saved'}</span>
+            </button>
+          </RichTooltip>
+        }
+      />
+    );
+  }, [
+    engine,
+    snap,
+    previewModelPath,
+    switchingModel,
+    modelOptions,
+    modelEntryByPath,
+    dirty,
+    saving,
+    handleSwitchPreviewModel,
+    handleLocatePreviewModel,
+    handleSave,
+  ]);
+
   const panels = useMemo<DockPanelDef[]>(
     () => [
       {
@@ -1331,26 +1606,7 @@ export function AnimEditorView({
         closable: false,
         minimizable: false,
         dirty,
-        render: () => (
-          <ViewportPanel
-            engine={engine}
-            snap={snap}
-            mode="anim_editor"
-            extraRightControls={
-              <RichTooltip simpleText="Save .danim (Cmd/Ctrl + S)">
-                <button
-                  type="button"
-                  className={`dojo-btn compact ${dirty ? 'primary' : 'subtle'}`}
-                  disabled={saving}
-                  onClick={() => void handleSave()}
-                >
-                  <IconSave size={11} />
-                  <span>{saving ? 'Saving' : dirty ? 'Save *' : 'Saved'}</span>
-                </button>
-              </RichTooltip>
-            }
-          />
-        ),
+        render: renderViewportPanel,
       },
       {
         id: 'details',
@@ -1376,10 +1632,7 @@ export function AnimEditorView({
     ],
     [
       dirty,
-      saving,
-      engine,
-      snap,
-      handleSave,
+      renderViewportPanel,
       renderPreviewNotifiesPanel,
       renderDetailsPanel,
       renderTimelinePanel,

@@ -131,13 +131,20 @@ export function AnimTimeline({
     [doc.sections],
   );
 
-  // Pointer scrubbing on ruler
-  const startScrub = (e: React.PointerEvent<HTMLDivElement>) => {
+  // Pointer scrubbing on ruler or playhead (always pauses playback immediately)
+  const startScrub = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
     const el = e.currentTarget;
-    el.setPointerCapture(e.pointerId);
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture is unavailable
+    }
     const updateFromClientX = (cx: number) => {
-      const rect = el.getBoundingClientRect();
+      const targetEl = laneRef.current ?? el;
+      const rect = targetEl.getBoundingClientRect();
       onSeek(clampAndSnap(clientXToTime(cx, rect)));
     };
     updateFromClientX(e.clientX);
@@ -146,9 +153,11 @@ export function AnimTimeline({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   // Drag horizontal item (Notify / SyncMarker / Section)
@@ -1519,7 +1528,15 @@ export function AnimTimeline({
                 className="dojo-tl-playhead"
                 style={{ left: `${playheadPct}%` }}
               >
-                <div className="dojo-tl-playhead-head" />
+                <div
+                  className="dojo-tl-playhead-head"
+                  title="Drag to scrub"
+                  onPointerDown={startScrub}
+                />
+                <div
+                  className="dojo-tl-playhead-hit"
+                  onPointerDown={startScrub}
+                />
               </div>
             </div>
           </div>

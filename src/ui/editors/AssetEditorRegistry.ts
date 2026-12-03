@@ -4,6 +4,8 @@ import { ModelEditorView } from './ModelEditorView';
 import { AnimEditorView } from './AnimEditorView';
 import { PoseSchemaEditorView } from './PoseSchemaEditorView';
 import { MotionDbEditorView } from './MotionDbEditorView';
+import { NormalizationSetEditorView } from './NormalizationSetEditorView';
+import { ChooserEditorView } from './ChooserEditorView';
 
 const editorRegistry = new Map<AssetKind, RegisteredAssetEditor>();
 
@@ -46,4 +48,18 @@ registerAssetEditor({
   title: 'Motion Matching Database 编辑器',
   badge: 'MMDB',
   component: MotionDbEditorView,
+});
+
+registerAssetEditor({
+  kind: 'normalization_set',
+  title: 'Normalization Set 编辑器',
+  badge: 'NORM',
+  component: NormalizationSetEditorView,
+});
+
+registerAssetEditor({
+  kind: 'motion_chooser',
+  title: 'Motion Matching Chooser 编辑器',
+  badge: 'CHOOSER',
+  component: ChooserEditorView,
 });

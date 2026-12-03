@@ -133,6 +133,8 @@ export interface DanimDocument {
   sections: DanimSection[];
   editor: {
     tracks: DanimEditorTrack[];
+    /** Optional relative path to preview .glb under assets/ ('' = Procedural Mannequin, undefined = auto) */
+    previewModelPath?: string;
   };
   source?: DanimSourceMeta;
 }
@@ -261,9 +263,14 @@ export function decodeDanim(input: ArrayBuffer | Uint8Array): DanimAsset {
     notifyStates: parsed.notifyStates ?? [],
     syncMarkers: parsed.syncMarkers ?? [],
     sections: parsed.sections ?? [],
-    editor: parsed.editor?.tracks?.length
-      ? parsed.editor
-      : { tracks: createDefaultEditorTracks() },
+    editor: {
+      tracks: parsed.editor?.tracks?.length
+        ? parsed.editor.tracks
+        : createDefaultEditorTracks(),
+      ...(typeof parsed.editor?.previewModelPath === 'string'
+        ? { previewModelPath: parsed.editor.previewModelPath }
+        : {}),
+    },
     source: parsed.source,
   };
 
@@ -687,9 +694,14 @@ export function bakeDanimFromThreeClip(
           time: clampT(s.time),
         }))
       : [],
-    editor: existingMetaToMerge?.editor?.tracks?.length
-      ? existingMetaToMerge.editor
-      : { tracks: createDefaultEditorTracks() },
+    editor: {
+      tracks: existingMetaToMerge?.editor?.tracks?.length
+        ? existingMetaToMerge.editor.tracks
+        : createDefaultEditorTracks(),
+      ...(typeof existingMetaToMerge?.editor?.previewModelPath === 'string'
+        ? { previewModelPath: existingMetaToMerge.editor.previewModelPath }
+        : {}),
+    },
     source: {
       fileName: options?.sourceFileName,
       tool: options?.sourceTool ?? 'Dojo GLB Baker',

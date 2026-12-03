@@ -10,7 +10,9 @@ import {
 import { DojoAnimClip } from '../anim/AnimClip';
 import { DojoSkeleton } from '../anim/Skeleton';
 import {
+  PoseSearchChooserDoc,
   PoseSearchDatabaseDoc,
+  PoseSearchNormalizationSetDoc,
   PoseSearchSchemaDoc,
 } from '../motionmatching/MotionMatchingTypes';
 import {
@@ -18,12 +20,38 @@ import {
   createDefaultPoseSearchSchema,
 } from '../motionmatching/PoseSearchSchema';
 import {
+  ExtractedDatabaseRawFeatures,
+  NormalizationSetBuildResult,
   PoseSearchIndex,
+  assemblePoseSearchIndexFromRaw,
+  buildNormalizedPoseSearchIndices,
   buildPoseSearchIndex,
   createDefaultPoseSearchDatabase,
+  createDefaultPoseSearchNormalizationSet,
+  extractDatabaseRawFeatures,
 } from '../motionmatching/PoseSearchIndex';
+import {
+  collectChooserDatabasePaths,
+  createDefaultPoseSearchChooser,
+} from '../motionmatching/PoseSearchChooser';
 
-export type AssetKind = 'model' | 'animation' | 'pose_schema' | 'motion_db';
+export type AssetKind =
+  | 'model'
+  | 'animation'
+  | 'pose_schema'
+  | 'motion_db'
+  | 'normalization_set'
+  | 'motion_chooser';
+
+export interface MotionMatchingRuntimeBundle {
+  sourceKind: 'database' | 'chooser';
+  sourcePath: string;
+  chooserDoc: PoseSearchChooserDoc | null;
+  indicesByPath: Map<string, PoseSearchIndex>;
+  primaryDatabasePath: string;
+  normalizationSets: Map<string, PoseSearchNormalizationSetDoc>;
+  totalBuildTimeMs: number;
+}
 
 export interface AssetEntry {
   path: string;
@@ -35,6 +63,7 @@ export interface AssetEntry {
   size: number;
   mtimeMs: number;
   metaPath?: string;
+  thumbnailPath?: string;
 }
 
 export interface AssetCatalog {
@@ -45,6 +74,13 @@ export interface AssetCatalog {
 export interface ImportReport {
   importedPaths: string[];
   messages: string[];
+}
+
+export interface AssetChangeEvent {
+  revision: number;
+  paths: string[];
+  ts: number;
+  reason?: 'fs' | 'reconnect';
 }
 
 function getModelMetaPath(modelPath: string): string {
@@ -62,6 +98,97 @@ function sanitizeBaseName(name: string): string {
 
 export class DojoAssetManager {
   private readonly loader = new DojoAssetLoader();
+  private readonly changeListeners = new Set<(event: AssetChangeEvent) => void>();
+  private eventSource: EventSource | null = null;
+  private hasConnectedOnce = false;
+  private lastRevision = -1;
+
+  /**
+   * Subscribes to live filesystem changes under `assets/` via the Vite plugin's SSE stream
+   * (`/__dojo_assets/events`). Lazily opens a shared EventSource and closes it when no
+   * listeners remain.
+   */
+  public subscribeAssetChanges(
+    listener: (event: AssetChangeEvent) => void,
+  ): () => void {
+    this.changeListeners.add(listener);
+    this.ensureEventSource();
+
+    return () => {
+      this.changeListeners.delete(listener);
+      if (this.changeListeners.size === 0 && this.eventSource) {
+        this.eventSource.close();
+        this.eventSource = null;
+        this.hasConnectedOnce = false;
+      }
+    };
+  }
+
+  private emitAssetChange(event: AssetChangeEvent): void {
+    for (const listener of Array.from(this.changeListeners)) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  private ensureEventSource(): void {
+    if (this.eventSource || typeof EventSource === 'undefined') return;
+
+    const es = new EventSource('/__dojo_assets/events');
+    this.eventSource = es;
+
+    es.addEventListener('connected', (evt) => {
+      let rev = 0;
+      try {
+        const parsed = JSON.parse((evt as MessageEvent).data) as {
+          revision?: number;
+        };
+        rev = parsed.revision ?? 0;
+      } catch {
+        rev = 0;
+      }
+      const isReconnect = this.hasConnectedOnce;
+      const revChanged = this.lastRevision >= 0 && rev !== this.lastRevision;
+      this.hasConnectedOnce = true;
+      this.lastRevision = rev;
+      if (isReconnect || revChanged) {
+        this.emitAssetChange({
+          revision: rev,
+          paths: [],
+          ts: Date.now(),
+          reason: 'reconnect',
+        });
+      }
+    });
+
+    es.addEventListener('assets-changed', (evt) => {
+      try {
+        const parsed = JSON.parse((evt as MessageEvent).data) as {
+          revision?: number;
+          paths?: string[];
+          ts?: number;
+        };
+        const rev = parsed.revision ?? this.lastRevision + 1;
+        this.lastRevision = rev;
+        this.emitAssetChange({
+          revision: rev,
+          paths: parsed.paths ?? [],
+          ts: parsed.ts ?? Date.now(),
+          reason: 'fs',
+        });
+      } catch {
+        this.emitAssetChange({
+          revision: this.lastRevision + 1,
+          paths: [],
+          ts: Date.now(),
+          reason: 'fs',
+        });
+      }
+    });
+  }
 
   public async listAssets(): Promise<AssetCatalog> {
     const res = await fetch('/__dojo_assets/list', { cache: 'no-store' });
@@ -257,9 +384,180 @@ export class DojoAssetManager {
     return relPath;
   }
 
+  public async loadNormalizationSet(
+    relPath: string,
+  ): Promise<PoseSearchNormalizationSetDoc> {
+    const text = await this.readFileText(relPath);
+    if (!text) {
+      throw new Error(`Normalization Set not found: "${relPath}"`);
+    }
+    return JSON.parse(text) as PoseSearchNormalizationSetDoc;
+  }
+
+  public async saveNormalizationSet(
+    relPath: string,
+    doc: PoseSearchNormalizationSetDoc,
+  ): Promise<void> {
+    await this.writeFileJson(relPath, doc);
+  }
+
+  public async createNormalizationSet(
+    dir: string,
+    name: string,
+  ): Promise<string> {
+    const cleanName =
+      sanitizeBaseName(name.replace(/\.dnorm\.json$/i, '')) || 'PSN_NewSet';
+    const destDir = dir || 'motion';
+    const relPath = joinAssetPath(destDir, `${cleanName}.dnorm.json`);
+    const doc = createDefaultPoseSearchNormalizationSet(cleanName);
+    await this.saveNormalizationSet(relPath, doc);
+    return relPath;
+  }
+
+  public async loadMotionChooser(
+    relPath: string,
+  ): Promise<PoseSearchChooserDoc> {
+    const text = await this.readFileText(relPath);
+    if (!text) {
+      throw new Error(`Motion Chooser not found: "${relPath}"`);
+    }
+    return JSON.parse(text) as PoseSearchChooserDoc;
+  }
+
+  public async saveMotionChooser(
+    relPath: string,
+    doc: PoseSearchChooserDoc,
+  ): Promise<void> {
+    await this.writeFileJson(relPath, doc);
+  }
+
+  public async createMotionChooser(
+    dir: string,
+    name: string,
+    fallbackDatabasePath = '',
+  ): Promise<string> {
+    const cleanName =
+      sanitizeBaseName(name.replace(/\.dchooser\.json$/i, '')) ||
+      'CHT_NewChooser';
+    const destDir = dir || 'motion';
+    const relPath = joinAssetPath(destDir, `${cleanName}.dchooser.json`);
+    const doc = createDefaultPoseSearchChooser(cleanName, fallbackDatabasePath);
+    await this.saveMotionChooser(relPath, doc);
+    return relPath;
+  }
+
+  /**
+   * Loads a batch of unique animation paths with bounded concurrency to avoid
+   * saturating browser connection pools on 700+ clip sets.
+   */
+  private async loadAnimationBatch(
+    animPaths: string[],
+    concurrency = 24,
+  ): Promise<Map<string, DojoAnimClip>> {
+    const uniquePaths = Array.from(new Set(animPaths.filter(Boolean)));
+    const clipsByAnimPath = new Map<string, DojoAnimClip>();
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < uniquePaths.length) {
+        const idx = cursor++;
+        const animPath = uniquePaths[idx];
+        try {
+          const clip = await this.loadAnimation(animPath);
+          clipsByAnimPath.set(animPath, clip);
+        } catch {
+          // Skip missing clips gracefully so editors can still inspect and repair
+        }
+      }
+    };
+
+    const workers: Promise<void>[] = [];
+    const count = Math.min(concurrency, uniquePaths.length);
+    for (let i = 0; i < count; i++) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+    return clipsByAnimPath;
+  }
+
+  /**
+   * Builds shared-MAD normalized PoseSearchIndices for a NormalizationSet document.
+   */
+  public async buildNormalizationSetDoc(
+    normDoc: PoseSearchNormalizationSetDoc,
+    skeleton: DojoSkeleton,
+  ): Promise<NormalizationSetBuildResult> {
+    const uniqueDbPaths = Array.from(
+      new Set(normDoc.databases.map((p) => p.trim()).filter(Boolean)),
+    );
+
+    const dbDocsByPath = new Map<string, PoseSearchDatabaseDoc>();
+    await Promise.all(
+      uniqueDbPaths.map(async (dbPath) => {
+        try {
+          const doc = await this.loadMotionDatabase(dbPath);
+          dbDocsByPath.set(dbPath, doc);
+        } catch {
+          // Skip missing db gracefully
+        }
+      }),
+    );
+
+    const schemaPaths = new Set<string>();
+    const animPaths: string[] = [];
+    for (const dbDoc of dbDocsByPath.values()) {
+      if (dbDoc.schemaPath) schemaPaths.add(dbDoc.schemaPath);
+      for (const a of dbDoc.assets) {
+        if (a.enabled && a.animPath) animPaths.push(a.animPath);
+      }
+    }
+
+    const compiledSchemasByPath = new Map<string, ReturnType<typeof compilePoseSearchSchema>>();
+    await Promise.all(
+      Array.from(schemaPaths).map(async (sPath) => {
+        try {
+          const sDoc = await this.loadPoseSchema(sPath);
+          compiledSchemasByPath.set(sPath, compilePoseSearchSchema(sDoc));
+        } catch {
+          compiledSchemasByPath.set(
+            sPath,
+            compilePoseSearchSchema(createDefaultPoseSearchSchema()),
+          );
+        }
+      }),
+    );
+
+    const clipsByAnimPath = await this.loadAnimationBatch(animPaths);
+    const defaultCompiled = compilePoseSearchSchema(
+      createDefaultPoseSearchSchema(),
+    );
+
+    const rawEntries: ExtractedDatabaseRawFeatures[] = [];
+    for (const dbPath of uniqueDbPaths) {
+      const dbDoc = dbDocsByPath.get(dbPath);
+      if (!dbDoc) continue;
+      const compiled =
+        (dbDoc.schemaPath ? compiledSchemasByPath.get(dbDoc.schemaPath) : undefined) ??
+        defaultCompiled;
+      rawEntries.push(
+        extractDatabaseRawFeatures(
+          dbDoc,
+          compiled,
+          skeleton,
+          clipsByAnimPath,
+          dbPath,
+          dbDoc.schemaPath || '',
+        ),
+      );
+    }
+
+    return buildNormalizedPoseSearchIndices(rawEntries);
+  }
+
   /**
    * Loads a Motion Matching Database (.dmm.json), its referenced Schema (.dschema.json),
-   * and all enabled animation clips (.danim), then compiles & builds a ready PoseSearchIndex.
+   * optional NormalizationSet (.dnorm.json), and all enabled animation clips (.danim),
+   * then compiles & builds a ready PoseSearchIndex.
    */
   public async loadAndBuildMotionIndex(
     dbPath: string,
@@ -279,25 +577,37 @@ export class DojoAssetManager {
       schemaDoc = createDefaultPoseSearchSchema();
     }
 
-    const compiled = compilePoseSearchSchema(schemaDoc);
-    const uniquePaths = Array.from(
-      new Set(
-        dbDoc.assets
-          .filter((a) => a.enabled && a.animPath)
-          .map((a) => a.animPath),
-      ),
-    );
-
-    const clipsByAnimPath = new Map<string, DojoAnimClip>();
-    await Promise.all(
-      uniquePaths.map(async (animPath) => {
-        try {
-          const clip = await this.loadAnimation(animPath);
-          clipsByAnimPath.set(animPath, clip);
-        } catch {
-          // Skip missing clips gracefully so editor can still inspect and repair
+    // If database participates in a NormalizationSet, compute shared MAD deviations across the set
+    if (dbDoc.normalizationSetPath?.trim()) {
+      try {
+        const normDoc = await this.loadNormalizationSet(
+          dbDoc.normalizationSetPath.trim(),
+        );
+        const normWithSelf: PoseSearchNormalizationSetDoc = normDoc.databases.includes(
+          dbPath,
+        )
+          ? normDoc
+          : { ...normDoc, databases: [...normDoc.databases, dbPath] };
+        const normResult = await this.buildNormalizationSetDoc(
+          normWithSelf,
+          skeleton,
+        );
+        const normalizedIndex = normResult.indicesByPath.get(dbPath);
+        if (normalizedIndex) {
+          return {
+            dbDoc,
+            schemaDoc: normalizedIndex.schema.doc,
+            index: normalizedIndex,
+          };
         }
-      }),
+      } catch {
+        // Fallback to standalone self-normalization if NormalizationSet cannot be read
+      }
+    }
+
+    const compiled = compilePoseSearchSchema(schemaDoc);
+    const clipsByAnimPath = await this.loadAnimationBatch(
+      dbDoc.assets.filter((a) => a.enabled && a.animPath).map((a) => a.animPath),
     );
 
     const index = buildPoseSearchIndex(
@@ -305,8 +615,206 @@ export class DojoAssetManager {
       compiled,
       skeleton,
       clipsByAnimPath,
+      dbPath,
     );
     return { dbDoc, schemaDoc, index };
+  }
+
+  /**
+   * Unified runtime loader supporting both a single `.dmm.json` database and a
+   * multi-bucket `.dchooser.json` Chooser Table (with automatic NormalizationSet
+   * grouping and deduplicated parallel clip/schema loading).
+   */
+  public async loadAndBuildMotionRuntime(
+    assetPath: string,
+    skeleton: DojoSkeleton,
+  ): Promise<MotionMatchingRuntimeBundle> {
+    const t0 = performance.now();
+    const lower = assetPath.toLowerCase();
+
+    if (!lower.endsWith('.dchooser.json')) {
+      const built = await this.loadAndBuildMotionIndex(assetPath, skeleton);
+      const indicesByPath = new Map<string, PoseSearchIndex>();
+      indicesByPath.set(assetPath, built.index);
+      const normalizationSets = new Map<string, PoseSearchNormalizationSetDoc>();
+      if (built.dbDoc.normalizationSetPath?.trim()) {
+        try {
+          const ns = await this.loadNormalizationSet(
+            built.dbDoc.normalizationSetPath.trim(),
+          );
+          normalizationSets.set(built.dbDoc.normalizationSetPath.trim(), ns);
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        sourceKind: 'database',
+        sourcePath: assetPath,
+        chooserDoc: null,
+        indicesByPath,
+        primaryDatabasePath: assetPath,
+        normalizationSets,
+        totalBuildTimeMs: performance.now() - t0,
+      };
+    }
+
+    // Chooser runtime loading: gather all referenced databases & normalization sets
+    const chooserDoc = await this.loadMotionChooser(assetPath);
+    const chooserDbPaths = collectChooserDatabasePaths(chooserDoc);
+
+    const dbDocsByPath = new Map<string, PoseSearchDatabaseDoc>();
+    const normSetPaths = new Set<string>();
+    const normalizationSets = new Map<string, PoseSearchNormalizationSetDoc>();
+
+    // Pass 1: Load all Chooser-referenced Database docs
+    await Promise.all(
+      chooserDbPaths.map(async (dbPath) => {
+        try {
+          const doc = await this.loadMotionDatabase(dbPath);
+          dbDocsByPath.set(dbPath, doc);
+          if (doc.normalizationSetPath?.trim()) {
+            normSetPaths.add(doc.normalizationSetPath.trim());
+          }
+        } catch {
+          // Skip missing DB gracefully
+        }
+      }),
+    );
+
+    // Pass 2: Load all referenced NormalizationSets and any additional member DBs needed for exact MAD
+    await Promise.all(
+      Array.from(normSetPaths).map(async (nsPath) => {
+        try {
+          const nsDoc = await this.loadNormalizationSet(nsPath);
+          normalizationSets.set(nsPath, nsDoc);
+        } catch {
+          // Skip missing NormSet gracefully
+        }
+      }),
+    );
+
+    const extraDbPaths: string[] = [];
+    for (const nsDoc of normalizationSets.values()) {
+      for (const p of nsDoc.databases) {
+        const clean = p.trim();
+        if (clean && !dbDocsByPath.has(clean)) {
+          extraDbPaths.push(clean);
+        }
+      }
+    }
+    if (extraDbPaths.length > 0) {
+      await Promise.all(
+        Array.from(new Set(extraDbPaths)).map(async (dbPath) => {
+          try {
+            const doc = await this.loadMotionDatabase(dbPath);
+            dbDocsByPath.set(dbPath, doc);
+          } catch {
+            // Skip missing DB gracefully
+          }
+        }),
+      );
+    }
+
+    // Pass 3: Deduplicate and load all Schemas & Clips in parallel
+    const schemaPaths = new Set<string>();
+    const animPaths: string[] = [];
+    for (const dbDoc of dbDocsByPath.values()) {
+      if (dbDoc.schemaPath) schemaPaths.add(dbDoc.schemaPath);
+      for (const a of dbDoc.assets) {
+        if (a.enabled && a.animPath) animPaths.push(a.animPath);
+      }
+    }
+
+    const compiledSchemasByPath = new Map<
+      string,
+      ReturnType<typeof compilePoseSearchSchema>
+    >();
+    await Promise.all(
+      Array.from(schemaPaths).map(async (sPath) => {
+        try {
+          const sDoc = await this.loadPoseSchema(sPath);
+          compiledSchemasByPath.set(sPath, compilePoseSearchSchema(sDoc));
+        } catch {
+          compiledSchemasByPath.set(
+            sPath,
+            compilePoseSearchSchema(createDefaultPoseSearchSchema()),
+          );
+        }
+      }),
+    );
+
+    const clipsByAnimPath = await this.loadAnimationBatch(animPaths);
+    const defaultCompiled = compilePoseSearchSchema(
+      createDefaultPoseSearchSchema(),
+    );
+
+    // Stage A: Extract raw features once per unique database
+    const rawByDbPath = new Map<string, ExtractedDatabaseRawFeatures>();
+    for (const [dbPath, dbDoc] of dbDocsByPath.entries()) {
+      const compiled =
+        (dbDoc.schemaPath
+          ? compiledSchemasByPath.get(dbDoc.schemaPath)
+          : undefined) ?? defaultCompiled;
+      rawByDbPath.set(
+        dbPath,
+        extractDatabaseRawFeatures(
+          dbDoc,
+          compiled,
+          skeleton,
+          clipsByAnimPath,
+          dbPath,
+          dbDoc.schemaPath || '',
+        ),
+      );
+    }
+
+    // Stage B: Assemble indices per NormalizationSet, and standalone for ungrouped DBs
+    const indicesByPath = new Map<string, PoseSearchIndex>();
+
+    for (const [nsPath, nsDoc] of normalizationSets.entries()) {
+      const memberSet = new Set<string>(
+        nsDoc.databases.map((p) => p.trim()).filter(Boolean),
+      );
+      // Include any DB that points to this normSetPath even if not explicitly listed
+      for (const [dbPath, dbDoc] of dbDocsByPath.entries()) {
+        if (dbDoc.normalizationSetPath?.trim() === nsPath) {
+          memberSet.add(dbPath);
+        }
+      }
+      const memberRaws: ExtractedDatabaseRawFeatures[] = [];
+      for (const mPath of memberSet) {
+        const raw = rawByDbPath.get(mPath);
+        if (raw) memberRaws.push(raw);
+      }
+      if (memberRaws.length > 0) {
+        const builtSet = buildNormalizedPoseSearchIndices(memberRaws);
+        for (const [mPath, idx] of builtSet.indicesByPath.entries()) {
+          indicesByPath.set(mPath, idx);
+        }
+      }
+    }
+
+    for (const [dbPath, raw] of rawByDbPath.entries()) {
+      if (!indicesByPath.has(dbPath)) {
+        indicesByPath.set(dbPath, assemblePoseSearchIndexFromRaw(raw));
+      }
+    }
+
+    const primaryDatabasePath =
+      chooserDoc.fallbackDatabasePath?.trim() ||
+      chooserDbPaths.find((p) => indicesByPath.has(p)) ||
+      Array.from(indicesByPath.keys())[0] ||
+      '';
+
+    return {
+      sourceKind: 'chooser',
+      sourcePath: assetPath,
+      chooserDoc,
+      indicesByPath,
+      primaryDatabasePath,
+      normalizationSets,
+      totalBuildTimeMs: performance.now() - t0,
+    };
   }
 
   /**

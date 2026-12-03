@@ -72,15 +72,79 @@ export function PlaygroundWorkspace({
   const [loadingDb, setLoadingDb] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const motionDbEntries = useMemo(
-    () => catalog.entries.filter((e) => e.kind === 'motion_db'),
+  const modelEntries = useMemo(
+    () => catalog.entries.filter((e) => e.kind === 'model'),
     [catalog.entries],
   );
 
-  const motionDbOptions = useMemo<PickerOption[]>(
-    () => motionDbEntries.map((d) => ({ value: d.path, label: d.name })),
-    [motionDbEntries],
+  const modelEntryByPath = useMemo(() => {
+    const map = new Map<string, AssetEntry>();
+    for (const m of modelEntries) {
+      map.set(m.path, m);
+    }
+    return map;
+  }, [modelEntries]);
+
+  const modelOptions = useMemo<PickerOption[]>(
+    () => modelEntries.map((m) => ({ value: m.path, label: m.name })),
+    [modelEntries],
   );
+
+  const motionSourceEntries = useMemo(() => {
+    const list = catalog.entries.filter(
+      (e) => e.kind === 'motion_chooser' || e.kind === 'motion_db',
+    );
+    list.sort((a, b) => {
+      if (a.kind !== b.kind) {
+        return a.kind === 'motion_chooser' ? -1 : 1;
+      }
+      return a.name.localeCompare(b.name);
+    });
+    return list;
+  }, [catalog.entries]);
+
+  const motionSourceByPath = useMemo(() => {
+    const map = new Map<string, AssetEntry>();
+    for (const e of motionSourceEntries) {
+      map.set(e.path, e);
+    }
+    return map;
+  }, [motionSourceEntries]);
+
+  const motionSourceOptions = useMemo<PickerOption[]>(
+    () =>
+      motionSourceEntries.map((d) => ({
+        value: d.path,
+        label: d.name,
+        sublabel: d.kind === 'motion_chooser' ? 'CHOOSER' : 'DB',
+      })),
+    [motionSourceEntries],
+  );
+
+  const handleSelectModel = useCallback(
+    async (modelPath: string) => {
+      try {
+        await engine.loadPlaygroundModel(modelPath);
+        onToast(
+          modelPath
+            ? `Switched character to ${modelPath}`
+            : 'Switched to Procedural Mannequin',
+          'success',
+        );
+      } catch (err) {
+        onToast(
+          `Character load failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+      }
+    },
+    [engine, onToast],
+  );
+
+  const handleResetToMannequin = useCallback(async () => {
+    await engine.resetToDefaultMannequin();
+    onToast('Reset character to SKM_UEFN_Mannequin', 'info');
+  }, [engine, onToast]);
 
   const handleSelectMotionDb = useCallback(
     async (dbPath: string) => {
@@ -200,16 +264,29 @@ export function PlaygroundWorkspace({
           <PropertyCategory title="Character">
             <PropertyRow
               label="Asset"
-              fieldPath="character.assetName"
+              fieldPath="character.assetPath"
               description="Currently active skeletal character in Playground."
-              readonly
             >
-              <TelemetryValue value={snap.assetName} tone="blue" />
+              <ObjectPicker
+                kind="model"
+                value={snap.assetPath ?? ''}
+                options={modelOptions}
+                placeholder={snap.assetName || 'Procedural Mannequin'}
+                onChange={(v) => void handleSelectModel(v)}
+                onLocate={
+                  snap.assetPath
+                    ? () => {
+                        const found = modelEntryByPath.get(snap.assetPath!);
+                        if (found) onOpenAsset(found);
+                      }
+                    : undefined
+                }
+              />
             </PropertyRow>
 
             <PropertyRow
               label="Source"
-              description="Load a local .glb/.danim file or restore the procedural mannequin."
+              description="Load a local .glb/.danim file or restore the default UEFN Mannequin."
             >
               <div style={{ display: 'flex', gap: 4, width: '100%' }}>
                 <button
@@ -225,7 +302,7 @@ export function PlaygroundWorkspace({
                   <button
                     type="button"
                     className="dojo-icon-btn sm"
-                    onClick={() => engine.resetToProceduralMannequin()}
+                    onClick={() => void handleResetToMannequin()}
                   >
                     <IconReset size={11} />
                   </button>
@@ -239,7 +316,7 @@ export function PlaygroundWorkspace({
               label="Graph Mode"
               fieldPath="animPlayer.mode"
               description="Switch between BlendSpace locomotion, PoseSearch Motion Matching, or manual clip inspection."
-              defaultValueText="BlendSpace"
+              defaultValueText="Motion"
             >
               <SegmentedControl
                 value={snap.animMode}
@@ -282,39 +359,54 @@ export function PlaygroundWorkspace({
             {snap.animMode === 'motion_matching' && (
               <>
                 <PropertyRow
-                  label="Database"
-                  fieldPath="motionMatching.database"
-                  description="Active Pose Search Database (.dmm.json) queried every frame."
+                  label="Source"
+                  fieldPath="motionMatching.source"
+                  description="Active Motion Matching Chooser (.dchooser.json) or Pose Search Database (.dmm.json)."
                 >
                   <div style={{ display: 'flex', gap: 3, width: '100%' }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <ObjectPicker
-                        kind="motion_db"
-                        value={snap.motionMatching.databasePath}
-                        options={motionDbOptions}
-                        placeholder="Select Database"
+                        kind={
+                          snap.motionMatching.sourceKind === 'chooser'
+                            ? 'motion_chooser'
+                            : 'motion_db'
+                        }
+                        value={
+                          snap.motionMatching.sourcePath ||
+                          snap.motionMatching.databasePath
+                        }
+                        options={motionSourceOptions}
+                        placeholder="Select Chooser / Database"
                         onChange={(v) => void handleSelectMotionDb(v)}
                         onLocate={
+                          snap.motionMatching.sourcePath ||
                           snap.motionMatching.databasePath
                             ? () => {
-                                const found = motionDbEntries.find(
-                                  (e) =>
-                                    e.path === snap.motionMatching.databasePath,
-                                );
+                                const targetPath =
+                                  snap.motionMatching.sourcePath ||
+                                  snap.motionMatching.databasePath;
+                                const found = motionSourceByPath.get(targetPath);
                                 if (found) onOpenAsset(found);
                               }
                             : undefined
                         }
                       />
                     </div>
-                    <RichTooltip simpleText="Reload & Rebuild Database">
+                    <RichTooltip simpleText="Reload & Rebuild Motion Source">
                       <button
                         type="button"
                         className="dojo-icon-btn sm"
-                        disabled={loadingDb || !snap.motionMatching.databasePath}
+                        disabled={
+                          loadingDb ||
+                          !(
+                            snap.motionMatching.sourcePath ||
+                            snap.motionMatching.databasePath
+                          )
+                        }
                         onClick={() =>
                           void handleSelectMotionDb(
-                            snap.motionMatching.databasePath,
+                            snap.motionMatching.sourcePath ||
+                              snap.motionMatching.databasePath,
                           )
                         }
                       >
@@ -322,6 +414,43 @@ export function PlaygroundWorkspace({
                       </button>
                     </RichTooltip>
                   </div>
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Stance"
+                  fieldPath="character.stance"
+                  description="Toggle Standing vs Crouching movement stance (Alt=Walk, WASD=Run, Shift=Sprint, Space=Jump)."
+                  shortcut="C"
+                >
+                  <SegmentedControl
+                    value={
+                      snap.motionMatching.motionContext?.stance ?? 'stand'
+                    }
+                    options={[
+                      { value: 'stand', label: 'Stand' },
+                      { value: 'crouch', label: 'Crouch' },
+                    ]}
+                    onChange={(v) => engine.setCrouching(v === 'crouch')}
+                  />
+                </PropertyRow>
+
+                <PropertyRow
+                  label="Drive Mode"
+                  fieldPath="motionMatching.driveMode"
+                  description="Steered RM keeps animation speed rhythm with continuous direction smoothing; Pure RM applies raw clip delta; Physics CMC drives capsule via kinematic physics."
+                  defaultValueText="Steered RM"
+                >
+                  <SegmentedControl
+                    value={snap.motionMatching.driveMode}
+                    options={[
+                      { value: 'steered_root_motion', label: 'Steered RM' },
+                      { value: 'raw_root_motion', label: 'Pure RM' },
+                      { value: 'kinematic_cmc', label: 'CMC' },
+                    ]}
+                    onChange={(m) =>
+                      engine.setMotionMatchingOverrides({ driveMode: m })
+                    }
+                  />
                 </PropertyRow>
 
                 <PropertyRow
@@ -786,8 +915,12 @@ export function PlaygroundWorkspace({
     selectedNode,
     snap,
     engine,
-    motionDbEntries,
-    motionDbOptions,
+    modelEntryByPath,
+    modelOptions,
+    handleSelectModel,
+    handleResetToMannequin,
+    motionSourceByPath,
+    motionSourceOptions,
     loadingDb,
     handleSelectMotionDb,
     onOpenAsset,
@@ -795,13 +928,48 @@ export function PlaygroundWorkspace({
 
   const renderMotionDebuggerPanel = useCallback(() => {
     const mm = snap.motionMatching;
+    const ctx = mm.motionContext;
     const maxChCost = Math.max(1e-4, ...mm.channelCosts.map((c) => c.cost));
     return (
       <PropertyInspector searchable={false}>
         <PropertyCategory title="Match Status">
-          <PropertyRow label="Database" readonly>
-            <TelemetryValue value={mm.databaseName} tone="green" />
+          <PropertyRow label="Source" readonly>
+            <TelemetryValue
+              value={mm.databaseName}
+              tone={mm.sourceKind === 'chooser' ? 'blue' : 'green'}
+            />
           </PropertyRow>
+          {mm.sourceKind === 'chooser' && (
+            <>
+              <PropertyRow label="Winner Bucket" readonly>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                  <TelemetryValue
+                    value={mm.winningDatabaseName}
+                    tone="green"
+                  />
+                  {mm.winningDatabaseTags.map((tag) => (
+                    <span key={tag} className="dojo-pill-badge orange">
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </PropertyRow>
+              <PropertyRow label="Interrupt Mode" readonly>
+                <TelemetryValue
+                  value={
+                    mm.interruptMode === 'interrupt_on_database_change'
+                      ? 'InterruptOnDBChange'
+                      : 'DoNotInterrupt'
+                  }
+                  tone={
+                    mm.interruptMode === 'interrupt_on_database_change'
+                      ? 'orange'
+                      : 'muted'
+                  }
+                />
+              </PropertyRow>
+            </>
+          )}
           <PropertyRow label="Active Clip" readonly>
             <TelemetryValue
               value={
@@ -849,6 +1017,57 @@ export function PlaygroundWorkspace({
             />
           </PropertyRow>
         </PropertyCategory>
+
+        {ctx && (
+          <PropertyCategory
+            title={`Chooser Context & Active Buckets (${mm.activeCandidateDatabases.length})`}
+          >
+            <div className="dojo-mm-ctx-badges">
+              <span className={`dojo-pill-badge ${ctx.movementMode === 'in_air' ? 'orange' : 'blue'}`}>
+                {ctx.movementMode === 'in_air' ? 'InAir' : 'OnGround'}
+              </span>
+              <span className={`dojo-pill-badge ${ctx.stance === 'crouch' ? 'orange' : ''}`}>
+                {ctx.stance === 'crouch' ? 'Crouch' : 'Stand'}
+              </span>
+              <span className={`dojo-pill-badge ${ctx.movementState === 'moving' ? 'green' : ''}`}>
+                {ctx.movementState === 'moving' ? 'Moving' : 'Idle'}
+              </span>
+              <span className="dojo-pill-badge blue">
+                {ctx.gait.toUpperCase()}
+              </span>
+              <span className="dojo-pill-badge">
+                {ctx.speed2D.toFixed(2)} m/s
+              </span>
+              {ctx.isStarting && (
+                <span className="dojo-pill-badge orange">Starting</span>
+              )}
+              {ctx.isPivoting && (
+                <span className="dojo-pill-badge orange">Pivoting</span>
+              )}
+              {ctx.justLandedLight && (
+                <span className="dojo-pill-badge green">Land Light</span>
+              )}
+              {ctx.justLandedHeavy && (
+                <span className="dojo-pill-badge orange">Land Heavy</span>
+              )}
+            </div>
+            {mm.activeCandidateDatabases.length > 0 && (
+              <div className="dojo-mm-bucket-list">
+                {mm.activeCandidateDatabases.map((dbName) => {
+                  const isWin = dbName === mm.winningDatabaseName;
+                  return (
+                    <span
+                      key={dbName}
+                      className={`dojo-mm-bucket-chip ${isWin ? 'winner' : ''}`}
+                    >
+                      {dbName}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </PropertyCategory>
+        )}
 
         <PropertyCategory
           title={`Channel Cost Breakdown (${mm.channelCosts.length})`}
@@ -898,6 +1117,11 @@ export function PlaygroundWorkspace({
               {mm.recentTransitions.slice(0, 12).map((tr) => (
                 <div key={tr.id} className="dojo-mm-jump-row">
                   <span className="dojo-mm-jump-clip">
+                    {tr.toDatabase && mm.sourceKind === 'chooser' && (
+                      <span className="dojo-pill-badge" style={{ marginRight: 4 }}>
+                        {tr.toDatabase}
+                      </span>
+                    )}
                     {tr.toClip}{' '}
                     <span className="dojo-mono">@{tr.toTime.toFixed(2)}s</span>
                   </span>

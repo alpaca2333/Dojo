@@ -11,18 +11,25 @@
 assets/
 ├── models/
 ├── animations/
-│   └── locomotion/                 # 多方向运动匹配测试动画（.danim）
+│   └── GASP/                                     # 718 条 GASP .danim（Idle/Walk/Run/Sprint/Crouch/Jump/Traversal）
 └── motion/
-    ├── PSS_Locomotion.dschema.json # Pose Search Schema 资产
-    └── PSD_Locomotion.dmm.json     # Motion Matching Database 资产
+    ├── PSS_GASP_Locomotion.dschema.json          # 单库对比 Schema
+    ├── PSD_GASP_DenseAll.dmm.json                # 单库对比 Database
+    └── gasp_dense/
+        ├── schemas/                              # 4 份差异化 Schema（Default / Idle / Stop / Jump）
+        ├── databases/                            # 35 个 GASP Dense 细粒度分桶（.dmm.json）
+        ├── PSN_GASP_Dense_All.dnorm.json         # 跨桶共享 MAD Normalization Set
+        └── CHT_GASP_Dense.dchooser.json          # 嵌套表 AllResults Chooser
 ```
 
 ### Content Browser 扩展
-- 类型分段过滤扩展为 `All | Models | Anims | Motion`（`Motion` 聚合显示 Schema 与 Database 资产）。
-- 资产卡片角标：`SCHEMA`（蓝紫语义色条）与 `MMDB`（绿色语义色条），支持双击直接打开专属 Docking 编辑器。
-- 顶栏 `+` 菜单及空白区/目录树右键菜单新增：
-  - `New Pose Search Schema...`（自动生成含标准 Trajectory + Pose 渠道的 `.dschema.json` 并立即打开编辑）
-  - `New Motion Matching Database...`（自动关联已有 Schema 生成 `.dmm.json` 并立即打开编辑）
+- 类型分段过滤 `All | Models | Anims | Motion` 中，`Motion` 聚合显示 Schema、Database、Normalization Set 与 Chooser 四类资产。
+- 资产卡片角标：`SCHEMA`（蓝紫）、`MMDB`（绿）、`NORM`（紫）、`CHOOSER`（青），均支持双击直接打开专属 Docking 编辑器。
+- 顶栏 `+` 菜单及空白区/目录树右键菜单提供：
+  - `Pose Search Schema...`（`.dschema.json`）
+  - `Motion Matching Database...`（`.dmm.json`）
+  - `Normalization Set...`（`.dnorm.json`）
+  - `Motion Matching Chooser...`（`.dchooser.json`）
 
 ---
 
@@ -45,35 +52,65 @@ assets/
 
 ## 3. Motion Matching Database 编辑器（`MotionDbEditorView`）
 
-对标 UE 5.8 `PoseSearchDatabaseEditor`，在独立 `AssetPreviewScene` 中以四区 Docking 布局呈现：
+对标 UE 5.8 `PoseSearchDatabaseEditor`，在独立 `AssetPreviewScene` 中以四区 Docking 布局呈现，并支持**多选资产同步预览与轨迹叠加对比**：
 - **左侧 `Assets`**：
-  - 列出数据库内所有动画片段，支持勾选 `Enabled`、快速新增（从工程 `.danim` 库一键添加或全部导入）、删除、点击选中查看片段裁剪区间与帧集。
+  - 列出数据库内所有动画片段，支持勾选 `Enabled`、快速新增、过滤、删除；
+  - **UE 风格多选交互**：支持单击、`Ctrl/Cmd + 单击` 增减、`Shift + 单击` 区间连选、`Ctrl/Cmd + A` 全选当前过滤列表、方向键（配合 `Shift`）与 `Esc` 退回单选，并提供工具栏 `All (N)` / `Single` 快捷按钮；
+  - 多选状态下为每个绘制中的资产分配高对比度调色板圆点，与 3D 视口中的轨迹颜色一一对应；遵循 UE `MaxDatabaseEditorPreviewActors = 50` 上限，超出时提示当前绘制上限。
 - **左下 `Index Stats`**：
   - 展示最近一次索引构建结果：`Total Poses`、`Feature Dim`、`PCA Variance (%)`、`Avg / Max Speed (m/s)`、`Index Size (KB)`、`Build Time (ms)`，以及 `Rebuild Index` 按钮。
 - **中央 `Viewport`**：
-  - 实时渲染选中姿态对应的 3D 角色与完整解码特征可视化（轨迹样条、位置点、朝向与速度箭头、特征骨骼位置与速度箭头）；
-  - 顶栏附播放/暂停、`Rebuild` 与 `Save`（`Cmd/Ctrl + S`）。
-- **底部 `Poses`（姿态索引表与时间轴）**：
-  - 支持按片段过滤与快速 Scrubbing 任意 Pose 索引；
-  - 表格列展示：`#Pose`、`Clip`、`Time (s)`、`Speed (m/s)`、`Cost Bias`、`Flags (Loop / Block)` 及关键特征摘要；点击任意行即刻跳转 3D 视口预览该帧与其特征矢量。
+  - **多角色同步预览**：所有选中资产在 `AssetPreviewScene` 中共享几何/材质并通过对象池克隆独立 `THREE.Skeleton`，均从世界原点 `(0, 0, 0)` 按各自相对 Root Motion 轨迹同步播放与展开，方向光阴影视锥自动包裹当前活跃角色范围；
+  - **全量轨迹与 Schema 特征绘制**：实时绘制每个选中资产的完整 Root Motion 轨迹折线、周期性朝向箭头、当前脚底圆环，以及当前姿态解码的 Schema 特征矢量（轨迹采样点/速度/朝向与特征骨骼位置/速度）；
+  - 顶栏 `Show ▾` 菜单提供 `Pose Search Preview` 开关组：`Asset Trajectories`、`Schema Features`、`Speed Ribbon`（UE 风格速度条带）、`Block Transition`（阻断转换点标记）；支持 `Space` 播放/暂停、`←/→` 逐帧步进与 `Cmd/Ctrl + S` 保存。
+- **底部 `Poses`（姿态索引表与同步时间轴）**：
+  - 顶栏集成基于 `useEngineSelector` 隔离渲染的同步播放/暂停与时间滑块（`currentTime / maxDuration`），拖动时所有多选角色与轨迹同步 Scrubbing；
+  - 支持按单片段过滤、一键切换 `Selected (N)` 仅看当前多选资产的 Pose，以及快速跳转任意 Pose 索引（点击已多选资产内的 Pose 行会保持多选状态并将全部角色同步定位至该相对时间）。
 - **右侧 `Details`（UE K-V 上下文联动）**：
-  - 分组展示：`Database`（Schema `ObjectPicker` + 一键跳转 Schema 编辑器、Preview Model `ObjectPicker`）、`Cost Biases`（`Continuing Pose`、`Base`、`Looping`）、`Trimming`（`Exclude Start / End`）、`Search & Acceleration`（`Search Mode: PCA KD-Tree / Brute Force`、`Principal Components`、`KD-Tree Leaf Size`、`KNN Neighbors`）、`Runtime & Blending`（`Blend Time`、`Inertialization`、`Play Rate Min/Max`、`Pose Jump Threshold`、`Reselect History`、`Search Throttle`）；
-  - 若左侧选中单条动画片段，顶部优先展示该片段的 `Selected Clip` 分组（`Enabled`、`Disable Reselection`、`Sampling Range`、`Cost Bias`）。
+  - 分组展示：`Database`（Schema `ObjectPicker` + 一键跳转 Schema 编辑器、Preview Model `ObjectPicker`、`Normalization Set` 选择器与跳转、`Database Tags` 逗号编辑）、`Cost Biases`（`Continuing Pose`、`Base`、`Looping`）、`Trimming`（`Exclude Start / End`）、`Search & Acceleration`（`Search Mode: PCA KD-Tree / Brute Force`、`Principal Components`、`KD-Tree Leaf Size`、`KNN Neighbors`）、`Runtime & Blending`（`Blend Time`、`Inertialization`、`Play Rate Min/Max`、`Pose Jump Threshold`、`Reselect History`、`Search Throttle`）；
+  - 单选动画片段时顶部展示 `Selected Clip`；多选动画片段时顶部切换为 `Selected Clips (N)`，支持查看活跃预览角色/姿态总数并批量编辑 `Enabled`、`Disable Reselect` 与 `Cost Bias`。
 
 ---
 
-## 4. Playground 运行时 Motion Matching 与实时调试器
+## 4. Normalization Set 编辑器（`NormalizationSetEditorView`）
+
+遵循 `useAssetEditorLifecycle` 保活与 `VirtualList` 虚拟化规范，采用三区 Docking 布局：
+- **左侧 `Member Databases`**：支持 `ObjectPicker` 逐个添加、`+` 一键批量导入同目录全部 `.dmm.json`、搜索过滤、快速跳转 Database 编辑器与移除成员。
+- **中央 `Shared MAD & Comparison`**：
+  - 顶部提供 `Rebuild & Compare MAD` 与 `Save`（`Cmd/Ctrl + S`），并展示 `Member DBs`、`Total Poses`、`Shared Feature Groups` 与 `Build Time` KPI；
+  - 上半区虚拟化表格展示每个共享特征渠道组的 **Shared MAD Deviation**（含比例条、样本数与参与 Schema 列表，自动标黄被阈值 `0.1` 钳制回退 `1.0` 的渠道）；
+  - 下半区虚拟化表格展示各成员 Database 的 Pose 数、占比、均速与 PCA 解释方差比。
+- **右侧 `Details`**：编辑名称并提供 `Assign Set to All Members` 批处理，一键将本 `.dnorm.json` 路径写入所有成员库的 `normalizationSetPath`。
+
+---
+
+## 5. Motion Matching Chooser 编辑器（`ChooserEditorView`）
+
+对标 UE 5.8 Chooser Table 编辑器，采用三区 Docking 布局：
+- **左侧 `Table Tree`**：展示根表及全部嵌套子表的层级树，实时同步显示 Live Simulator 访问路径绿/蓝状态点与命中行计数（如 `2/7`），支持新建/删除嵌套子表。
+- **中央 `Rules Matrix`**：
+  - 顶栏支持切换 `AllResults` / `FirstMatch`、`Run in Playground` 一键热加载试跑、`Save` 与 `Fallback DB` 配置；
+  - 规则矩阵支持增删上下文列（`enum` / `multi_enum` / `bool` / `float_range`）、行启用/禁用/排序/删除，每行输出可在 `DB`（`ObjectPicker` + 跳转）与 `SUB`（嵌套子表 + `→` 钻取）间一键切换；命中当前模拟上下文的行以绿色左边框高亮。
+- **右侧 `Live Simulator`**：
+  - 提供 `Stand Idle` / `Run Start` / `Sprint Pivot` / `Crouch Move` / `InAir Fall` / `Heavy Land` 一键预设，以及完整 `MotionMatchingQueryContext` 交互控件；
+  - 实时列出最终解析出的联合搜索桶数组（`Resolved Buckets`），支持点击直接跳转到对应 Database 编辑器。
+
+---
+
+## 6. Playground 运行时 Motion Matching 与实时调试器
 
 ### Character Details 集成
-- `Animation -> Graph Mode` 分段控件扩展为 **`BlendSpace` | `Motion Match` | `Single Clip`**。
-- 切换至 `Motion Match` 后展示：
-  - `Database` 选择器（支持切换磁盘任意 `.dmm.json` 并一键跳转编辑器）与 `Reload` 按钮；
-  - 实时实验参数：`Search Mode`（`PCA KD-Tree` vs `Brute Force`）、`Blend Mode`（`Inertialization` vs `Crossfade`）、`Blend Time`、`Continuing Bias`、`Play Rate Warping`、`Search Throttle`。
+- `Animation -> Graph Mode` 分段控件为 **`BlendSpace` | `Motion` | `Clip`**。
+- 切换至 `Motion` 后展示：
+  - `Source` 选择器：同时支持选择 `.dchooser.json`（`[CHOOSER]` 置顶）与 `.dmm.json`（`[DB]`），支持一键定位打开对应编辑器与 `Reload` 重建；
+  - `Stance`（`Stand` / `Crouch`，快捷键 `C`），配合键盘 `Alt`（Walk）、`WASD`（Run）、`Shift`（Sprint）、`Space`（Jump）验证全状态切换；
+  - 实时实验参数：`Search Mode`、`Blend Mode`、`Blend Time`、`Continuing Bias`、`Play Rate Warping`、`Search Throttle`。
 
 ### Motion Matching Debugger 面板（Dock Panel / Sidebar）
-- 实时遥测：当前命中片段与时间、`PoseIdx`、`Continuing / Jumped` 状态徽标、`Wanted Play Rate`、检索耗时（`ms`）与候选评估数、总代价与偏置拆分；
-- **Per-Channel Cost Breakdown**：以紧凑横向条形图实时显示 Trajectory 与各 Pose 骨骼渠道的代价占比，帮助直观调权；
-- **Transition History**：最近若干次 Pose Jump 记录（源/目标片段、时间、总代价、是否惯性混合）。
+- 实时遥测：`Source`（含桶数）、`Winner Bucket`（含 `Tags` 徽标如 `Pivots`）、`Interrupt Mode`（`DoNotInterrupt` / `InterruptOnDBChange`）、当前命中片段与时间、`PoseIdx`、`Wanted Play Rate`、检索耗时与候选评估数；
+- **Chooser Context & Active Buckets**：实时展示当前 `OnGround/InAir`、`Stand/Crouch`、`Idle/Moving`、`Gait`、`Speed2D`、`Starting/Pivoting/Land` 状态徽标及本帧命中的所有候选桶芯片（高亮胜出桶）；
+- **Per-Channel Cost Breakdown**：以紧凑横向条形图实时显示 Trajectory 与各 Pose 骨骼渠道的代价占比；
+- **Transition History**：最近若干次 Pose Jump 记录（含跨桶目标库徽标、片段时间与总代价）。
 
 ### 3D 视口调试叠加（`Show ▾` 菜单扩展）
 - `MM Trajectory`：绘制实时 Query 轨迹（历史红 + 预测青蓝）与命中姿态轨迹（橙黄）及朝向箭头对比；

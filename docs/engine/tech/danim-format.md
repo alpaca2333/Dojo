@@ -80,7 +80,7 @@
   - `curves[]`：`{ id, name, color, keys: { id, time, value, interp: 'linear' | 'step' }[] }`
   - `syncMarkers[]`：`{ id, name, time }`（如 `FootPlant_L` / `FootPlant_R`）
   - `sections[]`：`{ id, name, time, color? }`（如 `Windup` / `Active` / `Recovery`）
-  - `editor`: `{ tracks: { id, label, kind: 'notify' | 'notifyState', color }[] }`（纯编辑器分组视图数据，运行时忽略）
+  - `editor`: `{ tracks: { id, label, kind: 'notify' | 'notifyState', color }[], previewModelPath?: string }`（纯编辑器元数据，运行时忽略；`previewModelPath` 记录该动画持久化的预览模型相对路径，空串表示内置假人，缺省时沿用当前或默认预览模型）
   - `source?`: `{ fileName?, tool?, bakedAt? }`
 
 ---

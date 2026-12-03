@@ -98,19 +98,79 @@ Dojo 的核心定位是动画技术验证，同时提供两种过渡方案并支
 - `src/engine/motionmatching/PoseSearchIndex.ts`
 - `src/engine/motionmatching/MotionMatchingController.ts`
 
+### 决策 5：Chooser 多桶联合搜索（`AllResults`）与 NormalizationSet 跨桶统一归一化
+
+#### 背景 / 问题
+将数百条运动动画（如 GASP Dense 718 条片段、8 万+姿态）塞入单个大 Database 会引发三个问题：
+1. 不同运动状态（Idle / Stop / Start / Loop / Pivot / Jump / Crouch）互相串台，误选率升高；
+2. 难以对特定状态单独定制 Schema（例如 Stop 需高轨迹权重、Jump 需保留 3D 垂直分量）；
+3. 若直接拆分为多个独立 Database，各自独立计算 MAD 偏离度会导致不同桶的 Cost 尺度不可比（例如 Idle 桶方差极小导致 Cost 爆炸），无法在多桶之间做联合最优检索。
+
+#### 选定方案
+对标 UE 5.8 GASP（`CHT_PoseSearchDatabases_Dense` + `PSN_Dense_All`）引入两类新资产与运行时机制，并保持单 `.dmm.json` 100% 向后兼容：
+1. **Normalization Set（`*.dnorm.json`，`AssetKind = 'normalization_set'`）**：聚合参与联合搜索的全部成员 Database，先完成阶段 A 特征提取，再在阶段 B 按语义渠道与 `normalizationGroup` 跨库池化计算统一的共享 MAD `deviations`（`DataPreprocessor = 'normalize_with_common_schema'`），保证跨桶甚至跨 Schema 通道的代价尺度一致。
+2. **Motion Matching Chooser（`*.dchooser.json`，`AssetKind = 'motion_chooser'`）**：支持嵌套表树（`rootTableId` + 扁平 `tables[]`）、四类条件列（`enum` / `multi_enum` / `bool` / `float_range`）与 `all_results` / `first_match` 模式。每帧根据角色运行时 `MotionMatchingQueryContext` 零分配递归求值，输出本帧活跃候选 Database 列表（例如 `Stand_Run_Starts + Stand_Run_Loops`）。
+3. **多桶联合检索 + `InterruptMode` + `DatabaseTags`**：
+   - `MotionMatchingController` 按 `CompiledSchema` 引用缓存每帧 `queryVector`（同 Schema 多桶零重复构建），在全部候选桶上联合执行 PCA-KDTree / BruteForce 评比；
+   - 追踪核心状态（`movementMode / stance / movementState / gait`）边沿跳变与落地/空中事件，按 GASP 规则在 `do_not_interrupt` 与 `interrupt_on_database_change` 间切换：发生状态跳变且旧桶离开候选集时立即失效 Continuing Pose 并跳过节流强制切换；
+   - 暴露当前激活桶的 `tags`（如 `['Pivots']`），用于反哺上下文推导（如 `isStarting` 显式排除 `Pivots` 桶防止打断折返动作）。
+
+#### 取舍与原因
+- Chooser 内部采用 `rootTableId + tables[]` 扁平表索引而非深层嵌套树，便于 JSON Diff、避免编辑期深拷贝并防止循环引用；
+- `DojoAssetManager.loadAndBuildMotionRuntime(assetPath, skeleton)` 统一封装单库与 Chooser 加载：自动去重 700+ `.danim` 并发分批拉取（避免打爆浏览器连接池），并在内存毫秒级完成全集合共享 MAD 与各桶独立 PCA-KDTree 构建。
+
+#### 影响范围
+- `tools/vite/dojoAssetsPlugin.ts`
+- `src/engine/assets/DojoAssetManager.ts`
+- `src/engine/motionmatching/MotionMatchingTypes.ts`
+- `src/engine/motionmatching/PoseSearchIndex.ts`
+- `src/engine/motionmatching/PoseSearchChooser.ts`
+- `src/engine/motionmatching/MotionMatchingController.ts`
+- `src/engine/DojoEngine.ts`
+
+---
+
+### 决策 6：位移驱动三模式对比架构 — `Steered RM`（默认）/ `Pure RM` / `Physics CMC`
+
+#### 背景 / 问题
+纯 Root Motion 驱动（直接按命中片段的 `rootMotionDelta` 推动胶囊体并叠加外部 Slerp 朝向）在 Motion Matching 发生 Pose Jump、急停或离手切入 Stop 片段时会产生明显的轨迹方向跳变（折角）与手感偏移：
+1. `PoseInertializer` 仅惯性化骨骼姿态，未平滑根位移速度矢量；
+2. 动画库按离散方向采样，新片段局部速度方向与上一帧实际行进方向存在夹角；
+3. 动画自带 Root Yaw 与外部输入转向 Slerp 双重叠加导致旋转冲突。
+
+#### 选定方案
+引入零分配的 `RootMotionSteerer`（`src/engine/motionmatching/RootMotionSteerer.ts`），并在运行时通过 `MotionMatchingDriveMode` 提供三种可实时切换对比的位移驱动模式（Playground Details 面板可一键切换）：
+1. **`steered_root_motion`（默认）**：保留动画 Root Motion 的速率节奏（起跑加速、步频、急停刹车），按运动态（常规移动 / 180° Pivot / 刹车停步 / 空中）将目标速度方向连续对齐到输入或动量方向；以极坐标角速度限幅 + Pose Jump 过渡窗口速度平滑消除折角，并统一由连续行进方向主导胶囊体朝向以消除旋转冲突。
+2. **`raw_root_motion`（Pure RM）**：保留原始动画 Root Motion 直驱逻辑，作为对照组。
+3. **`kinematic_cmc`（CMC）**：对标 UE 5.8 GASP CMC 驱动，动画仍提取并锁定根骨防漂移，水平位移完全由 `CharacterController` 物理加减速积分驱动，提供极致丝滑的轨迹对照。
+
+#### 取舍与原因
+- 默认采用 `Steered RM` 兼顾了 Root Motion 的脚部扎实感（低滑步）与动作游戏所需的连续顺滑手感；
+- 保留 `Pure RM` 与 `CMC` 实时切换，契合 Dojo 动画技术验证平台定位，便于在同一场景直观对比轨迹线与脚底贴合度。
+
+#### 影响范围
+- `src/engine/motionmatching/RootMotionSteerer.ts`
+- `src/engine/motionmatching/MotionMatchingTypes.ts`
+- `src/engine/motionmatching/MotionMatchingController.ts`
+- `src/engine/physics/CharacterController.ts`
+- `src/engine/DojoEngine.ts`
+- `src/ui/workspaces/PlaygroundWorkspace.tsx`
+
 ---
 
 ## 3. 模块总览与数据流
 
 ```text
 src/engine/motionmatching/
-├── MotionMatchingTypes.ts       # Schema/DB JSON 文档类型、SearchResult、CostBreakdown、DebugSnapshot
+├── MotionMatchingTypes.ts       # Schema/DB/NormSet/Chooser JSON 文档类型、MotionContext、DebugSnapshot
 ├── PoseSearchSchema.ts          # Schema 编译（组渠道展开为扁平原子渠道）、向量编解码、默认预设
-├── PoseSearchIndex.ts           # 离线索引器、MAD 标准化、Jacobi PCA、KD-Tree 构建与 kNN 检索
-├── TrajectoryPredictor.ts       # UE CharacterMovement 风格历史轨迹记录 + 未来运动预测
+├── PoseSearchIndex.ts           # 两阶段离线索引器、单库/跨桶共享 MAD 标准化、Jacobi PCA、KD-Tree 检索
+├── PoseSearchChooser.ts         # 嵌套表 AllResults/FirstMatch 零分配求值器 + 编辑器 Trace 诊断器
+├── TrajectoryPredictor.ts       # UE CharacterMovement 风格历史轨迹记录 + 未来运动预测（支持多步态限速）
 ├── PoseHistory.ts               # 骨骼历史环形缓冲（分量空间采样）+ PoseIndicesHistory 重选冷却表
 ├── Inertializer.ts              # 零分配五次多项式惯性化混合器 + Crossfade 快照混合
-├── MotionMatchingController.ts  # 运行时核心编排器（Query 构建 -> ContinuingPose -> Search -> Blend -> RootMotion）
+├── RootMotionSteerer.ts         # 连续世界空间 Root Motion 速度平滑与方向引导器（Steered RM）
+├── MotionMatchingController.ts  # 单库/多桶联合编排器（Chooser -> InterruptMode -> Query -> Search -> Blend）
 ├── MotionMatchingDebugDraw.ts   # 统一 3D 调试绘制（Query/Matched 轨迹、朝向箭头、骨骼位置与速度矢量）
 └── index.ts                     # 模块统一导出
 ```
@@ -118,21 +178,26 @@ src/engine/motionmatching/
 ### 运行时每帧数据流（Playground `motion_matching` 模式）
 
 ```text
-WASD / Shift Input + CharacterController State
+WASD / Alt(Walk) / Shift(Sprint) / C(Crouch) / Space(Jump) + CharacterController State
         │
+        ├──▶ MotionMatchingQueryContext (Mode/Stance/State/Gait/Speed2D/Start/Pivot/Land/Tags)
+        │           │
+        │           ▼
+        │    PoseSearchChooser (AllResults) ──▶ Active Candidate PoseSearchIndex[]
+        │                                       + InterruptMode (DoNotInterrupt / InterruptOnDBChange)
         ▼
   TrajectoryPredictor (History [-0.4s..0] + Prediction [0..+1.2s])
         │
         ▼
-  Build Query Vector (Schema Channels: Trajectory from Predictor + Pose from ContinuingPose / PoseHistory)
+  Build Query Vector per Schema (cached once per CompiledSchema per frame)
         │
-        ├──▶ Evaluate Continuing Pose (with ContinuingPoseCostBias)
-        └──▶ Full Search (PCA-KDTree kNN -> Full-Dim Exact Cost, or BruteForce)
-                 │ (Filter: BlockTransition, PoseJumpThreshold, PoseReselectHistory, DisableReselection)
+        ├──▶ Evaluate Continuing Pose (skipped if InterruptOnDBChange & old DB exited candidates)
+        └──▶ Joint Multi-DB Search (PCA-KDTree kNN or BruteForce across all candidate buckets)
+                 │ (Per-DB NonSelectable filter: BlockTransition, JumpThreshold, ReselectHistory)
                  ▼
-          Select Winner Pose & Compute WantedPlayRate (Speed Ratio Clamped)
+          Select Global Winner Pose + Update ActiveDatabaseTags + WantedPlayRate
                  │
-                 ├── (if Jumped) Capture Inertializer Delta / Crossfade Snapshot
+                 ├── (if Jumped / Switched DB) Trigger Inertializer / Crossfade (0.15s for Jump/Land)
                  ▼
           Sample Active Clip + Apply Inertialization / Blend + Extract Root Motion
                  │
@@ -144,6 +209,6 @@ WASD / Shift Input + CharacterController State
 
 ## 4. 与既有引擎系统的边界关系
 
-- **`DojoEngine`**：在 Playground 模式下，当 `animPlayer.mode === 'motion_matching'` 时将姿态求值权交由 `MotionMatchingController`，输出标准 `Pose`（含 `rootMotionDelta`），下游 `CharacterController`、`Foot IK`、`AnimNotifyRunner` 与 `LFPStylePipeline` **零侵入复用**。
+- **`DojoEngine`**：在 Playground 模式下推导 3 档步态（Walk/Run/Sprint）、Crouch、InAir/Landing、Starting、Pivoting 上下文，并将姿态求值权交由 `MotionMatchingController`；`loadMotionMatchingSource` 统一兼容 `.dchooser.json` 与 `.dmm.json`，默认加载 GASP Dense 35 桶 `CHT_GASP_Dense.dchooser.json`（缺失时平滑回退单库）。
 - **`AssetPreviewScene`**：扩展自定义调试绘制钩子（`setCustomDebugOverlay`），使 Schema 编辑器与 Database 编辑器复用独立预览台渲染角色与 3D 特征可视化，不污染 Playground 场景。
-- **编辑器体系**：遵循 `AssetEditorRegistry` 注册机制，新增 `PoseSchemaEditorView` 与 `MotionDbEditorView`，完全遵守无边框中性灰阶与 UE Details K-V 规范。
+- **编辑器体系**：遵循 `AssetEditorRegistry` 注册机制与 `useAssetEditorLifecycle` 保活规范，提供 `PoseSchemaEditorView`、`MotionDbEditorView`、`NormalizationSetEditorView` 与 `ChooserEditorView`。

@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { DockviewApi } from 'dockview-react';
 import { AssetEditorProps } from './types';
+import { useAssetEditorLifecycle } from './useAssetEditorLifecycle';
 import { dojoAssetManager } from '../../engine/assets/DojoAssetManager';
 import { DojoAnimClip } from '../../engine/anim/AnimClip';
 import {
@@ -88,7 +89,6 @@ export function PoseSchemaEditorView({
   onToast,
   onOpenAsset,
 }: AssetEditorProps) {
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [doc, setDoc] = useState<PoseSearchSchemaDoc | null>(null);
@@ -97,6 +97,12 @@ export function PoseSchemaEditorView({
   });
   const [previewModelPath, setPreviewModelPath] = useState('');
   const [previewAnimPath, setPreviewAnimPath] = useState('');
+
+  const previewModelPathRef = useRef(previewModelPath);
+  previewModelPathRef.current = previewModelPath;
+  const previewClipRef = useRef<DojoAnimClip | null>(null);
+  const savedPlayTimeRef = useRef(0);
+  const savedPausedRef = useRef(false);
 
   const compiled = useMemo(
     () => (doc ? compilePoseSearchSchema(doc) : null),
@@ -129,59 +135,7 @@ export function PoseSchemaEditorView({
     [snap.bones],
   );
 
-  // Load schema & set up preview scene
-  useEffect(() => {
-    if (!isActive) return;
-    let cancelled = false;
-
-    const load = async () => {
-      setLoading(true);
-      try {
-        engine.setWorkspaceMode('schema_editor');
-        engine.resetPreviewToProceduralMannequin(false);
-        engine.resetPreviewCamera(4.6, 0.38);
-
-        const loaded = await dojoAssetManager.loadPoseSchema(asset.path);
-        if (cancelled) return;
-        setDoc(loaded);
-        setSelection({ kind: 'schema' });
-        setDirty(false);
-        onDirtyChange(asset.path, false);
-
-        // Pick an arc run clip by default so trajectory & bone vectors are immediately clear
-        const preferredClip =
-          animEntries.find((a) => a.name === 'MM_Run_ArcL_RM') ??
-          animEntries.find((a) => a.name.startsWith('MM_Run')) ??
-          animEntries[0];
-        if (preferredClip) {
-          setPreviewAnimPath(preferredClip.path);
-          const clip = await dojoAssetManager.loadAnimation(preferredClip.path);
-          if (!cancelled) {
-            engine.setEditorClip(clip, true);
-          }
-        }
-      } catch (err) {
-        if (!cancelled) {
-          onToast(
-            `Load schema failed: ${err instanceof Error ? err.message : String(err)}`,
-            'error',
-          );
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    void load();
-    return () => {
-      cancelled = true;
-      engine.setPreviewCustomDebugOverlay(null);
-    };
-  }, [asset.path, isActive, engine, onDirtyChange, onToast]);
-
-  // Attach real-time 3D Schema Feature Vector debug overlay to AssetPreviewScene
-  useEffect(() => {
-    if (!isActive) return;
+  const attachSchemaDebugOverlay = useCallback(() => {
     engine.setPreviewCustomDebugOverlay(
       (debugDraw, rootPos, rootQuat, activeClip: DojoAnimClip | null, currentTime) => {
         const comp = compiledRef.current;
@@ -208,10 +162,7 @@ export function PoseSchemaEditorView({
         );
       },
     );
-    return () => {
-      engine.setPreviewCustomDebugOverlay(null);
-    };
-  }, [isActive, engine]);
+  }, [engine]);
 
   const mutateDoc = useCallback(
     (updater: (prev: PoseSearchSchemaDoc) => PoseSearchSchemaDoc) => {
@@ -241,17 +192,86 @@ export function PoseSchemaEditorView({
     }
   }, [asset.path, doc, saving, onDirtyChange, onCatalogRefresh, onToast]);
 
-  useEffect(() => {
-    if (!isActive) return;
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        void handleSave();
+  const { loading } = useAssetEditorLifecycle({
+    assetPath: asset.path,
+    workspaceMode: 'schema_editor',
+    engine,
+    isActive,
+    loadAsset: async (signal) => {
+      const currentPreviewPath = engine.getPreviewAssetPath() ?? '';
+      if (currentPreviewPath !== previewModelPathRef.current) {
+        if (previewModelPathRef.current) {
+          const m = await dojoAssetManager.loadModel(previewModelPathRef.current);
+          if (signal.cancelled) return;
+          engine.mountPreviewCharacter(m, false);
+        } else {
+          engine.resetPreviewToProceduralMannequin(false);
+        }
       }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isActive, handleSave]);
+
+      const loaded = await dojoAssetManager.loadPoseSchema(asset.path);
+      if (signal.cancelled) return;
+      setDoc(loaded);
+      setSelection({ kind: 'schema' });
+      setDirty(false);
+      onDirtyChange(asset.path, false);
+
+      // Pick an arc run clip by default so trajectory & bone vectors are immediately clear
+      const preferredClip =
+        animEntries.find((a) => a.name === 'MM_Run_ArcL_RM') ??
+        animEntries.find((a) => a.name.startsWith('MM_Run')) ??
+        animEntries[0];
+      if (preferredClip) {
+        setPreviewAnimPath(preferredClip.path);
+        const clip = await dojoAssetManager.loadAnimation(preferredClip.path);
+        if (!signal.cancelled) {
+          previewClipRef.current = clip;
+          engine.setEditorClip(clip, true);
+        }
+      }
+    },
+    onActivate: async (ctx, signal) => {
+      if (ctx.resumed) return;
+      if (!ctx.isInitialActivation) {
+        const wantedModel = previewModelPathRef.current;
+        const mountedModel = engine.getPreviewAssetPath() ?? '';
+        if (wantedModel !== mountedModel) {
+          if (wantedModel) {
+            try {
+              const m = await dojoAssetManager.loadModel(wantedModel);
+              if (signal.cancelled) return;
+              engine.mountPreviewCharacter(m, false);
+            } catch {
+              engine.resetPreviewToProceduralMannequin(false);
+            }
+          } else {
+            engine.resetPreviewToProceduralMannequin(false);
+          }
+        }
+        if (previewClipRef.current) {
+          engine.setEditorClip(previewClipRef.current, !savedPausedRef.current);
+          engine.seekEditorClip(savedPlayTimeRef.current, savedPausedRef.current);
+        } else {
+          engine.setEditorClip(null);
+        }
+      }
+      attachSchemaDebugOverlay();
+      if (!ctx.restoredCamera) {
+        engine.resetPreviewCamera(4.6, 0.38);
+      }
+    },
+    onDeactivate: () => {
+      savedPlayTimeRef.current = engine.getPreviewCurrentTime();
+      savedPausedRef.current = engine.getSnapshot().paused;
+    },
+    onSave: handleSave,
+    onLoadError: (err) => {
+      onToast(
+        `Load schema failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    },
+  });
 
   const handleSelectPreviewModel = useCallback(
     async (path: string) => {
@@ -277,11 +297,13 @@ export function PoseSchemaEditorView({
     async (path: string) => {
       setPreviewAnimPath(path);
       if (!path) {
+        previewClipRef.current = null;
         engine.setEditorClip(null);
         return;
       }
       try {
         const clip = await dojoAssetManager.loadAnimation(path);
+        previewClipRef.current = clip;
         engine.setEditorClip(clip, true);
       } catch (err) {
         onToast(
@@ -1088,6 +1110,10 @@ export function PoseSchemaEditorView({
               value={doc.dataPreprocessor}
               options={[
                 { value: 'normalize', label: 'Normalize (MAD + Weights)' },
+                {
+                  value: 'normalize_with_common_schema',
+                  label: 'Normalize With Common Schema (NormSet)',
+                },
                 {
                   value: 'normalize_only_by_deviation',
                   label: 'Deviation Only',

@@ -141,8 +141,8 @@ export class PhysicsWorld {
     const floorMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(60, 60),
       new THREE.MeshStandardMaterial({
-        color: DOJO_PALETTE.gray850,
-        roughness: 0.65,
+        color: 0x8b939e,
+        roughness: 0.72,
         metalness: 0.04,
       }),
     );
@@ -154,7 +154,7 @@ export class PhysicsWorld {
       60,
       12,
       DOJO_PALETTE.blue500,
-      DOJO_PALETTE.gray700,
+      0x6b7482,
     );
     majorGrid.position.y = 0.003;
     this.gymGroup.add(majorGrid);
@@ -162,8 +162,8 @@ export class PhysicsWorld {
     const meterGrid = new THREE.GridHelper(
       60,
       60,
-      DOJO_PALETTE.gray750,
-      DOJO_PALETTE.gray800,
+      0x767f8c,
+      0x7d8694,
     );
     meterGrid.position.y = 0.001;
     this.gymGroup.add(meterGrid);
@@ -180,7 +180,7 @@ export class PhysicsWorld {
         stepDepth * 0.5,
         [4.5, h * 0.5, 1.2 + i * stepDepth],
         null,
-        i % 2 === 0 ? DOJO_PALETTE.gray750 : DOJO_PALETTE.gray700,
+        i % 2 === 0 ? 0xa3acb8 : 0x919aa8,
       );
     }
 
@@ -192,7 +192,7 @@ export class PhysicsWorld {
       1.8,
       [1.4, deckHeight * 0.5, 6.4],
       null,
-      DOJO_PALETTE.gray800,
+      0x99a2af,
     );
 
     // 3) Gentle 18-deg slope leading down from elevated deck on the left (X = -1.6m)
@@ -205,7 +205,7 @@ export class PhysicsWorld {
       slopeLen1 * 0.5,
       [-1.6, deckHeight * 0.5 - 0.06, 6.4 - 1.8 - slopeHoriz1 * 0.5 + 0.1],
       [slopeAngle1, 0, 0],
-      DOJO_PALETTE.gray700,
+      0xa9b2bf,
     );
 
     // 4) Steeper 28-deg test wedge on far left (X = -5.5m)
@@ -218,7 +218,7 @@ export class PhysicsWorld {
       slopeLen2 * 0.5,
       [-5.5, wedgeH * 0.5 - 0.05, 2.5],
       [slopeAngle2, 0, 0],
-      DOJO_PALETTE.gray600,
+      0xb2bac6,
     );
     this.addStaticBox(
       1.3,
@@ -226,7 +226,7 @@ export class PhysicsWorld {
       1.2,
       [-5.5, wedgeH * 0.5, 2.5 + (wedgeH / Math.tan(slopeAngle2)) * 0.5 + 1.15],
       null,
-      DOJO_PALETTE.gray750,
+      0x9aa3b0,
     );
 
     // 5) Uneven IK stepping stones near origin (X = 2.2m, Z = -2.2m)
@@ -236,7 +236,7 @@ export class PhysicsWorld {
       0.55,
       [2.0, 0.09, -2.0],
       null,
-      DOJO_PALETTE.gray750,
+      0xa4adb9,
     );
     this.addStaticBox(
       0.55,
@@ -244,7 +244,7 @@ export class PhysicsWorld {
       0.55,
       [2.7, 0.19, -2.5],
       null,
-      DOJO_PALETTE.gray700,
+      0xb3bbc7,
     );
     this.addStaticBox(
       0.65,
@@ -252,7 +252,7 @@ export class PhysicsWorld {
       0.65,
       [1.8, 0.12, -3.1],
       [0.12, 0.2, -0.08],
-      DOJO_PALETTE.gray600,
+      0x99a2af,
     );
 
     // 6) Combat Target Dummy at (0, 0, -4.5)
@@ -296,5 +296,9 @@ export class PhysicsWorld {
     ring.position.y = 1.25;
     dummyGroup.add(ring);
     this.gymGroup.add(dummyGroup);
+
+    // Populate Rapier broad-phase / query BVH so immediate floor probes & raycasts work on frame 0
+    this.world.timestep = 0;
+    this.world.step();
   }
 }

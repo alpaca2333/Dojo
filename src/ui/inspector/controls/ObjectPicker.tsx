@@ -1,12 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   IconChevronDown,
   IconClose,
+  IconCube,
   IconExternal,
   IconSearch,
 } from '../../icons/DojoIcons';
 import { RichTooltip } from '../../primitives/RichTooltip';
+import { VirtualList, VirtualListHandle } from '../../primitives/VirtualList';
 
 export interface PickerOption {
   value: string;
@@ -17,12 +19,28 @@ export interface PickerOption {
 export interface ObjectPickerProps {
   value: string;
   options: PickerOption[];
-  kind?: 'model' | 'anim' | 'bone' | 'socket' | 'schema' | 'motion_db';
+  kind?:
+    | 'model'
+    | 'anim'
+    | 'bone'
+    | 'socket'
+    | 'schema'
+    | 'motion_db'
+    | 'normalization_set'
+    | 'motion_chooser'
+    | 'motion_source';
   placeholder?: string;
   allowClear?: boolean;
+  variant?: 'inspector' | 'toolbar';
+  loading?: boolean;
+  statusTone?: 'ok' | 'warn';
+  tooltip?: string;
+  locateLabel?: string;
   onChange: (value: string) => void;
   onLocate?: () => void;
 }
+
+const CLEAR_SENTINEL_KEY = '__dojo_picker_clear__';
 
 export function ObjectPicker({
   value,
@@ -30,6 +48,11 @@ export function ObjectPicker({
   kind = 'model',
   placeholder = 'None',
   allowClear = true,
+  variant = 'inspector',
+  loading = false,
+  statusTone,
+  tooltip,
+  locateLabel = 'Open Asset',
   onChange,
   onLocate,
 }: ObjectPickerProps) {
@@ -39,11 +62,17 @@ export function ObjectPicker({
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<VirtualListHandle | null>(null);
 
-  const selectedOpt = useMemo(
-    () => options.find((o) => o.value === value),
-    [options, value],
-  );
+  const optionByValue = useMemo(() => {
+    const m = new Map<string, PickerOption>();
+    for (let i = 0; i < options.length; i++) {
+      m.set(options[i].value, options[i]);
+    }
+    return m;
+  }, [options]);
+
+  const selectedOpt = optionByValue.get(value);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -56,24 +85,38 @@ export function ObjectPicker({
     );
   }, [options, query]);
 
+  const displayItems = useMemo<PickerOption[]>(() => {
+    if (!allowClear) return filtered;
+    return [{ value: '', label: placeholder }, ...filtered];
+  }, [allowClear, filtered, placeholder]);
+
   useEffect(() => {
     if (!open) return;
     const rect = btnRef.current?.getBoundingClientRect();
     if (rect) {
-      const w = Math.max(210, rect.width);
+      const minW = variant === 'toolbar' ? 240 : 210;
+      const w = Math.max(minW, rect.width);
       const pad = 8;
       let left = rect.left;
       if (left + w > window.innerWidth - pad) {
         left = Math.max(pad, window.innerWidth - w - pad);
       }
       let top = rect.bottom + 4;
-      if (top + 260 > window.innerHeight - pad) {
-        top = Math.max(pad, rect.top - 264);
+      if (top + 276 > window.innerHeight - pad) {
+        top = Math.max(pad, rect.top - 280);
       }
       setPos({ left, top, width: w });
     }
     setQuery('');
-    const raf = requestAnimationFrame(() => searchRef.current?.focus());
+    const raf = requestAnimationFrame(() => {
+      searchRef.current?.focus();
+      if (value) {
+        const idx = options.findIndex((o) => o.value === value);
+        if (idx >= 0) {
+          listRef.current?.scrollToIndex(allowClear ? idx + 1 : idx, 'center');
+        }
+      }
+    });
 
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -92,7 +135,131 @@ export function ObjectPicker({
       window.removeEventListener('mousedown', onDown, true);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [open]);
+  }, [open, allowClear, options, value, variant]);
+
+  const handleSelectOption = useCallback(
+    (nextVal: string) => {
+      onChange(nextVal);
+      setOpen(false);
+    },
+    [onChange],
+  );
+
+  const renderPickerRow = useCallback(
+    (opt: PickerOption, index: number) => {
+      const isClearRow = allowClear && index === 0 && opt.value === '';
+      const isSelected = isClearRow ? value === '' : opt.value === value;
+      return (
+        <button
+          type="button"
+          className={`dojo-picker-option ${isSelected ? 'selected' : ''}`}
+          style={{ width: '100%' }}
+          onClick={() => handleSelectOption(opt.value)}
+          title={opt.sublabel ? `${opt.label} (${opt.sublabel})` : opt.label}
+        >
+          <span className="dojo-picker-option-label">{opt.label}</span>
+          {opt.sublabel && (
+            <span className="dojo-picker-option-sublabel">{opt.sublabel}</span>
+          )}
+        </button>
+      );
+    },
+    [allowClear, value, handleSelectOption],
+  );
+
+  const getOptionKey = useCallback(
+    (opt: PickerOption, index: number) =>
+      allowClear && index === 0 && opt.value === ''
+        ? CLEAR_SENTINEL_KEY
+        : opt.value,
+    [allowClear],
+  );
+
+  const displayLabel = loading
+    ? 'Loading...'
+    : selectedOpt
+      ? selectedOpt.label
+      : value || placeholder;
+
+  const popup = open
+    ? createPortal(
+        <div
+          ref={popRef}
+          className="dojo-picker-popup"
+          style={{ left: pos.left, top: pos.top, width: pos.width }}
+        >
+          <div className="dojo-inspector-search">
+            <IconSearch size={12} />
+            <input
+              ref={searchRef}
+              type="text"
+              placeholder="Filter..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <VirtualList
+            ref={listRef}
+            items={displayItems}
+            rowHeight={22}
+            gap={1}
+            overscan={6}
+            className="dojo-picker-list"
+            getKey={getOptionKey}
+            renderRow={renderPickerRow}
+            empty={<div className="dojo-inspector-empty">No matches</div>}
+          />
+          {filtered.length === 0 && allowClear && (
+            <div className="dojo-inspector-empty">No matches</div>
+          )}
+          {variant === 'toolbar' && onLocate && value && (
+            <div className="dojo-picker-footer">
+              <button
+                type="button"
+                className="dojo-picker-footer-btn"
+                onClick={() => {
+                  setOpen(false);
+                  onLocate();
+                }}
+              >
+                <IconExternal size={11} />
+                <span>{locateLabel}</span>
+              </button>
+            </div>
+          )}
+        </div>,
+        document.body,
+      )
+    : null;
+
+  if (variant === 'toolbar') {
+    const triggerBtn = (
+      <button
+        ref={btnRef}
+        type="button"
+        className={`dojo-viewport-pill-btn dojo-viewport-model-btn ${open ? 'open' : ''}`}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <IconCube size={12} />
+        <span className="dojo-viewport-model-label">{displayLabel}</span>
+        {statusTone === 'warn' && (
+          <span className="dojo-viewport-status-dot warn" />
+        )}
+        <IconChevronDown size={10} />
+      </button>
+    );
+
+    return (
+      <>
+        {tooltip ? (
+          <RichTooltip simpleText={tooltip}>{triggerBtn}</RichTooltip>
+        ) : (
+          triggerBtn
+        )}
+        {popup}
+      </>
+    );
+  }
 
   return (
     <div className="dojo-picker-row">
@@ -105,14 +272,14 @@ export function ObjectPicker({
         <span className="dojo-picker-value">
           <span className={`dojo-picker-dot ${kind}`} />
           <span style={{ color: selectedOpt ? undefined : 'var(--text-muted)' }}>
-            {selectedOpt ? selectedOpt.label : value || placeholder}
+            {displayLabel}
           </span>
         </span>
         <IconChevronDown size={10} />
       </button>
 
       {onLocate && value && (
-        <RichTooltip simpleText="Open Asset">
+        <RichTooltip simpleText={locateLabel}>
           <button
             type="button"
             className="dojo-icon-btn sm"
@@ -135,56 +302,7 @@ export function ObjectPicker({
         </RichTooltip>
       )}
 
-      {open &&
-        createPortal(
-          <div
-            ref={popRef}
-            className="dojo-picker-popup"
-            style={{ left: pos.left, top: pos.top, width: pos.width }}
-          >
-            <div className="dojo-inspector-search">
-              <IconSearch size={12} />
-              <input
-                ref={searchRef}
-                type="text"
-                placeholder="Filter..."
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
-            <div className="dojo-picker-list">
-              {allowClear && (
-                <button
-                  type="button"
-                  className={`dojo-picker-option ${value === '' ? 'selected' : ''}`}
-                  onClick={() => {
-                    onChange('');
-                    setOpen(false);
-                  }}
-                >
-                  {placeholder}
-                </button>
-              )}
-              {filtered.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  className={`dojo-picker-option ${opt.value === value ? 'selected' : ''}`}
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
-                  }}
-                >
-                  {opt.label}
-                </button>
-              ))}
-              {filtered.length === 0 && (
-                <div className="dojo-inspector-empty">No matches</div>
-              )}
-            </div>
-          </div>,
-          document.body,
-        )}
+      {popup}
     </div>
   );
 }

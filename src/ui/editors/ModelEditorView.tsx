@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { DockviewApi } from 'dockview-react';
 import { AssetEditorProps } from './types';
+import { useAssetEditorLifecycle } from './useAssetEditorLifecycle';
 import { dojoAssetManager } from '../../engine/assets/DojoAssetManager';
+import { DojoAnimClip } from '../../engine/anim/AnimClip';
 import { DojoModelMeta, ModelSocketDef } from '../../engine/assets/ModelMeta';
 import { DEFAULT_LFP_STYLE_SETTINGS } from '../../engine/render/LFPStyleSettings';
 import { generateDanimId } from '../../engine/anim/DanimFormat';
@@ -51,13 +53,18 @@ export function ModelEditorView({
   onToast,
   onOpenAsset,
 }: AssetEditorProps) {
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [meta, setMeta] = useState<DojoModelMeta | null>(null);
   const [boneFilter, setBoneFilter] = useState('');
   const [selectedSocketId, setSelectedSocketId] = useState<string | null>(null);
   const [previewAnimPath, setPreviewAnimPath] = useState<string>('');
+
+  const metaRef = useRef<DojoModelMeta | null>(null);
+  metaRef.current = meta;
+  const previewClipRef = useRef<DojoAnimClip | null>(null);
+  const savedPlayTimeRef = useRef(0);
+  const savedPausedRef = useRef(false);
 
   const animEntries = useMemo(
     () => catalog.entries.filter((e) => e.kind === 'animation'),
@@ -88,46 +95,6 @@ export function ModelEditorView({
     }
     return list;
   }, [snap.bones, boneFilter]);
-
-  useEffect(() => {
-    if (!isActive) return;
-    let cancelled = false;
-
-    const load = async () => {
-      setLoading(true);
-      try {
-        engine.setWorkspaceMode('model_editor');
-        engine.setEditorClip(null);
-        setPreviewAnimPath('');
-
-        const loaded = await dojoAssetManager.loadModel(asset.path);
-        if (cancelled) return;
-        engine.mountPreviewCharacter(loaded, false);
-        engine.resetPreviewCamera();
-        engine.setDebugFlags({ showSockets: true });
-        if (loaded.meta) {
-          setMeta(loaded.meta);
-          setSelectedSocketId(loaded.meta.sockets[0]?.id ?? null);
-        }
-        setDirty(false);
-        onDirtyChange(asset.path, false);
-      } catch (err) {
-        if (!cancelled) {
-          onToast(
-            `Load failed: ${err instanceof Error ? err.message : String(err)}`,
-            'error',
-          );
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [asset.path, isActive, engine, onDirtyChange, onToast]);
 
   const updateMeta = useCallback(
     (updater: (prev: DojoModelMeta) => DojoModelMeta) => {
@@ -162,27 +129,72 @@ export function ModelEditorView({
     }
   }, [asset.path, meta, saving, onDirtyChange, onCatalogRefresh, onToast]);
 
-  useEffect(() => {
-    if (!isActive) return;
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        void handleSave();
+  const { loading } = useAssetEditorLifecycle({
+    assetPath: asset.path,
+    workspaceMode: 'model_editor',
+    engine,
+    isActive,
+    loadAsset: async (signal) => {
+      previewClipRef.current = null;
+      setPreviewAnimPath('');
+      const loaded = await dojoAssetManager.loadModel(asset.path);
+      if (signal.cancelled) return;
+      engine.mountPreviewCharacter(loaded, false);
+      engine.setEditorClip(null);
+      engine.setDebugFlags({ showSockets: true });
+      if (loaded.meta) {
+        setMeta(loaded.meta);
+        setSelectedSocketId(loaded.meta.sockets[0]?.id ?? null);
       }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isActive, handleSave]);
+      setDirty(false);
+      onDirtyChange(asset.path, false);
+    },
+    onActivate: async (ctx, signal) => {
+      if (ctx.resumed) return;
+      if (!ctx.isInitialActivation) {
+        if (engine.getPreviewAssetPath() !== asset.path) {
+          const loaded = await dojoAssetManager.loadModel(asset.path);
+          if (signal.cancelled) return;
+          engine.mountPreviewCharacter(loaded, false);
+        }
+        if (metaRef.current) {
+          engine.applyPreviewModelMeta(metaRef.current);
+        }
+        if (previewClipRef.current) {
+          engine.setEditorClip(previewClipRef.current, !savedPausedRef.current);
+          engine.seekEditorClip(savedPlayTimeRef.current, savedPausedRef.current);
+        } else {
+          engine.setEditorClip(null);
+        }
+      }
+      if (!ctx.restoredCamera) {
+        engine.resetPreviewCamera();
+      }
+    },
+    onDeactivate: () => {
+      savedPlayTimeRef.current = engine.getPreviewCurrentTime();
+      savedPausedRef.current = engine.getSnapshot().paused;
+    },
+    onSave: handleSave,
+    onLoadError: (err) => {
+      onToast(
+        `Load failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    },
+  });
 
   const handleSelectPreviewAnim = useCallback(
     async (animPath: string) => {
       setPreviewAnimPath(animPath);
       if (!animPath) {
+        previewClipRef.current = null;
         engine.setEditorClip(null);
         return;
       }
       try {
         const clip = await dojoAssetManager.loadAnimation(animPath);
+        previewClipRef.current = clip;
         engine.setEditorClip(clip, true);
       } catch (err) {
         onToast(

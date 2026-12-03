@@ -198,6 +198,22 @@ export function IconSearch({ size = 14, className }: IconProps) {
   );
 }
 
+export function IconArrowLeft({ size = 12, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M10.5 3.5L6 8L10.5 12.5" />
+    </svg>
+  );
+}
+
+export function IconArrowRight({ size = 12, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M5.5 3.5L10 8L5.5 12.5" />
+    </svg>
+  );
+}
+
 export function IconChevronRight({ size = 12, className }: IconProps) {
   return (
     <svg {...baseProps(size, className)}>

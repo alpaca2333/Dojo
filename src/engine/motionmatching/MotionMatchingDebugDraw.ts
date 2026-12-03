@@ -9,6 +9,8 @@ import { decodeFeatureVector3 } from './PoseSearchSchema';
 
 const _p0 = new THREE.Vector3();
 const _p1 = new THREE.Vector3();
+const _p2 = new THREE.Vector3();
+const _p3 = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _side = new THREE.Vector3();
 const _arrowA = new THREE.Vector3();
@@ -18,6 +20,55 @@ const _localPos = new THREE.Vector3();
 const _worldPos = new THREE.Vector3();
 const _localVec = new THREE.Vector3();
 const _worldVec = new THREE.Vector3();
+
+// Reusable scratch pools for zero-GC per-frame drawFeatureVectorDebug
+const _originWorld = new THREE.Vector3();
+const _trajPosByOffset = new Map<number, THREE.Vector3>();
+const _bonePosByName = new Map<string, THREE.Vector3>();
+const _sortedTrajPoints: Array<{
+  offset: number;
+  pos: THREE.Vector3;
+  color: number;
+}> = [];
+const _vecPool: THREE.Vector3[] = [];
+let _vecPoolCursor = 0;
+
+function allocScratchVec(x: number, y: number, z: number): THREE.Vector3 {
+  if (_vecPoolCursor >= _vecPool.length) {
+    _vecPool.push(new THREE.Vector3());
+  }
+  return _vecPool[_vecPoolCursor++].set(x, y, z);
+}
+
+/**
+ * Curated high-contrast color palette for distinguishing multi-selected
+ * assets and their root-motion trajectories in the PSDB Editor.
+ */
+export const MULTI_PREVIEW_TRAJECTORY_PALETTE: ReadonlyArray<{
+  hex: number;
+  css: string;
+}> = [
+  { hex: 0x3b82f6, css: '#3b82f6' }, // Cobalt Blue
+  { hex: 0xf97316, css: '#f97316' }, // Studio Orange
+  { hex: 0x22c55e, css: '#22c55e' }, // Emerald Green
+  { hex: 0xeab308, css: '#eab308' }, // Gold Yellow
+  { hex: 0xec4899, css: '#ec4899' }, // Rose Pink
+  { hex: 0x06b6d4, css: '#06b6d4' }, // Cyan
+  { hex: 0xa855f7, css: '#a855f7' }, // Violet
+  { hex: 0xef4444, css: '#ef4444' }, // Crimson Red
+  { hex: 0x14b8a6, css: '#14b8a6' }, // Teal
+  { hex: 0x84cc16, css: '#84cc16' }, // Lime
+  { hex: 0xf59e0b, css: '#f59e0b' }, // Amber
+  { hex: 0x6366f1, css: '#6366f1' }, // Indigo
+];
+
+export function getMultiPreviewColor(index: number): {
+  hex: number;
+  css: string;
+} {
+  const len = MULTI_PREVIEW_TRAJECTORY_PALETTE.length;
+  return MULTI_PREVIEW_TRAJECTORY_PALETTE[((index % len) + len) % len];
+}
 
 function drawArrow(
   debugDraw: DebugDraw,
@@ -96,11 +147,13 @@ export interface FeatureVectorDebugDrawOptions {
   drawPoseBones?: boolean;
   overrideColorHex?: number;
   heightOffset?: number;
+  sphereSegs?: number;
 }
 
 /**
  * Decodes and renders a CompiledSchema feature vector (either a runtime Query,
  * a Matched Pose from the Database, or an Editor Preview frame) in 3D space.
+ * Zero-allocation in hot rAF loops via module scratch pools.
  */
 export function drawFeatureVectorDebug(
   debugDraw: DebugDraw,
@@ -115,28 +168,24 @@ export function drawFeatureVectorDebug(
   const drawBones = options.drawPoseBones ?? true;
   const heightOff = options.heightOffset ?? 0.04;
   const overrideColor = options.overrideColorHex;
+  const sphereSegs = options.sphereSegs ?? 10;
 
-  // Map timeOffset -> world trajectory position (for attaching velocity/facing arrows)
-  const trajPosByOffset = new Map<number, THREE.Vector3>();
-  const sortedTrajPoints: Array<{
-    offset: number;
-    pos: THREE.Vector3;
-    color: number;
-  }> = [];
+  _vecPoolCursor = 0;
+  _trajPosByOffset.clear();
+  _bonePosByName.clear();
+  _sortedTrajPoints.length = 0;
 
   // Origin point at t = 0
-  const originWorld = new THREE.Vector3(
+  _originWorld.set(
     rootWorldPos.x,
     rootWorldPos.y + heightOff,
     rootWorldPos.z,
   );
-  trajPosByOffset.set(0, originWorld);
-
-  // Map boneName -> world bone position (for attaching bone velocity/heading arrows)
-  const bonePosByName = new Map<string, THREE.Vector3>();
+  _trajPosByOffset.set(0, _originWorld);
 
   // Pass 1: Decode all Position channels
-  for (const ch of schema.channels) {
+  for (let i = 0; i < schema.channels.length; i++) {
+    const ch = schema.channels[i];
     if (ch.kind !== 'position') continue;
     const color = overrideColor ?? ch.colorHex;
     decodeFeatureVector3(featureVector, ch.offset, ch.stripY, _localPos);
@@ -148,42 +197,50 @@ export function drawFeatureVectorDebug(
     if (ch.source === 'trajectory') {
       if (!drawTraj) continue;
       _worldPos.y += heightOff;
-      const cloned = _worldPos.clone();
-      trajPosByOffset.set(ch.sampleTimeOffset, cloned);
-      sortedTrajPoints.push({
+      const pooled = allocScratchVec(_worldPos.x, _worldPos.y, _worldPos.z);
+      _trajPosByOffset.set(ch.sampleTimeOffset, pooled);
+      _sortedTrajPoints.push({
         offset: ch.sampleTimeOffset,
-        pos: cloned,
+        pos: pooled,
         color,
       });
-      debugDraw.drawWireSphere(cloned, 0.035, color, 10);
+      debugDraw.drawWireSphere(pooled, 0.032, color, sphereSegs);
     } else if (drawBones) {
-      const cloned = _worldPos.clone();
-      bonePosByName.set(ch.boneName, cloned);
-      debugDraw.drawWireSphere(cloned, 0.042, color, 10);
+      const pooled = allocScratchVec(_worldPos.x, _worldPos.y, _worldPos.z);
+      _bonePosByName.set(ch.boneName, pooled);
+      debugDraw.drawWireSphere(pooled, 0.038, color, sphereSegs);
     }
   }
 
   // Draw Trajectory curve connecting sorted trajectory position points (including t = 0)
-  if (drawTraj && sortedTrajPoints.length > 0) {
-    if (!sortedTrajPoints.some((p) => Math.abs(p.offset) < 1e-4)) {
-      sortedTrajPoints.push({
+  if (drawTraj && _sortedTrajPoints.length > 0) {
+    let hasZero = false;
+    for (let i = 0; i < _sortedTrajPoints.length; i++) {
+      if (Math.abs(_sortedTrajPoints[i].offset) < 1e-4) {
+        hasZero = true;
+        break;
+      }
+    }
+    if (!hasZero) {
+      _sortedTrajPoints.push({
         offset: 0,
-        pos: originWorld,
+        pos: _originWorld,
         color: overrideColor ?? DOJO_PALETTE.orange400,
       });
     }
-    sortedTrajPoints.sort((a, b) => a.offset - b.offset);
-    for (let i = 1; i < sortedTrajPoints.length; i++) {
+    _sortedTrajPoints.sort((a, b) => a.offset - b.offset);
+    for (let i = 1; i < _sortedTrajPoints.length; i++) {
       debugDraw.addLine(
-        sortedTrajPoints[i - 1].pos,
-        sortedTrajPoints[i].pos,
-        overrideColor ?? sortedTrajPoints[i].color,
+        _sortedTrajPoints[i - 1].pos,
+        _sortedTrajPoints[i].pos,
+        overrideColor ?? _sortedTrajPoints[i].color,
       );
     }
   }
 
   // Pass 2: Decode all Velocity & Heading channels
-  for (const ch of schema.channels) {
+  for (let i = 0; i < schema.channels.length; i++) {
+    const ch = schema.channels[i];
     if (ch.kind === 'position') continue;
     const color = overrideColor ?? ch.colorHex;
     decodeFeatureVector3(featureVector, ch.offset, ch.stripY, _localVec);
@@ -191,7 +248,7 @@ export function drawFeatureVectorDebug(
 
     if (ch.source === 'trajectory') {
       if (!drawTraj) continue;
-      const anchor = trajPosByOffset.get(ch.sampleTimeOffset) ?? originWorld;
+      const anchor = _trajPosByOffset.get(ch.sampleTimeOffset) ?? _originWorld;
       if (ch.kind === 'velocity') {
         const scale = ch.normalize ? 0.35 : 0.14;
         drawArrow(debugDraw, anchor, _worldVec, scale, color);
@@ -199,13 +256,134 @@ export function drawFeatureVectorDebug(
         drawArrow(debugDraw, anchor, _worldVec, 0.28, color);
       }
     } else if (drawBones) {
-      const anchor = bonePosByName.get(ch.boneName);
+      const anchor = _bonePosByName.get(ch.boneName);
       if (!anchor) continue;
       if (ch.kind === 'velocity') {
         drawArrow(debugDraw, anchor, _worldVec, 0.12, color);
       } else if (ch.kind === 'heading') {
         drawArrow(debugDraw, anchor, _worldVec, 0.2, color);
       }
+    }
+  }
+}
+
+export interface AssetTrajectoryDebugOptions {
+  points: readonly THREE.Vector3[];
+  facings: readonly THREE.Quaternion[];
+  speeds?: ArrayLike<number>;
+  blockTransitions?: readonly boolean[];
+  currentPos: THREE.Vector3;
+  currentQuat: THREE.Quaternion;
+  colorHex: number;
+  heightOffset?: number;
+  drawPath?: boolean;
+  drawSpeedGraph?: boolean;
+  drawBlockTransition?: boolean;
+  facingTickStride?: number;
+}
+
+/**
+ * Draws the complete root-motion trajectory of a PSDB asset in 3D space (UE FDatabasePreviewActor style):
+ * - Continuous ground curve from firstSampleTime to lastSampleTime
+ * - Periodic facing direction arrows & endpoint marker
+ * - Current actor ground position ring + heading arrow
+ * - Optional UE-style Root Motion Speed Ribbon & BlockTransition pose markers
+ */
+export function drawAssetTrajectoryDebug(
+  debugDraw: DebugDraw,
+  opts: AssetTrajectoryDebugOptions,
+): void {
+  const { points, facings, colorHex } = opts;
+  const n = points.length;
+  if (n === 0) return;
+
+  const h = opts.heightOffset ?? 0.025;
+  const drawPath = opts.drawPath ?? true;
+
+  if (drawPath) {
+    // 1) Continuous trajectory polyline
+    for (let i = 1; i < n; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      _p0.set(a.x, a.y + h, a.z);
+      _p1.set(b.x, b.y + h, b.z);
+      debugDraw.addLine(_p0, _p1, colorHex);
+    }
+
+    // 2) Facing arrows at regular intervals (plus end sample)
+    const stride = opts.facingTickStride ?? Math.max(4, Math.floor(n / 8));
+    for (let i = 0; i < n; i++) {
+      if (i !== 0 && i !== n - 1 && i % stride !== 0) continue;
+      const pt = points[i];
+      _p0.set(pt.x, pt.y + h, pt.z);
+      _dir.set(0, 0, 1).applyQuaternion(facings[i]);
+      drawArrow(debugDraw, _p0, _dir, i === n - 1 ? 0.22 : 0.14, colorHex);
+    }
+
+    // 3) Endpoint diamond/sphere marker
+    const last = points[n - 1];
+    _p0.set(last.x, last.y + h, last.z);
+    debugDraw.drawWireSphere(_p0, 0.026, colorHex, 6);
+
+    // 4) Current actor ground ring & facing arrow
+    const cur = opts.currentPos;
+    const ringSegs = 12;
+    const ringR = 0.16;
+    for (let s = 0; s < ringSegs; s++) {
+      const a0 = (s / ringSegs) * Math.PI * 2;
+      const a1 = ((s + 1) / ringSegs) * Math.PI * 2;
+      _p0.set(cur.x + Math.cos(a0) * ringR, cur.y + h + 0.005, cur.z + Math.sin(a0) * ringR);
+      _p1.set(cur.x + Math.cos(a1) * ringR, cur.y + h + 0.005, cur.z + Math.sin(a1) * ringR);
+      debugDraw.addLine(_p0, _p1, colorHex);
+    }
+    _p0.set(cur.x, cur.y + h + 0.005, cur.z);
+    _dir.set(0, 0, 1).applyQuaternion(opts.currentQuat);
+    drawArrow(debugDraw, _p0, _dir, 0.28, colorHex);
+  }
+
+  // 5) Optional UE-style Root Motion Speed Ribbon (vertical stems + upper envelope)
+  if (opts.drawSpeedGraph && opts.speeds && opts.speeds.length === n && n > 1) {
+    const speedScale = 0.22;
+    for (let i = 0; i < n; i++) {
+      const pt = points[i];
+      const sp = opts.speeds[i] * speedScale;
+      _p0.set(pt.x, pt.y + h, pt.z);
+      _p1.set(pt.x, pt.y + h + sp, pt.z);
+      debugDraw.addLine(_p0, _p1, DOJO_PALETTE.gray500);
+
+      if (i > 0) {
+        const prev = points[i - 1];
+        const prevSp = opts.speeds[i - 1] * speedScale;
+        const segColor = i % 2 === 0 ? 0xa855f7 : DOJO_PALETTE.orange400;
+        _p2.set(prev.x, prev.y + h + prevSp, prev.z);
+        _p3.set(prev.x, prev.y + h, prev.z);
+        debugDraw.addLine(_p2, _p1, segColor);
+        if (!drawPath) {
+          debugDraw.addLine(_p3, _p0, segColor);
+        }
+      }
+    }
+  }
+
+  // 6) Optional UE-style Block Transition pose markers (green = selectable, red = blocked)
+  if (
+    opts.drawBlockTransition &&
+    opts.blockTransitions &&
+    opts.blockTransitions.length === n
+  ) {
+    const crossHalf = 0.025;
+    for (let i = 0; i < n; i++) {
+      const pt = points[i];
+      const c = opts.blockTransitions[i]
+        ? DOJO_PALETTE.red500
+        : DOJO_PALETTE.green500;
+      const y = pt.y + h + 0.015;
+      _p0.set(pt.x - crossHalf, y, pt.z);
+      _p1.set(pt.x + crossHalf, y, pt.z);
+      debugDraw.addLine(_p0, _p1, c);
+      _p0.set(pt.x, y, pt.z - crossHalf);
+      _p1.set(pt.x, y, pt.z + crossHalf);
+      debugDraw.addLine(_p0, _p1, c);
     }
   }
 }

@@ -1,12 +1,16 @@
-import { useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AssetCatalog,
   AssetEntry,
   dojoAssetManager,
 } from '../../engine/assets/DojoAssetManager';
 import {
+  IconActivity,
+  IconArrowLeft,
+  IconArrowRight,
   IconChevronDown,
   IconClose,
+  IconCompass,
   IconCube,
   IconDatabase,
   IconDockInLayout,
@@ -22,6 +26,7 @@ import {
   IconUpload,
 } from '../icons/DojoIcons';
 import { SegmentedControl } from '../inspector';
+import { mouseNavInterceptor } from '../navigation/mouseNavInterceptor';
 import { useContextMenu } from '../primitives/ContextMenu';
 import { PopoverMenu } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
@@ -38,13 +43,141 @@ export interface AssetBrowserProps {
   onClose?: () => void;
 }
 
+type BrowserGridItem =
+  | { type: 'folder'; path: string; name: string; count: number }
+  | { type: 'asset'; entry: AssetEntry };
+
+type ZoomTier = 'compact' | 'medium' | 'large';
+
+const ZOOM_STORAGE_KEY = 'dojo.assetBrowser.zoom';
+const GRID_GAP = 6;
+const GRID_PADDING = 8;
+const OVERSCAN_ROWS = 2;
+
+function readInitialZoom(): number {
+  try {
+    const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        return Math.max(0, Math.min(100, Math.round(parsed)));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 50;
+}
+
+function getZoomMetrics(zoom: number): {
+  tier: ZoomTier;
+  minCardWidth: number;
+  cardHeight: number;
+  metaHeight: number;
+  iconSize: number;
+} {
+  if (zoom < 34) {
+    const t = zoom / 33;
+    return {
+      tier: 'compact',
+      minCardWidth: Math.round(168 + t * 52),
+      cardHeight: Math.round(52 + t * 10),
+      metaHeight: 0,
+      iconSize: 12,
+    };
+  }
+  if (zoom < 68) {
+    const t = (zoom - 34) / 33;
+    const tileSize = Math.round(104 + t * 32);
+    const metaHeight = 60;
+    return {
+      tier: 'medium',
+      minCardWidth: tileSize,
+      cardHeight: tileSize + metaHeight,
+      metaHeight,
+      iconSize: Math.round(30 + t * 10),
+    };
+  }
+  const t = (zoom - 68) / 32;
+  const tileSize = Math.round(138 + t * 62);
+  const metaHeight = 62;
+  return {
+    tier: 'large',
+    minCardWidth: tileSize,
+    cardHeight: tileSize + metaHeight,
+    metaHeight,
+    iconSize: Math.round(40 + t * 16),
+  };
+}
+
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function AssetBrowser({
+function matchesKindFilter(
+  entry: AssetEntry,
+  kindFilter: 'all' | 'model' | 'animation' | 'motion',
+): boolean {
+  if (kindFilter === 'all') return true;
+  if (kindFilter === 'motion') {
+    return (
+      entry.kind === 'pose_schema' ||
+      entry.kind === 'motion_db' ||
+      entry.kind === 'normalization_set' ||
+      entry.kind === 'motion_chooser'
+    );
+  }
+  return entry.kind === kindFilter;
+}
+
+function getAssetTypeMeta(kind: AssetEntry['kind']): {
+  accentClass: string;
+  badgeLabel: string;
+  fullTypeLabel: string;
+} {
+  switch (kind) {
+    case 'model':
+      return {
+        accentClass: 'ue-model',
+        badgeLabel: 'SKM',
+        fullTypeLabel: 'Skeletal Mesh',
+      };
+    case 'animation':
+      return {
+        accentClass: 'ue-anim',
+        badgeLabel: 'ANIM',
+        fullTypeLabel: 'Anim Sequence',
+      };
+    case 'pose_schema':
+      return {
+        accentClass: 'ue-schema',
+        badgeLabel: 'SCHEMA',
+        fullTypeLabel: 'Pose Search Schema',
+      };
+    case 'motion_db':
+      return {
+        accentClass: 'ue-mmdb',
+        badgeLabel: 'MMDB',
+        fullTypeLabel: 'Pose Search DB',
+      };
+    case 'normalization_set':
+      return {
+        accentClass: 'ue-norm',
+        badgeLabel: 'NORM',
+        fullTypeLabel: 'Normalization Set',
+      };
+    case 'motion_chooser':
+      return {
+        accentClass: 'ue-chooser',
+        badgeLabel: 'CHOOSER',
+        fullTypeLabel: 'Motion Chooser',
+      };
+  }
+}
+
+export const AssetBrowser = memo(function AssetBrowser({
   catalog,
   loading,
   openAssetPath,
@@ -55,55 +188,224 @@ export function AssetBrowser({
   onDockInLayout,
   onClose,
 }: AssetBrowserProps) {
-  const [selectedDir, setSelectedDir] = useState<string>('');
+  const [navHistory, setNavHistory] = useState<{ stack: string[]; index: number }>({
+    stack: [''],
+    index: 0,
+  });
+  const selectedDir = navHistory.stack[navHistory.index] ?? '';
+  const canGoBack = navHistory.index > 0;
+  const canGoForward = navHistory.index < navHistory.stack.length - 1;
+
   const [kindFilter, setKindFilter] = useState<'all' | 'model' | 'animation' | 'motion'>('all');
   const [query, setQuery] = useState('');
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [zoom, setZoom] = useState<number>(readInitialZoom);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const gridWrapRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const foldersRef = useRef<string[]>(catalog.folders);
+  foldersRef.current = catalog.folders;
+  const [viewport, setViewport] = useState({ width: 800, height: 220 });
+  const [scrollTop, setScrollTop] = useState(0);
+
   const { openContextMenu } = useContextMenu();
 
-  const copyPath = (pathText: string) => {
-    if (!navigator.clipboard?.writeText) {
-      onToast(pathText, 'info');
-      return;
-    }
-    void navigator.clipboard.writeText(pathText).then(
-      () => onToast(`Copied ${pathText}`, 'info'),
-      () => onToast(pathText, 'info'),
-    );
-  };
+  const {
+    tier,
+    minCardWidth,
+    cardHeight: baseCardHeight,
+    metaHeight,
+    iconSize,
+  } = useMemo(() => getZoomMetrics(zoom), [zoom]);
 
-  const visibleEntries = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return catalog.entries.filter((entry) => {
-      if (selectedDir !== '') {
-        if (
-          entry.dir !== selectedDir &&
-          !entry.dir.startsWith(`${selectedDir}/`)
-        ) {
-          return false;
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ZOOM_STORAGE_KEY, String(zoom));
+    } catch {
+      // ignore storage errors
+    }
+  }, [zoom]);
+
+  // Keep selectedDir valid if folder is deleted externally
+  useEffect(() => {
+    if (selectedDir && !catalog.folders.includes(selectedDir)) {
+      const parts = selectedDir.split('/');
+      let fallback = '';
+      for (let i = parts.length - 1; i >= 1; i--) {
+        const candidate = parts.slice(0, i).join('/');
+        if (catalog.folders.includes(candidate)) {
+          fallback = candidate;
+          break;
         }
       }
-      if (kindFilter === 'motion') {
-        if (entry.kind !== 'pose_schema' && entry.kind !== 'motion_db') {
-          return false;
-        }
-      } else if (kindFilter !== 'all' && entry.kind !== kindFilter) {
-        return false;
+      setNavHistory((prev) => {
+        const nextStack = [...prev.stack];
+        nextStack[prev.index] = fallback;
+        return { stack: nextStack, index: prev.index };
+      });
+    }
+  }, [catalog.folders, selectedDir]);
+
+  // Measure grid scroll container for virtualized rendering
+  useEffect(() => {
+    const el = gridWrapRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const nextW = el.clientWidth;
+      const nextH = el.clientHeight;
+      setViewport((prev) =>
+        prev.width === nextW && prev.height === nextH
+          ? prev
+          : { width: nextW, height: nextH },
+      );
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
       }
-      if (
-        q &&
-        !entry.name.toLowerCase().includes(q) &&
-        !entry.path.toLowerCase().includes(q)
+    };
+  }, []);
+
+  // Support Ctrl + Mouse Wheel over the grid to zoom like UE5 Content Browser
+  useEffect(() => {
+    const el = gridWrapRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 8 : -8;
+      setZoom((prev) => Math.max(0, Math.min(100, prev + delta)));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // Reset scroll position when switching folders or filters
+  useEffect(() => {
+    const el = gridWrapRef.current;
+    if (el) el.scrollTop = 0;
+    setScrollTop(0);
+  }, [selectedDir, kindFilter, query]);
+
+  const handleGridScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = gridWrapRef.current;
+      if (el) {
+        setScrollTop(el.scrollTop);
+      }
+    });
+  }, []);
+
+  const navigateToDir = useCallback((dir: string) => {
+    setNavHistory((prev) => {
+      const cur = prev.stack[prev.index] ?? '';
+      if (cur === dir) return prev;
+      const nextStack = prev.stack.slice(0, prev.index + 1);
+      nextStack.push(dir);
+      // Cap history length to avoid unbounded growth
+      const maxLen = 64;
+      if (nextStack.length > maxLen) {
+        const drop = nextStack.length - maxLen;
+        return {
+          stack: nextStack.slice(drop),
+          index: nextStack.length - drop - 1,
+        };
+      }
+      return { stack: nextStack, index: nextStack.length - 1 };
+    });
+    setSelectedKey(null);
+  }, []);
+
+  const goBack = useCallback(() => {
+    setNavHistory((prev) => {
+      if (prev.index <= 0) return prev;
+      const validFolders = foldersRef.current;
+      let nextIdx = prev.index - 1;
+      while (
+        nextIdx > 0 &&
+        prev.stack[nextIdx] !== '' &&
+        !validFolders.includes(prev.stack[nextIdx])
       ) {
+        nextIdx--;
+      }
+      return { stack: prev.stack, index: nextIdx };
+    });
+    setSelectedKey(null);
+  }, []);
+
+  const goForward = useCallback(() => {
+    setNavHistory((prev) => {
+      if (prev.index >= prev.stack.length - 1) return prev;
+      const validFolders = foldersRef.current;
+      let nextIdx = prev.index + 1;
+      while (
+        nextIdx < prev.stack.length - 1 &&
+        prev.stack[nextIdx] !== '' &&
+        !validFolders.includes(prev.stack[nextIdx])
+      ) {
+        nextIdx++;
+      }
+      const target = prev.stack[nextIdx];
+      if (target !== '' && !validFolders.includes(target)) {
+        return prev;
+      }
+      return { stack: prev.stack, index: nextIdx };
+    });
+    setSelectedKey(null);
+  }, []);
+
+  // Intercept mouse Back/Forward (buttons 3 & 4) & Alt+Arrow navigation inside Content Browser
+  useEffect(() => {
+    const priority = mode === 'drawer' ? 30 : 20;
+    return mouseNavInterceptor.register((ctx) => {
+      const root = rootRef.current;
+      if (!root) return false;
+
+      const isTargetInside = Boolean(ctx.target && root.contains(ctx.target));
+      const isActiveInside = Boolean(
+        document.activeElement && root.contains(document.activeElement),
+      );
+      // Transient drawer takes navigation whenever it is open; docked browser
+      // takes navigation when cursor or keyboard focus is inside it.
+      if (mode !== 'drawer' && !isTargetInside && !isActiveInside) {
         return false;
+      }
+
+      if (ctx.direction === 'back') {
+        goBack();
+      } else {
+        goForward();
       }
       return true;
-    });
-  }, [catalog.entries, selectedDir, kindFilter, query]);
+    }, priority);
+  }, [mode, goBack, goForward]);
 
+  const copyPath = useCallback(
+    (pathText: string) => {
+      if (!navigator.clipboard?.writeText) {
+        onToast(pathText, 'info');
+        return;
+      }
+      void navigator.clipboard.writeText(pathText).then(
+        () => onToast(`Copied ${pathText}`, 'info'),
+        () => onToast(pathText, 'info'),
+      );
+    },
+    [onToast],
+  );
+
+  // Total asset count per folder (recursive, for tree & folder cards)
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const f of catalog.folders) counts.set(f, 0);
@@ -120,6 +422,104 @@ export function AssetBrowser({
     }
     return counts;
   }, [catalog.folders, catalog.entries]);
+
+  // Direct-child folder + asset view when browsing (All + no search);
+  // recursive flattened asset list when a type filter (Models/Anims/Motion) or search query is active.
+  const gridItems = useMemo<BrowserGridItem[]>(() => {
+    const q = query.trim().toLowerCase();
+
+    if (q || kindFilter !== 'all') {
+      const items: BrowserGridItem[] = [];
+      for (const entry of catalog.entries) {
+        if (selectedDir !== '') {
+          if (
+            entry.dir !== selectedDir &&
+            !entry.dir.startsWith(`${selectedDir}/`)
+          ) {
+            continue;
+          }
+        }
+        if (!matchesKindFilter(entry, kindFilter)) continue;
+        if (
+          q &&
+          !entry.name.toLowerCase().includes(q) &&
+          !entry.path.toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        items.push({ type: 'asset', entry });
+      }
+      return items;
+    }
+
+    const items: BrowserGridItem[] = [];
+    const prefix = selectedDir ? `${selectedDir}/` : '';
+
+    for (const folder of catalog.folders) {
+      if (folder === '' || folder === selectedDir) continue;
+      let isDirectChild = false;
+      let childName = '';
+      if (selectedDir === '') {
+        if (!folder.includes('/')) {
+          isDirectChild = true;
+          childName = folder;
+        }
+      } else if (folder.startsWith(prefix)) {
+        const rest = folder.slice(prefix.length);
+        if (rest && !rest.includes('/')) {
+          isDirectChild = true;
+          childName = rest;
+        }
+      }
+      if (!isDirectChild) continue;
+
+      const count = folderCounts.get(folder) ?? 0;
+      items.push({ type: 'folder', path: folder, name: childName, count });
+    }
+
+    for (const entry of catalog.entries) {
+      if (entry.dir !== selectedDir) continue;
+      items.push({ type: 'asset', entry });
+    }
+
+    return items;
+  }, [catalog.folders, catalog.entries, selectedDir, kindFilter, query, folderCounts]);
+
+  // Breadcrumb segments for quick upward navigation
+  const breadcrumbs = useMemo(() => {
+    const crumbs: { label: string; dir: string }[] = [
+      { label: 'Content', dir: '' },
+    ];
+    if (selectedDir) {
+      const parts = selectedDir.split('/');
+      let acc = '';
+      for (const part of parts) {
+        acc = acc ? `${acc}/${part}` : part;
+        crumbs.push({ label: part, dir: acc });
+      }
+    }
+    return crumbs;
+  }, [selectedDir]);
+
+  // Virtual grid window calculation
+  const innerWidth = Math.max(1, viewport.width - GRID_PADDING * 2);
+  const columns = Math.max(
+    1,
+    Math.floor((innerWidth + GRID_GAP) / (minCardWidth + GRID_GAP)),
+  );
+  const tileWidth = tier === 'compact' ? 0 : Math.min(minCardWidth, innerWidth);
+  const cardHeight =
+    tier === 'compact' ? baseCardHeight : tileWidth + metaHeight;
+  const rowStride = cardHeight + GRID_GAP;
+  const totalRows = Math.ceil(gridItems.length / columns);
+  const startRow = Math.max(0, Math.floor(scrollTop / rowStride) - OVERSCAN_ROWS);
+  const endRow = Math.min(
+    totalRows,
+    Math.ceil((scrollTop + viewport.height) / rowStride) + OVERSCAN_ROWS,
+  );
+  const visibleSlice = gridItems.slice(startRow * columns, endRow * columns);
+  const paddingTop = startRow * rowStride;
+  const paddingBottom = Math.max(0, (totalRows - endRow) * rowStride);
 
   const handleImport = async (files: FileList | File[]) => {
     if (files.length === 0) return;
@@ -152,7 +552,7 @@ export function AssetBrowser({
     try {
       await dojoAssetManager.createFolder(target);
       await onRefresh();
-      setSelectedDir(target);
+      navigateToDir(target);
       onToast(`Created assets/${target}`, 'success');
     } catch (err) {
       onToast(
@@ -215,6 +615,63 @@ export function AssetBrowser({
     }
   };
 
+  const handleCreateNormalizationSet = async (
+    baseDir: string = selectedDir,
+  ) => {
+    const raw = window.prompt(
+      'New Normalization Set Name:',
+      'PSN_NewNormalizationSet',
+    );
+    if (!raw) return;
+    const clean = raw.trim().replace(/[\\/]+/g, '');
+    if (!clean) return;
+    try {
+      const createdPath = await dojoAssetManager.createNormalizationSet(
+        baseDir || 'motion',
+        clean,
+      );
+      await onRefresh();
+      onToast(`Created assets/${createdPath}`, 'success');
+      const refreshed = await dojoAssetManager.listAssets();
+      const createdEntry = refreshed.entries.find((e) => e.path === createdPath);
+      if (createdEntry) onOpenAsset(createdEntry);
+    } catch (err) {
+      onToast(
+        `Create normalization set failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  };
+
+  const handleCreateMotionChooser = async (baseDir: string = selectedDir) => {
+    const raw = window.prompt(
+      'New Motion Matching Chooser Name:',
+      'CHT_NewChooser',
+    );
+    if (!raw) return;
+    const clean = raw.trim().replace(/[\\/]+/g, '');
+    if (!clean) return;
+    const defaultDb =
+      catalog.entries.find((e) => e.kind === 'motion_db')?.path ?? '';
+    try {
+      const createdPath = await dojoAssetManager.createMotionChooser(
+        baseDir || 'motion',
+        clean,
+        defaultDb,
+      );
+      await onRefresh();
+      onToast(`Created assets/${createdPath}`, 'success');
+      const refreshed = await dojoAssetManager.listAssets();
+      const createdEntry = refreshed.entries.find((e) => e.path === createdPath);
+      if (createdEntry) onOpenAsset(createdEntry);
+    } catch (err) {
+      onToast(
+        `Create chooser failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  };
+
   const handleRename = async (entry: AssetEntry) => {
     const raw = window.prompt('Rename Asset:', entry.name);
     if (!raw) return;
@@ -238,7 +695,7 @@ export function AssetBrowser({
     if (!window.confirm(`Delete "${entry.path}" from disk?`)) return;
     try {
       await dojoAssetManager.deletePath(entry.path);
-      if (selectedPath === entry.path) setSelectedPath(null);
+      if (selectedKey === `asset:${entry.path}`) setSelectedKey(null);
       await onRefresh();
       onToast(`Deleted ${entry.path}`, 'info');
     } catch (err) {
@@ -249,21 +706,56 @@ export function AssetBrowser({
     }
   };
 
+  const handleDeleteFolder = async (folderPath: string) => {
+    if (
+      !window.confirm(
+        `Delete folder "assets/${folderPath}" and all contents from disk?`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await dojoAssetManager.deletePath(folderPath);
+      if (selectedKey === `folder:${folderPath}`) setSelectedKey(null);
+      await onRefresh();
+      onToast(`Deleted assets/${folderPath}`, 'info');
+    } catch (err) {
+      onToast(
+        `Delete folder failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  };
+
+  const isExternalFileDrag = (e: React.DragEvent): boolean => {
+    const dt = e.dataTransfer;
+    if (!dt) return false;
+    if (dt.types && Array.from(dt.types).includes('Files')) return true;
+    return dt.files != null && dt.files.length > 0;
+  };
+
   return (
     <div
+      ref={rootRef}
       className="dojo-browser"
+      tabIndex={-1}
       onDragOver={(e) => {
+        if (!isExternalFileDrag(e)) return;
         e.preventDefault();
         e.stopPropagation();
         setIsDragOver(true);
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setIsDragOver(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsDragOver(false);
+        }
       }}
+      onDragEnd={() => setIsDragOver(false)}
       onDrop={(e) => {
+        setIsDragOver(false);
+        if (!isExternalFileDrag(e)) return;
         e.preventDefault();
         e.stopPropagation();
-        setIsDragOver(false);
         if (e.dataTransfer.files.length > 0) {
           void handleImport(e.dataTransfer.files);
         }
@@ -311,6 +803,18 @@ export function AssetBrowser({
                     icon: <IconDatabase size={11} />,
                     onSelect: () => void handleCreateDatabase(),
                   },
+                  {
+                    id: 'new_norm_set',
+                    label: 'Normalization Set...',
+                    icon: <IconActivity size={11} />,
+                    onSelect: () => void handleCreateNormalizationSet(),
+                  },
+                  {
+                    id: 'new_chooser',
+                    label: 'Motion Matching Chooser...',
+                    icon: <IconCompass size={11} />,
+                    onSelect: () => void handleCreateMotionChooser(),
+                  },
                 ],
               },
             ]}
@@ -327,9 +831,48 @@ export function AssetBrowser({
             )}
           />
 
-          <span className="dojo-browser-crumb">
-            assets/{selectedDir || ''}
-          </span>
+          <div className="dojo-browser-nav-btns">
+            <RichTooltip simpleText="Back (Mouse Back / Alt+Left)">
+              <button
+                type="button"
+                className="dojo-icon-btn sm"
+                disabled={!canGoBack}
+                aria-label="Back"
+                onClick={goBack}
+              >
+                <IconArrowLeft size={12} />
+              </button>
+            </RichTooltip>
+            <RichTooltip simpleText="Forward (Mouse Forward / Alt+Right)">
+              <button
+                type="button"
+                className="dojo-icon-btn sm"
+                disabled={!canGoForward}
+                aria-label="Forward"
+                onClick={goForward}
+              >
+                <IconArrowRight size={12} />
+              </button>
+            </RichTooltip>
+          </div>
+
+          <div className="dojo-browser-breadcrumbs" aria-label="Folder Path">
+            {breadcrumbs.map((crumb, idx) => {
+              const isLast = idx === breadcrumbs.length - 1;
+              return (
+                <span key={crumb.dir || '__root__'} className="dojo-crumb-item">
+                  {idx > 0 && <span className="dojo-crumb-sep">/</span>}
+                  <button
+                    type="button"
+                    className={`dojo-crumb-btn ${isLast ? 'active' : ''}`}
+                    onClick={() => navigateToDir(crumb.dir)}
+                  >
+                    {crumb.label}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
         </div>
 
         <div className="dojo-browser-right">
@@ -346,7 +889,39 @@ export function AssetBrowser({
             />
           </div>
 
-          <div className="dojo-inspector-search" style={{ width: 168 }}>
+          <div
+            className="dojo-browser-zoom"
+            title={`Thumbnail Scale: ${tier.toUpperCase()} (${zoom}%) · Ctrl + Wheel to zoom`}
+          >
+            <button
+              type="button"
+              className="dojo-browser-zoom-step"
+              aria-label="Zoom Out"
+              onClick={() => setZoom((z) => Math.max(0, z - 16))}
+            >
+              −
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={zoom}
+              aria-label="Content Browser Scale"
+              className="dojo-browser-zoom-slider"
+              onChange={(e) => setZoom(Number(e.target.value))}
+            />
+            <button
+              type="button"
+              className="dojo-browser-zoom-step"
+              aria-label="Zoom In"
+              onClick={() => setZoom((z) => Math.min(100, z + 16))}
+            >
+              +
+            </button>
+          </div>
+
+          <div className="dojo-inspector-search" style={{ width: 156 }}>
             <IconSearch size={12} />
             <input
               type="text"
@@ -430,9 +1005,9 @@ export function AssetBrowser({
                 key={folder || '__root__'}
                 className={`dojo-tree-node ${active ? 'active' : ''}`}
                 style={{ paddingLeft: 8 + depth * 12 }}
-                onClick={() => setSelectedDir(folder)}
+                onClick={() => navigateToDir(folder)}
                 onContextMenu={(e) => {
-                  setSelectedDir(folder);
+                  navigateToDir(folder);
                   const folderDisplay = folder ? `assets/${folder}` : 'assets/';
                   openContextMenu(e, {
                     sections: [
@@ -481,7 +1056,9 @@ export function AssetBrowser({
         </div>
 
         <div
+          ref={gridWrapRef}
           className="dojo-browser-grid-wrap"
+          onScroll={handleGridScroll}
           onContextMenu={(e) => {
             const folderDisplay = selectedDir
               ? `assets/${selectedDir}`
@@ -520,6 +1097,20 @@ export function AssetBrowser({
                       icon: <IconDatabase size={11} />,
                       onSelect: () => void handleCreateDatabase(selectedDir),
                     },
+                    {
+                      id: 'new_norm_set_ctx',
+                      label: 'New Normalization Set...',
+                      icon: <IconActivity size={11} />,
+                      onSelect: () =>
+                        void handleCreateNormalizationSet(selectedDir),
+                    },
+                    {
+                      id: 'new_chooser_ctx',
+                      label: 'New Motion Matching Chooser...',
+                      icon: <IconCompass size={11} />,
+                      onSelect: () =>
+                        void handleCreateMotionChooser(selectedDir),
+                    },
                   ],
                 },
                 {
@@ -536,145 +1127,282 @@ export function AssetBrowser({
             });
           }}
         >
-          {visibleEntries.length === 0 ? (
+          {gridItems.length === 0 ? (
             <div className="dojo-browser-empty">
-              {loading ? 'Scanning...' : 'Empty folder'}
+              {loading
+                ? 'Scanning...'
+                : query.trim()
+                  ? `No matches for "${query.trim()}"`
+                  : kindFilter !== 'all'
+                    ? 'No matching assets in this folder'
+                    : 'Empty folder'}
             </div>
           ) : (
-            <div className="dojo-browser-grid">
-              {visibleEntries.map((entry) => {
-                const isSelected = selectedPath === entry.path;
-                const isOpened = openAssetPath === entry.path;
-                const barClass =
-                  entry.kind === 'model'
-                    ? 'model'
-                    : entry.kind === 'animation'
-                      ? 'anim'
-                      : entry.kind === 'pose_schema'
-                        ? 'schema'
-                        : 'motion_db';
-                const badgeClass =
-                  entry.kind === 'model'
-                    ? 'blue'
-                    : entry.kind === 'animation'
-                      ? 'orange'
-                      : entry.kind === 'pose_schema'
-                        ? 'purple'
-                        : 'green';
-                const badgeLabel =
-                  entry.kind === 'model'
-                    ? 'MESH'
-                    : entry.kind === 'animation'
-                      ? 'ANIM'
-                      : entry.kind === 'pose_schema'
-                        ? 'SCHEMA'
-                        : 'MMDB';
-                return (
-                  <div
-                    key={entry.path}
-                    className={`dojo-asset-card ${isSelected ? 'selected' : ''}`}
-                    onClick={() => setSelectedPath(entry.path)}
-                    onDoubleClick={() => onOpenAsset(entry)}
-                    onContextMenu={(e) => {
-                      setSelectedPath(entry.path);
+            <div style={{ paddingTop, paddingBottom }}>
+              <div
+                className={`dojo-browser-grid tier-${tier}`}
+                style={{
+                  gridTemplateColumns:
+                    tier === 'compact'
+                      ? `repeat(${columns}, minmax(0, 1fr))`
+                      : `repeat(${columns}, ${tileWidth}px)`,
+                }}
+              >
+                {visibleSlice.map((item) => {
+                  if (item.type === 'folder') {
+                    const key = `folder:${item.path}`;
+                    const isSelected = selectedKey === key;
+
+                    const onFolderCtxMenu = (e: React.MouseEvent) => {
+                      e.stopPropagation();
+                      setSelectedKey(key);
                       openContextMenu(e, {
                         sections: [
                           {
-                            title: entry.name,
+                            title: item.name,
                             items: [
                               {
-                                id: 'open',
-                                label: 'Open in Editor',
-                                icon: <IconExternal size={11} />,
-                                onSelect: () => onOpenAsset(entry),
+                                id: 'open_folder',
+                                label: 'Open Folder',
+                                icon: <IconFolder size={11} />,
+                                onSelect: () => navigateToDir(item.path),
                               },
                               {
-                                id: 'rename',
-                                label: 'Rename...',
-                                icon: <IconEdit size={11} />,
-                                onSelect: () => void handleRename(entry),
+                                id: 'new_subfolder',
+                                label: 'New Subfolder...',
+                                icon: <IconPlus size={11} />,
+                                onSelect: () =>
+                                  void handleCreateFolder(item.path),
                               },
                               {
-                                id: 'copy_path',
-                                label: 'Copy Asset Path',
-                                onSelect: () => copyPath(`assets/${entry.path}`),
+                                id: 'copy_folder_path',
+                                label: 'Copy Folder Path',
+                                onSelect: () => copyPath(`assets/${item.path}`),
                               },
                             ],
                           },
                           {
                             items: [
                               {
-                                id: 'delete',
-                                label: 'Delete',
+                                id: 'delete_folder',
+                                label: 'Delete Folder',
                                 icon: <IconTrash size={11} />,
                                 danger: true,
-                                onSelect: () => void handleDelete(entry),
+                                onSelect: () =>
+                                  void handleDeleteFolder(item.path),
                               },
                             ],
                           },
                         ],
                       });
-                    }}
-                  >
-                    <span className={`dojo-asset-card-bar ${barClass}`} />
+                    };
 
-                    <div className="dojo-asset-card-top">
-                      <span className={`dojo-pill-badge ${badgeClass}`}>
-                        {badgeLabel}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        {entry.metaPath && (
-                          <span className="dojo-pill-badge green">META</span>
-                        )}
-                        {isOpened && <span className="dojo-status-dot orange" />}
-                      </div>
-                    </div>
+                    if (tier === 'compact') {
+                      return (
+                        <div
+                          key={key}
+                          className={`dojo-asset-card compact ue-folder ${isSelected ? 'selected' : ''}`}
+                          style={{ height: cardHeight }}
+                          title={`assets/${item.path} (${item.count} items · Double-click to open)`}
+                          onClick={() => setSelectedKey(key)}
+                          onDoubleClick={() => navigateToDir(item.path)}
+                          onContextMenu={onFolderCtxMenu}
+                        >
+                          <span className="dojo-asset-card-accent-left ue-folder" />
+                          <div className="dojo-asset-card-name multiline">
+                            {item.name}
+                          </div>
+                          <div className="dojo-asset-compact-foot">
+                            <span className="dojo-pill-badge ue-folder">DIR</span>
+                            <span className="dojo-tree-count">{item.count}</span>
+                          </div>
+                        </div>
+                      );
+                    }
 
-                    <div className="dojo-asset-card-thumb">
-                      {entry.kind === 'model' ? (
-                        <IconCube size={20} />
-                      ) : entry.kind === 'animation' ? (
-                        <IconFilm size={20} />
-                      ) : entry.kind === 'pose_schema' ? (
-                        <IconSchema size={20} />
-                      ) : (
-                        <IconDatabase size={20} />
-                      )}
-                    </div>
-
-                    <div className="dojo-asset-card-name" title={entry.path}>
-                      {entry.name}
-                    </div>
-
-                    <div className="dojo-asset-card-foot">
-                      <span>{formatSize(entry.size)}</span>
+                    return (
                       <div
-                        className="dojo-asset-card-actions"
-                        onClick={(e) => e.stopPropagation()}
+                        key={key}
+                        className={`dojo-asset-card ${tier} ue-folder ${isSelected ? 'selected' : ''}`}
+                        style={{ height: cardHeight }}
+                        title={`assets/${item.path} (Double-click to open)`}
+                        onClick={() => setSelectedKey(key)}
+                        onDoubleClick={() => navigateToDir(item.path)}
+                        onContextMenu={onFolderCtxMenu}
                       >
-                        <RichTooltip simpleText="Rename">
-                          <button
-                            type="button"
-                            className="dojo-icon-btn sm"
-                            onClick={() => void handleRename(entry)}
-                          >
-                            <IconEdit size={11} />
-                          </button>
-                        </RichTooltip>
-                        <RichTooltip simpleText="Delete">
-                          <button
-                            type="button"
-                            className="dojo-icon-btn sm"
-                            onClick={() => void handleDelete(entry)}
-                          >
-                            <IconTrash size={11} />
-                          </button>
-                        </RichTooltip>
+                        <div className="dojo-asset-card-thumb ue-folder">
+                          <IconFolder size={iconSize} />
+                        </div>
+                        <span className="dojo-asset-card-bar ue-folder" />
+                        <div className="dojo-asset-card-meta">
+                          <div className="dojo-asset-card-name multiline">
+                            {item.name}
+                          </div>
+                          <div className="dojo-asset-card-foot">
+                            <span className="dojo-asset-type-label ue-folder">
+                              Folder · {item.count}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const entry = item.entry;
+                  const key = `asset:${entry.path}`;
+                  const isSelected = selectedKey === key;
+                  const isOpened = openAssetPath === entry.path;
+                  const { accentClass, badgeLabel, fullTypeLabel } =
+                    getAssetTypeMeta(entry.kind);
+
+                  const onAssetCtxMenu = (e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    setSelectedKey(key);
+                    openContextMenu(e, {
+                      sections: [
+                        {
+                          title: entry.name,
+                          items: [
+                            {
+                              id: 'open',
+                              label: 'Open in Editor',
+                              icon: <IconExternal size={11} />,
+                              onSelect: () => onOpenAsset(entry),
+                            },
+                            {
+                              id: 'rename',
+                              label: 'Rename...',
+                              icon: <IconEdit size={11} />,
+                              onSelect: () => void handleRename(entry),
+                            },
+                            {
+                              id: 'copy_path',
+                              label: 'Copy Asset Path',
+                              onSelect: () => copyPath(`assets/${entry.path}`),
+                            },
+                          ],
+                        },
+                        {
+                          items: [
+                            {
+                              id: 'delete',
+                              label: 'Delete',
+                              icon: <IconTrash size={11} />,
+                              danger: true,
+                              onSelect: () => void handleDelete(entry),
+                            },
+                          ],
+                        },
+                      ],
+                    });
+                  };
+
+                  if (tier === 'compact') {
+                    return (
+                      <div
+                        key={key}
+                        className={`dojo-asset-card compact ${accentClass} ${isSelected ? 'selected' : ''}`}
+                        style={{ height: cardHeight }}
+                        title={`${entry.name} (${fullTypeLabel}) · assets/${entry.path}`}
+                        onClick={() => setSelectedKey(key)}
+                        onDoubleClick={() => onOpenAsset(entry)}
+                        onContextMenu={onAssetCtxMenu}
+                      >
+                        <span
+                          className={`dojo-asset-card-accent-left ${accentClass}`}
+                        />
+                        <div className="dojo-asset-card-name multiline">
+                          {entry.name}
+                        </div>
+                        <div className="dojo-asset-compact-foot">
+                          <span className={`dojo-pill-badge ${accentClass}`}>
+                            {badgeLabel}
+                          </span>
+                          {entry.metaPath && (
+                            <span className="dojo-pill-badge ue-meta">META</span>
+                          )}
+                          {isOpened && (
+                            <span className="dojo-status-dot orange" />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const thumbUrl = entry.thumbnailPath
+                    ? `/assets/${entry.thumbnailPath
+                        .split('/')
+                        .map(encodeURIComponent)
+                        .join('/')}?v=${Math.floor(entry.mtimeMs)}`
+                    : null;
+
+                  return (
+                    <div
+                      key={key}
+                      className={`dojo-asset-card ${tier} ${accentClass} ${isSelected ? 'selected' : ''}`}
+                      style={{ height: cardHeight }}
+                      title={`${entry.name} (${fullTypeLabel}) · assets/${entry.path}`}
+                      onClick={() => setSelectedKey(key)}
+                      onDoubleClick={() => onOpenAsset(entry)}
+                      onContextMenu={onAssetCtxMenu}
+                    >
+                      <div
+                        className={`dojo-asset-card-thumb ${accentClass} ${thumbUrl ? 'has-image' : ''}`}
+                      >
+                        {thumbUrl ? (
+                          <img
+                            src={thumbUrl}
+                            alt={entry.name}
+                            className="dojo-asset-card-img"
+                            loading="lazy"
+                            decoding="async"
+                          />
+                        ) : entry.kind === 'model' ? (
+                          <IconCube size={iconSize} />
+                        ) : entry.kind === 'animation' ? (
+                          <IconFilm size={iconSize} />
+                        ) : entry.kind === 'pose_schema' ? (
+                          <IconSchema size={iconSize} />
+                        ) : entry.kind === 'normalization_set' ? (
+                          <IconActivity size={iconSize} />
+                        ) : entry.kind === 'motion_chooser' ? (
+                          <IconCompass size={iconSize} />
+                        ) : (
+                          <IconDatabase size={iconSize} />
+                        )}
+
+                        <div className="dojo-asset-thumb-badges">
+                          <span className={`dojo-pill-badge ${accentClass}`}>
+                            {badgeLabel}
+                          </span>
+                          {entry.metaPath && (
+                            <span className="dojo-pill-badge ue-meta">META</span>
+                          )}
+                          {isOpened && (
+                            <span className="dojo-status-dot orange" />
+                          )}
+                        </div>
+                      </div>
+
+                      <span className={`dojo-asset-card-bar ${accentClass}`} />
+
+                      <div className="dojo-asset-card-meta">
+                        <div className="dojo-asset-card-name multiline">
+                          {entry.name}
+                        </div>
+
+                        <div className="dojo-asset-card-foot">
+                          <span className="dojo-asset-foot-info">
+                            {tier === 'large'
+                              ? `${fullTypeLabel} · ${formatSize(entry.size)}`
+                              : formatSize(entry.size)}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -687,4 +1415,4 @@ export function AssetBrowser({
       )}
     </div>
   );
-}
+});

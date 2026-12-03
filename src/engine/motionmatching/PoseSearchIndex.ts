@@ -8,6 +8,7 @@ import {
   CompiledSchema,
   IndexedPoseMetadata,
   PoseSearchDatabaseDoc,
+  PoseSearchNormalizationSetDoc,
   SearchIndexAsset,
   SearchIndexStats,
 } from './MotionMatchingTypes';
@@ -45,6 +46,8 @@ export function createDefaultPoseSearchDatabase(
     name,
     schemaPath,
     previewModelPath: '',
+    normalizationSetPath: '',
+    tags: [],
     continuingPoseCostBias: -0.01,
     baseCostBias: 0.0,
     loopingCostBias: -0.005,
@@ -61,6 +64,16 @@ export function createDefaultPoseSearchDatabase(
     useInertialization: true,
     playRateRange: [0.85, 1.15],
     assets: [],
+  };
+}
+
+export function createDefaultPoseSearchNormalizationSet(
+  name = 'PSN_Locomotion',
+): PoseSearchNormalizationSetDoc {
+  return {
+    version: 1,
+    name,
+    databases: [],
   };
 }
 
@@ -260,7 +273,13 @@ export function extractClipFeatureVectorAtTime(
           .subVectors(_tmpPosB, _tmpPosA)
           .multiplyScalar(1 / (2 * dt))
           .applyQuaternion(invOriginRot);
-        encodeFeatureVector3(outVec, dstOff, _tmpVec, ch.stripY, ch.normalize);
+        encodeFeatureVector3(
+          outVec,
+          dstOff,
+          _tmpVec,
+          ch.stripY,
+          ch.normalize ? 'clamp_unit' : false,
+        );
       } else if (ch.kind === 'heading') {
         sampleClipRootTransformExtended(
           clip,
@@ -317,7 +336,13 @@ export function extractClipFeatureVectorAtTime(
             .multiplyScalar(1 / (2 * dt))
             .applyQuaternion(invOriginRot);
         }
-        encodeFeatureVector3(outVec, dstOff, _tmpVec, ch.stripY, ch.normalize);
+        encodeFeatureVector3(
+          outVec,
+          dstOff,
+          _tmpVec,
+          ch.stripY,
+          ch.normalize ? 'clamp_unit' : false,
+        );
       } else if (ch.kind === 'heading') {
         poseCur.getComponentMatrix(boneIdx, _tmpMat);
         _tmpMat.decompose(_tmpVecA, _tmpQuat, _tmpScale);
@@ -666,8 +691,11 @@ export class PoseSearchKDTree {
 // ==================== PoseSearchIndex Container ====================
 
 export class PoseSearchIndex {
+  public readonly dbPath: string;
   public readonly dbDoc: PoseSearchDatabaseDoc;
+  public readonly schemaPath: string;
   public readonly schema: CompiledSchema;
+  public readonly normalizationSource: 'self' | 'normalization_set';
   public readonly values: Float32Array;
   public readonly weightsSqrt: Float32Array;
   public readonly deviations: Float32Array;
@@ -679,12 +707,16 @@ export class PoseSearchIndex {
 
   public readonly poseMetadata: IndexedPoseMetadata[];
   public readonly assets: SearchIndexAsset[];
+  public readonly assetsByAnimPath: Map<string, SearchIndexAsset[]>;
   public readonly clipsByAnimPath: Map<string, DojoAnimClip>;
   public readonly stats: SearchIndexStats;
 
   constructor(params: {
+    dbPath?: string;
     dbDoc: PoseSearchDatabaseDoc;
+    schemaPath?: string;
     schema: CompiledSchema;
+    normalizationSource?: 'self' | 'normalization_set';
     values: Float32Array;
     weightsSqrt: Float32Array;
     deviations: Float32Array;
@@ -698,8 +730,11 @@ export class PoseSearchIndex {
     clipsByAnimPath: Map<string, DojoAnimClip>;
     stats: SearchIndexStats;
   }) {
+    this.dbPath = params.dbPath ?? '';
     this.dbDoc = params.dbDoc;
+    this.schemaPath = params.schemaPath ?? params.dbDoc.schemaPath ?? '';
     this.schema = params.schema;
+    this.normalizationSource = params.normalizationSource ?? 'self';
     this.values = params.values;
     this.weightsSqrt = params.weightsSqrt;
     this.deviations = params.deviations;
@@ -712,6 +747,22 @@ export class PoseSearchIndex {
     this.assets = params.assets;
     this.clipsByAnimPath = params.clipsByAnimPath;
     this.stats = params.stats;
+
+    const byPath = new Map<string, SearchIndexAsset[]>();
+    for (let i = 0; i < params.assets.length; i++) {
+      const a = params.assets[i];
+      let list = byPath.get(a.animPath);
+      if (!list) {
+        list = [];
+        byPath.set(a.animPath, list);
+      }
+      list.push(a);
+    }
+    this.assetsByAnimPath = byPath;
+  }
+
+  public getFirstAssetByAnimPath(animPath: string): SearchIndexAsset | undefined {
+    return this.assetsByAnimPath.get(animPath)?.[0];
   }
 
   public get numPoses(): number {
@@ -752,19 +803,71 @@ export class PoseSearchIndex {
 
   /**
    * Finds the indexed pose closest to (animPath, time) for Continuing Pose evaluation.
+   * Uses O(1) Map lookup by animPath + O(log P) binary search over poseMetadata[].time
+   * so clips with ExcludeFromDatabase gaps always resolve to the exact pose.
    */
   public findPoseIndexForClipTime(animPath: string, time: number): number {
-    const sr = this.schema.sampleRate;
-    for (const a of this.assets) {
-      if (a.animPath !== animPath) continue;
-      let offset = Math.round(time * sr) - a.firstSampleIdx;
-      if (a.looping) {
-        if (a.poseCount <= 0) continue;
-        offset = ((offset % a.poseCount) + a.poseCount) % a.poseCount;
-        return a.firstPoseIdx + offset;
+    const candidates = this.assetsByAnimPath.get(animPath);
+    if (!candidates) return -1;
+    const maxTol = Math.max(0.06, 1.5 / Math.max(10, this.schema.sampleRate));
+
+    for (let i = 0; i < candidates.length; i++) {
+      const a = candidates[i];
+      if (a.poseCount <= 0) continue;
+
+      let queryT = time;
+      if (a.looping && a.duration > 1e-4) {
+        queryT = ((time % a.duration) + a.duration) % a.duration;
       }
-      if (offset >= 0 && offset < a.poseCount) {
-        return a.firstPoseIdx + offset;
+
+      const start = a.firstPoseIdx;
+      const end = start + a.poseCount - 1;
+      const firstT = this.poseMetadata[start].time;
+      const lastT = this.poseMetadata[end].time;
+
+      if (!a.looping && (queryT < firstT - maxTol || queryT > lastT + maxTol)) {
+        continue;
+      }
+
+      // Binary search for first pose with time >= queryT
+      let lo = start;
+      let hi = end;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (this.poseMetadata[mid].time < queryT) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+
+      let bestIdx = lo;
+      let bestDist = Math.abs(this.poseMetadata[lo].time - queryT);
+      if (lo > start) {
+        const prevDist = Math.abs(this.poseMetadata[lo - 1].time - queryT);
+        if (prevDist < bestDist) {
+          bestDist = prevDist;
+          bestIdx = lo - 1;
+        }
+      }
+
+      if (a.looping) {
+        // Check wrap-around distance across loop seam
+        const wrapFirstDist = Math.abs(firstT + a.duration - queryT);
+        if (wrapFirstDist < bestDist) {
+          bestDist = wrapFirstDist;
+          bestIdx = start;
+        }
+        const wrapLastDist = Math.abs(queryT + a.duration - lastT);
+        if (wrapLastDist < bestDist) {
+          bestDist = wrapLastDist;
+          bestIdx = end;
+        }
+        return bestIdx;
+      }
+
+      if (bestDist <= maxTol) {
+        return bestIdx;
       }
     }
     return -1;
@@ -822,6 +925,8 @@ export class PoseSearchIndex {
 
 // ==================== Offline Index Builder (UE 5.8 PoseSearchDerivedData) ====================
 
+const MIN_FEATURE_MEAN_DEVIATION = 0.1;
+
 function computeNormalizationGroupKey(ch: CompiledFeatureChannel): string {
   if (ch.normalizationGroup) {
     return `grp:${ch.kind}:${ch.cardinality}:${ch.normalizationGroup}`;
@@ -830,15 +935,67 @@ function computeNormalizationGroupKey(ch: CompiledFeatureChannel): string {
 }
 
 /**
- * Builds a complete PoseSearchIndex (feature matrix, MAD deviations, normalized weightsSqrt,
- * Jacobi PCA projection & explained variance, KD-Tree, and SearchStats).
+ * Semantic key used across multiple databases/schemas inside a NormalizationSet
+ * (UE 5.8 NormalizeWithCommonSchema). Channels with the same physical feature
+ * definition (or explicit normalizationGroup) pool their raw samples to compute
+ * a single shared MAD deviation.
  */
-export function buildPoseSearchIndex(
+export function computeCommonChannelNormalizationKey(
+  ch: CompiledFeatureChannel,
+): string {
+  if (ch.normalizationGroup) {
+    return `grp:${ch.source}:${ch.kind}:${ch.cardinality}:${ch.stripY ? 1 : 0}:${ch.normalize ? 1 : 0}:${ch.normalizationGroup}`;
+  }
+  return `sem:${ch.source}:${ch.kind}:${ch.cardinality}:${ch.stripY ? 1 : 0}:${ch.normalize ? 1 : 0}:${ch.sampleTimeOffset.toFixed(4)}:${ch.boneName}:${ch.headingAxis}`;
+}
+
+export interface ExtractedDatabaseRawFeatures {
+  dbPath: string;
+  dbDoc: PoseSearchDatabaseDoc;
+  schemaPath: string;
+  schema: CompiledSchema;
+  values: Float32Array;
+  poseMetadata: IndexedPoseMetadata[];
+  assets: SearchIndexAsset[];
+  clipsByAnimPath: Map<string, DojoAnimClip>;
+  activeAssets: number;
+  averageSpeed: number;
+  maxSpeed: number;
+  averageAcceleration: number;
+  maxAcceleration: number;
+  extractTimeMs: number;
+}
+
+export interface NormalizationChannelDeviationSummary {
+  groupKey: string;
+  label: string;
+  source: CompiledFeatureChannel['source'];
+  cardinality: number;
+  deviation: number;
+  sampleCount: number;
+  schemaNames: string[];
+}
+
+export interface NormalizationSetBuildResult {
+  indicesByPath: Map<string, PoseSearchIndex>;
+  sharedDeviationsByGroupKey: Map<string, number>;
+  channelSummaries: NormalizationChannelDeviationSummary[];
+  totalPoses: number;
+  totalBuildTimeMs: number;
+}
+
+/**
+ * Stage A: Extracts un-normalized feature matrix, pose metadata, assets, and
+ * motion statistics for a single database without running MAD/PCA/KD-Tree yet.
+ */
+export function extractDatabaseRawFeatures(
   dbDoc: PoseSearchDatabaseDoc,
   schema: CompiledSchema,
   skeleton: DojoSkeleton,
   clipsByAnimPath: Map<string, DojoAnimClip>,
-): PoseSearchIndex {
+  dbPath = '',
+  schemaPath = dbDoc.schemaPath ?? '',
+): ExtractedDatabaseRawFeatures {
   const buildStart = performance.now();
   const dim = schema.cardinality;
   const sr = schema.sampleRate;
@@ -881,22 +1038,29 @@ export function buildPoseSearchIndex(
       ? Math.min(clip.duration, entry.samplingRange[1])
       : clip.duration;
 
-    const isLooping = clip.loop && !hasCustomRange;
+    const isLooping =
+      entry.loopingOverride === 'loop'
+        ? true
+        : entry.loopingOverride === 'no_loop'
+          ? false
+          : clip.loop && !hasCustomRange;
     if (!isLooping) {
       minT = Math.max(minT, dbDoc.excludeFromDatabaseStart);
       maxT = Math.min(maxT, clip.duration + dbDoc.excludeFromDatabaseEnd);
     }
 
     if (maxT < minT) {
-      // Fallback so short non-looping clips still index at least their midpoint
       minT = 0;
       maxT = Math.max(0, clip.duration * 0.5);
     }
 
     const firstSampleIdx = Math.ceil(minT * sr);
     let lastSampleIdx = Math.floor(maxT * sr);
-    // Avoid duplicating exact start/end frame on looping clips
-    if (isLooping && lastSampleIdx > firstSampleIdx && lastSampleIdx / sr >= clip.duration - 1e-4) {
+    if (
+      isLooping &&
+      lastSampleIdx > firstSampleIdx &&
+      lastSampleIdx / sr >= clip.duration - 1e-4
+    ) {
       lastSampleIdx--;
     }
     if (lastSampleIdx < firstSampleIdx) {
@@ -915,22 +1079,32 @@ export function buildPoseSearchIndex(
     for (let sIdx = firstSampleIdx; sIdx <= lastSampleIdx; sIdx++) {
       const t = Math.min(clip.duration, sIdx / sr);
 
-      // Evaluate PoseSearch NotifyStates authored in .danim timeline
       let excluded = false;
       let blockTransition = false;
       let notifyCostAddend = 0;
       for (const ns of danimStates) {
         if (t >= ns.startTime && t <= ns.startTime + ns.duration) {
-          if (ns.type === 'PoseSearchExclude') {
+          if (
+            ns.type === 'PoseSearchExclude' ||
+            ns.type === 'AnimNotifyState_PoseSearchExcludeFromDatabase'
+          ) {
             excluded = true;
             break;
-          } else if (ns.type === 'PoseSearchBlockTransition') {
+          } else if (
+            ns.type === 'PoseSearchBlockTransition' ||
+            ns.type === 'AnimNotifyState_PoseSearchBlockTransition'
+          ) {
             blockTransition = true;
-          } else if (ns.type === 'PoseSearchModifyCost') {
+          } else if (
+            ns.type === 'PoseSearchModifyCost' ||
+            ns.type === 'AnimNotifyState_PoseSearchModifyCost'
+          ) {
             const add =
               typeof ns.payload?.costAddend === 'number'
                 ? ns.payload.costAddend
-                : 0;
+                : typeof ns.payload?.costModifier === 'number'
+                  ? ns.payload.costModifier
+                  : 0;
             notifyCostAddend += add;
           }
         }
@@ -948,7 +1122,6 @@ export function buildPoseSearchIndex(
       );
       rawChunks.push(new Float32Array(tempVec));
 
-      // Compute planar speed & acceleration for Database Stats
       sampleClipRootTransformExtended(clip, skeleton, t - dt, rPosA, rRotA);
       sampleClipRootTransformExtended(clip, skeleton, t + dt, rPosB, rRotB);
       rVel.subVectors(rPosB, rPosA).multiplyScalar(1 / (2 * dt));
@@ -1010,66 +1183,112 @@ export function buildPoseSearchIndex(
     values.set(rawChunks[i], i * dim);
   }
 
-  // 1) Calculate Mean Absolute Deviations per Normalization Group (UE 5.8 FMeanDeviationCalculator)
+  return {
+    dbPath,
+    dbDoc,
+    schemaPath,
+    schema,
+    values,
+    poseMetadata,
+    assets,
+    clipsByAnimPath,
+    activeAssets,
+    averageSpeed: numPoses > 0 ? totalSpeed / numPoses : 0,
+    maxSpeed,
+    averageAcceleration: accelSamples > 0 ? totalAccel / accelSamples : 0,
+    maxAcceleration: maxAccel,
+    extractTimeMs: performance.now() - buildStart,
+  };
+}
+
+/**
+ * Computes single-database MAD deviations per normalization group.
+ */
+function computeSelfDeviations(raw: ExtractedDatabaseRawFeatures): Float32Array {
+  const { schema, values } = raw;
+  const dim = schema.cardinality;
+  const numPoses = raw.poseMetadata.length;
   const deviations = new Float32Array(dim);
   deviations.fill(1.0);
 
-  if (numPoses > 0 && schema.doc.dataPreprocessor !== 'none') {
-    const groups = new Map<string, CompiledFeatureChannel[]>();
-    for (const ch of schema.channels) {
-      const key = computeNormalizationGroupKey(ch);
-      let list = groups.get(key);
-      if (!list) {
-        list = [];
-        groups.set(key, list);
+  if (numPoses === 0 || schema.doc.dataPreprocessor === 'none') {
+    return deviations;
+  }
+
+  const groups = new Map<string, CompiledFeatureChannel[]>();
+  for (const ch of schema.channels) {
+    const key = computeNormalizationGroupKey(ch);
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push(ch);
+  }
+
+  for (const groupChannels of groups.values()) {
+    const card = groupChannels[0].cardinality;
+    if (card <= 0) continue;
+
+    const totalRows = numPoses * groupChannels.length;
+    const meanVec = new Float64Array(card);
+
+    for (const ch of groupChannels) {
+      for (let p = 0; p < numPoses; p++) {
+        const base = p * dim + ch.offset;
+        for (let c = 0; c < card; c++) {
+          meanVec[c] += values[base + c];
+        }
       }
-      list.push(ch);
+    }
+    for (let c = 0; c < card; c++) {
+      meanVec[c] /= totalRows;
     }
 
-    const MIN_FEATURE_MEAN_DEVIATION = 0.1;
-
-    for (const groupChannels of groups.values()) {
-      const card = groupChannels[0].cardinality;
-      if (card <= 0) continue;
-
-      const totalRows = numPoses * groupChannels.length;
-      const meanVec = new Float64Array(card);
-
-      for (const ch of groupChannels) {
-        for (let p = 0; p < numPoses; p++) {
-          const base = p * dim + ch.offset;
-          for (let c = 0; c < card; c++) {
-            meanVec[c] += values[base + c];
-          }
-        }
-      }
-      for (let c = 0; c < card; c++) {
-        meanVec[c] /= totalRows;
-      }
-
-      let normSum = 0;
-      for (const ch of groupChannels) {
-        for (let p = 0; p < numPoses; p++) {
-          const base = p * dim + ch.offset;
-          let sq = 0;
-          for (let c = 0; c < card; c++) {
-            const diff = values[base + c] - meanVec[c];
-            sq += diff * diff;
-          }
-          normSum += Math.sqrt(sq);
-        }
-      }
-
-      const mad = normSum / totalRows;
-      const dev = mad > MIN_FEATURE_MEAN_DEVIATION ? mad : 1.0;
-
-      for (const ch of groupChannels) {
+    let normSum = 0;
+    for (const ch of groupChannels) {
+      for (let p = 0; p < numPoses; p++) {
+        const base = p * dim + ch.offset;
+        let sq = 0;
         for (let c = 0; c < card; c++) {
-          deviations[ch.offset + c] = dev;
+          const diff = values[base + c] - meanVec[c];
+          sq += diff * diff;
         }
+        normSum += Math.sqrt(sq);
+      }
+    }
+
+    const mad = normSum / totalRows;
+    const dev = mad > MIN_FEATURE_MEAN_DEVIATION ? mad : 1.0;
+
+    for (const ch of groupChannels) {
+      for (let c = 0; c < card; c++) {
+        deviations[ch.offset + c] = dev;
       }
     }
   }
+
+  return deviations;
+}
+
+/**
+ * Stage B (single database): Given raw extracted features and either self or shared
+ * MAD deviations, computes weightsSqrt, Jacobi PCA projection, KD-Tree, and PoseSearchIndex.
+ */
+export function assemblePoseSearchIndexFromRaw(
+  raw: ExtractedDatabaseRawFeatures,
+  overrideDeviations?: Float32Array,
+  normalizationSource: 'self' | 'normalization_set' = 'self',
+): PoseSearchIndex {
+  const stageBStart = performance.now();
+  const { dbDoc, schema, values, poseMetadata, assets, clipsByAnimPath } = raw;
+  const dim = schema.cardinality;
+  const numPoses = poseMetadata.length;
+
+  const deviations =
+    overrideDeviations && overrideDeviations.length === dim
+      ? new Float32Array(overrideDeviations)
+      : computeSelfDeviations(raw);
 
   // 2) Preprocess WeightsSqrt (UE 5.8 PreprocessSearchIndexWeights)
   const weightsSqrt = new Float32Array(dim);
@@ -1083,7 +1302,8 @@ export function buildPoseSearchIndex(
   }
 
   if (
-    schema.doc.dataPreprocessor === 'normalize' &&
+    (schema.doc.dataPreprocessor === 'normalize' ||
+      schema.doc.dataPreprocessor === 'normalize_with_common_schema') &&
     weightSum > 1e-6
   ) {
     const invSum = 1 / weightSum;
@@ -1102,7 +1322,13 @@ export function buildPoseSearchIndex(
   // 3) PCA Projection (Jacobi Symmetric Eigensolver on Weighted Centered Covariance Matrix)
   const pcaComponents =
     dim > 0 && numPoses > 0
-      ? Math.max(1, Math.min(dim, Math.min(64, Math.round(dbDoc.numberOfPrincipalComponents || 4))))
+      ? Math.max(
+          1,
+          Math.min(
+            dim,
+            Math.min(64, Math.round(dbDoc.numberOfPrincipalComponents || 4)),
+          ),
+        )
       : 0;
 
   const mean = new Float32Array(dim);
@@ -1111,7 +1337,6 @@ export function buildPoseSearchIndex(
   let pcaExplainedVariance = 0;
 
   if (numPoses > 0 && dim > 0 && pcaComponents > 0) {
-    // Weighted values & column mean
     const weighted = new Float64Array(numPoses * dim);
     const mean64 = new Float64Array(dim);
 
@@ -1128,7 +1353,6 @@ export function buildPoseSearchIndex(
       mean[d] = mean64[d];
     }
 
-    // Center weighted values
     for (let p = 0; p < numPoses; p++) {
       const base = p * dim;
       for (let d = 0; d < dim; d++) {
@@ -1136,7 +1360,6 @@ export function buildPoseSearchIndex(
       }
     }
 
-    // Symmetric covariance matrix = (Centered^T * Centered) / max(1, N - 1)
     const cov = new Float64Array(dim * dim);
     const invDenom = 1 / Math.max(1, numPoses - 1);
     for (let p = 0; p < numPoses; p++) {
@@ -1175,14 +1398,14 @@ export function buildPoseSearchIndex(
     }
     pcaExplainedVariance = totalVar > 1e-8 ? accVar / totalVar : 1.0;
 
-    // Project all poses into PCA subspace
     for (let p = 0; p < numPoses; p++) {
       const wBase = p * dim;
       const pBase = p * pcaComponents;
       for (let k = 0; k < pcaComponents; k++) {
         let sum = 0;
         for (let d = 0; d < dim; d++) {
-          sum += weighted[wBase + d] * pcaProjectionMatrix[d * pcaComponents + k];
+          sum +=
+            weighted[wBase + d] * pcaProjectionMatrix[d * pcaComponents + k];
         }
         pcaValues[pBase + k] = sum;
       }
@@ -1206,7 +1429,7 @@ export function buildPoseSearchIndex(
     );
   }
 
-  const buildTimeMs = performance.now() - buildStart;
+  const buildTimeMs = raw.extractTimeMs + (performance.now() - stageBStart);
   const memoryBytes =
     values.byteLength +
     weightsSqrt.byteLength +
@@ -1219,21 +1442,24 @@ export function buildPoseSearchIndex(
   const stats: SearchIndexStats = {
     totalPoses: numPoses,
     totalAssets: dbDoc.assets.length,
-    activeAssets,
+    activeAssets: raw.activeAssets,
     cardinality: dim,
     pcaComponents,
     pcaExplainedVariance,
-    averageSpeed: numPoses > 0 ? totalSpeed / numPoses : 0,
-    maxSpeed,
-    averageAcceleration: accelSamples > 0 ? totalAccel / accelSamples : 0,
-    maxAcceleration: maxAccel,
+    averageSpeed: raw.averageSpeed,
+    maxSpeed: raw.maxSpeed,
+    averageAcceleration: raw.averageAcceleration,
+    maxAcceleration: raw.maxAcceleration,
     memoryBytes,
     buildTimeMs,
   };
 
   return new PoseSearchIndex({
+    dbPath: raw.dbPath,
     dbDoc,
+    schemaPath: raw.schemaPath,
     schema,
+    normalizationSource,
     values,
     weightsSqrt,
     deviations,
@@ -1247,4 +1473,186 @@ export function buildPoseSearchIndex(
     clipsByAnimPath,
     stats,
   });
+}
+
+/**
+ * Stage B (NormalizationSet): Pools raw feature slices across all member databases
+ * by semantic channel/normalizationGroup key, computes unified MAD deviations, and
+ * assembles each member's PoseSearchIndex using the shared scale.
+ */
+export function buildNormalizedPoseSearchIndices(
+  rawEntries: ExtractedDatabaseRawFeatures[],
+): NormalizationSetBuildResult {
+  const startMs = performance.now();
+
+  interface GroupBucket {
+    groupKey: string;
+    label: string;
+    source: CompiledFeatureChannel['source'];
+    cardinality: number;
+    schemaNames: Set<string>;
+    refs: Array<{ raw: ExtractedDatabaseRawFeatures; ch: CompiledFeatureChannel }>;
+  }
+
+  const buckets = new Map<string, GroupBucket>();
+  let totalPoses = 0;
+
+  for (const raw of rawEntries) {
+    totalPoses += raw.poseMetadata.length;
+    if (raw.schema.doc.dataPreprocessor === 'none') continue;
+    for (const ch of raw.schema.channels) {
+      if (ch.cardinality <= 0) continue;
+      const key = computeCommonChannelNormalizationKey(ch);
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = {
+          groupKey: key,
+          label: ch.normalizationGroup
+            ? `${ch.label} [grp:${ch.normalizationGroup}]`
+            : ch.label,
+          source: ch.source,
+          cardinality: ch.cardinality,
+          schemaNames: new Set<string>(),
+          refs: [],
+        };
+        buckets.set(key, bucket);
+      }
+      bucket.schemaNames.add(raw.schema.doc.name || raw.schemaPath);
+      bucket.refs.push({ raw, ch });
+    }
+  }
+
+  const sharedDeviationsByGroupKey = new Map<string, number>();
+  const channelSummaries: NormalizationChannelDeviationSummary[] = [];
+
+  for (const bucket of buckets.values()) {
+    const card = bucket.cardinality;
+    let totalRows = 0;
+    for (const ref of bucket.refs) {
+      totalRows += ref.raw.poseMetadata.length;
+    }
+
+    if (totalRows === 0) {
+      sharedDeviationsByGroupKey.set(bucket.groupKey, 1.0);
+      channelSummaries.push({
+        groupKey: bucket.groupKey,
+        label: bucket.label,
+        source: bucket.source,
+        cardinality: card,
+        deviation: 1.0,
+        sampleCount: 0,
+        schemaNames: Array.from(bucket.schemaNames),
+      });
+      continue;
+    }
+
+    const meanVec = new Float64Array(card);
+    for (const { raw, ch } of bucket.refs) {
+      const n = raw.poseMetadata.length;
+      const dim = raw.schema.cardinality;
+      const vals = raw.values;
+      for (let p = 0; p < n; p++) {
+        const base = p * dim + ch.offset;
+        for (let c = 0; c < card; c++) {
+          meanVec[c] += vals[base + c];
+        }
+      }
+    }
+    for (let c = 0; c < card; c++) {
+      meanVec[c] /= totalRows;
+    }
+
+    let normSum = 0;
+    for (const { raw, ch } of bucket.refs) {
+      const n = raw.poseMetadata.length;
+      const dim = raw.schema.cardinality;
+      const vals = raw.values;
+      for (let p = 0; p < n; p++) {
+        const base = p * dim + ch.offset;
+        let sq = 0;
+        for (let c = 0; c < card; c++) {
+          const diff = vals[base + c] - meanVec[c];
+          sq += diff * diff;
+        }
+        normSum += Math.sqrt(sq);
+      }
+    }
+
+    const mad = normSum / totalRows;
+    const dev = mad > MIN_FEATURE_MEAN_DEVIATION ? mad : 1.0;
+    sharedDeviationsByGroupKey.set(bucket.groupKey, dev);
+
+    channelSummaries.push({
+      groupKey: bucket.groupKey,
+      label: bucket.label,
+      source: bucket.source,
+      cardinality: card,
+      deviation: dev,
+      sampleCount: totalRows,
+      schemaNames: Array.from(bucket.schemaNames),
+    });
+  }
+
+  const indicesByPath = new Map<string, PoseSearchIndex>();
+  for (const raw of rawEntries) {
+    const dim = raw.schema.cardinality;
+    let overrideDeviations: Float32Array | undefined;
+    if (raw.schema.doc.dataPreprocessor !== 'none') {
+      overrideDeviations = new Float32Array(dim);
+      overrideDeviations.fill(1.0);
+      for (const ch of raw.schema.channels) {
+        const key = computeCommonChannelNormalizationKey(ch);
+        const dev = sharedDeviationsByGroupKey.get(key) ?? 1.0;
+        for (let c = 0; c < ch.cardinality; c++) {
+          overrideDeviations[ch.offset + c] = dev;
+        }
+      }
+    }
+
+    const idx = assemblePoseSearchIndexFromRaw(
+      raw,
+      overrideDeviations,
+      'normalization_set',
+    );
+    indicesByPath.set(raw.dbPath || raw.dbDoc.name, idx);
+  }
+
+  const totalBuildTimeMs =
+    rawEntries.reduce((acc, r) => acc + r.extractTimeMs, 0) +
+    (performance.now() - startMs);
+
+  return {
+    indicesByPath,
+    sharedDeviationsByGroupKey,
+    channelSummaries,
+    totalPoses,
+    totalBuildTimeMs,
+  };
+}
+
+/**
+ * Builds a complete PoseSearchIndex for a single database (backward-compatible entrypoint).
+ */
+export function buildPoseSearchIndex(
+  dbDoc: PoseSearchDatabaseDoc,
+  schema: CompiledSchema,
+  skeleton: DojoSkeleton,
+  clipsByAnimPath: Map<string, DojoAnimClip>,
+  dbPath = '',
+  overrideDeviations?: Float32Array,
+  normalizationSource: 'self' | 'normalization_set' = 'self',
+): PoseSearchIndex {
+  const raw = extractDatabaseRawFeatures(
+    dbDoc,
+    schema,
+    skeleton,
+    clipsByAnimPath,
+    dbPath,
+    dbDoc.schemaPath,
+  );
+  return assemblePoseSearchIndexFromRaw(
+    raw,
+    overrideDeviations,
+    normalizationSource,
+  );
 }

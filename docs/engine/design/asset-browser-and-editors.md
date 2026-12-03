@@ -60,7 +60,10 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 采用 UE5 `Content Drawer` 交互范式，支持两种形态无缝切换：
 - **临时抽屉形态**：通过底部状态栏按钮或 `Cmd/Ctrl + Space` 瞬时滑出，支持拖拽顶边调高，点击外部或 `Esc` 收回。
 - **正式 Dock Panel 形态**：点击抽屉右上角 `Dock in Layout` 即可停靠进当前工作区布局树底部（与 Viewport 垂直平分空间、零遮挡）。
-- **核心能力**：左侧递归目录树与资产计数、新建目录、类型分段过滤（`All / Models / Anims`）、实时检索、拖拽/按钮导入外部 `.glb / .gltf / .danim`、双击打开专属编辑界面、重命名与删除。
+- **核心能力**：左侧递归目录树与资产计数、面包屑与目录前进/后退历史栈、新建目录、类型分段过滤（`All / Models / Anims / Motion`）、实时检索、三档缩放滑块（含 `Ctrl + Wheel`）、拖拽/按钮导入外部 `.glb / .gltf / .danim`、双击打开专属编辑界面、重命名与删除。
+- **全局鼠标侧键劫持与分层路由（`src/ui/navigation/mouseNavInterceptor.ts`）**：
+  - 采用 **DOM 事件拦截（`mousedown` / `mouseup` / `auxclick` 的 `button 3 & 4` + `keydown` 的 `BrowserBack` / `BrowserForward` / `Alt + ArrowLeft/Right`）+ History 三槽同 URL 哨兵（`back ← center → forward`）** 双层机制，兼容绕过 DOM 直接走系统 `WM_APPCOMMAND` 的鼠标驱动，彻底防止误触浏览器的页面后退/前进离开 Dojo。
+  - 按上下文优先级路由：**Content Drawer 打开态（优先级 30） > 鼠标悬停或焦点所在的 Docked 资源浏览器（优先级 20，执行文件夹目录前进/后退） > 全局工作区与已打开资产页签访问历史（优先级 0，执行页签切换前进/后退）**。
 
 ---
 
@@ -84,11 +87,11 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 ## 6. 动画时间轴专属编辑界面（`src/ui/editors/AnimEditorView.tsx` + `AnimTimeline.tsx`）
 
 运行在独立 `AssetPreviewScene` 中，基于 `DojoDockWorkspace` 组织零损编辑 `.danim` 的多面板布局：
-- **左侧边栏（默认收起）`Preview & Notifies`**：切换预览模型（带一键跳转模型编辑器）、骨名匹配进度条、当前活跃 `NotifyState` 进度与近期 `Notify` 事件流。
-- **中央 `Viewport`**：实时预览骨骼动画与 `HitboxWindow` 3D 判定球。
+- **中央 `Viewport`**：实时预览骨骼动画与 `HitboxWindow` 3D 判定球；顶部工具条内嵌紧凑 Preview Mesh 选择器（支持搜索与虚拟化列表、快速切回内置假人及跳转模型编辑器），切换模型时无缝保留当前播放帧与暂停态，并将偏好持久化至 `.danim` 的 `editor.previewModelPath`（重导同名 `.glb` 自动保留）。
+- **左侧边栏（默认收起）`Preview & Notifies`**：预览模型切换与骨名匹配诊断（含未匹配轨道提示）、当前活跃 `NotifyState` 进度与近期 `Notify` 事件流。
 - **底部 `Timeline`（正式 Dock Panel，与视口零遮挡）**：
   - 极简图标传输栏（起点 / 单帧步进 / 播放暂停 `Space` / 倍速下拉 / 循环 / `+ Add` 聚类下拉 / 帧吸附 / `SpinBox` 缩放 / 保存 `Cmd/Ctrl + S`）。
   - 标尺 Scrubbing、`Sections & SyncMarkers`、`Notify & NotifyState` 多轨道（拖拽改时间、左右手柄调 `duration`）、`Float Curves`（双击加关键帧、2D 拖拽调值）。
 - **右侧 `Details`（上下文敏感 K-V）**：
   - 选中时间轴任意条目时编辑对应 K-V 属性与 JSON Payload（`HitboxWindow` 提供 `Attach To` 选择器与 `Radius` SpinBox）；
-  - 未选中条目时编辑动画全局、Root Motion 轴向掩码及 Blend & Additive 属性。
+  - 未选中条目时编辑动画全局属性、`Preview Mesh`（含 `Preview Model` 选择/重置与 `Bone Match` 未匹配轨道诊断）、Root Motion 轴向掩码及 Blend & Additive 属性。

@@ -1,13 +1,16 @@
 import React, {
   createContext,
   forwardRef,
+  memo,
   useCallback,
   useContext,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import {
   DockviewApi,
@@ -35,6 +38,7 @@ import {
   useContextMenu,
 } from '../primitives/ContextMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
+import { useTabActivity } from '../editors/useAssetEditorLifecycle';
 
 export type SidebarSide = 'left' | 'right';
 
@@ -99,8 +103,157 @@ const DOJO_DOCK_THEME: DockviewTheme = {
   tabGroupIndicator: 'none',
 };
 
+interface DockTabMeta {
+  title: string;
+  icon?: React.ReactNode;
+  closable: boolean;
+  minimizable: boolean;
+  defaultSidebarSide: SidebarSide;
+  dirty: boolean;
+}
+
+/**
+ * Per-panel reactive store so updating one panel's `render` closure (e.g. a
+ * 20Hz Viewport) never forces sibling DockPanelSlots or Tabs to re-render.
+ */
+class DockPanelStore {
+  private latestDefs = new Map<string, DockPanelDef>();
+  private committedDefs = new Map<string, DockPanelDef>();
+  private tabMetaCache = new Map<string, DockTabMeta>();
+  private slotListeners = new Map<string, Set<() => void>>();
+  private tabListeners = new Map<string, Set<() => void>>();
+
+  public setLatest(panels: DockPanelDef[]): void {
+    this.latestDefs.clear();
+    for (let i = 0; i < panels.length; i++) {
+      this.latestDefs.set(panels[i].id, panels[i]);
+    }
+  }
+
+  public commit(panels: DockPanelDef[]): void {
+    const nextIds = new Set<string>();
+    const changedSlots: string[] = [];
+    const changedTabs: string[] = [];
+
+    for (let i = 0; i < panels.length; i++) {
+      const def = panels[i];
+      nextIds.add(def.id);
+      const prev = this.committedDefs.get(def.id);
+      this.committedDefs.set(def.id, def);
+
+      if (!prev || prev.render !== def.render) {
+        changedSlots.push(def.id);
+      }
+
+      const prevMeta = this.tabMetaCache.get(def.id);
+      const closable = def.closable ?? true;
+      const minimizable = def.minimizable ?? true;
+      const defaultSidebarSide = def.defaultSidebarSide ?? 'right';
+      const dirty = Boolean(def.dirty);
+
+      if (
+        !prevMeta ||
+        prevMeta.title !== def.title ||
+        prevMeta.closable !== closable ||
+        prevMeta.minimizable !== minimizable ||
+        prevMeta.defaultSidebarSide !== defaultSidebarSide ||
+        prevMeta.dirty !== dirty
+      ) {
+        this.tabMetaCache.set(def.id, {
+          title: def.title,
+          icon: def.icon,
+          closable,
+          minimizable,
+          defaultSidebarSide,
+          dirty,
+        });
+        changedTabs.push(def.id);
+      }
+    }
+
+    for (const id of Array.from(this.committedDefs.keys())) {
+      if (!nextIds.has(id)) {
+        this.committedDefs.delete(id);
+        this.tabMetaCache.delete(id);
+        changedSlots.push(id);
+        changedTabs.push(id);
+      }
+    }
+
+    for (let i = 0; i < changedSlots.length; i++) {
+      const set = this.slotListeners.get(changedSlots[i]);
+      if (set) {
+        for (const fn of set) fn();
+      }
+    }
+    for (let i = 0; i < changedTabs.length; i++) {
+      const set = this.tabListeners.get(changedTabs[i]);
+      if (set) {
+        for (const fn of set) fn();
+      }
+    }
+  }
+
+  public getDef(id: string): DockPanelDef | undefined {
+    return this.committedDefs.get(id) ?? this.latestDefs.get(id);
+  }
+
+  public getRender(id: string): (() => React.ReactNode) | undefined {
+    return (this.committedDefs.get(id) ?? this.latestDefs.get(id))?.render;
+  }
+
+  public getTabMeta(id: string): DockTabMeta | undefined {
+    let meta = this.tabMetaCache.get(id);
+    if (!meta) {
+      const def = this.latestDefs.get(id);
+      if (def) {
+        meta = {
+          title: def.title,
+          icon: def.icon,
+          closable: def.closable ?? true,
+          minimizable: def.minimizable ?? true,
+          defaultSidebarSide: def.defaultSidebarSide ?? 'right',
+          dirty: Boolean(def.dirty),
+        };
+        this.tabMetaCache.set(id, meta);
+      }
+    }
+    return meta;
+  }
+
+  public subscribeSlot(id: string, listener: () => void): () => void {
+    let set = this.slotListeners.get(id);
+    if (!set) {
+      set = new Set();
+      this.slotListeners.set(id, set);
+    }
+    set.add(listener);
+    return () => {
+      set?.delete(listener);
+      if (set && set.size === 0) {
+        this.slotListeners.delete(id);
+      }
+    };
+  }
+
+  public subscribeTab(id: string, listener: () => void): () => void {
+    let set = this.tabListeners.get(id);
+    if (!set) {
+      set = new Set();
+      this.tabListeners.set(id, set);
+    }
+    set.add(listener);
+    return () => {
+      set?.delete(listener);
+      if (set && set.size === 0) {
+        this.tabListeners.delete(id);
+      }
+    };
+  }
+}
+
 interface DockRuntimeContextValue {
-  panelMap: Map<string, DockPanelDef>;
+  panelStore: DockPanelStore;
   minimizePanel: (panelId: string, side?: SidebarSide) => void;
   closePanel: (panelId: string) => void;
   toggleFloatGroup: (groupId: string) => void;
@@ -110,19 +263,49 @@ interface DockRuntimeContextValue {
 
 const DockRuntimeContext = createContext<DockRuntimeContextValue | null>(null);
 
-function DockPanelSlot({ api }: IDockviewPanelProps) {
-  const ctx = useContext(DockRuntimeContext);
-  const def = ctx?.panelMap.get(api.id);
-  if (!def) return null;
-  return <>{def.render()}</>;
-}
+const noopUnsub = () => () => {};
 
-function DojoDockTab({ api }: IDockviewPanelHeaderProps) {
+const DockPanelSlot = memo(function DockPanelSlot({ api }: IDockviewPanelProps) {
   const ctx = useContext(DockRuntimeContext);
+  const store = ctx?.panelStore;
+  const panelId = api.id;
+
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      store ? store.subscribeSlot(panelId, onChange) : noopUnsub(),
+    [store, panelId],
+  );
+  const getSnapshot = useCallback(
+    () => store?.getRender(panelId),
+    [store, panelId],
+  );
+
+  const renderFn = useSyncExternalStore(subscribe, getSnapshot);
+  if (!renderFn) return null;
+  return <>{renderFn()}</>;
+});
+
+const DojoDockTab = memo(function DojoDockTab({
+  api,
+}: IDockviewPanelHeaderProps) {
+  const ctx = useContext(DockRuntimeContext);
+  const store = ctx?.panelStore;
+  const panelId = api.id;
   const { openContextMenu } = useContextMenu();
-  const def = ctx?.panelMap.get(api.id);
-  const closable = def?.closable ?? true;
-  const minimizable = def?.minimizable ?? true;
+
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      store ? store.subscribeTab(panelId, onChange) : noopUnsub(),
+    [store, panelId],
+  );
+  const getSnapshot = useCallback(
+    () => store?.getTabMeta(panelId),
+    [store, panelId],
+  );
+
+  const meta = useSyncExternalStore(subscribe, getSnapshot);
+  const closable = meta?.closable ?? true;
+  const minimizable = meta?.minimizable ?? true;
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!ctx) return;
@@ -185,7 +368,7 @@ function DojoDockTab({ api }: IDockviewPanelHeaderProps) {
 
     const sections: PopoverMenuSection[] = [
       {
-        title: def?.title ?? api.title ?? api.id,
+        title: meta?.title ?? api.title ?? api.id,
         items: panelItems,
       },
       {
@@ -206,9 +389,9 @@ function DojoDockTab({ api }: IDockviewPanelHeaderProps) {
 
   return (
     <div className="dojo-dock-tab" onContextMenu={handleContextMenu}>
-      {def?.icon && <span className="dojo-dock-tab-icon">{def.icon}</span>}
-      <span>{def?.title ?? api.title}</span>
-      {def?.dirty && <span className="dojo-tab-dirty-dot" />}
+      {meta?.icon && <span className="dojo-dock-tab-icon">{meta.icon}</span>}
+      <span>{meta?.title ?? api.title}</span>
+      {meta?.dirty && <span className="dojo-tab-dirty-dot" />}
       {closable && (
         <button
           type="button"
@@ -224,13 +407,14 @@ function DojoDockTab({ api }: IDockviewPanelHeaderProps) {
       )}
     </div>
   );
-}
+});
 
-function DojoHeaderActions({
+const DojoHeaderActions = memo(function DojoHeaderActions({
   group,
   containerApi,
 }: IDockviewHeaderActionsProps) {
   const ctx = useContext(DockRuntimeContext);
+  const store = ctx?.panelStore;
   const [maximized, setMaximized] = useState(() => group.api.isMaximized());
   const [activeId, setActiveId] = useState<string | undefined>(
     () => group.activePanel?.id,
@@ -256,9 +440,19 @@ function DojoHeaderActions({
     };
   }, [group, containerApi]);
 
-  const activeDef = activeId ? ctx?.panelMap.get(activeId) : undefined;
-  const minimizable = activeDef?.minimizable ?? true;
-  const preferredSide = activeDef?.defaultSidebarSide ?? 'right';
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      store && activeId ? store.subscribeTab(activeId, onChange) : noopUnsub(),
+    [store, activeId],
+  );
+  const getSnapshot = useCallback(
+    () => (store && activeId ? store.getTabMeta(activeId) : undefined),
+    [store, activeId],
+  );
+
+  const activeMeta = useSyncExternalStore(subscribe, getSnapshot);
+  const minimizable = activeMeta?.minimizable ?? true;
+  const preferredSide = activeMeta?.defaultSidebarSide ?? 'right';
   const isFloating = locationType === 'floating';
 
   const handleMaximizeToggle = () => {
@@ -324,7 +518,7 @@ function DojoHeaderActions({
       )}
     </div>
   );
-}
+});
 
 export const DojoDockWorkspace = forwardRef<
   DojoDockHandle,
@@ -340,6 +534,17 @@ export const DojoDockWorkspace = forwardRef<
   onLayoutStateChangeRef.current = onLayoutStateChange;
 
   const storageKey = `dojo.layout.v${STORAGE_VERSION}.${workspaceKey}`;
+
+  const panelStoreRef = useRef<DockPanelStore | null>(null);
+  if (!panelStoreRef.current) {
+    panelStoreRef.current = new DockPanelStore();
+  }
+  const panelStore = panelStoreRef.current;
+  panelStore.setLatest(panels);
+
+  useLayoutEffect(() => {
+    panelStore.commit(panels);
+  }, [panelStore, panels]);
 
   const panelMap = useMemo(() => {
     const m = new Map<string, DockPanelDef>();
@@ -383,10 +588,16 @@ export const DojoDockWorkspace = forwardRef<
   const [drawerWidth, setDrawerWidth] = useState(320);
   const drawerRef = useRef<HTMLDivElement | null>(null);
 
+  const tabIsActive = useTabActivity();
+  const tabIsActiveRef = useRef(tabIsActive);
+  tabIsActiveRef.current = tabIsActive;
+  const dockHostRef = useRef<HTMLDivElement | null>(null);
+
   const persistState = useCallback(
     (nextSidebar?: { left: string[]; right: string[] }) => {
       const api = apiRef.current;
-      if (!api) return;
+      if (!api || !tabIsActiveRef.current) return;
+      if (api.width < 10 || api.height < 10) return;
       try {
         const payload: PersistedWorkspaceState = {
           version: STORAGE_VERSION,
@@ -400,6 +611,19 @@ export const DojoDockWorkspace = forwardRef<
     },
     [storageKey],
   );
+
+  // Re-sync Dockview dimensions whenever a kept-alive tab becomes visible again
+  useEffect(() => {
+    if (!tabIsActive) return;
+    const raf = requestAnimationFrame(() => {
+      const api = apiRef.current;
+      const host = dockHostRef.current;
+      if (api && host && host.clientWidth >= 10 && host.clientHeight >= 10) {
+        api.layout(host.clientWidth, host.clientHeight, true);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [tabIsActive]);
 
   // Close transient sidebar drawer on outside click or Escape
   useEffect(() => {
@@ -706,7 +930,7 @@ export const DojoDockWorkspace = forwardRef<
 
   const runtimeCtx = useMemo<DockRuntimeContextValue>(
     () => ({
-      panelMap,
+      panelStore,
       minimizePanel,
       closePanel,
       toggleFloatGroup,
@@ -714,7 +938,7 @@ export const DojoDockWorkspace = forwardRef<
       resetLayout,
     }),
     [
-      panelMap,
+      panelStore,
       minimizePanel,
       closePanel,
       toggleFloatGroup,
@@ -815,7 +1039,7 @@ export const DojoDockWorkspace = forwardRef<
           </div>
         )}
 
-        <div className="dojo-dock-host">
+        <div ref={dockHostRef} className="dojo-dock-host">
           <DockviewReact
             theme={DOJO_DOCK_THEME}
             components={dockComponents}

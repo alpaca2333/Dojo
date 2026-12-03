@@ -5,7 +5,8 @@ import * as THREE from 'three';
 export type PoseSearchDataPreprocessor =
   | 'none'
   | 'normalize'
-  | 'normalize_only_by_deviation';
+  | 'normalize_only_by_deviation'
+  | 'normalize_with_common_schema';
 
 export type PoseSearchInputQueryPose =
   | 'useContinuingPose'
@@ -116,6 +117,8 @@ export interface PoseSearchDatabaseAssetEntry {
   animPath: string;
   enabled: boolean;
   disableReselection: boolean;
+  /** Optional override for whether PoseSearch treats this clip as looping (UE5 Looping option) */
+  loopingOverride?: 'default' | 'loop' | 'no_loop';
   /** [0, 0] means entire clip range */
   samplingRange: [number, number];
   /** Per-clip cost addend (negative favors clip, positive penalizes) */
@@ -129,6 +132,10 @@ export interface PoseSearchDatabaseDoc {
   schemaPath: string;
   /** Optional relative path to preview .glb under assets/ (empty = Procedural Mannequin) */
   previewModelPath?: string;
+  /** Optional relative path to .dnorm.json for cross-database shared MAD normalization */
+  normalizationSetPath?: string;
+  /** Optional gameplay/ABP tags exposed when this database is active (e.g. ["Pivots"]) */
+  tags?: string[];
 
   continuingPoseCostBias: number;
   baseCostBias: number;
@@ -157,6 +164,134 @@ export interface PoseSearchDatabaseDoc {
   assets: PoseSearchDatabaseAssetEntry[];
 }
 
+// ==================== Normalization Set Document (.dnorm.json) ====================
+
+export interface PoseSearchNormalizationSetDoc {
+  version: 1;
+  name: string;
+  /** Relative paths to .dmm.json databases participating in shared MAD normalization */
+  databases: string[];
+}
+
+// ==================== Motion Matching Chooser Document (.dchooser.json) ====================
+
+export type MotionMovementMode = 'on_ground' | 'in_air';
+export type MotionStance = 'stand' | 'crouch';
+export type MotionMovementState = 'idle' | 'moving';
+export type MotionGait = 'walk' | 'run' | 'sprint';
+export type MotionMatchingInterruptMode =
+  | 'do_not_interrupt'
+  | 'interrupt_on_database_change';
+export type MotionMatchingSourceKind = 'database' | 'chooser';
+
+export interface MotionMatchingQueryContext {
+  movementMode: MotionMovementMode;
+  stance: MotionStance;
+  movementState: MotionMovementState;
+  gait: MotionGait;
+  speed2D: number;
+  timeToLand: number;
+  isStarting: boolean;
+  isPivoting: boolean;
+  shouldTurnInPlace: boolean;
+  shouldSpinTransition: boolean;
+  justLandedLight: boolean;
+  justLandedHeavy: boolean;
+  justTraversed: boolean;
+  currentDatabaseTags: readonly string[];
+}
+
+export type ChooserEvaluationMode = 'all_results' | 'first_match';
+export type ChooserColumnKind = 'enum' | 'multi_enum' | 'bool' | 'float_range';
+
+export type MotionContextField =
+  | 'movementMode'
+  | 'stance'
+  | 'movementState'
+  | 'gait'
+  | 'speed2D'
+  | 'timeToLand'
+  | 'isStarting'
+  | 'isPivoting'
+  | 'shouldTurnInPlace'
+  | 'shouldSpinTransition'
+  | 'justLandedLight'
+  | 'justLandedHeavy'
+  | 'justTraversed';
+
+export type ChooserCellCondition =
+  | { kind: 'any' }
+  | { kind: 'enum'; op: 'equal' | 'not_equal'; value: string }
+  | { kind: 'multi_enum'; values: string[] }
+  | { kind: 'bool'; value: boolean }
+  | {
+      kind: 'float_range';
+      min: number | null;
+      max: number | null;
+      minInclusive?: boolean;
+      maxInclusive?: boolean;
+    };
+
+export interface ChooserColumnDef {
+  id: string;
+  label: string;
+  field: MotionContextField;
+  kind: ChooserColumnKind;
+  enumOptions?: string[];
+}
+
+export type ChooserRowOutput =
+  | { type: 'database'; databasePath: string }
+  | { type: 'nested'; tableId: string };
+
+export interface ChooserRowDef {
+  id: string;
+  label?: string;
+  enabled: boolean;
+  /** Map from ChooserColumnDef.id -> condition (missing key means 'any') */
+  cells: Record<string, ChooserCellCondition>;
+  output: ChooserRowOutput;
+}
+
+export interface ChooserTableNode {
+  id: string;
+  name: string;
+  /** Optional override for table evaluation mode; falls back to document mode */
+  mode?: ChooserEvaluationMode;
+  columns: ChooserColumnDef[];
+  rows: ChooserRowDef[];
+}
+
+export interface PoseSearchChooserDoc {
+  version: 1;
+  name: string;
+  mode: ChooserEvaluationMode;
+  fallbackDatabasePath?: string;
+  /** Optional preview model override */
+  previewModelPath?: string;
+  rootTableId: string;
+  tables: ChooserTableNode[];
+}
+
+export function createDefaultMotionContext(): MotionMatchingQueryContext {
+  return {
+    movementMode: 'on_ground',
+    stance: 'stand',
+    movementState: 'idle',
+    gait: 'run',
+    speed2D: 0,
+    timeToLand: 0,
+    isStarting: false,
+    isPivoting: false,
+    shouldTurnInPlace: false,
+    shouldSpinTransition: false,
+    justLandedLight: false,
+    justLandedHeavy: false,
+    justTraversed: false,
+    currentDatabaseTags: [],
+  };
+}
+
 // ==================== Trajectory Types ====================
 
 export interface TransformTrajectorySample {
@@ -182,6 +317,8 @@ export interface TrajectoryPredictorConfig {
   brakingFriction: number;
   rotateTowardsMovementSpeed: number;
   bendVelocityTowardsAcceleration: number;
+  /** Max controller/camera yaw rate (rad/s) projected into future curved arcs (UE5 MaxControllerYawRate) */
+  maxControllerYawRate?: number;
 }
 
 // ==================== Search Index & Result Types ====================
@@ -261,6 +398,9 @@ export interface PoseSearchResult {
   candidatesEvaluated: number;
   bestPosePosInKnn: number;
   channelCosts: ChannelCostEntry[];
+  databasePath?: string;
+  databaseName?: string;
+  databaseTags?: string[];
 }
 
 export interface MotionMatchingTransitionLog {
@@ -273,7 +413,15 @@ export interface MotionMatchingTransitionLog {
   poseIdx: number;
   totalCost: number;
   blendMode: 'inertialization' | 'crossfade';
+  fromDatabase?: string;
+  toDatabase?: string;
+  interruptMode?: MotionMatchingInterruptMode;
 }
+
+export type MotionMatchingDriveMode =
+  | 'steered_root_motion'
+  | 'raw_root_motion'
+  | 'kinematic_cmc';
 
 export interface MotionMatchingRuntimeOverrides {
   searchMode?: PoseSearchMode;
@@ -283,15 +431,27 @@ export interface MotionMatchingRuntimeOverrides {
   poseReselectHistory?: number;
   searchThrottleTime?: number;
   enablePlayRateWarping?: boolean;
+  driveMode?: MotionMatchingDriveMode;
 }
 
 export interface MotionMatchingDebugSnapshot {
   active: boolean;
+  sourceKind: MotionMatchingSourceKind;
+  sourcePath: string;
+  chooserName: string;
+  activeCandidateDatabases: string[];
+  winningDatabasePath: string;
+  winningDatabaseName: string;
+  winningDatabaseTags: string[];
+  interruptMode: MotionMatchingInterruptMode;
+  motionContext: MotionMatchingQueryContext | null;
+
   databasePath: string;
   databaseName: string;
   schemaPath: string;
   schemaName: string;
   searchMode: PoseSearchMode;
+  driveMode: MotionMatchingDriveMode;
   blendMode: 'inertialization' | 'crossfade';
   blendTime: number;
   blendRemaining: number;

@@ -17,11 +17,15 @@ import {
 } from '../primitives/ContextMenu';
 import { PopoverMenu, PopoverMenuSection } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
+import { useTabActivity } from '../editors/useAssetEditorLifecycle';
+import { CharacterChooserDebugOverlay } from './CharacterChooserDebugOverlay';
 
 export interface ViewportPanelProps {
   engine: DojoEngine;
   snap: EngineSnapshot;
   mode: WorkspaceMode;
+  isActive?: boolean;
+  extraLeftControls?: React.ReactNode;
   extraRightControls?: React.ReactNode;
 }
 
@@ -29,22 +33,26 @@ export function ViewportPanel({
   engine,
   snap,
   mode,
+  isActive,
+  extraLeftControls,
   extraRightControls,
 }: ViewportPanelProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const cleanupRmbRef = useRef<(() => void) | null>(null);
   const { openContextMenuAt } = useContextMenu();
+  const tabIsActive = useTabActivity();
+  const effectiveActive = (isActive ?? true) && tabIsActive;
 
   useEffect(() => {
     const el = hostRef.current;
-    if (!el) return;
+    if (!el || !effectiveActive) return;
     engine.attachViewport(el);
     return () => {
       cleanupRmbRef.current?.();
       cleanupRmbRef.current = null;
       engine.detachViewport(el);
     };
-  }, [engine]);
+  }, [engine, effectiveActive]);
 
   const viewModeSections = useMemo<PopoverMenuSection[]>(
     () => [
@@ -144,6 +152,47 @@ export function ViewportPanel({
               label: 'MM Pose Features',
               checked: snap.debugFlags.showMMPoseFeatures,
               onSelect: () => toggle('showMMPoseFeatures'),
+            },
+            {
+              id: 'mmChooserDebug',
+              label: 'MM Chooser HUD',
+              checked: snap.debugFlags.showMMChooserDebug,
+              onSelect: () => toggle('showMMChooserDebug'),
+            },
+          ],
+        },
+      ];
+    }
+
+    if (mode === 'motion_db_editor') {
+      return [
+        common,
+        {
+          title: 'Pose Search Preview',
+          items: [
+            {
+              id: 'mmTrajectory',
+              label: 'Asset Trajectories',
+              checked: snap.debugFlags.showMMTrajectory,
+              onSelect: () => toggle('showMMTrajectory'),
+            },
+            {
+              id: 'mmPoseFeatures',
+              label: 'Schema Features',
+              checked: snap.debugFlags.showMMPoseFeatures,
+              onSelect: () => toggle('showMMPoseFeatures'),
+            },
+            {
+              id: 'mmSpeedGraph',
+              label: 'Speed Ribbon',
+              checked: snap.debugFlags.showMMSpeedGraph,
+              onSelect: () => toggle('showMMSpeedGraph'),
+            },
+            {
+              id: 'mmBlockTransition',
+              label: 'Block Transition',
+              checked: snap.debugFlags.showMMBlockTransition,
+              onSelect: () => toggle('showMMBlockTransition'),
             },
           ],
         },
@@ -268,6 +317,7 @@ export function ViewportPanel({
               </button>
             )}
           />
+          {extraLeftControls}
         </div>
 
         <div className="dojo-viewport-toolbar-group">
@@ -293,7 +343,17 @@ export function ViewportPanel({
         ref={hostRef}
         className="dojo-viewport-canvas-host"
         onPointerDown={handleCanvasPointerDown}
-      />
+      >
+        {mode === 'playground' &&
+          snap.debugFlags.showMMChooserDebug &&
+          snap.animMode === 'motion_matching' && (
+            <CharacterChooserDebugOverlay
+              engine={engine}
+              mm={snap.motionMatching}
+              active={effectiveActive}
+            />
+          )}
+      </div>
     </div>
   );
 }

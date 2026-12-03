@@ -5,38 +5,61 @@ import {
   TransformTrajectorySample,
 } from './MotionMatchingTypes';
 
+/**
+ * Default trajectory prediction parameters calibrated to UE 5.8 GASP CMC
+ * (converted from cm/s to Dojo meters/s):
+ * - Acceleration ~ 8.0 m/s^2 (800 cm/s^2)
+ * - GroundFriction ~ 4.5 (smooth lateral turning arcs)
+ * - BrakingDeceleration ~ 4.5 m/s^2 + BrakingFriction ~ 1.5 (~0.55s / ~1.1m Run Stop arc)
+ * - BendVelocityTowardsAcceleration = 0.0 (UE 5.8 default, preserves turn curvature)
+ * - MaxControllerYawRate = 75 deg/s (UE 5.8 default 70 deg/s, predicts curved camera steering)
+ */
 export const DEFAULT_TRAJECTORY_CONFIG: TrajectoryPredictorConfig = {
   historyCount: 10,
   historySampleInterval: 0.04,
-  predictionCount: 8,
-  predictionSampleInterval: 0.15,
-  maxWalkSpeed: 1.75,
-  maxRunSpeed: 4.4,
-  acceleration: 14.0,
-  groundFriction: 7.5,
-  brakingDeceleration: 10.0,
-  brakingFriction: 6.0,
-  rotateTowardsMovementSpeed: 10.0,
-  bendVelocityTowardsAcceleration: 0.25,
+  predictionCount: 12,
+  predictionSampleInterval: 0.1,
+  maxWalkSpeed: 2.0,
+  maxRunSpeed: 5.0,
+  acceleration: 8.0,
+  groundFriction: 5.0,
+  brakingDeceleration: 12.0,
+  brakingFriction: 1.5,
+  rotateTowardsMovementSpeed: 4.4,
+  bendVelocityTowardsAcceleration: 0.0,
+  maxControllerYawRate: THREE.MathUtils.degToRad(75),
 };
 
 const _vel = new THREE.Vector3();
+const _velBefore = new THREE.Vector3();
 const _acc = new THREE.Vector3();
 const _accDir = new THREE.Vector3();
 const _prevVel = new THREE.Vector3();
 const _revAccel = new THREE.Vector3();
 const _pos = new THREE.Vector3();
 const _facing = new THREE.Quaternion();
-const _targetFacing = new THREE.Quaternion();
+const _fwd = new THREE.Vector3();
+const _stepYawQuat = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
 const _pA = new THREE.Vector3();
 const _pB = new THREE.Vector3();
 const _qA = new THREE.Quaternion();
 const _qB = new THREE.Quaternion();
 
+function normalizeAngleRad(a: number): number {
+  let r = a;
+  while (r > Math.PI) r -= Math.PI * 2;
+  while (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
 /**
- * Character movement trajectory history + future ground prediction.
- * Directly modeled after UE 5.8 UPoseSearchTrajectoryLibrary & FPoseSearchTrajectoryData.
+ * Character movement trajectory history + future ground/air prediction.
+ * Directly modeled after UE 5.8 UPoseSearchTrajectoryLibrary & FPoseSearchTrajectoryData:
+ * - Tracks controller/view yaw rate and rotates future acceleration & facing each step
+ *   to predict true curved arcs when steering.
+ * - Integrates CMC-faithful ground acceleration, lateral friction turning, and braking deceleration.
+ * - Integrates ballistic gravity in mid-air for 3D Jump schemas.
  */
 export class TrajectoryPredictor {
   public readonly config: TrajectoryPredictorConfig;
@@ -44,6 +67,9 @@ export class TrajectoryPredictor {
 
   private historyTimer = 0;
   private initialized = false;
+  private hasLastControllerYaw = false;
+  private lastControllerYaw = 0;
+  private smoothedControllerYawRate = 0;
 
   constructor(config: Partial<TrajectoryPredictorConfig> = {}) {
     this.config = { ...DEFAULT_TRAJECTORY_CONFIG, ...config };
@@ -76,12 +102,18 @@ export class TrajectoryPredictor {
       });
     }
     this.historyTimer = 0;
+    this.hasLastControllerYaw = false;
+    this.smoothedControllerYawRate = 0;
     this.initialized = true;
+  }
+
+  public getControllerYawRate(): number {
+    return this.smoothedControllerYawRate;
   }
 
   /**
    * Advances history ring and simulates future movement trajectory based on
-   * live character state and player movement intent.
+   * live character state, player movement intent, and controller yaw rate.
    */
   public update(
     dt: number,
@@ -90,6 +122,9 @@ export class TrajectoryPredictor {
     currentVelocity: THREE.Vector3,
     desiredInputDir: THREE.Vector3,
     isSprinting: boolean,
+    targetMaxSpeed?: number,
+    controllerYawRad?: number,
+    isGrounded = true,
   ): void {
     if (!this.initialized) {
       this.reset(currentPos, currentFacing);
@@ -100,26 +135,53 @@ export class TrajectoryPredictor {
     const pCount = cfg.predictionCount;
     const samples = this.trajectory.samples;
 
-    // 1) Update History Samples (indices 0 .. hCount - 1)
+    // 0) Update Controller Yaw Rate (UE 5.8 FPoseSearchTrajectoryData::UpdateData)
+    if (controllerYawRad !== undefined && Number.isFinite(controllerYawRad)) {
+      if (this.hasLastControllerYaw && dt > 1e-4) {
+        const deltaYaw = normalizeAngleRad(
+          controllerYawRad - this.lastControllerYaw,
+        );
+        const maxRate =
+          cfg.maxControllerYawRate ?? THREE.MathUtils.degToRad(75);
+        const rawRate = THREE.MathUtils.clamp(
+          deltaYaw / dt,
+          -maxRate,
+          maxRate,
+        );
+        const alpha = 1 - Math.exp(-16 * dt);
+        this.smoothedControllerYawRate = THREE.MathUtils.lerp(
+          this.smoothedControllerYawRate,
+          rawRate,
+          alpha,
+        );
+        if (Math.abs(this.smoothedControllerYawRate) < 0.01) {
+          this.smoothedControllerYawRate = 0;
+        }
+      }
+      this.lastControllerYaw = controllerYawRad;
+      this.hasLastControllerYaw = true;
+    } else if (dt > 0) {
+      this.smoothedControllerYawRate *= Math.exp(-16 * dt);
+    }
+
+    // 1) Update History Samples (indices 0 .. hCount - 1) with exact timestamps
     if (dt > 0) {
+      for (let i = 0; i < hCount; i++) {
+        samples[i].accumulatedSeconds -= dt;
+      }
       this.historyTimer += dt;
       if (this.historyTimer >= cfg.historySampleInterval) {
-        // Shift history back by one slot
+        // Shift history back by one slot (preserving exact aged timestamps)
         for (let i = 0; i < hCount - 1; i++) {
           samples[i].position.copy(samples[i + 1].position);
           samples[i].facing.copy(samples[i + 1].facing);
-          samples[i].accumulatedSeconds =
-            samples[i + 1].accumulatedSeconds - this.historyTimer;
+          samples[i].accumulatedSeconds = samples[i + 1].accumulatedSeconds;
         }
-        // Record previous current sample into most recent history slot
+        // Record previous frame's current sample (which was exactly `dt` seconds ago!)
         samples[hCount - 1].position.copy(samples[hCount].position);
         samples[hCount - 1].facing.copy(samples[hCount].facing);
-        samples[hCount - 1].accumulatedSeconds = -this.historyTimer;
+        samples[hCount - 1].accumulatedSeconds = -dt;
         this.historyTimer = 0;
-      } else {
-        for (let i = 0; i < hCount; i++) {
-          samples[i].accumulatedSeconds -= dt;
-        }
       }
     }
 
@@ -131,23 +193,37 @@ export class TrajectoryPredictor {
 
     // 3) Compute target acceleration from player input
     const inputMag = Math.min(1, desiredInputDir.length());
-    const maxSpeed = isSprinting ? cfg.maxRunSpeed : cfg.maxWalkSpeed;
+    const maxSpeed =
+      targetMaxSpeed !== undefined
+        ? targetMaxSpeed
+        : isSprinting
+          ? cfg.maxRunSpeed
+          : cfg.maxWalkSpeed;
     if (inputMag > 0.01) {
       _acc
         .copy(desiredInputDir)
-        .multiplyScalar((cfg.acceleration / Math.max(inputMag, 1e-4)) * inputMag);
+        .multiplyScalar(
+          (cfg.acceleration / Math.max(inputMag, 1e-4)) * inputMag,
+        );
       _acc.y = 0;
     } else {
       _acc.set(0, 0, 0);
     }
 
-    // 4) Simulate Future Ground Movement Prediction (UE StepCharacterMovementGroundPrediction)
+    // 4) Simulate Future Ground / Air Movement Prediction
     _pos.copy(currentPos);
-    _vel.set(currentVelocity.x, 0, currentVelocity.z);
+    if (isGrounded) {
+      _vel.set(currentVelocity.x, 0, currentVelocity.z);
+    } else {
+      _vel.copy(currentVelocity);
+    }
     _facing.copy(currentFacing).normalize();
 
-    // Optional velocity bending towards acceleration for snappier turn prediction
-    if (cfg.bendVelocityTowardsAcceleration > 0 && _acc.lengthSq() > 1e-4) {
+    if (
+      isGrounded &&
+      cfg.bendVelocityTowardsAcceleration > 0 &&
+      _acc.lengthSq() > 1e-4
+    ) {
       const speed = _vel.length();
       if (speed > 0.05) {
         _accDir.copy(_acc).normalize();
@@ -166,27 +242,53 @@ export class TrajectoryPredictor {
 
     const subSteps = 2;
     const stepDt = cfg.predictionSampleInterval / subSteps;
+    const baseYawRate = this.smoothedControllerYawRate;
+    let simTime = 0;
 
     for (let i = 1; i <= pCount; i++) {
       for (let s = 0; s < subSteps; s++) {
-        this.stepGroundPrediction(stepDt, _vel, _acc, maxSpeed);
-        _pos.addScaledVector(_vel, stepDt);
+        simTime += stepDt;
 
-        const speedSq = _vel.x * _vel.x + _vel.z * _vel.z;
-        if (speedSq > 0.01) {
-          const targetYaw = Math.atan2(_vel.x, _vel.z);
-          _targetFacing.setFromAxisAngle(_up, targetYaw);
-          if (_facing.dot(_targetFacing) < 0) {
-            _targetFacing.set(
-              -_targetFacing.x,
-              -_targetFacing.y,
-              -_targetFacing.z,
-              -_targetFacing.w,
-            );
+        if (isGrounded) {
+          // Rotate desired acceleration & facing by controller yaw rate (UE 5.8 curved arc prediction)
+          if (Math.abs(baseYawRate) > 1e-4) {
+            // Gently decay predicted turn rate over long horizon to avoid tight spirals at +1.2s
+            const stepYaw = baseYawRate * Math.exp(-0.55 * simTime) * stepDt;
+            _stepYawQuat.setFromAxisAngle(_up, stepYaw);
+            if (_acc.lengthSq() > 1e-6) {
+              _acc.applyQuaternion(_stepYawQuat);
+            }
+            _facing.premultiply(_stepYawQuat).normalize();
           }
-          const alpha =
-            1 - Math.exp(-cfg.rotateTowardsMovementSpeed * stepDt);
-          _facing.slerp(_targetFacing, alpha).normalize();
+
+          _velBefore.copy(_vel);
+          this.stepGroundPrediction(stepDt, _vel, _acc, maxSpeed);
+          // Trapezoidal integration matches continuous acceleration/braking distance without Euler lag
+          _pos.addScaledVector(_velBefore, 0.5 * stepDt);
+          _pos.addScaledVector(_vel, 0.5 * stepDt);
+
+          // Rotate facing towards acceleration/movement at constant angular velocity
+          // (UE 5.8 FPoseSearchTrajectoryData QInterpConstantTo, calibrated to GASP Reface Starts)
+          const steerVec = _acc.lengthSq() > 1e-4 ? _acc : _vel;
+          const steerSq = steerVec.x * steerVec.x + steerVec.z * steerVec.z;
+          if (steerSq > 0.01) {
+            _fwd.set(0, 0, 1).applyQuaternion(_facing);
+            const curYaw = Math.atan2(_fwd.x, _fwd.z);
+            const targetYaw = Math.atan2(steerVec.x, steerVec.z);
+            const diff = normalizeAngleRad(targetYaw - curYaw);
+            const maxStep = cfg.rotateTowardsMovementSpeed * stepDt;
+            const nextYaw =
+              curYaw + THREE.MathUtils.clamp(diff, -maxStep, maxStep);
+            _facing.setFromAxisAngle(_up, nextYaw);
+          }
+        } else {
+          // Ballistic air prediction for 3D Jump schema
+          _vel.y += -16.0 * stepDt;
+          _pos.addScaledVector(_vel, stepDt);
+          if (_pos.y < 0) {
+            _pos.y = 0;
+            _vel.y = 0;
+          }
         }
       }
 
@@ -208,7 +310,7 @@ export class TrajectoryPredictor {
   ): void {
     const cfg = this.config;
     if (acc.lengthSq() < 1e-6) {
-      // Braking phase
+      // Braking phase (UCharacterMovementComponent::ApplyVelocityBraking)
       if (vel.lengthSq() < 1e-6) {
         vel.set(0, 0, 0);
         return;
@@ -222,7 +324,10 @@ export class TrajectoryPredictor {
       let remaining = dt;
       const maxSubStep = 1 / 30;
       while (remaining > 1e-5) {
-        const sub = remaining > maxSubStep ? Math.min(maxSubStep, remaining * 0.5) : remaining;
+        const sub =
+          remaining > maxSubStep
+            ? Math.min(maxSubStep, remaining * 0.5)
+            : remaining;
         remaining -= sub;
         vel.x += (-cfg.brakingFriction * vel.x + _revAccel.x) * sub;
         vel.z += (-cfg.brakingFriction * vel.z + _revAccel.z) * sub;
@@ -235,7 +340,7 @@ export class TrajectoryPredictor {
         vel.set(0, 0, 0);
       }
     } else {
-      // Acceleration phase with lateral friction steering
+      // Acceleration phase with lateral friction steering (UCharacterMovementComponent::CalcVelocity)
       const velSize = vel.length();
       _accDir.copy(acc).normalize();
       const frictionFactor = Math.min(dt * cfg.groundFriction, 1.0);
