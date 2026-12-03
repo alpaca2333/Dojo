@@ -23,11 +23,16 @@ export class SpringArmCamera {
   private readonly smoothedPivot = new THREE.Vector3(0, 1.38, 0);
   public lagSpeed = 16.0;
 
-  public enabled = true;
+  private _enabled = true;
+  private _isPointerLocked = false;
+  private _isRightButtonDown = false;
   private isDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private readonly domElement: HTMLElement;
+
+  public onPointerLockChange?: (locked: boolean) => void;
+  public onRightButtonChange?: (held: boolean) => void;
 
   constructor(aspect: number, domElement: HTMLElement) {
     this.camera = new THREE.PerspectiveCamera(52, aspect, 0.08, 200);
@@ -35,12 +40,89 @@ export class SpringArmCamera {
     this.bindEvents();
   }
 
+  public get enabled(): boolean {
+    return this._enabled;
+  }
+
+  public set enabled(value: boolean) {
+    if (this._enabled === value) return;
+    this._enabled = value;
+    if (!value) {
+      this.isDragging = false;
+      this.setRightButtonDown(false);
+      this.exitPointerLock();
+    }
+  }
+
+  public get isPointerLocked(): boolean {
+    return this._isPointerLocked;
+  }
+
+  public get isRightButtonDown(): boolean {
+    return this._isRightButtonDown;
+  }
+
+  private setRightButtonDown(held: boolean): void {
+    if (this._isRightButtonDown === held) return;
+    this._isRightButtonDown = held;
+    this.onRightButtonChange?.(held);
+  }
+
+  public requestPointerLock(): void {
+    if (!this._enabled || this._isPointerLocked) return;
+    // Blur focused UI inputs so WASD / Space / Shift+F1 immediately route to viewport
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) {
+      active.blur();
+    }
+    const maybePromise = this.domElement.requestPointerLock?.() as
+      | Promise<void>
+      | undefined;
+    if (maybePromise && typeof maybePromise.catch === 'function') {
+      maybePromise.catch(() => {
+        // Browser may reject pointer lock (e.g. rapid re-lock right after Escape)
+      });
+    }
+  }
+
+  public exitPointerLock(): void {
+    if (document.pointerLockElement === this.domElement) {
+      document.exitPointerLock?.();
+    }
+  }
+
   private readonly onPointerDown = (e: PointerEvent) => {
-    if (!this.enabled) return;
-    // Allow Shift + RMB in dev mode to open browser DevTools context menu
-    if (import.meta.env.DEV && e.shiftKey && e.button === 2) return;
-    // Orbit with Right Mouse Button or Middle Mouse Button (or Alt + Left)
-    if (e.button === 2 || e.button === 1 || (e.button === 0 && e.altKey)) {
+    if (!this._enabled) return;
+    // Allow Shift + RMB in dev mode to open browser DevTools context menu when cursor is free
+    if (
+      !this._isPointerLocked &&
+      import.meta.env.DEV &&
+      e.shiftKey &&
+      e.button === 2
+    ) {
+      return;
+    }
+
+    if (e.button === 2) {
+      this.setRightButtonDown(true);
+      if (!this._isPointerLocked) {
+        this.requestPointerLock();
+        // Fallback drag in case browser temporarily defers pointer lock (e.g. right after Esc)
+        this.isDragging = true;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+      }
+      return;
+    }
+
+    if (e.button === 0) {
+      if (!this._isPointerLocked) {
+        this.requestPointerLock();
+      }
+      return;
+    }
+
+    if (e.button === 1 && !this._isPointerLocked) {
       this.isDragging = true;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
@@ -48,8 +130,30 @@ export class SpringArmCamera {
     }
   };
 
+  private readonly onLockedMouseMove = (e: MouseEvent) => {
+    if (!this._enabled || !this._isPointerLocked) return;
+    if (document.pointerLockElement !== this.domElement) return;
+
+    // Self-heal RMB state if button release was missed while locked
+    if (this._isRightButtonDown && (e.buttons & 2) === 0) {
+      this.setRightButtonDown(false);
+    }
+
+    const dx = e.movementX;
+    const dy = e.movementY;
+    // Guard against occasional browser/OS warp spikes right after lock acquisition
+    if (Math.abs(dx) > 400 || Math.abs(dy) > 400) return;
+
+    this.yaw -= dx * 0.0035;
+    this.pitch = THREE.MathUtils.clamp(
+      this.pitch + dy * 0.003,
+      -0.35,
+      1.28,
+    );
+  };
+
   private readonly onPointerMove = (e: PointerEvent) => {
-    if (!this.enabled || !this.isDragging) return;
+    if (!this._enabled || this._isPointerLocked || !this.isDragging) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
@@ -63,7 +167,10 @@ export class SpringArmCamera {
     );
   };
 
-  private readonly onPointerUp = (e: PointerEvent) => {
+  private readonly onWindowPointerUp = (e: PointerEvent) => {
+    if (e.button === 2 && this._isRightButtonDown) {
+      this.setRightButtonDown(false);
+    }
     if (this.isDragging) {
       this.isDragging = false;
       if (this.domElement.hasPointerCapture(e.pointerId)) {
@@ -72,8 +179,55 @@ export class SpringArmCamera {
     }
   };
 
+  private readonly onWindowMouseUp = (e: MouseEvent) => {
+    if (e.button === 2 && this._isRightButtonDown) {
+      this.setRightButtonDown(false);
+    }
+    if (this.isDragging) {
+      this.isDragging = false;
+    }
+  };
+
+  private readonly onWindowKeyDown = (e: KeyboardEvent) => {
+    if (!this._enabled) return;
+    if (e.shiftKey && (e.code === 'F1' || e.key === 'F1')) {
+      e.preventDefault();
+      if (this._isPointerLocked) {
+        e.stopPropagation();
+        this.exitPointerLock();
+      }
+    }
+  };
+
+  private readonly onPointerLockChangeEvent = () => {
+    const locked = document.pointerLockElement === this.domElement;
+    if (locked === this._isPointerLocked) return;
+    this._isPointerLocked = locked;
+    this.isDragging = false;
+    if (!locked) {
+      this.setRightButtonDown(false);
+    }
+    this.onPointerLockChange?.(locked);
+  };
+
+  private readonly onPointerLockErrorEvent = () => {
+    const locked = document.pointerLockElement === this.domElement;
+    if (locked !== this._isPointerLocked) {
+      this._isPointerLocked = locked;
+      if (!locked) {
+        this.setRightButtonDown(false);
+      }
+      this.onPointerLockChange?.(locked);
+    }
+  };
+
+  private readonly onWindowBlur = () => {
+    this.isDragging = false;
+    this.setRightButtonDown(false);
+  };
+
   private readonly onWheel = (e: WheelEvent) => {
-    if (!this.enabled) return;
+    if (!this._enabled) return;
     e.preventDefault();
     this.targetArmLength = THREE.MathUtils.clamp(
       this.targetArmLength + e.deltaY * 0.0035,
@@ -83,22 +237,37 @@ export class SpringArmCamera {
   };
 
   private readonly onContextMenu = (e: MouseEvent) => {
-    if (import.meta.env.DEV && e.shiftKey) return;
+    if (!this._enabled) return;
+    if (!this._isPointerLocked && import.meta.env.DEV && e.shiftKey) return;
     e.preventDefault();
   };
 
   private bindEvents(): void {
     this.domElement.addEventListener('pointerdown', this.onPointerDown);
-    this.domElement.addEventListener('pointermove', this.onPointerMove);
-    this.domElement.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onWindowPointerUp);
+    window.addEventListener('mouseup', this.onWindowMouseUp);
+    document.addEventListener('mousemove', this.onLockedMouseMove);
+    document.addEventListener('pointerlockchange', this.onPointerLockChangeEvent);
+    document.addEventListener('pointerlockerror', this.onPointerLockErrorEvent);
+    window.addEventListener('keydown', this.onWindowKeyDown, { capture: true });
+    window.addEventListener('blur', this.onWindowBlur);
     this.domElement.addEventListener('wheel', this.onWheel, { passive: false });
     this.domElement.addEventListener('contextmenu', this.onContextMenu);
   }
 
   public dispose(): void {
+    this.setRightButtonDown(false);
+    this.exitPointerLock();
     this.domElement.removeEventListener('pointerdown', this.onPointerDown);
-    this.domElement.removeEventListener('pointermove', this.onPointerMove);
-    this.domElement.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onWindowPointerUp);
+    window.removeEventListener('mouseup', this.onWindowMouseUp);
+    document.removeEventListener('mousemove', this.onLockedMouseMove);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChangeEvent);
+    document.removeEventListener('pointerlockerror', this.onPointerLockErrorEvent);
+    window.removeEventListener('keydown', this.onWindowKeyDown, { capture: true });
+    window.removeEventListener('blur', this.onWindowBlur);
     this.domElement.removeEventListener('wheel', this.onWheel);
     this.domElement.removeEventListener('contextmenu', this.onContextMenu);
   }

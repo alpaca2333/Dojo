@@ -1,7 +1,8 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import type { DojoEngine } from '../../engine/DojoEngine';
 import { EMPTY_SCREEN_MESSAGES } from '../../engine/ScreenMessageManager';
 import { useEngineSelector } from '../../engine/useEngineSelector';
+import { IconMouseRMB } from '../icons/DojoIcons';
 
 export interface ScreenMessageOverlayProps {
   engine: DojoEngine;
@@ -10,6 +11,50 @@ export interface ScreenMessageOverlayProps {
 const selectScreenMessages = (snap: {
   screenMessages: typeof EMPTY_SCREEN_MESSAGES;
 }) => snap.screenMessages;
+
+const SCREEN_MESSAGE_TOKEN_RE = /\b(Shift\+F1|RMB)\b/g;
+
+function renderScreenMessageRichText(raw: string): ReactNode {
+  if (!raw.includes('Shift+F1') && !raw.includes('RMB')) {
+    return raw;
+  }
+
+  const parts: ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  SCREEN_MESSAGE_TOKEN_RE.lastIndex = 0;
+
+  while ((match = SCREEN_MESSAGE_TOKEN_RE.exec(raw)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(raw.slice(lastIndex, match.index));
+    }
+    const token = match[1];
+    if (token === 'Shift+F1') {
+      parts.push(
+        <kbd key={match.index} className="dojo-sm-kbd">
+          Shift + F1
+        </kbd>,
+      );
+    } else if (token === 'RMB') {
+      parts.push(
+        <span
+          key={match.index}
+          className="dojo-sm-mouse-icon"
+          title="Right Mouse Button"
+          aria-label="Right Mouse Button"
+        >
+          <IconMouseRMB size={14} />
+        </span>,
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < raw.length) {
+    parts.push(raw.slice(lastIndex));
+  }
+  return parts;
+}
 
 /**
  * UE-style On-Screen Message overlay anchored to the top-left of the Viewport.
@@ -38,9 +83,13 @@ export const ScreenMessageOverlay = memo(function ScreenMessageOverlay({
           >
             <div className="dojo-screen-message-row">
               <span className="dojo-screen-message-dot" />
-              <span className="dojo-screen-message-text">{msg.text}</span>
+              <span className="dojo-screen-message-text">
+                {renderScreenMessageRichText(msg.text)}
+              </span>
               {msg.detail && (
-                <span className="dojo-screen-message-detail">{msg.detail}</span>
+                <span className="dojo-screen-message-detail">
+                  {renderScreenMessageRichText(msg.detail)}
+                </span>
               )}
             </div>
             {hasProgress && (

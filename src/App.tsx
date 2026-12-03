@@ -73,6 +73,7 @@ const EMPTY_SNAPSHOT: EngineSnapshot = {
   lockInPlaceWhenNoExtract: false,
   enableFootIK: true,
   enableFootLock: true,
+  rotationMode: 'orient_to_movement',
   isGrounded: true,
   position: [0, 0, 0],
   speedHorizontal: 0,

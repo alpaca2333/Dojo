@@ -548,3 +548,29 @@ export function IconBlueprint({ size = 14, className }: IconProps) {
     </svg>
   );
 }
+
+export function IconMouseRMB({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path
+        d="M8 1.8 A4.5 4.5 0 0 1 12.5 6.3 V7.4 H8 Z"
+        fill="currentColor"
+        stroke="none"
+      />
+      <rect
+        x="3.5"
+        y="1.8"
+        width="9"
+        height="12.4"
+        rx="4.5"
+        stroke="rgba(255, 255, 255, 0.8)"
+        strokeWidth="1.35"
+      />
+      <path
+        d="M8 1.8 V7.4 M3.5 7.4 H12.5"
+        stroke="rgba(255, 255, 255, 0.7)"
+        strokeWidth="1.2"
+      />
+    </svg>
+  );
+}

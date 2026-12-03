@@ -13,10 +13,9 @@ Dojo 定位为类 UE5 的 Web 3D 引擎工作台（包含 Dockview 多面板布�
 - 右键命中已注册菜单的交互目标（资产卡片、文件夹、时间轴轨道与元素、Dock/编辑器标签、属性行、编辑态视口）时，弹出对应的 Dojo 自定义菜单。
 - 右键命中空白背景或无上下文区域时，**静默屏蔽默认菜单**，不弹出无意义的空菜单。
 
-### 2. 3D 视口严格区分「RMB 拖拽」与「RMB 单击」
-- Playground（`SpringArmCamera`）与资产预览视口（`AssetPreviewScene`）均使用右键拖拽旋转相机。
-- **编辑模式视口**（`model_editor` / `anim_editor`）：通过 `pointerdown` 到 `pointerup` 的指针位移判定——位移超过 `4px` 视为相机 Orbit 拖拽，松手不弹菜单；位移不超过 `4px` 视为右键单击，松手后在指针处弹出视口上下文菜单。
-- **Playground 模式视口**：保持纯相机控制体验，右键仅用于 Orbit 拖拽，单击静默屏蔽，避免演练操作时误弹菜单。
+### 2. 3D 视口严格区分「编辑态 RMB 拖拽/单击」与「Playground 接管态」
+- **编辑模式视口**（`AssetPreviewScene`，如 `model_editor` / `anim_editor`）：通过 `pointerdown` 到 `pointerup` 的指针位移判定——位移超过 `4px` 视为相机 Orbit 拖拽，松手不弹菜单；位移不超过 `4px` 视为右键单击，松手后在指针处弹出视口上下文菜单。
+- **Playground 模式视口**（`SpringArmCamera`）：点击视口进入 FPS Pointer Lock 接管鼠标（自由移动旋转相机、`Shift+F1` 交还指针），右键按住用于即时进入靶向移动（Target Lock / Strafe），接管期间无条件拦截原生菜单（含 `Shift` 冲刺 + 右键组合），仅在未接管且开发环境按 `Shift + 右键` 时放行调试菜单。
 
 ### 3. 两类明确豁免通道
 - **可编辑文本控件豁免**：`<textarea>`、文本类 `<input>`（`text` / `search` / `number` / `url` / `email` / `password` / `tel`）、`contenteditable` 元素以及显式声明 `data-native-context-menu="true"` 的节点，放行浏览器原生右键菜单（保留复制/粘贴/剪切/全选能力）。

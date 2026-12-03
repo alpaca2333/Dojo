@@ -481,9 +481,9 @@ export function PlaygroundWorkspace({
                 <PropertyRow
                   label="Rotation Mode"
                   fieldPath="character.rotationMode"
-                  description="Orient rotates character toward movement direction; Target Lock (Strafe) keeps character facing camera forward for 8-way strafing."
+                  description="Orient rotates character toward movement direction; Target Lock (Strafe) keeps character facing camera forward for 8-way strafing. Hold RMB in Viewport to temporarily enter Target Lock."
                   defaultValueText="Orient"
-                  shortcut="T"
+                  shortcut="Hold RMB / T"
                   isModified={snap.rotationMode === 'strafe'}
                   onReset={() => engine.setRotationMode('orient_to_movement')}
                 >
@@ -1541,8 +1541,8 @@ export function PlaygroundWorkspace({
               <RichTooltip
                 simpleText={
                   snap.rotationMode === 'strafe'
-                    ? 'Target Lock ON — character always faces camera forward (T)'
-                    : 'Target Lock OFF — orient character to movement (T)'
+                    ? 'Target Lock ON — character faces camera forward (Hold RMB / T)'
+                    : 'Target Lock OFF — orient to movement (Hold RMB / T)'
                 }
               >
                 <button

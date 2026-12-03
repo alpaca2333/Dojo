@@ -470,6 +470,7 @@ export class DojoEngine {
   private attackQueued = false;
   private isCrouching = false;
   private rotationMode: CharacterRotationMode = 'orient_to_movement';
+  private rmbTargetLockHeld = false;
   private wasGrounded = true;
   private airTime = 0;
   private lastAirVerticalSpeed = 0;
@@ -589,6 +590,20 @@ export class DojoEngine {
 
     const aspect = initW / initH;
     this.springArm = new SpringArmCamera(aspect, this.renderer.domElement);
+    this.springArm.onPointerLockChange = (locked) => {
+      if (!locked) {
+        this.rmbTargetLockHeld = false;
+      }
+      this.syncPointerLockScreenMessage();
+      this.rebuildAndNotifySnapshot();
+    };
+    this.springArm.onRightButtonChange = (held) => {
+      const nextHeld = held && this.workspaceMode === 'playground';
+      if (this.rmbTargetLockHeld === nextHeld) return;
+      this.rmbTargetLockHeld = nextHeld;
+      this.syncPointerLockScreenMessage();
+      this.rebuildAndNotifySnapshot();
+    };
 
     this.scene.add(this.characterRootGroup);
 
@@ -650,6 +665,7 @@ export class DojoEngine {
    */
   public detachViewport(host: HTMLElement): void {
     if (this.hostContainer !== host) return;
+    this.springArm.exitPointerLock();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -995,6 +1011,11 @@ export class DojoEngine {
 
   private readonly onWindowBlur = () => {
     this.keysDown.clear();
+    if (this.rmbTargetLockHeld) {
+      this.rmbTargetLockHeld = false;
+      this.syncPointerLockScreenMessage();
+      this.rebuildAndNotifySnapshot();
+    }
   };
 
   private readonly onResize = () => {
@@ -1005,6 +1026,7 @@ export class DojoEngine {
   private readonly onCanvasClick = (e: MouseEvent) => {
     if (
       this.workspaceMode === 'playground' &&
+      this.springArm.isPointerLocked &&
       e.button === 0 &&
       !e.altKey &&
       this.animPlayer?.mode === 'locomotion'
@@ -1159,7 +1181,7 @@ export class DojoEngine {
     if (_moveInput.lengthSq() > 1e-4) {
       _moveInput.normalize();
     }
-    const isTargetLock = this.rotationMode === 'strafe';
+    const isTargetLock = this.getEffectiveRotationMode() === 'strafe';
     // Camera planar forward yaw from SpringArmCamera (character +Z aligns with camera view dir)
     const cameraForwardYaw = Math.atan2(
       -Math.sin(this.springArm.yaw),
@@ -2091,8 +2113,45 @@ export class DojoEngine {
     return this.isCrouching;
   }
 
+  private getEffectiveRotationMode(): CharacterRotationMode {
+    return this.rmbTargetLockHeld ? 'strafe' : this.rotationMode;
+  }
+
+  private syncPointerLockScreenMessage(): void {
+    const key = 'viewport_pointer_lock';
+    if (
+      !this.springArm.isPointerLocked ||
+      this.workspaceMode !== 'playground'
+    ) {
+      this.screenMessages.remove(key);
+      return;
+    }
+
+    const effective = this.getEffectiveRotationMode();
+    if (effective === 'strafe') {
+      this.screenMessages.add('Mouse Captured · Target Lock (Strafe)', {
+        key,
+        duration: 0,
+        severity: 'success',
+        detail: this.rmbTargetLockHeld
+          ? 'Release RMB Free Look · Shift+F1 Release Cursor'
+          : 'T Free Look · Shift+F1 Release Cursor',
+      });
+    } else {
+      this.screenMessages.add(
+        'Mouse Captured · Press Shift+F1 to Release Cursor',
+        {
+          key,
+          duration: 0,
+          severity: 'info',
+          detail: 'Hold RMB Target Lock',
+        },
+      );
+    }
+  }
+
   public getRotationMode(): CharacterRotationMode {
-    return this.rotationMode;
+    return this.getEffectiveRotationMode();
   }
 
   public setRotationMode(mode: CharacterRotationMode): void {
@@ -2108,10 +2167,11 @@ export class DojoEngine {
         severity: 'info',
         detail:
           mode === 'strafe'
-            ? 'Character faces camera forward (T)'
-            : 'Orient to movement (T)',
+            ? 'Character faces camera forward (Hold RMB / T)'
+            : 'Orient to movement (Hold RMB / T)',
       },
     );
+    this.syncPointerLockScreenMessage();
     this.rebuildAndNotifySnapshot();
   }
 
@@ -2952,7 +3012,7 @@ export class DojoEngine {
         lockInPlaceWhenNoExtract: false,
         enableFootIK: this.enableFootIK,
         enableFootLock: this.enableFootLock,
-        rotationMode: this.rotationMode,
+        rotationMode: this.getEffectiveRotationMode(),
         isGrounded: true,
         position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
         speedHorizontal: 0,
@@ -3007,7 +3067,7 @@ export class DojoEngine {
         lockInPlaceWhenNoExtract: false,
         enableFootIK: false,
         enableFootLock: false,
-        rotationMode: this.rotationMode,
+        rotationMode: this.getEffectiveRotationMode(),
 
         isGrounded: true,
         position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
@@ -3107,7 +3167,7 @@ export class DojoEngine {
       lockInPlaceWhenNoExtract: this.animPlayer.lockInPlaceWhenNoExtract,
       enableFootIK: this.enableFootIK,
       enableFootLock: this.enableFootLock,
-      rotationMode: this.rotationMode,
+      rotationMode: this.getEffectiveRotationMode(),
 
       isGrounded: this.characterController.isGrounded,
       position: this.reuseVec3Tuple(
