@@ -28,6 +28,8 @@ export interface ViewportPanelProps {
   isActive?: boolean;
   extraLeftControls?: React.ReactNode;
   extraRightControls?: React.ReactNode;
+  /** Touch/mobile shell: keep only the 3D canvas, hide toolbar and debug HUDs. */
+  chromeless?: boolean;
 }
 
 export function ViewportPanel({
@@ -37,6 +39,7 @@ export function ViewportPanel({
   isActive,
   extraLeftControls,
   extraRightControls,
+  chromeless,
 }: ViewportPanelProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const cleanupRmbRef = useRef<(() => void) | null>(null);
@@ -292,59 +295,61 @@ export function ViewportPanel({
 
   return (
     <div className="dojo-viewport-panel">
-      <div className="dojo-viewport-toolbar">
-        <div className="dojo-viewport-toolbar-group">
-          <PopoverMenu
-            sections={viewModeSections}
-            trigger={({ open, toggle }) => (
-              <button
-                type="button"
-                className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
-                onClick={toggle}
-              >
-                <IconSun size={13} />
-                <span>{snap.lfpStyle.enabled ? 'Stylized' : 'PBR'}</span>
-                <IconChevronDown size={10} />
-              </button>
-            )}
-          />
+      {!chromeless && (
+        <div className="dojo-viewport-toolbar">
+          <div className="dojo-viewport-toolbar-group">
+            <PopoverMenu
+              sections={viewModeSections}
+              trigger={({ open, toggle }) => (
+                <button
+                  type="button"
+                  className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
+                  onClick={toggle}
+                >
+                  <IconSun size={13} />
+                  <span>{snap.lfpStyle.enabled ? 'Stylized' : 'PBR'}</span>
+                  <IconChevronDown size={10} />
+                </button>
+              )}
+            />
 
-          <PopoverMenu
-            sections={showFlagSections}
-            closeOnSelect={false}
-            trigger={({ open, toggle }) => (
-              <button
-                type="button"
-                className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
-                onClick={toggle}
-              >
-                <IconEye size={13} />
-                <span>Show</span>
-                <IconChevronDown size={10} />
-              </button>
-            )}
-          />
-          {extraLeftControls}
-        </div>
+            <PopoverMenu
+              sections={showFlagSections}
+              closeOnSelect={false}
+              trigger={({ open, toggle }) => (
+                <button
+                  type="button"
+                  className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
+                  onClick={toggle}
+                >
+                  <IconEye size={13} />
+                  <span>Show</span>
+                  <IconChevronDown size={10} />
+                </button>
+              )}
+            />
+            {extraLeftControls}
+          </div>
 
-        <div className="dojo-viewport-toolbar-group">
-          {extraRightControls}
-          <RichTooltip
-            simpleText={
-              mode === 'playground' ? 'Reset Origin' : 'Focus Camera (F)'
-            }
-          >
-            <button
-              type="button"
-              className="dojo-icon-btn sm"
-              onClick={handleResetCamera}
+          <div className="dojo-viewport-toolbar-group">
+            {extraRightControls}
+            <RichTooltip
+              simpleText={
+                mode === 'playground' ? 'Reset Origin' : 'Focus Camera (F)'
+              }
             >
-              <IconCameraReset size={13} />
-            </button>
-          </RichTooltip>
-          <span className="dojo-viewport-fps">{snap.fps} FPS</span>
+              <button
+                type="button"
+                className="dojo-icon-btn sm"
+                onClick={handleResetCamera}
+              >
+                <IconCameraReset size={13} />
+              </button>
+            </RichTooltip>
+            <span className="dojo-viewport-fps">{snap.fps} FPS</span>
+          </div>
         </div>
-      </div>
+      )}
 
       <div
         ref={hostRef}
@@ -352,7 +357,8 @@ export function ViewportPanel({
         onPointerDown={handleCanvasPointerDown}
       >
         <ScreenMessageOverlay engine={engine} />
-        {mode === 'playground' &&
+        {!chromeless &&
+          mode === 'playground' &&
           snap.debugFlags.showMMChooserDebug &&
           snap.animMode === 'motion_matching' && (
             <CharacterChooserDebugOverlay

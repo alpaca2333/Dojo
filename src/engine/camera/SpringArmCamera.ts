@@ -70,6 +70,15 @@ export class SpringArmCamera {
 
   public requestPointerLock(): void {
     if (!this._enabled || this._isPointerLocked) return;
+    // Touch-first devices must never capture the pointer: an active pointer lock
+    // swallows the touch stream and the on-screen joystick stops receiving moves.
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches
+    ) {
+      return;
+    }
     // Blur focused UI inputs so WASD / Space / Shift+F1 immediately route to viewport
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body) {
@@ -93,6 +102,9 @@ export class SpringArmCamera {
 
   private readonly onPointerDown = (e: PointerEvent) => {
     if (!this._enabled) return;
+    // Touch / pen pointers report button 0 as well; never treat them as a mouse
+    // click (which would request pointer lock and freeze the touch joystick).
+    if (e.pointerType !== 'mouse') return;
     // Allow Shift + RMB in dev mode to open browser DevTools context menu when cursor is free
     if (
       !this._isPointerLocked &&

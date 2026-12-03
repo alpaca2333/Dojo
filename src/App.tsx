@@ -46,6 +46,8 @@ import { PopoverMenu, PopoverMenuSection } from './ui/primitives/PopoverMenu';
 import { useContextMenu } from './ui/primitives/ContextMenu';
 import { RichTooltip } from './ui/primitives/RichTooltip';
 import { mouseNavInterceptor } from './ui/navigation/mouseNavInterceptor';
+import { useMobileViewport } from './ui/mobile/mobileDetection';
+import { MobileViewportShell } from './ui/mobile/MobileViewportShell';
 
 const EMPTY_SNAPSHOT: EngineSnapshot = {
   ready: false,
@@ -268,6 +270,7 @@ const KeepAliveAssetEditorTab = memo(
 export function App() {
   const [engine, setEngine] = useState<DojoEngine | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const isMobile = useMobileViewport();
 
   const [catalog, setCatalog] = useState<AssetCatalog>({
     folders: [''],
@@ -714,6 +717,23 @@ export function App() {
     },
     [drawerHeight],
   );
+
+  // Touch-first phones/tablets keep only the WebGL viewport + on-screen joystick.
+  // The dock workspace and all editor panels stay unmounted on mobile.
+  if (isMobile) {
+    return (
+      <div className="dojo-shell dojo-shell-mobile">
+        {engine ? (
+          <MobileViewportShell engine={engine} snap={snap} />
+        ) : (
+          <div className="dojo-mobile-loading">Loading Dojo…</div>
+        )}
+        {toast && (
+          <div className={`dojo-toast ${toast.tone}`}>{toast.message}</div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

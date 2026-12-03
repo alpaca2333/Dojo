@@ -63,7 +63,7 @@ import {
   drawFeatureVectorDebug,
   drawTransformTrajectoryDebug,
 } from './motionmatching';
-export type { CharacterRotationMode };
+export type { CharacterRotationMode, MotionGait };
 import { DOJO_PALETTE } from '../theme/palette';
 import {
   LFPStyleSettings,
@@ -466,6 +466,12 @@ export class DojoEngine {
 
   // Input & character motion context state (Playground)
   private readonly keysDown = new Set<string>();
+  /** Analog stick axes in screen space (+x camera right, +y camera forward), magnitude <= 1. */
+  private virtualMoveX = 0;
+  private virtualMoveY = 0;
+  private virtualMoveActive = false;
+  /** Gait selected by the on-screen Walk / Run / Sprint control. */
+  private virtualMoveGait: MotionGait = 'run';
   private jumpQueued = false;
   private attackQueued = false;
   private isCrouching = false;
@@ -1011,6 +1017,7 @@ export class DojoEngine {
 
   private readonly onWindowBlur = () => {
     this.keysDown.clear();
+    this.clearVirtualMoveInput();
     if (this.rmbTargetLockHeld) {
       this.rmbTargetLockHeld = false;
       this.syncPointerLockScreenMessage();
@@ -1163,24 +1170,43 @@ export class DojoEngine {
   private stepPlaygroundSimulation(simDt: number, rawDt: number): void {
     const skeleton = this.currentAsset.skeleton;
 
-    // 1) Gather planar WASD input relative to camera yaw
+    // 1) Gather planar movement intent relative to camera yaw.
+    // Keyboard is digital (magnitude 1); the on-screen stick is analog (0..1).
     this.springArm.getPlanarBasis(_camForward, _camRight);
     _moveInput.set(0, 0, 0);
-    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) {
-      _moveInput.add(_camForward);
+    let inputMagnitude = 0;
+    if (this.virtualMoveActive) {
+      _moveInput
+        .copy(_camRight)
+        .multiplyScalar(this.virtualMoveX)
+        .addScaledVector(_camForward, this.virtualMoveY);
+      inputMagnitude = Math.min(1, _moveInput.length());
+    } else {
+      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) {
+        _moveInput.add(_camForward);
+      }
+      if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) {
+        _moveInput.sub(_camForward);
+      }
+      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) {
+        _moveInput.add(_camRight);
+      }
+      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) {
+        _moveInput.sub(_camRight);
+      }
+      inputMagnitude = Math.min(1, _moveInput.length());
     }
-    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) {
-      _moveInput.sub(_camForward);
+    if (inputMagnitude > 1e-4) {
+      if (inputMagnitude > 0.05) {
+        _moveInput.multiplyScalar(1 / inputMagnitude);
+      } else {
+        // Below the movement deadzone: no legal move intent, so never feed a
+        // normalized direction into the controller / Motion Matching.
+        _moveInput.set(0, 0, 0);
+      }
     }
-    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) {
-      _moveInput.add(_camRight);
-    }
-    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) {
-      _moveInput.sub(_camRight);
-    }
-    if (_moveInput.lengthSq() > 1e-4) {
-      _moveInput.normalize();
-    }
+    const hasMoveInput = inputMagnitude > 0.05;
+    const analogGait = this.virtualMoveActive ? this.virtualMoveGait : null;
     const isTargetLock = this.getEffectiveRotationMode() === 'strafe';
     // Camera planar forward yaw from SpringArmCamera (character +Z aligns with camera view dir)
     const cameraForwardYaw = Math.atan2(
@@ -1193,31 +1219,38 @@ export class DojoEngine {
       this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
     // GASP Strafe rule: only allow Sprint when moving roughly forward relative to camera facing
     // (dot >= 0.5, within ±60°); sideways/backward strafing falls back to Run for 8-way strafe clips.
-    const moveForwardDot =
-      _moveInput.lengthSq() > 0.01
-        ? _moveInput.x * -Math.sin(this.springArm.yaw) +
-          _moveInput.z * -Math.cos(this.springArm.yaw)
-        : 1;
-    const isSprinting =
-      rawSprintHeld && (!isTargetLock || moveForwardDot >= 0.5);
-    const isWalking =
-      this.keysDown.has('AltLeft') || this.keysDown.has('AltRight');
+    const moveForwardDot = hasMoveInput
+      ? _moveInput.x * -Math.sin(this.springArm.yaw) +
+        _moveInput.z * -Math.cos(this.springArm.yaw)
+      : 1;
+    // GASP Strafe rule: sprint only counts when moving roughly forward relative
+    // to camera facing (dot >= 0.5, within ±60°). This applies to keyboard Shift
+    // AND the mobile Sprint control; sideways/backward strafing falls back to Run
+    // so 8-way strafe clips are used instead of sprint clips.
+    const sprintAllowed = !isTargetLock || moveForwardDot >= 0.5;
+    const isSprinting = analogGait
+      ? analogGait === 'sprint' && sprintAllowed
+      : rawSprintHeld && sprintAllowed;
+    const isWalking = analogGait
+      ? analogGait === 'walk'
+      : this.keysDown.has('AltLeft') || this.keysDown.has('AltRight');
     const isCtrlHeld =
       this.keysDown.has('ControlLeft') || this.keysDown.has('ControlRight');
 
     // Auto-uncrouch when sprinting
-    if (isSprinting && this.isCrouching && _moveInput.lengthSq() > 0.01) {
+    if (isSprinting && this.isCrouching && hasMoveInput) {
       this.isCrouching = false;
     }
     const effectiveCrouching =
-      (this.isCrouching || isCtrlHeld) &&
-      !(isSprinting && _moveInput.lengthSq() > 0.01);
+      (this.isCrouching || isCtrlHeld) && !(isSprinting && hasMoveInput);
 
-    const activeGait: MotionGait = isSprinting
-      ? 'sprint'
-      : isWalking
-        ? 'walk'
-        : 'run';
+    // Effective gait: Sprint control in a non-sprintable strafe direction falls
+    // back to Run (target speed + Motion Matching bucket must match).
+    const activeGait: MotionGait =
+      analogGait === 'sprint' && !sprintAllowed
+        ? 'run'
+        : analogGait ??
+          (isSprinting ? 'sprint' : isWalking ? 'walk' : 'run');
     const targetMaxSpeed = effectiveCrouching
       ? activeGait === 'walk'
         ? 1.5
@@ -1355,7 +1388,7 @@ export class DojoEngine {
 
     // 2) Drive BlendSpace parameter smoothly from input
     if (simDt > 0 && this.animPlayer.mode === 'locomotion') {
-      const hasInput = _moveInput.lengthSq() > 0.01;
+      const hasInput = hasMoveInput;
       const targetParam = hasInput ? (isSprinting ? 1.0 : 0.5) : 0.0;
       const dampRate = hasInput ? 10.0 : 12.0;
       this.animPlayer.locomotionParam = THREE.MathUtils.lerp(
@@ -1391,7 +1424,7 @@ export class DojoEngine {
       // Build GASP-style MotionMatchingQueryContext (zero-GC)
       const vel = this.smoothedCharVel;
       const speed2D = Math.hypot(vel.x, vel.z);
-      const hasInput = _moveInput.lengthSq() > 0.01;
+      const hasInput = hasMoveInput;
       // GASP rule: MovementState is intent-driven (HasAcceleration).
       // Releasing WASD while Speed2D > 0.2 m/s immediately flips MovementState -> 'idle'
       // so Chooser routes to Stand Idles -> Walk/Run/Sprint Stops + InterruptOnDatabaseChange!
@@ -2113,6 +2146,47 @@ export class DojoEngine {
     return this.isCrouching;
   }
 
+  /**
+   * Feeds the on-screen analog movement stick.
+   * Axes are screen-space: +x = camera right, +y = camera forward. Magnitude is
+   * clamped to 1 and only determines movement intent; the gait / target speed is
+   * selected separately via {@link setVirtualMoveGait}.
+   * While an analog stick is active, keyboard WASD movement is ignored.
+   */
+  public setVirtualMoveInput(x: number, y: number): void {
+    const len = Math.hypot(x, y);
+    if (!Number.isFinite(len) || len < 1e-3) {
+      this.clearVirtualMoveInput();
+      return;
+    }
+    const scale = len > 1 ? 1 / len : 1;
+    this.virtualMoveX = x * scale;
+    this.virtualMoveY = y * scale;
+    this.virtualMoveActive = true;
+  }
+
+  public clearVirtualMoveInput(): void {
+    if (
+      !this.virtualMoveActive &&
+      this.virtualMoveX === 0 &&
+      this.virtualMoveY === 0
+    ) {
+      return;
+    }
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
+    this.virtualMoveActive = false;
+  }
+
+  /** Selects the locomotion gait for the on-screen stick (Walk / Run / Sprint). */
+  public setVirtualMoveGait(gait: MotionGait): void {
+    this.virtualMoveGait = gait;
+  }
+
+  public getVirtualMoveGait(): MotionGait {
+    return this.virtualMoveGait;
+  }
+
   private getEffectiveRotationMode(): CharacterRotationMode {
     return this.rmbTargetLockHeld ? 'strafe' : this.rotationMode;
   }
@@ -2157,6 +2231,10 @@ export class DojoEngine {
   public setRotationMode(mode: CharacterRotationMode): void {
     if (this.rotationMode === mode) return;
     this.rotationMode = mode;
+    const touchPrimary =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
     this.screenMessages.add(
       mode === 'strafe'
         ? 'Target Lock (Strafe) · ON'
@@ -2165,8 +2243,11 @@ export class DojoEngine {
         key: 'rotation_mode',
         duration: 2.0,
         severity: 'info',
-        detail:
-          mode === 'strafe'
+        detail: touchPrimary
+          ? mode === 'strafe'
+            ? 'Character faces camera forward'
+            : 'Orient to movement'
+          : mode === 'strafe'
             ? 'Character faces camera forward (Hold RMB / T)'
             : 'Orient to movement (Hold RMB / T)',
       },
