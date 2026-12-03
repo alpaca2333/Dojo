@@ -166,7 +166,7 @@ export const DEFAULT_FOOT_LOCK_PARAMS: FootLockNodeParams = {
   kinematicHeightThreshold: 0.13,
   unplantRadius: 0.38,
   unplantAngleDeg: 45,
-  releaseDuration: 0.08,
+  releaseDuration: 0.12,
   lockWeight: 1.0,
 };
 

@@ -65,9 +65,10 @@
 2. **默认 `pivot_ball` 锁定模式**：
    - 世界空间锁定前脚掌骨骼 `ball_l` / `ball_r`（缺省自动退化至 `foot_l` / `foot_r`），由当前帧动画的 `ball -> foot` 世界向量反推脚踝目标，使迈步蹬地阶段脚尖钉地而脚跟自然抬起；
    - 同步保留 `lock_pos_rot`（全锁世界位置与朝向）与 `lock_pos_only`（仅锁脚踝位置）供实时切换对比。
-3. **防撕裂安全解锁与阻尼残差释放**：
-   - 锁定点水平偏离超 `unplantRadius`（默认 `0.38m`）、旋转偏离超 `unplantAngleDeg`（默认 `45°`）、离地或瞬移（单帧位移 `> 0.8m`）时自动解锁/清锁；
-   - 解锁瞬间将锁定误差捕获至 **Component Space 残差**，以指数衰减（`releaseDuration ≈ 0.08s`）丝滑归零；若残差较小且重新进入支撑相则从当前混合位置无跳变重锁（Replant）。
+3. **防撕裂安全解锁与二阶临界阻尼弹簧释放**：
+   - 落锁增加**离地高度门控（Ground Proximity Guard）**：防止 Motion Matching 切动作期间 `contact` 曲线先于骨骼 Inertialization 变为 `1.0` 时在半空误锁；
+   - 锁定接近 `unplantRadius` 边缘（`78%~100%`）时施加柔性拖曳缓冲；超出 `unplantRadius`（默认 `0.38m`）或 `unplantAngleDeg`（默认 `45°`）触发安全解锁并置防抖锁存，杜绝“超限弹开 → 立刻二次重锁”抽搐循环；
+   - 解锁瞬间将 Component Space 残差与锁定期间脚相对角色的退行速度一起交给**解析二阶临界阻尼弹簧**（`releaseDuration ≈ 0.12s`，无过冲、C1 速度连续），配合 Smoothstep 权重收尾与不压缩合法 FK 腿长的 Soft-IK，消除抬脚与锁解切换跳变。
 4. **3D 调试可视化**：`showFootLockDebug` 在 3D 视口绘制世界锁定锚点环（绿=锁定、橙=释放、灰=自由）与 FK→锁定点拉扯矢量线，直观量化防滑步幅度。
 
 ### 取舍与原因

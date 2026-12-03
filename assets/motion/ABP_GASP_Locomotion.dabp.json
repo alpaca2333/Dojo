@@ -11,8 +11,8 @@
       "label": "Motion Matching",
       "enabled": true,
       "position": [
-        40,
-        5
+        -163,
+        -112
       ],
       "params": {
         "sourcePath": "motion/gasp_dense/CHT_GASP_Dense.dchooser.json",
@@ -27,8 +27,8 @@
       "label": "Inertialization",
       "enabled": true,
       "position": [
-        332,
-        10
+        129,
+        -110
       ],
       "params": {
         "mode": "inertialization",
@@ -41,8 +41,8 @@
       "label": "Foot Locking",
       "enabled": true,
       "position": [
-        576,
-        177
+        378,
+        67
       ],
       "params": {
         "mode": "pivot_ball",
@@ -57,7 +57,7 @@
         "kinematicHeightThreshold": 0.13,
         "unplantRadius": 0.38,
         "unplantAngleDeg": 45,
-        "releaseDuration": 0.08,
+        "releaseDuration": 0.12,
         "lockWeight": 1
       }
     },
@@ -67,8 +67,8 @@
       "label": "Ground Foot IK",
       "enabled": true,
       "position": [
-        833,
-        71
+        694,
+        77
       ],
       "params": {
         "rayStartOffset": 0.9,
@@ -87,8 +87,8 @@
       "label": "Leg IK Solver",
       "enabled": true,
       "position": [
-        1103,
-        80
+        987,
+        83
       ],
       "params": {
         "softExtensionStart": 0.94,
@@ -103,27 +103,13 @@
       "label": "Output Pose",
       "enabled": true,
       "position": [
-        1375,
-        84
+        1281,
+        77
       ],
       "params": {}
     }
   ],
   "connections": [
-    {
-      "id": "conn_1",
-      "fromNodeId": "node_mm",
-      "fromPin": "pose",
-      "toNodeId": "node_inertial",
-      "toPin": "pose"
-    },
-    {
-      "id": "conn_2",
-      "fromNodeId": "node_inertial",
-      "fromPin": "pose",
-      "toNodeId": "node_foot_lock",
-      "toPin": "pose"
-    },
     {
       "id": "conn_3",
       "fromNodeId": "node_foot_lock",
@@ -139,10 +125,24 @@
       "toPin": "pose"
     },
     {
-      "id": "conn_5",
+      "id": "conn_vs9g6ivv",
       "fromNodeId": "node_leg_ik",
       "fromPin": "pose",
       "toNodeId": "node_output",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_32wo7nz0",
+      "fromNodeId": "node_mm",
+      "fromPin": "pose",
+      "toNodeId": "node_inertial",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_bffmxpmo",
+      "fromNodeId": "node_inertial",
+      "fromPin": "pose",
+      "toNodeId": "node_foot_lock",
       "toPin": "pose"
     }
   ]

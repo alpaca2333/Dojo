@@ -798,8 +798,8 @@ export function PlaygroundWorkspace({
                 <PropertyRow
                   label="Release Time"
                   fieldPath="footLock.releaseDuration"
-                  description="Damped spring decay duration when releasing a locked foot back to FK."
-                  defaultValueText="0.08 s"
+                  description="Critically damped spring decay duration when releasing a locked foot back to FK (C1 velocity-continuous)."
+                  defaultValueText="0.12 s"
                   indent={1}
                 >
                   <SpinBox

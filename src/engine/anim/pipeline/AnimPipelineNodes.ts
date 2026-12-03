@@ -53,7 +53,46 @@ const _lockedCompQuat = new THREE.Quaternion();
 const _invFkCompQuat = new THREE.Quaternion();
 const _blendedCompPos = new THREE.Vector3();
 const _blendedWorldPos = new THREE.Vector3();
-const _idQuat = new THREE.Quaternion();
+const _curCompOffset = new THREE.Vector3();
+const _frameVelScratch = new THREE.Vector3();
+const _springQuatScratch = new THREE.Quaternion();
+
+/**
+ * Exact analytical critically damped spring toward 0 (C1 velocity-continuous,
+ * unconditionally stable for any dt and zero overshoot).
+ */
+function stepCriticallyDampedScalar(
+  x: number,
+  v: number,
+  omega: number,
+  dt: number,
+): [number, number] {
+  const e = Math.exp(-omega * dt);
+  const c = v + omega * x;
+  const nextX = (x + c * dt) * e;
+  const nextV = (v - omega * c * dt) * e;
+  return [nextX, nextV];
+}
+
+function stepCriticallyDampedVec3(
+  pos: THREE.Vector3,
+  vel: THREE.Vector3,
+  omega: number,
+  dt: number,
+): void {
+  const e = Math.exp(-omega * dt);
+  const cx = vel.x + omega * pos.x;
+  const cy = vel.y + omega * pos.y;
+  const cz = vel.z + omega * pos.z;
+
+  pos.x = (pos.x + cx * dt) * e;
+  pos.y = (pos.y + cy * dt) * e;
+  pos.z = (pos.z + cz * dt) * e;
+
+  vel.x = (vel.x - omega * cx * dt) * e;
+  vel.y = (vel.y - omega * cy * dt) * e;
+  vel.z = (vel.z - omega * cz * dt) * e;
+}
 
 const _rayOrigin = new THREE.Vector3();
 const _downDir = new THREE.Vector3(0, -1, 0);
@@ -325,8 +364,20 @@ interface FootLockLegRuntime {
   state: FootLockRuntimeState;
   lockWorldPos: THREE.Vector3;
   lockWorldQuat: THREE.Quaternion;
+  // Critically damped spring states for C1 velocity-continuous release
   releaseOffsetCompPos: THREE.Vector3;
-  releaseOffsetCompQuat: THREE.Quaternion;
+  releaseVelCompPos: THREE.Vector3;
+  releaseRotAxis: THREE.Vector3;
+  releaseRotAngle: number;
+  releaseRotVel: number;
+  // Tracked component-space offset velocity while locked (inherited by spring on unlock)
+  prevCompOffset: THREE.Vector3;
+  compOffsetVel: THREE.Vector3;
+  hasPrevCompOffset: boolean;
+  // Smooth IK blend weight (eliminates 0 <-> 1 step pops)
+  activeWeight: number;
+  // Prevents rapid stretch-snap-replant oscillation after safety unplant
+  blockedUntilUncontact: boolean;
   prevFkPivotWorldPos: THREE.Vector3;
   hasPrevFkPivot: boolean;
   lockAlpha: number;
@@ -338,7 +389,15 @@ function createFootLockLegRuntime(): FootLockLegRuntime {
     lockWorldPos: new THREE.Vector3(),
     lockWorldQuat: new THREE.Quaternion(),
     releaseOffsetCompPos: new THREE.Vector3(),
-    releaseOffsetCompQuat: new THREE.Quaternion(),
+    releaseVelCompPos: new THREE.Vector3(),
+    releaseRotAxis: new THREE.Vector3(0, 1, 0),
+    releaseRotAngle: 0,
+    releaseRotVel: 0,
+    prevCompOffset: new THREE.Vector3(),
+    compOffsetVel: new THREE.Vector3(),
+    hasPrevCompOffset: false,
+    activeWeight: 0,
+    blockedUntilUncontact: false,
     prevFkPivotWorldPos: new THREE.Vector3(),
     hasPrevFkPivot: false,
     lockAlpha: 0,
@@ -397,7 +456,15 @@ export class FootLockPipelineNode implements AnimPipelineNode {
     leg.lockWorldPos.set(0, 0, 0);
     leg.lockWorldQuat.identity();
     leg.releaseOffsetCompPos.set(0, 0, 0);
-    leg.releaseOffsetCompQuat.identity();
+    leg.releaseVelCompPos.set(0, 0, 0);
+    leg.releaseRotAxis.set(0, 1, 0);
+    leg.releaseRotAngle = 0;
+    leg.releaseRotVel = 0;
+    leg.prevCompOffset.set(0, 0, 0);
+    leg.compOffsetVel.set(0, 0, 0);
+    leg.hasPrevCompOffset = false;
+    leg.activeWeight = 0;
+    leg.blockedUntilUncontact = false;
     leg.prevFkPivotWorldPos.set(0, 0, 0);
     leg.hasPrevFkPivot = false;
     leg.lockAlpha = 0;
@@ -547,6 +614,14 @@ export class FootLockPipelineNode implements AnimPipelineNode {
     );
 
     let wantLock = false;
+    const pivotHeightAboveGround = useBallPivot
+      ? Math.max(0, _fkBallCompPos.y)
+      : Math.max(0, _fkFootCompPos.y - ctx.soleHeight);
+    // Ground proximity guard prevents locking a foot mid-air when Motion Matching jumps
+    // to a new clip whose contact curve is already 1.0 while Inertialization is still lowering the foot.
+    const maxEntryHeight = Math.max(0.14, p.kinematicHeightThreshold * 1.25);
+    const nearGroundForEntry = pivotHeightAboveGround <= maxEntryHeight;
+
     if (useCurve) {
       const sig = rawContact ?? 0;
       target.contactValue = sig;
@@ -554,7 +629,9 @@ export class FootLockPipelineNode implements AnimPipelineNode {
       wantLock =
         !curveDisabled &&
         ctx.isGrounded &&
-        (leg.state === 'locked' ? sig > unlockThresh : sig >= lockThresh);
+        (leg.state === 'locked'
+          ? sig > unlockThresh
+          : sig >= lockThresh && nearGroundForEntry);
     } else {
       const footHeight = Math.max(0, _fkFootCompPos.y - ctx.soleHeight);
       const speedThresh = Math.max(0.05, p.kinematicSpeedThreshold);
@@ -569,6 +646,11 @@ export class FootLockPipelineNode implements AnimPipelineNode {
       target.usedCurve = false;
     }
 
+    // Clear safety-unplant anti-oscillation latch once the foot leaves contact or fully settles
+    if (!wantLock) {
+      leg.blockedUntilUncontact = false;
+    }
+
     const lockWeight = THREE.MathUtils.clamp(p.lockWeight, 0, 1);
     const unplantRadius = Math.max(0.08, p.unplantRadius);
     const unplantAngleRad = THREE.MathUtils.degToRad(
@@ -578,19 +660,27 @@ export class FootLockPipelineNode implements AnimPipelineNode {
 
     // 4) Foot lock state machine: free -> locked -> releasing -> free
     if (leg.state === 'free') {
-      if (wantLock) {
+      if (wantLock && !leg.blockedUntilUncontact) {
         leg.lockWorldPos.copy(_fkPivotWorldPos);
         leg.lockWorldQuat.copy(_fkFootWorldQuat);
         leg.releaseOffsetCompPos.set(0, 0, 0);
-        leg.releaseOffsetCompQuat.identity();
+        leg.releaseVelCompPos.set(0, 0, 0);
+        leg.releaseRotAngle = 0;
+        leg.releaseRotVel = 0;
+        leg.prevCompOffset.set(0, 0, 0);
+        leg.compOffsetVel.set(0, 0, 0);
+        leg.hasPrevCompOffset = false;
         leg.state = 'locked';
         leg.lockAlpha = 1;
+      } else if (dt > 0 && leg.activeWeight > 0) {
+        leg.activeWeight = Math.max(0, leg.activeWeight - dt * 18);
       }
     } else if (leg.state === 'releasing') {
-      // Allow seamless replant if foot wants to lock again and residual is modest
-      const replantLim = unplantRadius * 0.55;
+      // Allow seamless replant only when NOT blocked by safety-unplant and residual is well settled
+      const replantLim = unplantRadius * 0.28;
       if (
         wantLock &&
+        !leg.blockedUntilUncontact &&
         leg.releaseOffsetCompPos.lengthSq() <= replantLim * replantLim
       ) {
         _blendedCompPos.addVectors(_fkFootCompPos, leg.releaseOffsetCompPos);
@@ -601,13 +691,22 @@ export class FootLockPipelineNode implements AnimPipelineNode {
         } else {
           leg.lockWorldPos.copy(_blendedWorldPos);
         }
+        _springQuatScratch.setFromAxisAngle(
+          leg.releaseRotAxis,
+          leg.releaseRotAngle,
+        );
         leg.lockWorldQuat
           .copy(ctx.charWorldQuat)
-          .multiply(leg.releaseOffsetCompQuat)
+          .multiply(_springQuatScratch)
           .multiply(_fkFootCompQuat)
           .normalize();
+        leg.prevCompOffset.copy(leg.releaseOffsetCompPos);
+        leg.compOffsetVel.copy(leg.releaseVelCompPos);
+        leg.hasPrevCompOffset = true;
         leg.releaseOffsetCompPos.set(0, 0, 0);
-        leg.releaseOffsetCompQuat.identity();
+        leg.releaseVelCompPos.set(0, 0, 0);
+        leg.releaseRotAngle = 0;
+        leg.releaseRotVel = 0;
         leg.state = 'locked';
         leg.lockAlpha = 1;
       }
@@ -622,10 +721,56 @@ export class FootLockPipelineNode implements AnimPipelineNode {
         _desiredFootWorldPos.copy(leg.lockWorldPos);
       }
 
-      const dx = _desiredFootWorldPos.x - _fkFootWorldPos.x;
-      const dz = _desiredFootWorldPos.z - _fkFootWorldPos.z;
-      const dy = Math.abs(_desiredFootWorldPos.y - _fkFootWorldPos.y);
-      const horizDist = Math.hypot(dx, dz);
+      let dx = _desiredFootWorldPos.x - _fkFootWorldPos.x;
+      let dz = _desiredFootWorldPos.z - _fkFootWorldPos.z;
+      let dy = Math.abs(_desiredFootWorldPos.y - _fkFootWorldPos.y);
+      let horizDist = Math.hypot(dx, dz);
+
+      // Gentle edge soft-drag in [78%, 100%] of unplantRadius cushions extreme pulls before unplant
+      const softDragStart = unplantRadius * 0.78;
+      if (horizDist > softDragStart && horizDist <= unplantRadius && dt > 0) {
+        const edgeRatio =
+          (horizDist - softDragStart) / Math.max(1e-4, unplantRadius - softDragStart);
+        const dragAlpha = 1 - Math.exp(-edgeRatio * edgeRatio * 10 * dt);
+        leg.lockWorldPos.x = THREE.MathUtils.lerp(
+          leg.lockWorldPos.x,
+          _fkPivotWorldPos.x,
+          dragAlpha,
+        );
+        leg.lockWorldPos.z = THREE.MathUtils.lerp(
+          leg.lockWorldPos.z,
+          _fkPivotWorldPos.z,
+          dragAlpha,
+        );
+        if (useBallPivot) {
+          _desiredFootWorldPos.addVectors(leg.lockWorldPos, _ballToFootWorld);
+        } else {
+          _desiredFootWorldPos.copy(leg.lockWorldPos);
+        }
+        dx = _desiredFootWorldPos.x - _fkFootWorldPos.x;
+        dz = _desiredFootWorldPos.z - _fkFootWorldPos.z;
+        dy = Math.abs(_desiredFootWorldPos.y - _fkFootWorldPos.y);
+        horizDist = Math.hypot(dx, dz);
+      }
+
+      // Track current component-space offset & smoothed velocity so release is C1 continuous
+      _lockedCompPos
+        .copy(_desiredFootWorldPos)
+        .applyMatrix4(ctx.invCharWorldMat);
+      _curCompOffset.subVectors(_lockedCompPos, _fkFootCompPos);
+      if (leg.hasPrevCompOffset && dt > 1e-5) {
+        _frameVelScratch
+          .subVectors(_curCompOffset, leg.prevCompOffset)
+          .divideScalar(dt);
+        // Clamp extreme velocity spikes on pose jumps
+        const spd = _frameVelScratch.length();
+        if (spd > 4.5) _frameVelScratch.multiplyScalar(4.5 / spd);
+        const velSmooth = 1 - Math.exp(-20 * dt);
+        leg.compOffsetVel.lerp(_frameVelScratch, velSmooth);
+      }
+      leg.prevCompOffset.copy(_curCompOffset);
+      leg.hasPrevCompOffset = true;
+
       const rotDiff = lockRotation
         ? leg.lockWorldQuat.angleTo(_fkFootWorldQuat)
         : 0;
@@ -636,11 +781,9 @@ export class FootLockPipelineNode implements AnimPipelineNode {
         (lockRotation && rotDiff > unplantAngleRad);
 
       if (!wantLock || safetyUnplant) {
-        // Capture exact Component-Space residual so release smoothly tracks moving character
-        _lockedCompPos
-          .copy(_desiredFootWorldPos)
-          .applyMatrix4(ctx.invCharWorldMat);
-        leg.releaseOffsetCompPos.subVectors(_lockedCompPos, _fkFootCompPos);
+        // Capture Component-Space residual + velocity into critically damped spring
+        leg.releaseOffsetCompPos.copy(_curCompOffset);
+        leg.releaseVelCompPos.copy(leg.compOffsetVel);
 
         if (lockRotation) {
           _lockedCompQuat
@@ -648,21 +791,51 @@ export class FootLockPipelineNode implements AnimPipelineNode {
             .multiply(leg.lockWorldQuat)
             .normalize();
           _invFkCompQuat.copy(_fkFootCompQuat).invert();
-          leg.releaseOffsetCompQuat
+          _springQuatScratch
             .copy(_lockedCompQuat)
             .multiply(_invFkCompQuat)
             .normalize();
-          shortestArcQuat(leg.releaseOffsetCompQuat);
+          shortestArcQuat(_springQuatScratch);
+          const sinHalf = Math.hypot(
+            _springQuatScratch.x,
+            _springQuatScratch.y,
+            _springQuatScratch.z,
+          );
+          if (sinHalf > 1e-5) {
+            leg.releaseRotAxis.set(
+              _springQuatScratch.x / sinHalf,
+              _springQuatScratch.y / sinHalf,
+              _springQuatScratch.z / sinHalf,
+            );
+            leg.releaseRotAngle = 2 * Math.atan2(sinHalf, _springQuatScratch.w);
+          } else {
+            leg.releaseRotAxis.set(0, 1, 0);
+            leg.releaseRotAngle = 0;
+          }
+          leg.releaseRotVel = 0;
         } else {
-          leg.releaseOffsetCompQuat.identity();
+          leg.releaseRotAngle = 0;
+          leg.releaseRotVel = 0;
+        }
+        if (safetyUnplant) {
+          leg.blockedUntilUncontact = true;
         }
         leg.state = 'releasing';
       } else {
+        // Smooth weight ramp-in (~0.035s) avoids sudden IK step on lock entry
+        if (dt > 0) {
+          leg.activeWeight = THREE.MathUtils.lerp(
+            leg.activeWeight,
+            1.0,
+            1 - Math.exp(-32 * dt),
+          );
+        } else {
+          leg.activeWeight = 1.0;
+        }
+
         target.hasTarget = true;
         target.targetWorldPos.copy(_desiredFootWorldPos);
-        target.targetCompPos
-          .copy(_desiredFootWorldPos)
-          .applyMatrix4(ctx.invCharWorldMat);
+        target.targetCompPos.copy(_lockedCompPos);
         target.lockAnchorWorldPos.copy(leg.lockWorldPos);
 
         if (lockRotation) {
@@ -674,8 +847,8 @@ export class FootLockPipelineNode implements AnimPipelineNode {
             .normalize();
         }
 
-        target.ikWeight = Math.max(target.ikWeight, lockWeight);
-        target.lockAlpha = 1;
+        target.ikWeight = Math.max(target.ikWeight, lockWeight * leg.activeWeight);
+        target.lockAlpha = leg.activeWeight;
         target.lockState = 'locked';
         target.offsetDistance = horizDist;
         return;
@@ -684,21 +857,37 @@ export class FootLockPipelineNode implements AnimPipelineNode {
 
     if (leg.state === 'releasing') {
       if (dt > 0) {
-        const tau = Math.max(0.012, p.releaseDuration / 3.0);
-        const decay = Math.exp(-dt / tau);
-        leg.releaseOffsetCompPos.multiplyScalar(decay);
-        _idQuat.identity();
-        shortestArcQuat(leg.releaseOffsetCompQuat);
-        leg.releaseOffsetCompQuat.slerp(_idQuat, 1 - decay).normalize();
+        // Analytical critically damped spring: C1 velocity continuous, zero overshoot
+        const omega = 4.2 / Math.max(0.03, p.releaseDuration);
+        stepCriticallyDampedVec3(
+          leg.releaseOffsetCompPos,
+          leg.releaseVelCompPos,
+          omega,
+          dt,
+        );
+        if (Math.abs(leg.releaseRotAngle) > 1e-4 || Math.abs(leg.releaseRotVel) > 1e-4) {
+          const [nextAng, nextAngVel] = stepCriticallyDampedScalar(
+            leg.releaseRotAngle,
+            leg.releaseRotVel,
+            omega * 1.15,
+            dt,
+          );
+          leg.releaseRotAngle = nextAng;
+          leg.releaseRotVel = nextAngVel;
+        }
       }
 
       const posLen = leg.releaseOffsetCompPos.length();
-      _idQuat.identity();
-      const rotAng = leg.releaseOffsetCompQuat.angleTo(_idQuat);
+      const velLen = leg.releaseVelCompPos.length();
+      const rotAng = Math.abs(leg.releaseRotAngle);
 
-      if (posLen < 0.002 && rotAng < 0.01) {
+      if (posLen < 0.002 && velLen < 0.02 && rotAng < 0.008) {
         leg.releaseOffsetCompPos.set(0, 0, 0);
-        leg.releaseOffsetCompQuat.identity();
+        leg.releaseVelCompPos.set(0, 0, 0);
+        leg.releaseRotAngle = 0;
+        leg.releaseRotVel = 0;
+        leg.activeWeight = 0;
+        leg.blockedUntilUncontact = false;
         leg.state = 'free';
         leg.lockAlpha = 0;
         target.lockState = 'free';
@@ -706,6 +895,14 @@ export class FootLockPipelineNode implements AnimPipelineNode {
         target.offsetDistance = 0;
         return;
       }
+
+      // Smoothly taper IK weight as residual approaches zero so releasing -> free has zero pop
+      const posFactor = THREE.MathUtils.clamp(posLen / 0.025, 0, 1);
+      const rotFactor = THREE.MathUtils.clamp(rotAng / 0.08, 0, 1);
+      const residualFactor = Math.max(posFactor, rotFactor);
+      const smoothWeight =
+        residualFactor * residualFactor * (3 - 2 * residualFactor);
+      leg.activeWeight = Math.min(leg.activeWeight, Math.max(smoothWeight, 0.05));
 
       leg.lockAlpha = THREE.MathUtils.clamp(
         Math.max(posLen / Math.max(0.05, unplantRadius * 0.45), rotAng / 0.5),
@@ -719,10 +916,14 @@ export class FootLockPipelineNode implements AnimPipelineNode {
         .applyMatrix4(ctx.charWorldMat);
       target.lockAnchorWorldPos.copy(target.targetWorldPos);
 
-      if (rotAng > 0.005) {
+      if (rotAng > 0.004) {
         target.hasTargetRotation = true;
+        _springQuatScratch.setFromAxisAngle(
+          leg.releaseRotAxis,
+          leg.releaseRotAngle,
+        );
         target.targetCompQuat
-          .copy(leg.releaseOffsetCompQuat)
+          .copy(_springQuatScratch)
           .multiply(_fkFootCompQuat)
           .normalize();
         target.targetWorldQuat
@@ -731,7 +932,7 @@ export class FootLockPipelineNode implements AnimPipelineNode {
           .normalize();
       }
 
-      target.ikWeight = Math.max(target.ikWeight, lockWeight);
+      target.ikWeight = Math.max(target.ikWeight, lockWeight * smoothWeight);
       target.lockAlpha = leg.lockAlpha;
       target.lockState = 'releasing';
       target.offsetDistance = posLen;

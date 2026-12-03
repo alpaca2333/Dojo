@@ -160,6 +160,7 @@ export function solveTwoBoneIK(
 
   // Clamp target reach smoothly within triangle inequality bounds + Soft-IK damping
   const fullLen = lenAB + lenBC;
+  const fkDist = _posC.distanceTo(_posA);
   const minReach = Math.abs(lenAB - lenBC) + 1e-4;
   const maxExtRatio = THREE.MathUtils.clamp(
     params.maxExtensionRatio ?? 0.996,
@@ -174,7 +175,12 @@ export function solveTwoBoneIK(
 
   const softStartRatio = params.softExtensionStart ?? 0.94;
   if (softStartRatio > 0 && softStartRatio < maxExtRatio) {
-    const softStart = fullLen * softStartRatio;
+    // Never compress a leg that is already extended past softStartRatio in the source FK pose;
+    // Soft-IK only damps additional stretching introduced by IK targets to prevent snap on lock entry/exit.
+    const softStart = Math.min(
+      maxReach - 1e-4,
+      Math.max(fullLen * softStartRatio, fkDist),
+    );
     if (dist > softStart) {
       const margin = Math.max(1e-4, maxReach - softStart);
       const excess = dist - softStart;
