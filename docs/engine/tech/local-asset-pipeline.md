@@ -59,7 +59,7 @@ External File (.glb / .gltf / .danim)
 
 ## 3. 工作区初始化与资产预入库脚本
 
-因 `assets/` 与 `resource/` 均已纳入 `.gitignore`，新克隆仓库推荐直接运行一键初始化脚本（详见 `docs/project/tech/repo-setup-and-init.md`）：
+`assets/` 已纳入 Git 仓库随代码同步，`resource/` 仍保留在 `.gitignore` 中。新克隆仓库可直接运行一键初始化脚本安装依赖并按需补齐默认资产（详见 `docs/project/tech/repo-setup-and-init.md`）：
 
 ```bash
 ./scripts/init.sh        # 或 node tools/init.mjs / npm run init

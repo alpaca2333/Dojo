@@ -1,0 +1,153 @@
+{
+  "version": 1,
+  "name": "PSD_Dense_Stand_Sprint_Starts",
+  "schemaPath": "motion/gasp_dense/schemas/PSS_GASP_Default.dschema.json",
+  "previewModelPath": "models/SKM_UEFN_Mannequin.glb",
+  "normalizationSetPath": "motion/gasp_dense/PSN_GASP_Dense_All.dnorm.json",
+  "tags": [
+    "Starts"
+  ],
+  "continuingPoseCostBias": -0.05,
+  "baseCostBias": 0,
+  "loopingCostBias": -0.005,
+  "excludeFromDatabaseStart": 0,
+  "excludeFromDatabaseEnd": -0.3,
+  "searchMode": "pca_kdtree",
+  "numberOfPrincipalComponents": 4,
+  "kdTreeMaxLeafSize": 16,
+  "kdTreeQueryNumNeighbors": 200,
+  "poseJumpThresholdTime": [
+    -0.15,
+    0.15
+  ],
+  "poseReselectHistory": 0.3,
+  "searchThrottleTime": 0,
+  "blendTime": 0.25,
+  "useInertialization": true,
+  "playRateRange": [
+    0.85,
+    1.15
+  ],
+  "assets": [
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a0",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Reface_Start_F_L_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a1",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Reface_Start_F_L_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a2",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Reface_Start_F_R_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a3",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Reface_Start_F_R_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a4",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a5",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a6",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a7",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a8",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Starts_a9",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    }
+  ]
+}

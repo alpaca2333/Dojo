@@ -1,0 +1,177 @@
+{
+  "version": 1,
+  "name": "PSD_Dense_Stand_Sprint_Pivots",
+  "schemaPath": "motion/gasp_dense/schemas/PSS_GASP_Default.dschema.json",
+  "previewModelPath": "models/SKM_UEFN_Mannequin.glb",
+  "normalizationSetPath": "motion/gasp_dense/PSN_GASP_Dense_All.dnorm.json",
+  "tags": [
+    "Pivots"
+  ],
+  "continuingPoseCostBias": -0.05,
+  "baseCostBias": 0,
+  "loopingCostBias": -0.005,
+  "excludeFromDatabaseStart": 0,
+  "excludeFromDatabaseEnd": -0.3,
+  "searchMode": "pca_kdtree",
+  "numberOfPrincipalComponents": 4,
+  "kdTreeMaxLeafSize": 16,
+  "kdTreeQueryNumNeighbors": 200,
+  "poseJumpThresholdTime": [
+    -0.15,
+    0.15
+  ],
+  "poseReselectHistory": 0.3,
+  "searchThrottleTime": 0,
+  "blendTime": 0.25,
+  "useInertialization": true,
+  "playRateRange": [
+    0.85,
+    1.15
+  ],
+  "assets": [
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a0",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Diamond_FL_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a1",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Diamond_FL_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a2",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Diamond_FR_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a3",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Diamond_FR_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a4",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a5",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a6",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_180_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a7",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_180_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a8",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a9",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a10",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_180_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Sprint_Pivots_a11",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_180_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    }
+  ]
+}

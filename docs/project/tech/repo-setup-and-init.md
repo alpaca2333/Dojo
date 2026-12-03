@@ -17,13 +17,14 @@ Dojo 本地开发目录同时包含：
 - 依赖、构建产物与缓存：`node_modules/`、`dist/`、`dist-ssr/`、`.vite/`、`*.tsbuildinfo`
 - 日志、环境变量、OS 与 IDE 本地配置：`*.log`、`.env*`、`*.local`、`.DS_Store`、`.vscode/*`（保留 `settings.json`/`extensions.json`）、`.idea/`
 - Python 导出脚本临时文件：`__pycache__/`、`*.py[cod]`、`.venv/`
-- 本地运行态资产与原始外部资源：`/assets/`、`/resource/`、`/public/assets/imported/`（使用根目录锚定，避免误忽略 `src/engine/assets/` 等源码目录）
+- 原始外部资源与旧版导入目录：`/resource/`、`/public/assets/imported/`（使用根目录锚定）
 
 保留提交：
-- 全部源码（`src/`、`tools/`、`scripts/`）、文档（`docs/`）、工程配置（`package.json`、`package-lock.json`、`tsconfig.json`、`vite.config.ts`、`index.html`）以及项目级规范（`.cursor/rules/`）。
+- 全部源码（`src/`、`tools/`、`scripts/`）、文档（`docs/`）、工程配置（`package.json`、`package-lock.json`、`tsconfig.json`、`vite.config.ts`、`index.html`）、项目级规范（`.cursor/rules/`）以及项目资产目录 `assets/`（包含模型 `.glb`/`.dmesh.json`、烘焙动画 `.danim` 与 Motion Matching 配置 JSON）。
 
 ### 取舍与原因
-- **将 `assets/` 整体忽略并通过脚本生成，而非提交默认二进制资产**：默认 Motion Matching 所需的 11 个基础移动 `.danim`、`PSS_Locomotion.dschema.json` 与 `PSD_Locomotion.dmm.json` 均可由 `tools/seed_motion_matching_assets.mjs` 在毫秒级确定性生成；这样既保持代码仓库轻量，又避免编辑器在本地保存资产时触发无意义的 Git diff。
+- **将 `assets/` 直接纳入 Git 版本管理（移除 `/assets/` 忽略规则）**：相比每台机器分别导出 UE 样本或本地重建，直接追踪 `assets/`（单文件均远小于 GitHub 100 MB 限制）可让跨机拉取开箱即用，同步拿到完整模型、动画与 Motion Matching 数据库/Chooser 配置，同时无需额外配置 Git LFS。
+- **保留 `/resource/` 忽略**：原始外部大体积未烘焙资源仍留在本地，不污染仓库。
 - **提交 `package-lock.json`**：保证新环境通过 `npm ci` 锁定一致依赖版本。
 
 ---

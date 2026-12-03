@@ -1,0 +1,261 @@
+{
+  "version": 1,
+  "name": "PSD_Dense_Jumps",
+  "schemaPath": "motion/gasp_dense/schemas/PSS_GASP_Jump.dschema.json",
+  "previewModelPath": "models/SKM_UEFN_Mannequin.glb",
+  "normalizationSetPath": "motion/gasp_dense/PSN_GASP_Dense_All.dnorm.json",
+  "tags": [
+    "InAir"
+  ],
+  "continuingPoseCostBias": -0.05,
+  "baseCostBias": 0,
+  "loopingCostBias": -0.005,
+  "excludeFromDatabaseStart": 0,
+  "excludeFromDatabaseEnd": -0.3,
+  "searchMode": "pca_kdtree",
+  "numberOfPrincipalComponents": 4,
+  "kdTreeMaxLeafSize": 16,
+  "kdTreeQueryNumNeighbors": 200,
+  "poseJumpThresholdTime": [
+    -0.15,
+    0.15
+  ],
+  "poseReselectHistory": 0.3,
+  "searchThrottleTime": 0,
+  "blendTime": 0.15,
+  "useInertialization": true,
+  "playRateRange": [
+    0.85,
+    1.15
+  ],
+  "assets": [
+    {
+      "id": "PSD_Dense_Jumps_a0",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_B_Start_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a1",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_B_Start_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a2",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Off_Run_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a3",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Off_Run_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a4",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Off_Walk_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a5",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Off_Walk_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a6",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Start_Run_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a7",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Start_Run_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a8",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Start_Sprint_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a9",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Start_Sprint_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a10",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Start_Stand_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a11",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Start_Stand_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a12",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Start_Walk_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a13",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_F_Start_Walk_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a14",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_LL_Start_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a15",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_LL_Start_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a16",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_Loop_Fall.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a17",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_RL_Start_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Jumps_a18",
+      "animPath": "animations/GASP/Jump/M_Neutral_Jump_RL_Start_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    }
+  ]
+}

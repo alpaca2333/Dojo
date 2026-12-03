@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "name": "PSD_Dense_Stand_Idles",
+  "schemaPath": "motion/gasp_dense/schemas/PSS_GASP_Idle.dschema.json",
+  "previewModelPath": "models/SKM_UEFN_Mannequin.glb",
+  "normalizationSetPath": "motion/gasp_dense/PSN_GASP_Dense_All.dnorm.json",
+  "tags": [
+    "Idles"
+  ],
+  "continuingPoseCostBias": -0.01,
+  "baseCostBias": 0.1,
+  "loopingCostBias": -0.1,
+  "excludeFromDatabaseStart": 0,
+  "excludeFromDatabaseEnd": -0.3,
+  "searchMode": "pca_kdtree",
+  "numberOfPrincipalComponents": 4,
+  "kdTreeMaxLeafSize": 16,
+  "kdTreeQueryNumNeighbors": 200,
+  "poseJumpThresholdTime": [
+    -0.15,
+    0.15
+  ],
+  "poseReselectHistory": 0.3,
+  "searchThrottleTime": 0,
+  "blendTime": 0.35,
+  "useInertialization": true,
+  "playRateRange": [
+    0.85,
+    1.15
+  ],
+  "assets": [
+    {
+      "id": "PSD_Dense_Stand_Idles_a0",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Transition_Crouch_to_Stand.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Idles_a1",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Idle_Loop.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    }
+  ]
+}

@@ -1,0 +1,1107 @@
+{
+  "version": 1,
+  "name": "CHT_GASP_Dense",
+  "mode": "all_results",
+  "fallbackDatabasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Idles.dmm.json",
+  "previewModelPath": "models/SKM_UEFN_Mannequin.glb",
+  "rootTableId": "root",
+  "tables": [
+    {
+      "id": "root",
+      "name": "Root (Dense)",
+      "columns": [
+        {
+          "id": "c_mode",
+          "label": "Movement Mode",
+          "field": "movementMode",
+          "kind": "enum",
+          "enumOptions": [
+            "on_ground",
+            "in_air"
+          ]
+        },
+        {
+          "id": "c_stance",
+          "label": "Stance",
+          "field": "stance",
+          "kind": "enum",
+          "enumOptions": [
+            "stand",
+            "crouch"
+          ]
+        },
+        {
+          "id": "c_state",
+          "label": "Movement State",
+          "field": "movementState",
+          "kind": "enum",
+          "enumOptions": [
+            "idle",
+            "moving"
+          ]
+        },
+        {
+          "id": "c_gait",
+          "label": "Gait",
+          "field": "gait",
+          "kind": "enum",
+          "enumOptions": [
+            "walk",
+            "run",
+            "sprint"
+          ]
+        }
+      ],
+      "rows": [
+        {
+          "id": "r_stand_idles",
+          "label": "Stand Idles",
+          "enabled": true,
+          "cells": {
+            "c_mode": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "on_ground"
+            },
+            "c_stance": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "stand"
+            },
+            "c_state": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "idle"
+            }
+          },
+          "output": {
+            "type": "nested",
+            "tableId": "stand_idles"
+          }
+        },
+        {
+          "id": "r_stand_walks",
+          "label": "Stand Walks",
+          "enabled": true,
+          "cells": {
+            "c_mode": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "on_ground"
+            },
+            "c_stance": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "stand"
+            },
+            "c_state": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "moving"
+            },
+            "c_gait": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "walk"
+            }
+          },
+          "output": {
+            "type": "nested",
+            "tableId": "stand_walks"
+          }
+        },
+        {
+          "id": "r_stand_runs",
+          "label": "Stand Runs",
+          "enabled": true,
+          "cells": {
+            "c_mode": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "on_ground"
+            },
+            "c_stance": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "stand"
+            },
+            "c_state": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "moving"
+            },
+            "c_gait": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "run"
+            }
+          },
+          "output": {
+            "type": "nested",
+            "tableId": "stand_runs"
+          }
+        },
+        {
+          "id": "r_stand_sprint",
+          "label": "Stand Sprint",
+          "enabled": true,
+          "cells": {
+            "c_mode": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "on_ground"
+            },
+            "c_stance": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "stand"
+            },
+            "c_state": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "moving"
+            },
+            "c_gait": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "sprint"
+            }
+          },
+          "output": {
+            "type": "nested",
+            "tableId": "stand_sprint"
+          }
+        },
+        {
+          "id": "r_in_air",
+          "label": "InAir",
+          "enabled": true,
+          "cells": {
+            "c_mode": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "in_air"
+            }
+          },
+          "output": {
+            "type": "nested",
+            "tableId": "in_air"
+          }
+        },
+        {
+          "id": "r_crouch_idle",
+          "label": "Crouch Idle",
+          "enabled": true,
+          "cells": {
+            "c_mode": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "on_ground"
+            },
+            "c_stance": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "crouch"
+            },
+            "c_state": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "idle"
+            }
+          },
+          "output": {
+            "type": "nested",
+            "tableId": "crouch_idle"
+          }
+        },
+        {
+          "id": "r_crouch_moving",
+          "label": "Crouch Moving",
+          "enabled": true,
+          "cells": {
+            "c_mode": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "on_ground"
+            },
+            "c_stance": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "crouch"
+            },
+            "c_state": {
+              "kind": "enum",
+              "op": "equal",
+              "value": "moving"
+            }
+          },
+          "output": {
+            "type": "nested",
+            "tableId": "crouch_moving"
+          }
+        }
+      ]
+    },
+    {
+      "id": "stand_idles",
+      "name": "Stand Idles",
+      "columns": [
+        {
+          "id": "si_spd",
+          "label": "Speed 2D (m/s)",
+          "field": "speed2D",
+          "kind": "float_range"
+        },
+        {
+          "id": "si_ll",
+          "label": "Just Landed Light",
+          "field": "justLandedLight",
+          "kind": "bool"
+        },
+        {
+          "id": "si_lh",
+          "label": "Just Landed Heavy",
+          "field": "justLandedHeavy",
+          "kind": "bool"
+        },
+        {
+          "id": "si_tip",
+          "label": "Should Turn In Place",
+          "field": "shouldTurnInPlace",
+          "kind": "bool"
+        }
+      ],
+      "rows": [
+        {
+          "id": "si_0",
+          "enabled": true,
+          "cells": {
+            "si_spd": {
+              "kind": "float_range",
+              "min": 0,
+              "max": 0.2,
+              "minInclusive": true,
+              "maxInclusive": true
+            },
+            "si_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "si_lh": {
+              "kind": "bool",
+              "value": false
+            },
+            "si_tip": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Idles.dmm.json"
+          }
+        },
+        {
+          "id": "si_1",
+          "enabled": true,
+          "cells": {
+            "si_spd": {
+              "kind": "float_range",
+              "min": 0.2,
+              "max": null,
+              "minInclusive": true,
+              "maxInclusive": true
+            },
+            "si_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "si_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Walk_Stops.dmm.json"
+          }
+        },
+        {
+          "id": "si_2",
+          "enabled": true,
+          "cells": {
+            "si_spd": {
+              "kind": "float_range",
+              "min": 1,
+              "max": null,
+              "minInclusive": true,
+              "maxInclusive": true
+            },
+            "si_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "si_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Run_Stops.dmm.json"
+          }
+        },
+        {
+          "id": "si_3",
+          "enabled": true,
+          "cells": {
+            "si_spd": {
+              "kind": "float_range",
+              "min": 5.5,
+              "max": null,
+              "minInclusive": true,
+              "maxInclusive": true
+            },
+            "si_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "si_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Sprint_Stops.dmm.json"
+          }
+        },
+        {
+          "id": "si_4",
+          "enabled": true,
+          "cells": {
+            "si_ll": {
+              "kind": "bool",
+              "value": true
+            },
+            "si_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Idle_Lands_Light.dmm.json"
+          }
+        },
+        {
+          "id": "si_5",
+          "enabled": true,
+          "cells": {
+            "si_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "si_lh": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Idle_Lands_Heavy.dmm.json"
+          }
+        },
+        {
+          "id": "si_6",
+          "enabled": true,
+          "cells": {
+            "si_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "si_lh": {
+              "kind": "bool",
+              "value": false
+            },
+            "si_tip": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_TurnInPlace.dmm.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "stand_walks",
+      "name": "Stand Walks",
+      "columns": [
+        {
+          "id": "sw_start",
+          "label": "Is Starting",
+          "field": "isStarting",
+          "kind": "bool"
+        },
+        {
+          "id": "sw_piv",
+          "label": "Is Pivoting",
+          "field": "isPivoting",
+          "kind": "bool"
+        },
+        {
+          "id": "sw_trav",
+          "label": "Just Traversed",
+          "field": "justTraversed",
+          "kind": "bool"
+        },
+        {
+          "id": "sw_ll",
+          "label": "Just Landed Light",
+          "field": "justLandedLight",
+          "kind": "bool"
+        },
+        {
+          "id": "sw_lh",
+          "label": "Just Landed Heavy",
+          "field": "justLandedHeavy",
+          "kind": "bool"
+        },
+        {
+          "id": "sw_spin",
+          "label": "Should Spin Transition",
+          "field": "shouldSpinTransition",
+          "kind": "bool"
+        }
+      ],
+      "rows": [
+        {
+          "id": "sw_0",
+          "enabled": true,
+          "cells": {
+            "sw_start": {
+              "kind": "bool",
+              "value": true
+            },
+            "sw_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sw_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Walk_Starts.dmm.json"
+          }
+        },
+        {
+          "id": "sw_1",
+          "enabled": true,
+          "cells": {
+            "sw_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sw_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Walk_Loops.dmm.json"
+          }
+        },
+        {
+          "id": "sw_2",
+          "enabled": true,
+          "cells": {
+            "sw_piv": {
+              "kind": "bool",
+              "value": true
+            },
+            "sw_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sw_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Walk_Pivots.dmm.json"
+          }
+        },
+        {
+          "id": "sw_3",
+          "enabled": true,
+          "cells": {
+            "sw_spin": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Walk_SpinTransition.dmm.json"
+          }
+        },
+        {
+          "id": "sw_4",
+          "enabled": true,
+          "cells": {
+            "sw_trav": {
+              "kind": "bool",
+              "value": true
+            },
+            "sw_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sw_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Walk_FromTraversal.dmm.json"
+          }
+        },
+        {
+          "id": "sw_5",
+          "enabled": true,
+          "cells": {
+            "sw_ll": {
+              "kind": "bool",
+              "value": true
+            },
+            "sw_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Walk_Lands_Light.dmm.json"
+          }
+        },
+        {
+          "id": "sw_6",
+          "enabled": true,
+          "cells": {
+            "sw_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sw_lh": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Walk_Lands_Heavy.dmm.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "stand_runs",
+      "name": "Stand Runs",
+      "columns": [
+        {
+          "id": "sr_start",
+          "label": "Is Starting",
+          "field": "isStarting",
+          "kind": "bool"
+        },
+        {
+          "id": "sr_piv",
+          "label": "Is Pivoting",
+          "field": "isPivoting",
+          "kind": "bool"
+        },
+        {
+          "id": "sr_trav",
+          "label": "Just Traversed",
+          "field": "justTraversed",
+          "kind": "bool"
+        },
+        {
+          "id": "sr_ll",
+          "label": "Just Landed Light",
+          "field": "justLandedLight",
+          "kind": "bool"
+        },
+        {
+          "id": "sr_lh",
+          "label": "Just Landed Heavy",
+          "field": "justLandedHeavy",
+          "kind": "bool"
+        },
+        {
+          "id": "sr_spin",
+          "label": "Should Spin Transition",
+          "field": "shouldSpinTransition",
+          "kind": "bool"
+        }
+      ],
+      "rows": [
+        {
+          "id": "sr_0",
+          "enabled": true,
+          "cells": {
+            "sr_start": {
+              "kind": "bool",
+              "value": true
+            },
+            "sr_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sr_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Run_Starts.dmm.json"
+          }
+        },
+        {
+          "id": "sr_1",
+          "enabled": true,
+          "cells": {
+            "sr_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sr_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Run_Loops.dmm.json"
+          }
+        },
+        {
+          "id": "sr_2",
+          "enabled": true,
+          "cells": {
+            "sr_piv": {
+              "kind": "bool",
+              "value": true
+            },
+            "sr_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sr_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Run_Pivots.dmm.json"
+          }
+        },
+        {
+          "id": "sr_3",
+          "enabled": true,
+          "cells": {
+            "sr_piv": {
+              "kind": "bool",
+              "value": false
+            },
+            "sr_spin": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Run_SpinTransition.dmm.json"
+          }
+        },
+        {
+          "id": "sr_4",
+          "enabled": true,
+          "cells": {
+            "sr_trav": {
+              "kind": "bool",
+              "value": true
+            },
+            "sr_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sr_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Run_FromTraversal.dmm.json"
+          }
+        },
+        {
+          "id": "sr_5",
+          "enabled": true,
+          "cells": {
+            "sr_ll": {
+              "kind": "bool",
+              "value": true
+            },
+            "sr_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Run_Lands_Light.dmm.json"
+          }
+        },
+        {
+          "id": "sr_6",
+          "enabled": true,
+          "cells": {
+            "sr_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sr_lh": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Run_Lands_Heavy.dmm.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "stand_sprint",
+      "name": "Stand Sprint",
+      "columns": [
+        {
+          "id": "sp_start",
+          "label": "Is Starting",
+          "field": "isStarting",
+          "kind": "bool"
+        },
+        {
+          "id": "sp_piv",
+          "label": "Is Pivoting",
+          "field": "isPivoting",
+          "kind": "bool"
+        },
+        {
+          "id": "sp_ll",
+          "label": "Just Landed Light",
+          "field": "justLandedLight",
+          "kind": "bool"
+        },
+        {
+          "id": "sp_lh",
+          "label": "Just Landed Heavy",
+          "field": "justLandedHeavy",
+          "kind": "bool"
+        }
+      ],
+      "rows": [
+        {
+          "id": "sp_0",
+          "enabled": true,
+          "cells": {
+            "sp_piv": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Sprint_Loops.dmm.json"
+          }
+        },
+        {
+          "id": "sp_1",
+          "enabled": true,
+          "cells": {
+            "sp_start": {
+              "kind": "bool",
+              "value": true
+            },
+            "sp_piv": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Sprint_Starts.dmm.json"
+          }
+        },
+        {
+          "id": "sp_2",
+          "enabled": true,
+          "cells": {
+            "sp_piv": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Sprint_Pivots.dmm.json"
+          }
+        },
+        {
+          "id": "sp_3",
+          "enabled": true,
+          "cells": {
+            "sp_ll": {
+              "kind": "bool",
+              "value": true
+            },
+            "sp_lh": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Sprint_Lands_Light.dmm.json"
+          }
+        },
+        {
+          "id": "sp_4",
+          "enabled": true,
+          "cells": {
+            "sp_ll": {
+              "kind": "bool",
+              "value": false
+            },
+            "sp_lh": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Stand_Sprint_Lands_Heavy.dmm.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "in_air",
+      "name": "InAir",
+      "columns": [
+        {
+          "id": "ia_ttl",
+          "label": "Time To Land (s)",
+          "field": "timeToLand",
+          "kind": "float_range"
+        },
+        {
+          "id": "ia_trav",
+          "label": "Just Traversed",
+          "field": "justTraversed",
+          "kind": "bool"
+        }
+      ],
+      "rows": [
+        {
+          "id": "ia_0",
+          "enabled": true,
+          "cells": {
+            "ia_ttl": {
+              "kind": "float_range",
+              "min": 0,
+              "max": 999,
+              "minInclusive": true,
+              "maxInclusive": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Jumps.dmm.json"
+          }
+        },
+        {
+          "id": "ia_1",
+          "enabled": true,
+          "cells": {
+            "ia_ttl": {
+              "kind": "float_range",
+              "min": 1.2,
+              "max": 999,
+              "minInclusive": true,
+              "maxInclusive": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Jumps_Far.dmm.json"
+          }
+        },
+        {
+          "id": "ia_2",
+          "enabled": true,
+          "cells": {
+            "ia_trav": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Jumps_FromTraversal.dmm.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "crouch_idle",
+      "name": "Crouch Idle",
+      "columns": [
+        {
+          "id": "ci_spd",
+          "label": "Speed 2D (m/s)",
+          "field": "speed2D",
+          "kind": "float_range"
+        },
+        {
+          "id": "ci_tip",
+          "label": "Should Turn In Place",
+          "field": "shouldTurnInPlace",
+          "kind": "bool"
+        }
+      ],
+      "rows": [
+        {
+          "id": "ci_0",
+          "enabled": true,
+          "cells": {
+            "ci_spd": {
+              "kind": "float_range",
+              "min": 0,
+              "max": 0.2,
+              "minInclusive": true,
+              "maxInclusive": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Crouch_Idles.dmm.json"
+          }
+        },
+        {
+          "id": "ci_1",
+          "enabled": true,
+          "cells": {
+            "ci_spd": {
+              "kind": "float_range",
+              "min": 0.2,
+              "max": null,
+              "minInclusive": true,
+              "maxInclusive": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Crouch_Walk_Stops.dmm.json"
+          }
+        },
+        {
+          "id": "ci_2",
+          "enabled": true,
+          "cells": {
+            "ci_tip": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Crouch_TurnInPlace.dmm.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "crouch_moving",
+      "name": "Crouch Moving",
+      "columns": [
+        {
+          "id": "cm_start",
+          "label": "Is Starting",
+          "field": "isStarting",
+          "kind": "bool"
+        },
+        {
+          "id": "cm_piv",
+          "label": "Is Pivoting",
+          "field": "isPivoting",
+          "kind": "bool"
+        }
+      ],
+      "rows": [
+        {
+          "id": "cm_0",
+          "enabled": true,
+          "cells": {
+            "cm_start": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Crouch_Walk_Starts.dmm.json"
+          }
+        },
+        {
+          "id": "cm_1",
+          "enabled": true,
+          "cells": {},
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Crouch_Walk_Loops.dmm.json"
+          }
+        },
+        {
+          "id": "cm_2",
+          "enabled": true,
+          "cells": {
+            "cm_piv": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "output": {
+            "type": "database",
+            "databasePath": "motion/gasp_dense/databases/PSD_Dense_Crouch_Walk_Pivots.dmm.json"
+          }
+        }
+      ]
+    }
+  ]
+}

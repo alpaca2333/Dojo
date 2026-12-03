@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "name": "PSS_GASP_Stop",
+  "sampleRate": 30,
+  "dataPreprocessor": "normalize_with_common_schema",
+  "channels": [
+    {
+      "id": "ch_traj_stop",
+      "type": "trajectory",
+      "label": "Trajectory (Stop)",
+      "weight": 5,
+      "samples": [
+        {
+          "id": "ts_past",
+          "offset": -0.05,
+          "flags": [
+            "positionXZ"
+          ],
+          "weight": 0.3,
+          "color": "#ef4444"
+        },
+        {
+          "id": "ts_now",
+          "offset": 0,
+          "flags": [
+            "velocityXZ",
+            "velocityDirXZ",
+            "facingXZ"
+          ],
+          "weight": 2,
+          "color": "#2f81f7"
+        },
+        {
+          "id": "ts_near",
+          "offset": 0.35,
+          "flags": [
+            "positionXZ",
+            "facingXZ"
+          ],
+          "weight": 1,
+          "color": "#4da3ff"
+        },
+        {
+          "id": "ts_far",
+          "offset": 0.7,
+          "flags": [
+            "positionXZ",
+            "velocityXZ",
+            "facingXZ"
+          ],
+          "weight": 1,
+          "color": "#7cc4fa"
+        }
+      ]
+    },
+    {
+      "id": "ch_pose_stop",
+      "type": "pose",
+      "label": "Pose",
+      "weight": 1,
+      "inputQueryPose": "useContinuingPose",
+      "useCharacterSpaceVelocities": true,
+      "sampledBones": [
+        {
+          "id": "pb_foot_l",
+          "boneName": "foot_l",
+          "flags": [
+            "position",
+            "velocity"
+          ],
+          "weight": 0.8,
+          "normalizationGroup": "feet",
+          "color": "#22c55e"
+        },
+        {
+          "id": "pb_foot_r",
+          "boneName": "foot_r",
+          "flags": [
+            "position",
+            "velocity"
+          ],
+          "weight": 0.8,
+          "normalizationGroup": "feet",
+          "color": "#22c55e"
+        },
+        {
+          "id": "pb_pelvis",
+          "boneName": "pelvis",
+          "flags": [
+            "rotation"
+          ],
+          "weight": 0.3,
+          "normalizationGroup": "",
+          "color": "#eab308"
+        }
+      ]
+    }
+  ]
+}

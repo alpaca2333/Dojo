@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "name": "SKM_UEFN_Mannequin",
+  "rootBone": "root",
+  "pelvisBone": "pelvis",
+  "ik": {
+    "enabled": true,
+    "soleHeight": 0.085,
+    "leftLeg": {
+      "upper": "thigh_l",
+      "mid": "calf_l",
+      "end": "foot_l"
+    },
+    "rightLeg": {
+      "upper": "thigh_r",
+      "mid": "calf_r",
+      "end": "foot_r"
+    }
+  },
+  "sockets": [
+    {
+      "id": "sock_weapon_r",
+      "name": "weapon_r",
+      "boneName": "hand_r",
+      "position": [
+        0,
+        0,
+        0.08
+      ],
+      "rotationEulerDeg": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": "sock_fx_chest",
+      "name": "fx_chest",
+      "boneName": "spine_02",
+      "position": [
+        0,
+        0.05,
+        0.12
+      ],
+      "rotationEulerDeg": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    }
+  ]
+}

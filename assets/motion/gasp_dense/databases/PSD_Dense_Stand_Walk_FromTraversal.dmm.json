@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "name": "PSD_Dense_Stand_Walk_FromTraversal",
+  "schemaPath": "motion/gasp_dense/schemas/PSS_GASP_Default.dschema.json",
+  "previewModelPath": "models/SKM_UEFN_Mannequin.glb",
+  "normalizationSetPath": "motion/gasp_dense/PSN_GASP_Dense_All.dnorm.json",
+  "tags": [
+    "FromTraversal"
+  ],
+  "continuingPoseCostBias": -0.05,
+  "baseCostBias": 0,
+  "loopingCostBias": -0.005,
+  "excludeFromDatabaseStart": 0,
+  "excludeFromDatabaseEnd": -0.3,
+  "searchMode": "pca_kdtree",
+  "numberOfPrincipalComponents": 4,
+  "kdTreeMaxLeafSize": 16,
+  "kdTreeQueryNumNeighbors": 200,
+  "poseJumpThresholdTime": [
+    -0.15,
+    0.15
+  ],
+  "poseReselectHistory": 0.3,
+  "searchThrottleTime": 0,
+  "blendTime": 0.2,
+  "useInertialization": true,
+  "playRateRange": [
+    0.85,
+    1.15
+  ],
+  "assets": [
+    {
+      "id": "PSD_Dense_Stand_Walk_FromTraversal_a0",
+      "animPath": "animations/GASP/Traversal/Hurdle/M_Neutral_Traversal_Hurdle_1_0_walk_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_FromTraversal_a1",
+      "animPath": "animations/GASP/Traversal/Hurdle/M_Neutral_Traversal_Hurdle_1_0_walk_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_FromTraversal_a2",
+      "animPath": "animations/GASP/Traversal/Hurdle/M_Neutral_Traversal_Hurdle_1_0_walk_F_V2_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_FromTraversal_a3",
+      "animPath": "animations/GASP/Traversal/Hurdle/M_Neutral_Traversal_Hurdle_1_0_walk_F_V2_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_FromTraversal_a4",
+      "animPath": "animations/GASP/Traversal/Mantle/M_Neutral_Traversal_Mantle_1_0_walk_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_FromTraversal_a5",
+      "animPath": "animations/GASP/Traversal/Mantle/M_Neutral_Traversal_Mantle_1_0_walk_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "no_loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "PSD_Dense_Stand_Walk_FromTraversal_a6",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_F.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "loopingOverride": "loop",
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    }
+  ]
+}

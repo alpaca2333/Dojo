@@ -1,0 +1,4946 @@
+{
+  "version": 1,
+  "name": "PSD_GASP_StandLocomotion_Full",
+  "schemaPath": "motion/PSS_GASP_Locomotion.dschema.json",
+  "previewModelPath": "models/SKM_UEFN_Mannequin.glb",
+  "continuingPoseCostBias": -0.01,
+  "baseCostBias": 0,
+  "loopingCostBias": -0.005,
+  "excludeFromDatabaseStart": 0,
+  "excludeFromDatabaseEnd": -0.3,
+  "searchMode": "pca_kdtree",
+  "numberOfPrincipalComponents": 4,
+  "kdTreeMaxLeafSize": 16,
+  "kdTreeQueryNumNeighbors": 200,
+  "poseJumpThresholdTime": [
+    -0.15,
+    0.15
+  ],
+  "poseReselectHistory": 0.3,
+  "searchThrottleTime": 0,
+  "blendTime": 0.2,
+  "useInertialization": true,
+  "playRateRange": [
+    0.85,
+    1.15
+  ],
+  "assets": [
+    {
+      "id": "dba_0",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Idle_Loop.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_1",
+      "animPath": "animations/GASP/Crouch/M_Neutral_Transition_Crouch_to_Stand.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_2",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_B.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_3",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_BL.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_4",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_BR.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_5",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_F.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_6",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_FL.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_7",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_FR.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_8",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_LL.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_9",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_RL.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_10",
+      "animPath": "animations/GASP/Run/M_Neutral_Transition_Walk_to_Run_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_11",
+      "animPath": "animations/GASP/Run/M_Neutral_Transition_Walk_to_Run_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_12",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_F_L_20.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_13",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_F_R_20.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_14",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Shuffle_LR_to_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_15",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Shuffle_LR_to_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_16",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Shuffle_RR_to_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_17",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Shuffle_RR_to_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_18",
+      "animPath": "animations/GASP/Run/M_Neutral_Transition_Sprint_to_Run_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_19",
+      "animPath": "animations/GASP/Run/M_Neutral_Transition_Sprint_to_Run_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_20",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_LR_offset.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_21",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Loop_RR_offset.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_22",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_B_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_23",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_B_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_24",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_BL_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_25",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_BL_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_26",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_BR_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_27",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_BR_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_28",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_F_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_29",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_F_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_30",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_FL_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_31",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_FL_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_32",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_FR_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_33",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_FR_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_34",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_LL_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_35",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_LL_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_36",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_LR_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_37",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_LR_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_38",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_RL_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_39",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_RL_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_40",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_RR_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_41",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Pivot_RR_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_42",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_B_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_43",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_B_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_44",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_B_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_45",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_B_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_46",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_B_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_47",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_B_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_48",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_B_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_49",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_B_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_50",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_F_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_51",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_F_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_52",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_F_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_53",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_F_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_54",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_F_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_55",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_F_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_56",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_F_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_57",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_F_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_58",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_LL_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_59",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_LL_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_60",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_LL_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_61",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_LL_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_62",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_LR_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_63",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_LR_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_64",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_LR_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_65",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_LR_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_66",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_RL_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_67",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_RL_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_68",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_RL_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_69",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_RL_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_70",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_RR_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_71",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_RR_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_72",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_RR_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_73",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Box_RR_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_74",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Prism_FL_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_75",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Prism_FL_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_76",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Prism_FR_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_77",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Prism_FR_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_78",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_B_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_79",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_B_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_80",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_B_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_81",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_B_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_82",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BL_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_83",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BL_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_84",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BL_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_85",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BL_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_86",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BL_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_87",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BL_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_88",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BR_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_89",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BR_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_90",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BR_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_91",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BR_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_92",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BR_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_93",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_BR_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_94",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_F_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_95",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_F_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_96",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_F_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_97",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_F_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_98",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FL_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_99",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FL_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_100",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FL_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_101",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FL_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_102",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FL_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_103",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FL_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_104",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FR_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_105",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FR_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_106",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FR_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_107",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FR_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_108",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FR_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_109",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Diamond_FR_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_110",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_BL_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_111",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_BL_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_112",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_BL_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_113",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_BL_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_114",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_BR_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_115",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_BR_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_116",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_BR_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_117",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_BR_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_118",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_FL_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_119",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_FL_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_120",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_FL_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_121",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_FL_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_122",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_FR_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_123",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_FR_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_124",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_FR_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_125",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_FR_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_126",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_LL_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_127",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_LL_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_128",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_LL_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_129",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_LL_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_130",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_LR_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_131",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_LR_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_132",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_LR_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_133",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_LR_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_134",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_RL_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_135",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_RL_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_136",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_RL_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_137",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_RL_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_138",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_RR_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_139",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_RR_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_140",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_RR_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_141",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Hourglass_RR_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_142",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_R_180_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_143",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_R_180_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_144",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_R_135_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_145",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_R_135_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_146",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_R_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_147",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_R_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_148",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_L_180_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_149",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_L_180_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_150",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_L_135_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_151",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_L_135_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_152",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_L_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_153",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Turn_L_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_154",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Prism_F_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_155",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Prism_F_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_156",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Prism_F_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_157",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Prism_F_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_158",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Reface_Start_B_L_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_159",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Reface_Start_B_L_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_160",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Reface_Start_B_R_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_161",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Reface_Start_B_R_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_162",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Reface_Start_F_L_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_163",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Reface_Start_F_L_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_164",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Reface_Start_F_R_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_165",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Reface_Start_F_R_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_166",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_167",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_168",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_169",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_170",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_171",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_172",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_173",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_174",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_175",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_176",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_177",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_178",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_179",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_180",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_181",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_182",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_183",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_184",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_185",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Start_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_186",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_187",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_188",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_189",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_190",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_191",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_192",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_193",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_194",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_195",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_196",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_197",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_198",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_199",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_200",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_201",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_202",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_203",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_204",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_205",
+      "animPath": "animations/GASP/Run/M_Neutral_Run_Stop_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_206",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Loop_F.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_207",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Run_to_Sprint_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_208",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Run_to_Sprint_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_209",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Walk_to_Sprint_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_210",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Transition_Walk_to_Sprint_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_211",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Loop_FL.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_212",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Loop_FR.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_213",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Diamond_FL_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_214",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Diamond_FL_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_215",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Diamond_FR_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_216",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Diamond_FR_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_217",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_180_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_218",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_180_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_219",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_220",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_R_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_221",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_180_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_222",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_180_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_223",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_224",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Turn_L_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_225",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_226",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_227",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Reface_Start_F_L_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_228",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Reface_Start_F_L_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_229",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Reface_Start_F_R_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_230",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Reface_Start_F_R_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_231",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_232",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_233",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_234",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Start_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_235",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Stop_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_236",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Stop_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_237",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Stop_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_238",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Stop_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_239",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Stop_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_240",
+      "animPath": "animations/GASP/Sprint/M_Neutral_Sprint_Stop_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_241",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Turn_045_L.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_242",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Turn_045_R.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_243",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Turn_090_L.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_244",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Turn_090_R.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_245",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Turn_135_L.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_246",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Turn_135_R.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_247",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Turn_180_L.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_248",
+      "animPath": "animations/GASP/Idle/M_Neutral_Stand_Turn_180_R.danim",
+      "enabled": true,
+      "disableReselection": false,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_249",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_B.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_250",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_BL.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_251",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_BR.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_252",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_F.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_253",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_FL.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_254",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_FR.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_255",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_LL.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_256",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_RL.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_257",
+      "animPath": "animations/GASP/Walk/M_Neutral_Transition_Run_to_Walk_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_258",
+      "animPath": "animations/GASP/Walk/M_Neutral_Transition_Run_to_Walk_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_259",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Shuffle_LR_to_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_260",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Shuffle_LR_to_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_261",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Shuffle_RR_to_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_262",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Shuffle_RR_to_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_263",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_F_L_20.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_264",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_F_R_20.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_265",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_RR_offset.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_266",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Loop_LR_offset.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_267",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_RR_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_268",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_RR_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_269",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_RL_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_270",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_RL_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_271",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_LR_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_272",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_LR_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_273",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_LL_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_274",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_LL_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_275",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_FR_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_276",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_FR_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_277",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_FL_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_278",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_FL_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_279",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_F_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_280",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_F_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_281",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_BR_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_282",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_BR_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_283",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_BL_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_284",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_BL_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_285",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_B_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_286",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Pivot_B_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_287",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_B_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_288",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_B_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_289",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_B_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_290",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_B_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_291",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_B_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_292",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_B_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_293",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_B_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_294",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_B_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_295",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_F_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_296",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_F_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_297",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_F_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_298",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_F_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_299",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_F_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_300",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_F_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_301",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_F_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_302",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_F_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_303",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_LL_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_304",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_LL_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_305",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_LL_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_306",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_LL_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_307",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_LR_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_308",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_LR_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_309",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_LR_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_310",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_LR_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_311",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_RL_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_312",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_RL_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_313",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_RL_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_314",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_RL_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_315",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_RR_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_316",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_RR_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_317",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_RR_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_318",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Box_RR_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_319",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_B_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_320",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_B_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_321",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_B_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_322",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_B_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_323",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BL_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_324",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BL_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_325",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BL_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_326",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BL_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_327",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BL_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_328",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BL_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_329",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BR_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_330",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BR_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_331",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BR_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_332",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BR_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_333",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BR_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_334",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_BR_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_335",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_F_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_336",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_F_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_337",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_F_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_338",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_F_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_339",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FL_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_340",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FL_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_341",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FL_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_342",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FL_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_343",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FL_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_344",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FL_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_345",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FR_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_346",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FR_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_347",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FR_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_348",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FR_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_349",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FR_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_350",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Diamond_FR_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_351",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_BL_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_352",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_BL_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_353",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_BL_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_354",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_BL_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_355",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_BR_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_356",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_BR_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_357",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_BR_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_358",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_BR_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_359",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_FL_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_360",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_FL_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_361",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_FL_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_362",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_FL_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_363",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_FR_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_364",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_FR_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_365",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_FR_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_366",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_FR_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_367",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_LL_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_368",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_LL_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_369",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_LL_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_370",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_LL_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_371",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_LR_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_372",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_LR_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_373",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_LR_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_374",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_LR_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_375",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_RL_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_376",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_RL_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_377",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_RL_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_378",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_RL_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_379",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_RR_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_380",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_RR_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_381",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_RR_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_382",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Hourglass_RR_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_383",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_L_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_384",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_L_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_385",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_L_180_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_386",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_L_180_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_387",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_R_090_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_388",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_R_090_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_389",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_R_180_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_390",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Turn_R_180_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_391",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Prism_F_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_392",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Prism_F_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_393",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Prism_F_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_394",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Prism_F_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_395",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Prism_FL_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_396",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Prism_FL_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_397",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Prism_FR_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_398",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Prism_FR_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_399",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Reface_Start_F_R_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_400",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Reface_Start_F_R_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_401",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Reface_Start_F_L_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_402",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Reface_Start_F_L_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_403",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Reface_Start_B_R_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_404",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Reface_Start_B_R_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_405",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Reface_Start_B_L_180.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_406",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Reface_Start_B_L_090.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_407",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_408",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_409",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_410",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_411",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_412",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_413",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_414",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_415",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_416",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_417",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_418",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_419",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_420",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_421",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_422",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_423",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_424",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_425",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_426",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Start_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_427",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_RR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_428",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_RR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_429",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_RL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_430",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_RL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_431",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_LR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_432",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_LR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_433",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_LL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_434",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_LL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_435",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_FR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_436",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_FR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_437",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_FL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_438",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_FL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_439",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_F_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_440",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_F_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_441",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_BR_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_442",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_BR_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_443",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_BL_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_444",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_BL_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_445",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_B_Rfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    },
+    {
+      "id": "dba_446",
+      "animPath": "animations/GASP/Walk/M_Neutral_Walk_Stop_B_Lfoot.danim",
+      "enabled": true,
+      "disableReselection": true,
+      "samplingRange": [
+        0,
+        0
+      ],
+      "costBias": 0
+    }
+  ]
+}

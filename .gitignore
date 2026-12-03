@@ -38,9 +38,7 @@ __pycache__/
 *.py[cod]
 .venv/
 
-# Local runtime assets & raw external resources
-# Generated/populated locally via `./scripts/init.sh` or `npm run init`
-/assets/
+# Raw external resources & legacy imported assets
 /resource/
 /public/assets/imported/
 
