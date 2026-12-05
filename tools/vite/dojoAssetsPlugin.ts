@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Plugin } from 'vite';
+import { transformWithEsbuild, type Plugin } from 'vite';
 import ts from 'typescript';
 
 export interface ScannedAssetEntry {
@@ -435,24 +435,128 @@ function launchExternalIde(absPath: string, line?: number): boolean {
   return false;
 }
 
+function formatGameplaySyntaxError(err: unknown, relPath: string): string {
+  const e = err as {
+    errors?: Array<{
+      text?: string;
+      location?: { line?: number; column?: number; lineText?: string };
+    }>;
+    message?: string;
+  };
+  const first = e?.errors?.[0];
+  if (first?.text) {
+    const loc = first.location;
+    if (loc && typeof loc.line === 'number') {
+      const col = typeof loc.column === 'number' ? loc.column + 1 : 1;
+      return `${relPath}:${loc.line}:${col}: ${first.text}`;
+    }
+    return `${relPath}: ${first.text}`;
+  }
+  return `${relPath}: ${e?.message ?? String(err)}`;
+}
+
 export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
   let projectRoot = '';
   let rootDir = '';
+  let rootDirPrefixLower = '';
   let outDir = 'dist';
+  let isServe = false;
+
+  const isGameplayScriptFile = (rawId: string): boolean => {
+    if (!rootDirPrefixLower) return false;
+    const clean = rawId.split('?', 1)[0];
+    if (!clean.toLowerCase().endsWith('.ts') || clean.toLowerCase().endsWith('.d.ts')) {
+      return false;
+    }
+    const normalized = toPosix(path.resolve(clean)).toLowerCase();
+    return normalized.startsWith(rootDirPrefixLower);
+  };
+
+  const isGameplayErrorPayload = (payload: unknown): boolean => {
+    if (!payload || typeof payload !== 'object') return false;
+    const p = payload as {
+      type?: string;
+      err?: { id?: string; loc?: { file?: string }; message?: string };
+    };
+    if (p.type !== 'error' || !p.err) return false;
+    const candidates = [p.err.id, p.err.loc?.file];
+    for (const c of candidates) {
+      if (typeof c === 'string' && isGameplayScriptFile(c)) {
+        return true;
+      }
+    }
+    if (typeof p.err.message === 'string' && rootDirPrefixLower) {
+      const msgLower = toPosix(p.err.message).toLowerCase();
+      if (msgLower.includes(rootDirPrefixLower) || msgLower.includes('/assets/scripts/')) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   return {
     name: 'dojo-assets-plugin',
+    enforce: 'pre',
 
     configResolved(config) {
+      isServe = config.command === 'serve';
       projectRoot = config.root;
       rootDir = path.resolve(config.root, assetsDirName);
+      rootDirPrefixLower = `${toPosix(rootDir).toLowerCase().replace(/\/+$/, '')}/`;
       outDir = path.resolve(config.root, config.build.outDir);
       if (!fs.existsSync(rootDir)) {
         fs.mkdirSync(rootDir, { recursive: true });
       }
     },
 
+    handleHotUpdate(ctx) {
+      if (!isGameplayScriptFile(ctx.file)) return;
+      for (const mod of ctx.modules) {
+        ctx.server.moduleGraph.invalidateModule(mod);
+      }
+      // Gameplay scripts hot-reload through Dojo's ScriptRegistry + SSE pipeline,
+      // not Vite's full-page HMR / error overlay.
+      return [];
+    },
+
+    async transform(code, id) {
+      if (!isServe || !isGameplayScriptFile(id)) return null;
+      const cleanId = id.split('?', 1)[0];
+      try {
+        await transformWithEsbuild(code, cleanId, { loader: 'ts' });
+        return null;
+      } catch (err) {
+        const relPath = toPosix(path.relative(rootDir, cleanId));
+        const msg = formatGameplaySyntaxError(err, relPath);
+        // Return a valid ESM module that throws SyntaxError when ScriptRegistry imports it,
+        // so Vite never pops its full-screen vite-error-overlay for user gameplay scripts.
+        return {
+          code: `throw new SyntaxError(${JSON.stringify(msg)});\n`,
+          map: null,
+        };
+      }
+    },
+
     configureServer(server) {
+      // Suppress Vite's full-screen error overlay for user gameplay script errors
+      // (e.g. broken imports / transform errors under assets/) while preserving
+      // normal Vite error overlays for engine source code under src/.
+      const patchChannel = (channel: { send?: (...args: unknown[]) => void } | undefined) => {
+        if (!channel || typeof channel.send !== 'function') return;
+        const origSend = channel.send.bind(channel);
+        channel.send = (...args: unknown[]) => {
+          if (args.length > 0 && isGameplayErrorPayload(args[0])) {
+            return;
+          }
+          return origSend(...args);
+        };
+      };
+      patchChannel(server.ws as unknown as { send?: (...args: unknown[]) => void });
+      const hotChannel = (server as unknown as { hot?: { send?: (...args: unknown[]) => void } }).hot;
+      if (hotChannel && hotChannel !== (server.ws as unknown)) {
+        patchChannel(hotChannel);
+      }
+
       const base = server.config.base;
       const sseClients = new Set<ServerResponse>();
       const pendingPaths = new Set<string>();

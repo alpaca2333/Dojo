@@ -381,6 +381,78 @@ body,
   white-space: nowrap;
 }
 
+/* ==================== Code Workspace Multi-File Tabs ==================== */
+
+.dojo-code-file-tabs {
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 0 6px;
+  background: var(--gray-tabwell);
+  overflow-x: auto;
+  user-select: none;
+}
+
+.dojo-code-file-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px 0 9px;
+  border-radius: 3px 3px 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.dojo-code-file-tab:hover {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-code-file-tab.active {
+  background: var(--gray-sunken);
+  color: var(--text-primary);
+}
+
+.dojo-code-file-tab.active::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--blue-500);
+  border-radius: 3px 3px 0 0;
+}
+
+.dojo-code-file-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.dojo-code-file-tab-close:hover {
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+}
+
 .dojo-status-bar {
   height: 26px;
   flex-shrink: 0;
@@ -2122,26 +2194,29 @@ body,
 }
 
 .dojo-browser-tree {
-  width: 184px;
+  width: 212px;
   flex-shrink: 0;
   background: var(--gray-tabwell);
   overflow-y: auto;
-  padding: 5px 4px;
+  padding: 6px 6px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+  user-select: none;
 }
 
 .dojo-tree-node {
-  height: 24px;
+  height: 28px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
-  border-radius: 3px;
+  padding-right: 8px;
+  border-radius: 4px;
   color: var(--text-secondary);
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
+  transition: background 0.1s ease, color 0.1s ease;
 }
 
 .dojo-tree-node:hover {
@@ -2154,6 +2229,32 @@ body,
   color: var(--blue-300);
 }
 
+.dojo-tree-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.dojo-tree-chevron:hover {
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+}
+
+.dojo-tree-chevron-spacer {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
 .dojo-tree-label {
   flex: 1;
   overflow: hidden;
@@ -2164,7 +2265,7 @@ body,
 .dojo-tree-count {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--text-muted);
 }
 

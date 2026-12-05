@@ -27,6 +27,14 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 
 门户等部署可能使用非根路径的 Vite `base`（例如 `/a/dojo-dev/`）。资产插件只在**匹配自己的路由时**去掉此前缀，不改写原始请求 URL。`.ts` 是由 Vite 转换的 ESM，不是静态文件；如果代理中间件提前剥掉其前缀，Vite 会返回 404，PIE 里的玩法脚本也不会运行。注册表优先用 Vite glob 加载脚本，开发态热重载和动态加载的 URL 同样使用 `import.meta.env.BASE_URL`。`npm run verify:scene` 在非根路径下验证脚本 ESM、带时间戳的脚本请求及预制体静态路由。
 
+### 玩法脚本开发态错误隔离（屏蔽 Vite Error Overlay）
+
+- **背景 / 问题**：用户编写的游戏玩法脚本位于 `assets/scripts/**/*.ts`，保存时如含语法错误或损坏的 `import`，Vite 默认 HMR 与 `vite:esbuild` 转换报错会触发全屏 `vite-error-overlay` 遮挡整个 Dojo 编辑器，而 Dojo 本身已有 CodeMirror 波浪线、`Diagnostics`、`Script Inspector` 与 `Console` 面板承载诊断。
+- **选定方案**：在 `dojoAssetsPlugin`（`enforce: 'pre'`，仅限 dev `serve` 模式）中对 `assets/` 下的 `.ts` 实施三层隔离：
+  1. `handleHotUpdate` 仅 invalidate 模块图节点并返回 `[]`，将热重载交由 Dojo 的 `ScriptRegistry` + SSE 管线；
+  2. `transform` 用 `transformWithEsbuild` 预检语法，出错时降级返回合法 ESM 模块 `throw new SyntaxError(...)`，由 `ScriptRegistry.doLoad` 捕获进 `ScriptRecord.error` 与 Dojo `Console`；
+  3. 包装 `server.ws.send` / `server.hot.send` 兜底过滤指向 `assets/` 的 `type: 'error'` overlay 推送，同时完整保留 `src/` 引擎本体代码的 Vite 报错体验与 `vite build` 生产严格构建校验。
+
 ### 安全约束
 - 所有相对路径必须经过 `resolveInsideRoot(rootDir, relPath)` 规范化与边界校验，严格禁止 `..` 路径穿越或修改 `assets/` 以外的任何文件。
 

@@ -10,6 +10,7 @@ import {
   IconArrowRight,
   IconBlueprint,
   IconChevronDown,
+  IconChevronRight,
   IconClose,
   IconCode,
   IconCompass,
@@ -264,6 +265,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   const [query, setQuery] = useState('');
   const [zoom, setZoom] = useState<number>(readInitialZoom);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(['']));
   const [isDragOver, setIsDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -485,6 +487,92 @@ export const AssetBrowser = memo(function AssetBrowser({
     }
     return counts;
   }, [catalog.folders, catalog.entries]);
+
+  // Precomputed directory tree adjacency (O(N)) for collapsible folder navigation
+  const folderChildrenMap = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const unique = new Set<string>(['']);
+    for (const f of catalog.folders) unique.add(f);
+    for (const f of unique) {
+      if (f === '') continue;
+      const slash = f.lastIndexOf('/');
+      const parent = slash >= 0 ? f.slice(0, slash) : '';
+      let list = map.get(parent);
+      if (!list) {
+        list = [];
+        map.set(parent, list);
+      }
+      list.push(f);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.localeCompare(b));
+    }
+    return map;
+  }, [catalog.folders]);
+
+  // Auto-expand ancestor chain + opened folder whenever user navigates into a directory
+  useEffect(() => {
+    setExpandedDirs((prev) => {
+      const toAdd: string[] = [''];
+      if (selectedDir) {
+        const parts = selectedDir.split('/');
+        let cur = '';
+        for (const p of parts) {
+          cur = cur ? `${cur}/${p}` : p;
+          toAdd.push(cur);
+        }
+      }
+      let changed = false;
+      for (const dir of toAdd) {
+        if (!prev.has(dir)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set(prev);
+      for (const dir of toAdd) next.add(dir);
+      return next;
+    });
+  }, [selectedDir]);
+
+  const toggleFolderExpanded = useCallback((folder: string) => {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(folder)) {
+        next.delete(folder);
+      } else {
+        next.add(folder);
+      }
+      return next;
+    });
+  }, []);
+
+  const visibleTreeRows = useMemo(() => {
+    const rows: Array<{
+      folder: string;
+      depth: number;
+      label: string;
+      hasChildren: boolean;
+      expanded: boolean;
+    }> = [];
+    const visit = (folder: string, depth: number) => {
+      const children = folderChildrenMap.get(folder);
+      const hasChildren = Boolean(children && children.length > 0);
+      const expanded = hasChildren && expandedDirs.has(folder);
+      const slash = folder.lastIndexOf('/');
+      const label =
+        folder === '' ? 'Content' : slash >= 0 ? folder.slice(slash + 1) : folder;
+      rows.push({ folder, depth, label, hasChildren, expanded });
+      if (expanded && children) {
+        for (const child of children) {
+          visit(child, depth + 1);
+        }
+      }
+    };
+    visit('', 0);
+    return rows;
+  }, [folderChildrenMap, expandedDirs]);
 
   // Direct-child folder + asset view when browsing (All + no search);
   // recursive flattened asset list when a type filter (Models/Anims/Motion) or search query is active.
@@ -1197,18 +1285,18 @@ export const AssetBrowser = memo(function AssetBrowser({
 
       <div className="dojo-browser-body">
         <div className="dojo-browser-tree">
-          {catalog.folders.map((folder) => {
-            const depth = folder === '' ? 0 : folder.split('/').length;
-            const label =
-              folder === '' ? 'Content' : folder.split('/').slice(-1)[0];
+          {visibleTreeRows.map(({ folder, depth, label, hasChildren, expanded }) => {
             const count = folderCounts.get(folder) ?? 0;
             const active = selectedDir === folder;
             return (
               <div
                 key={folder || '__root__'}
                 className={`dojo-tree-node ${active ? 'active' : ''}`}
-                style={{ paddingLeft: 8 + depth * 12 }}
+                style={{ paddingLeft: 6 + depth * 14 }}
                 onClick={() => navigateToDir(folder)}
+                onDoubleClick={() => {
+                  if (hasChildren) toggleFolderExpanded(folder);
+                }}
                 onContextMenu={(e) => {
                   navigateToDir(folder);
                   const folderDisplay = folder ? `assets/${folder}` : 'assets/';
@@ -1250,7 +1338,26 @@ export const AssetBrowser = memo(function AssetBrowser({
                   });
                 }}
               >
-                <IconFolder size={12} />
+                {hasChildren ? (
+                  <button
+                    type="button"
+                    className="dojo-tree-chevron"
+                    aria-label={expanded ? `Collapse ${label}` : `Expand ${label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleFolderExpanded(folder);
+                    }}
+                  >
+                    {expanded ? (
+                      <IconChevronDown size={11} />
+                    ) : (
+                      <IconChevronRight size={11} />
+                    )}
+                  </button>
+                ) : (
+                  <span className="dojo-tree-chevron-spacer" aria-hidden="true" />
+                )}
+                <IconFolder size={13} />
                 <span className="dojo-tree-label">{label}</span>
                 <span className="dojo-tree-count">{count}</span>
               </div>

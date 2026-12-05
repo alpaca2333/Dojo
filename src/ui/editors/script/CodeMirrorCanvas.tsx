@@ -41,6 +41,7 @@ import { tags } from '@lezer/highlight';
 import type { ScriptDiagnostic } from '../../../engine/assets/DojoAssetManager';
 
 export interface CodeMirrorCanvasProps {
+  fileKey: string;
   value: string;
   readOnly: boolean;
   diagnostics: readonly ScriptDiagnostic[];
@@ -173,6 +174,7 @@ function mapDiagnosticsToCm(
 }
 
 export default function CodeMirrorCanvas({
+  fileKey,
   value,
   readOnly,
   diagnostics,
@@ -183,19 +185,17 @@ export default function CodeMirrorCanvas({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const readOnlyCompRef = useRef(new Compartment());
+  const statesByFileRef = useRef<Map<string, EditorState>>(new Map());
+  const activeFileKeyRef = useRef<string>(fileKey);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
   const suppressChangeRef = useRef(false);
 
-  // Mount CodeMirror instance once
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-
-    const state = EditorState.create({
-      doc: value,
+  const createStateForFile = (docText: string, isReadOnly: boolean) =>
+    EditorState.create({
+      doc: docText,
       extensions: [
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -217,8 +217,8 @@ export default function CodeMirrorCanvas({
         dojoEditorTheme,
         syntaxHighlighting(dojoHighlightStyle),
         readOnlyCompRef.current.of([
-          EditorState.readOnly.of(readOnly),
-          EditorView.editable.of(!readOnly),
+          EditorState.readOnly.of(isReadOnly),
+          EditorView.editable.of(!isReadOnly),
         ]),
         keymap.of([
           {
@@ -245,16 +245,44 @@ export default function CodeMirrorCanvas({
       ],
     });
 
-    const view = new EditorView({ state, parent: host });
+  // Mount CodeMirror instance once
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const initialState = createStateForFile(value, readOnly);
+    statesByFileRef.current.set(fileKey, initialState);
+    activeFileKeyRef.current = fileKey;
+
+    const view = new EditorView({ state: initialState, parent: host });
     viewRef.current = view;
 
     return () => {
       view.destroy();
       viewRef.current = null;
+      statesByFileRef.current.clear();
     };
     // Intentionally mounted once per tab lifecycle
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Swap per-file EditorState cleanly when switching open script tabs (preserves undo history & cursor)
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || activeFileKeyRef.current === fileKey) return;
+    statesByFileRef.current.set(activeFileKeyRef.current, view.state);
+    activeFileKeyRef.current = fileKey;
+
+    const cached = statesByFileRef.current.get(fileKey);
+    const nextState = cached ?? createStateForFile(value, readOnly);
+    if (!cached) {
+      statesByFileRef.current.set(fileKey, nextState);
+    }
+    suppressChangeRef.current = true;
+    view.setState(nextState);
+    suppressChangeRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileKey]);
 
   // Sync external document reloads without destroying undo history unnecessarily
   useEffect(() => {
@@ -267,7 +295,7 @@ export default function CodeMirrorCanvas({
       changes: { from: 0, to: current.length, insert: value },
     });
     suppressChangeRef.current = false;
-  }, [value]);
+  }, [value, fileKey]);
 
   // Toggle readOnly cleanly
   useEffect(() => {
@@ -279,7 +307,7 @@ export default function CodeMirrorCanvas({
         EditorView.editable.of(!readOnly),
       ]),
     });
-  }, [readOnly]);
+  }, [readOnly, fileKey]);
 
   // Apply TypeScript diagnostics squiggles
   useEffect(() => {
@@ -287,7 +315,7 @@ export default function CodeMirrorCanvas({
     if (!view) return;
     const mapped = mapDiagnosticsToCm(view.state, diagnostics);
     view.dispatch(setDiagnostics(view.state, mapped));
-  }, [diagnostics]);
+  }, [diagnostics, fileKey]);
 
   // Jump to requested line
   useEffect(() => {
@@ -300,7 +328,7 @@ export default function CodeMirrorCanvas({
       scrollIntoView: true,
     });
     view.focus();
-  }, [jumpToLine]);
+  }, [jumpToLine, fileKey]);
 
   return (
     <div

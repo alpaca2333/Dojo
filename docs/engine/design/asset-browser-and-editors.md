@@ -68,7 +68,7 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 采用 UE5 `Content Drawer` 交互范式，支持两种形态无缝切换：
 - **临时抽屉形态**：通过底部状态栏按钮或 `Cmd/Ctrl + Space` 瞬时滑出，支持拖拽顶边调高，点击外部或 `Esc` 收回。
 - **正式 Dock Panel 形态**：点击抽屉右上角 `Dock in Layout` 即可停靠进当前工作区布局树底部（与 Viewport 垂直平分空间、零遮挡）。
-- **核心能力**：左侧递归目录树与资产计数、面包屑与目录前进/后退历史栈、新建目录与新建 Scene / Prefab / Script / Motion Matching 资产、类型分段过滤（`All / Worlds / Scripts / Models / Anims / Motion`）、实时检索、三档缩放滑块（含 `Ctrl + Wheel`）、拖拽/按钮导入外部 `.glb / .gltf / .danim`、支持拖拽 `.glb / .dprefab.json / .ts` 直接落入 3D 视口或 Outliner 实体、双击打开专属编辑界面、重命名与删除。
+- **核心能力**：左侧可折叠递归目录树（默认仅展开根 `Content`，导航进入任意子目录时自动展开对应祖先链，并支持点击箭头手动展开/折叠）与资产计数、面包屑与目录前进/后退历史栈、新建目录与新建 Scene / Prefab / Script / Motion Matching 资产、类型分段过滤（`All / Worlds / Scripts / Models / Anims / Motion`）、实时检索、三档缩放滑块（含 `Ctrl + Wheel`）、拖拽/按钮导入外部 `.glb / .gltf / .danim`、支持拖拽 `.glb / .dprefab.json / .ts` 直接落入 3D 视口或 Outliner 实体、双击打开专属编辑界面、重命名与删除。
 - **文件夹与资产视觉区分**：遵循 UE5 Content Browser 范式——**文件夹**采用无外框的实心暖金渐变大图标（`IconUeFolder`，占瓦片宽度的 90%，无卡片背景、无底色条，居中名称，仅 Hover / 选中时浮现柔和底色）；**资产**保留正方形暗色缩略框 + 类型色条 + 左上角类型徽章，无缩略图时默认类型图标按瓦片宽度等比放大（56% `tileWidth`）并细化线宽；缩放至 `compact` 紧凑档位时，资产卡片在左侧色条旁保留紧凑方形缩略图/类型图标槽（36–42px），与文件夹图标视觉对齐，保证两者在所有缩放档位下均可一眼区分。
 - **全局鼠标侧键劫持与分层路由（`src/ui/navigation/mouseNavInterceptor.ts`）**：
   - 采用 **DOM 事件拦截（`mousedown` / `mouseup` / `auxclick` 的 `button 3 & 4` + `keydown` 的 `BrowserBack` / `BrowserForward` / `Alt + ArrowLeft/Right`）+ History 三槽同 URL 哨兵（`back ← center → forward`）** 双层机制，兼容绕过 DOM 直接走系统 `WM_APPCOMMAND` 的鼠标驱动，彻底防止误触浏览器的页面后退/前进离开 Dojo。
@@ -87,7 +87,7 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
   - `Outliner` 每行在显隐按钮左侧右对齐显示 `Scene` / `Prefab` 类型链接，避免受实体名长度、层级缩进或脚本计数影响。预制体实例跳到源 Prefab，源资产缺失时禁用链接；其余实体跳到所属 Scene / Prefab 并聚焦该实体。两个编辑器共享这一行为。
   - 最右侧边栏收起 `World Settings` 与 `PIE & Motion`。
 - **预制体编辑器（`PrefabEditorView`，`*.dprefab.json`）**：共享 `WorldEditorCore`，运行在隔离的 Studio `DojoWorld` 中，支持独立 `Test` 试跑与保存后热同步引用实例。
-- **脚本编辑器（`ScriptEditorView`，`*.ts`）**：按需懒加载 **CodeMirror 6**，支持 View（只读锁）/ Edit 切换、TS 增量诊断波浪线、磁盘外部/AI 改动热同步、`Cmd/Ctrl+S` 保存触发 HMR；右侧专属 `Script Inspector` 实时展示导出的 `props / signals` 与全项目引用反查 `Used By`（点击直达对应场景实体）。
+- **脚本工作区编辑器（`ScriptEditorView`，`*.ts`）**：所有已打开的 `.ts` 脚本统一归并至单个顶层 **`Code`** 页签，彻底消除顶层页签与内部面板标题的重复并防止多脚本撑爆顶栏。工作区内部采用 IDE 风格布局：顶部上下文工具栏除 `Save / Save All`、`View/Edit`、`Reload`、`IDE` 与 TS 诊断状态外，内置「挂载目标快捷跳转」入口（单挂载目标一键直达对应 Prefab / Scene 并聚焦实体，多挂载目标弹出按 Prefabs / Scenes 分组的二级选择菜单）；左侧虚拟化 `Scripts` 脚本列表（搜索、一键新建 `+`、已打开/脏态指示），中央 `Editor` 面板内置多文件 Tab 条（右键关闭/关闭其他/全部、中键关闭）并按需懒加载 **CodeMirror 6**（按 `fileKey` 缓存独立 `EditorState`，切换文件 0ms 保活各自 Undo 历史、光标与折叠态），支持多文件外部/AI 改动热同步与 `Cmd/Ctrl+S` 保存触发 HMR；右侧专属 `Script Inspector` 与底部 `Diagnostics` 自动跟随当前激活脚本实时刷新。
 
 ---
 

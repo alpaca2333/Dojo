@@ -14,6 +14,8 @@ export interface AssetOpenTarget {
 
 export interface AssetNavRequest extends AssetOpenTarget {
   seq: number;
+  /** Target script path when routing multiple scripts into the unified Code workspace tab. */
+  scriptPath?: string;
 }
 
 export interface AssetEditorProps {

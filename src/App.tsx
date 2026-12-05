@@ -121,6 +121,19 @@ interface ToastState {
   tone: 'info' | 'success' | 'error';
 }
 
+export const CODE_WORKSPACE_TAB_PATH = '__dojo_code_workspace__';
+
+const CODE_WORKSPACE_ENTRY: AssetEntry = {
+  path: CODE_WORKSPACE_TAB_PATH,
+  dir: '',
+  name: 'Code',
+  fileName: 'Code',
+  ext: '.ts',
+  kind: 'script',
+  size: 0,
+  mtimeMs: 0,
+};
+
 interface KeepAliveAssetEditorTabProps {
   tab: AssetEntry;
   isActive: boolean;
@@ -254,6 +267,7 @@ export function App() {
   const [dockRevision, setDockRevision] = useState(0);
 
   const initialSceneOpenedRef = useRef(false);
+  const navSeqRef = useRef(1);
   const dockRefsMap = useRef<Map<string, React.RefObject<DojoDockHandle>>>(
     new Map(),
   );
@@ -382,16 +396,23 @@ export function App() {
           initialSceneOpenedRef.current = true;
           openDefaultScene(data.entries);
         } else {
+          const isTabStillValid = (path: string) =>
+            path === CODE_WORKSPACE_TAB_PATH ||
+            data.entries.some((e) => e.path === path);
           setOpenTabs((prev) =>
             prev
-              .map((t) => data.entries.find((e) => e.path === t.path) ?? t)
-              .filter((t) => data.entries.some((e) => e.path === t.path)),
+              .map((t) =>
+                t.path === CODE_WORKSPACE_TAB_PATH
+                  ? t
+                  : (data.entries.find((e) => e.path === t.path) ?? t),
+              )
+              .filter((t) => isTabStillValid(t.path)),
           );
           setActiveTabId((cur) => {
             if (!cur) return cur;
-            if (data.entries.some((e) => e.path === cur)) return cur;
+            if (isTabStillValid(cur)) return cur;
             const remaining = openTabsRef.current.filter(
-              (t) => t.path !== cur && data.entries.some((e) => e.path === t.path),
+              (t) => t.path !== cur && isTabStillValid(t.path),
             );
             return remaining[remaining.length - 1]?.path ?? '';
           });
@@ -498,13 +519,34 @@ export function App() {
         showToast(`No editor registered for ${entry.kind}`, 'error');
         return;
       }
+
+      // Merge all TypeScript scripts into a single top-level "Code" workspace tab
+      if (entry.kind === 'script') {
+        setOpenTabs((prev) =>
+          prev.some((t) => t.path === CODE_WORKSPACE_TAB_PATH)
+            ? prev
+            : [...prev, CODE_WORKSPACE_ENTRY],
+        );
+        setNavMap((prev) => ({
+          ...prev,
+          [CODE_WORKSPACE_TAB_PATH]: {
+            scriptPath: entry.path,
+            line: target?.line,
+            seq: ++navSeqRef.current,
+          },
+        }));
+        activateTab(CODE_WORKSPACE_TAB_PATH);
+        setDrawerOpen(false);
+        return;
+      }
+
       setOpenTabs((prev) =>
         prev.some((t) => t.path === entry.path) ? prev : [...prev, entry],
       );
       if (target && (target.line || target.entityId)) {
         setNavMap((prev) => ({
           ...prev,
-          [entry.path]: { ...target, seq: Date.now() },
+          [entry.path]: { ...target, seq: ++navSeqRef.current },
         }));
       }
       activateTab(entry.path);
@@ -515,9 +557,11 @@ export function App() {
 
   const handleCloseTab = useCallback(
     (assetPath: string) => {
+      const label =
+        assetPath === CODE_WORKSPACE_TAB_PATH ? 'Code workspace' : assetPath;
       if (
         dirtyMap[assetPath] &&
-        !window.confirm(`"${assetPath}" has unsaved changes. Close anyway?`)
+        !window.confirm(`"${label}" has unsaved changes. Close anyway?`)
       ) {
         return;
       }
@@ -792,27 +836,36 @@ export function App() {
                             },
                           ],
                         },
-                        {
-                          items: [
-                            {
-                              id: 'copy_tab_path',
-                              label: 'Copy Asset Path',
-                              onSelect: () => {
-                                const text = `assets/${tab.path}`;
-                                void navigator.clipboard
-                                  ?.writeText(text)
-                                  .then(
-                                    () => showToast(`Copied ${text}`, 'info'),
-                                    () => showToast(text, 'info'),
-                                  );
+                        ...(tab.path !== CODE_WORKSPACE_TAB_PATH
+                          ? [
+                              {
+                                items: [
+                                  {
+                                    id: 'copy_tab_path',
+                                    label: 'Copy Asset Path',
+                                    onSelect: () => {
+                                      const text = `assets/${tab.path}`;
+                                      void navigator.clipboard
+                                        ?.writeText(text)
+                                        .then(
+                                          () =>
+                                            showToast(`Copied ${text}`, 'info'),
+                                          () => showToast(text, 'info'),
+                                        );
+                                    },
+                                  },
+                                ],
                               },
-                            },
-                          ],
-                        },
+                            ]
+                          : []),
                       ],
                     });
                   }}
-                  title={`assets/${tab.path}`}
+                  title={
+                    tab.path === CODE_WORKSPACE_TAB_PATH
+                      ? 'Code Workspace (All Scripts)'
+                      : `assets/${tab.path}`
+                  }
                 >
                   {renderTabIcon(tab.kind)}
                   <span>{tab.name}</span>

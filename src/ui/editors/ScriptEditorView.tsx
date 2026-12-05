@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type { DockviewApi } from 'dockview-react';
 import {
+  AssetEntry,
   dojoAssetManager,
   ScriptDiagnostic,
   ScriptUsageRef,
@@ -20,28 +21,63 @@ import {
   DojoDockWorkspace,
 } from '../dock/DojoDockWorkspace';
 import {
+  IconChevronDown,
+  IconClose,
   IconCode,
   IconExternal,
   IconFolder,
   IconLock,
+  IconPlus,
   IconPrefab,
   IconRefresh,
+  IconSave,
   IconScene,
+  IconSearch,
   IconSliders,
   IconTerminal,
   IconUnlock,
 } from '../icons/DojoIcons';
+import { useContextMenu } from '../primitives/ContextMenu';
+import { PopoverMenu, PopoverMenuSection } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
 import { VirtualList } from '../primitives/VirtualList';
 import {
   EditorToolbar,
   EditorToolbarGroup,
+  EditorToolbarSeparator,
   EditorWorkspaceLayout,
 } from './EditorToolbar';
 import type { AssetEditorProps } from './types';
 import { useAssetEditorLifecycle } from './useAssetEditorLifecycle';
 
 const LazyCodeMirrorCanvas = lazy(() => import('./script/CodeMirrorCanvas'));
+
+interface ScriptBuffer {
+  source: string;
+  savedSource: string;
+  loading: boolean;
+  saving: boolean;
+  diagnostics: ScriptDiagnostic[];
+  checkingDiags: boolean;
+  usages: ScriptUsageRef[];
+  externalChangedBanner: boolean;
+}
+
+const EMPTY_BUFFER: ScriptBuffer = {
+  source: '',
+  savedSource: '',
+  loading: true,
+  saving: false,
+  diagnostics: [],
+  checkingDiags: false,
+  usages: [],
+  externalChangedBanner: false,
+};
+
+function getFileNameFromPath(path: string): string {
+  const idx = path.lastIndexOf('/');
+  return idx >= 0 ? path.slice(idx + 1) : path;
+}
 
 export function ScriptEditorView({
   asset,
@@ -52,34 +88,184 @@ export function ScriptEditorView({
   onDockStateChange,
   renderContentBrowser,
   onDirtyChange,
+  onCatalogRefresh,
   onToast,
   onOpenAsset,
   navRequest,
 }: AssetEditorProps) {
-  const [source, setSource] = useState('');
-  const [savedSource, setSavedSource] = useState('');
+  const [openPaths, setOpenPaths] = useState<string[]>([]);
+  const [activePath, setActivePath] = useState<string>('');
+  const [buffers, setBuffers] = useState<Record<string, ScriptBuffer>>({});
   const [readOnly, setReadOnly] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [diagnostics, setDiagnostics] = useState<ScriptDiagnostic[]>([]);
-  const [checkingDiags, setCheckingDiags] = useState(false);
-  const [usages, setUsages] = useState<ScriptUsageRef[]>([]);
-  const [externalChangedBanner, setExternalChangedBanner] = useState(false);
+  const [scriptFilter, setScriptFilter] = useState('');
   const [scriptRev, setScriptRev] = useState(() => scriptRegistry.getRevision());
-  const [jumpToLine, setJumpToLine] = useState<{
+  const [jumpRequest, setJumpRequest] = useState<{
+    path: string;
     line: number;
     seq: number;
   } | null>(null);
 
-  const dirty = source !== savedSource;
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
-  const sourceRef = useRef(source);
-  sourceRef.current = source;
-  const diagTimerRef = useRef<number | null>(null);
+  const buffersRef = useRef(buffers);
+  buffersRef.current = buffers;
+  const openPathsRef = useRef(openPaths);
+  openPathsRef.current = openPaths;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const diagTimersRef = useRef<Map<string, number>>(new Map());
+  const inFlightLoadsRef = useRef<Set<string>>(new Set());
+  const lastHandledNavSeqRef = useRef<number>(0);
 
+  const { openContextMenu } = useContextMenu();
+
+  const catalogByPath = useMemo(() => {
+    const map = new Map<string, AssetEntry>();
+    for (const entry of catalog.entries) {
+      map.set(entry.path, entry);
+    }
+    return map;
+  }, [catalog.entries]);
+
+  const allScripts = useMemo(
+    () =>
+      catalog.entries
+        .filter((e) => e.kind === 'script')
+        .sort((a, b) => a.path.localeCompare(b.path)),
+    [catalog.entries],
+  );
+
+  const filteredScripts = useMemo(() => {
+    const q = scriptFilter.trim().toLowerCase();
+    if (!q) return allScripts;
+    return allScripts.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) || s.path.toLowerCase().includes(q),
+    );
+  }, [allScripts, scriptFilter]);
+
+  const openPathSet = useMemo(() => new Set(openPaths), [openPaths]);
+
+  const patchBuffer = useCallback(
+    (path: string, patch: Partial<ScriptBuffer>) => {
+      setBuffers((prev) => ({
+        ...prev,
+        [path]: { ...(prev[path] ?? EMPTY_BUFFER), ...patch },
+      }));
+    },
+    [],
+  );
+
+  const runDiagnostics = useCallback(
+    async (path: string, text: string) => {
+      patchBuffer(path, { checkingDiags: true });
+      try {
+        const res = await dojoAssetManager.getScriptDiagnostics(path, text);
+        patchBuffer(path, { diagnostics: res, checkingDiags: false });
+      } catch {
+        patchBuffer(path, { checkingDiags: false });
+      }
+    },
+    [patchBuffer],
+  );
+
+  const refreshUsages = useCallback(
+    async (path: string) => {
+      if (!path) return;
+      try {
+        const found = await dojoAssetManager.findScriptUsages(path);
+        patchBuffer(path, { usages: found });
+      } catch {
+        // ignore usage scan failures
+      }
+    },
+    [patchBuffer],
+  );
+
+  const loadScriptBuffer = useCallback(
+    async (path: string, force = false) => {
+      if (!path) return;
+      const existing = buffersRef.current[path];
+      if (!force && existing && !existing.loading) {
+        void refreshUsages(path);
+        return;
+      }
+      if (inFlightLoadsRef.current.has(path)) return;
+      inFlightLoadsRef.current.add(path);
+      patchBuffer(path, { loading: true });
+      try {
+        const text = await dojoAssetManager.loadScriptSource(path);
+        patchBuffer(path, {
+          source: text,
+          savedSource: text,
+          loading: false,
+          externalChangedBanner: false,
+        });
+        void scriptRegistry.load(path, false);
+        void runDiagnostics(path, text);
+        void refreshUsages(path);
+      } catch (err) {
+        patchBuffer(path, { loading: false });
+        onToast(
+          `Load script failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+      } finally {
+        inFlightLoadsRef.current.delete(path);
+      }
+    },
+    [patchBuffer, runDiagnostics, refreshUsages, onToast],
+  );
+
+  const openScriptFile = useCallback(
+    (path: string, line?: number, navSeq?: number) => {
+      if (!path) return;
+      setOpenPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
+      setActivePath(path);
+      void loadScriptBuffer(path, false);
+      if (line && line > 0) {
+        setJumpRequest({ path, line, seq: navSeq ?? Date.now() });
+      }
+    },
+    [loadScriptBuffer],
+  );
+
+  // Route incoming script open / line-jump requests from App.tsx
   useEffect(() => {
-    onDirtyChange(asset.path, dirty);
-  }, [asset.path, dirty, onDirtyChange]);
+    if (!navRequest) return;
+    if (navRequest.seq === lastHandledNavSeqRef.current) return;
+    lastHandledNavSeqRef.current = navRequest.seq;
+
+    const targetPath =
+      navRequest.scriptPath ||
+      activePathRef.current ||
+      (asset.path !== '__dojo_code_workspace__' ? asset.path : '');
+    if (targetPath) {
+      openScriptFile(targetPath, navRequest.line, navRequest.seq);
+    }
+  }, [navRequest, asset.path, openScriptFile]);
+
+  // Fallback: if mounted directly with a concrete script path (non-workspace) or empty workspace
+  useEffect(() => {
+    if (openPathsRef.current.length > 0) return;
+    if (asset.path && asset.path !== '__dojo_code_workspace__') {
+      openScriptFile(asset.path);
+    }
+  }, [asset.path, openScriptFile]);
+
+  // Remove tabs for scripts deleted on disk
+  useEffect(() => {
+    if (catalog.entries.length === 0) return;
+    const validScriptPaths = new Set(
+      catalog.entries.filter((e) => e.kind === 'script').map((e) => e.path),
+    );
+    setOpenPaths((prev) => {
+      const next = prev.filter((p) => validScriptPaths.has(p));
+      if (next.length === prev.length) return prev;
+      if (!validScriptPaths.has(activePathRef.current)) {
+        setActivePath(next[next.length - 1] ?? '');
+      }
+      return next;
+    });
+  }, [catalog.entries]);
 
   // Subscribe to ScriptRegistry hot-reload updates so Inspector schema stays fresh
   useEffect(() => {
@@ -88,191 +274,433 @@ export function ScriptEditorView({
     });
   }, []);
 
-  // Forward incoming navigation line jumps (e.g. from Console stack trace or Details)
-  useEffect(() => {
-    if (navRequest?.line && navRequest.line > 0) {
-      setJumpToLine({ line: navRequest.line, seq: navRequest.seq });
-    }
-  }, [navRequest]);
-
-  const runDiagnostics = useCallback(
-    async (text: string) => {
-      setCheckingDiags(true);
-      try {
-        const res = await dojoAssetManager.getScriptDiagnostics(
-          asset.path,
-          text,
-        );
-        setDiagnostics(res);
-      } finally {
-        setCheckingDiags(false);
-      }
-    },
-    [asset.path],
+  // Aggregate dirty state across all open scripts for top-level "Code" tab indicator
+  const dirtyPaths = useMemo(
+    () =>
+      openPaths.filter((p) => {
+        const b = buffers[p];
+        return Boolean(b && !b.loading && b.source !== b.savedSource);
+      }),
+    [openPaths, buffers],
   );
 
-  const refreshUsages = useCallback(async () => {
-    try {
-      const found = await dojoAssetManager.findScriptUsages(asset.path);
-      setUsages(found);
-    } catch {
-      // ignore usage scan failures
-    }
-  }, [asset.path]);
+  const anyDirty = dirtyPaths.length > 0;
 
-  const handleSave = useCallback(async () => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      const current = sourceRef.current;
-      await dojoAssetManager.saveScriptSource(asset.path, current);
-      setSavedSource(current);
-      setExternalChangedBanner(false);
-      await scriptRegistry.load(asset.path, true);
-      void runDiagnostics(current);
-      void refreshUsages();
-      onToast(`Saved ${asset.path}`, 'success');
-    } catch (err) {
-      onToast(
-        `Save failed: ${err instanceof Error ? err.message : String(err)}`,
-        'error',
-      );
-    } finally {
-      setSaving(false);
-    }
-  }, [asset.path, saving, runDiagnostics, refreshUsages, onToast]);
+  useEffect(() => {
+    onDirtyChange(asset.path, anyDirty);
+  }, [asset.path, anyDirty, onDirtyChange]);
 
-  const { loading } = useAssetEditorLifecycle({
+  const saveScriptByPath = useCallback(
+    async (path: string, silentToast = false) => {
+      const buf = buffersRef.current[path];
+      if (!buf || buf.saving || buf.loading) return;
+      patchBuffer(path, { saving: true });
+      try {
+        const current = buf.source;
+        await dojoAssetManager.saveScriptSource(path, current);
+        patchBuffer(path, {
+          savedSource: current,
+          externalChangedBanner: false,
+          saving: false,
+        });
+        await scriptRegistry.load(path, true);
+        void runDiagnostics(path, current);
+        void refreshUsages(path);
+        if (!silentToast) {
+          onToast(`Saved ${path}`, 'success');
+        }
+      } catch (err) {
+        patchBuffer(path, { saving: false });
+        onToast(
+          `Save failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+      }
+    },
+    [patchBuffer, runDiagnostics, refreshUsages, onToast],
+  );
+
+  const handleSaveActive = useCallback(async () => {
+    const path = activePathRef.current;
+    if (!path) return;
+    await saveScriptByPath(path);
+  }, [saveScriptByPath]);
+
+  const handleSaveAll = useCallback(async () => {
+    const targets = openPathsRef.current.filter((p) => {
+      const b = buffersRef.current[p];
+      return Boolean(b && !b.loading && b.source !== b.savedSource);
+    });
+    if (targets.length === 0) return;
+    for (const p of targets) {
+      await saveScriptByPath(p, true);
+    }
+    onToast(`Saved ${targets.length} script(s)`, 'success');
+  }, [saveScriptByPath, onToast]);
+
+  useAssetEditorLifecycle({
     assetPath: asset.path,
     workspaceMode: 'script_editor',
     engine,
     isActive,
-    loadAsset: async (signal) => {
-      const text = await dojoAssetManager.loadScriptSource(asset.path);
-      if (signal.cancelled) return;
-      setSource(text);
-      setSavedSource(text);
-      setExternalChangedBanner(false);
-      void scriptRegistry.load(asset.path, false);
-      void runDiagnostics(text);
-      void refreshUsages();
+    loadAsset: async () => {
+      // Buffers are loaded lazily per opened script file.
     },
     onActivate: () => {
       engine.setWorkspaceMode('script_editor');
-      void refreshUsages();
+      if (activePathRef.current) {
+        void refreshUsages(activePathRef.current);
+      }
     },
-    onSave: handleSave,
-    onLoadError: (err) => {
-      onToast(
-        `Load script failed: ${err instanceof Error ? err.message : String(err)}`,
-        'error',
-      );
-    },
+    onSave: handleSaveActive,
   });
 
-  // Live filesystem sync when AI or external IDE modifies this script on disk
+  // Live filesystem sync for all opened scripts when AI or external IDE modifies them on disk
   useEffect(() => {
     return dojoAssetManager.subscribeAssetChanges((ev) => {
-      const hit = ev.paths.some(
-        (p) => p === asset.path || p.endsWith(`/${asset.path}`),
-      );
-      if (!hit) return;
-      void (async () => {
-        try {
-          const diskText = await dojoAssetManager.loadScriptSource(asset.path);
-          if (diskText === sourceRef.current) {
-            setSavedSource(diskText);
-            return;
+      const opened = openPathsRef.current;
+      for (const path of opened) {
+        const hit = ev.paths.some((p) => p === path || p.endsWith(`/${path}`));
+        if (!hit) continue;
+        void (async () => {
+          try {
+            const diskText = await dojoAssetManager.loadScriptSource(path);
+            const cur = buffersRef.current[path];
+            if (!cur) return;
+            if (diskText === cur.source) {
+              patchBuffer(path, { savedSource: diskText });
+              return;
+            }
+            const isBufDirty = cur.source !== cur.savedSource;
+            if (!isBufDirty) {
+              patchBuffer(path, {
+                source: diskText,
+                savedSource: diskText,
+                externalChangedBanner: false,
+              });
+              await scriptRegistry.load(path, true);
+              void runDiagnostics(path, diskText);
+            } else {
+              patchBuffer(path, { externalChangedBanner: true });
+            }
+          } catch {
+            // ignore transient read errors
           }
-          if (!dirtyRef.current) {
-            setSource(diskText);
-            setSavedSource(diskText);
-            await scriptRegistry.load(asset.path, true);
-            void runDiagnostics(diskText);
-          } else {
-            setExternalChangedBanner(true);
-          }
-        } catch {
-          // ignore transient read errors
-        }
-      })();
-    });
-  }, [asset.path, runDiagnostics]);
-
-  const handleSourceChange = useCallback(
-    (next: string) => {
-      setSource(next);
-      if (diagTimerRef.current !== null) {
-        window.clearTimeout(diagTimerRef.current);
+        })();
       }
-      diagTimerRef.current = window.setTimeout(() => {
-        void runDiagnostics(next);
-      }, 600);
-    },
-    [runDiagnostics],
-  );
+    });
+  }, [patchBuffer, runDiagnostics]);
 
   useEffect(() => {
+    const timers = diagTimersRef.current;
     return () => {
-      if (diagTimerRef.current !== null) {
-        window.clearTimeout(diagTimerRef.current);
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
       }
+      timers.clear();
     };
   }, []);
 
+  const handleSourceChange = useCallback(
+    (next: string) => {
+      const path = activePathRef.current;
+      if (!path) return;
+      patchBuffer(path, { source: next });
+      const prevTimer = diagTimersRef.current.get(path);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+      }
+      const nextTimer = window.setTimeout(() => {
+        diagTimersRef.current.delete(path);
+        void runDiagnostics(path, next);
+      }, 600);
+      diagTimersRef.current.set(path, nextTimer);
+    },
+    [patchBuffer, runDiagnostics],
+  );
+
   const handleReloadFromDisk = useCallback(async () => {
+    const path = activePathRef.current;
+    if (!path) return;
     try {
-      const text = await dojoAssetManager.loadScriptSource(asset.path);
-      setSource(text);
-      setSavedSource(text);
-      setExternalChangedBanner(false);
-      await scriptRegistry.load(asset.path, true);
-      void runDiagnostics(text);
-      onToast(`Reloaded ${asset.path} from disk`, 'info');
+      const text = await dojoAssetManager.loadScriptSource(path);
+      patchBuffer(path, {
+        source: text,
+        savedSource: text,
+        externalChangedBanner: false,
+      });
+      await scriptRegistry.load(path, true);
+      void runDiagnostics(path, text);
+      onToast(`Reloaded ${path} from disk`, 'info');
     } catch (err) {
       onToast(
         `Reload failed: ${err instanceof Error ? err.message : String(err)}`,
         'error',
       );
     }
-  }, [asset.path, runDiagnostics, onToast]);
+  }, [patchBuffer, runDiagnostics, onToast]);
 
   const handleOpenExternal = useCallback(async () => {
-    const ok = await dojoAssetManager.openInExternalIde(
-      asset.path,
-      jumpToLine?.line,
-    );
+    const path = activePathRef.current;
+    if (!path) return;
+    const line = jumpRequest?.path === path ? jumpRequest.line : undefined;
+    const ok = await dojoAssetManager.openInExternalIde(path, line);
     if (!ok) {
       onToast(
-        'Could not launch Cursor/VSCode CLI. File is at assets/' + asset.path,
+        'Could not launch Cursor/VSCode CLI. File is at assets/' + path,
         'info',
       );
     }
-  }, [asset.path, jumpToLine?.line, onToast]);
+  }, [jumpRequest, onToast]);
+
+  const handleCreateNewScript = useCallback(async () => {
+    const raw = window.prompt('New Script Name (e.g. DoorController):', 'NewScript');
+    if (!raw || !raw.trim()) return;
+    try {
+      const relPath = await dojoAssetManager.createScriptAsset('scripts', raw.trim());
+      await onCatalogRefresh();
+      openScriptFile(relPath);
+      onToast(`Created assets/${relPath}`, 'success');
+    } catch (err) {
+      onToast(
+        `Create script failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  }, [onCatalogRefresh, openScriptFile, onToast]);
+
+  const handleCloseScriptFile = useCallback((path: string) => {
+    const buf = buffersRef.current[path];
+    const isBufDirty = Boolean(buf && !buf.loading && buf.source !== buf.savedSource);
+    if (
+      isBufDirty &&
+      !window.confirm(`"${getFileNameFromPath(path)}" has unsaved changes. Close anyway?`)
+    ) {
+      return;
+    }
+    setOpenPaths((prev) => {
+      const idx = prev.indexOf(path);
+      const next = prev.filter((p) => p !== path);
+      if (activePathRef.current === path) {
+        const fallback = next[Math.min(idx, next.length - 1)] ?? '';
+        setActivePath(fallback);
+      }
+      return next;
+    });
+    setBuffers((prev) => {
+      const copy = { ...prev };
+      delete copy[path];
+      return copy;
+    });
+  }, []);
+
+  const handleCloseOtherScriptFiles = useCallback((keepPath: string) => {
+    const others = openPathsRef.current.filter((p) => p !== keepPath);
+    if (others.length === 0) return;
+    const dirtyOthers = others.filter((p) => {
+      const b = buffersRef.current[p];
+      return Boolean(b && !b.loading && b.source !== b.savedSource);
+    });
+    if (
+      dirtyOthers.length > 0 &&
+      !window.confirm(
+        `${dirtyOthers.length} script(s) have unsaved changes. Close them anyway?`,
+      )
+    ) {
+      return;
+    }
+    setOpenPaths([keepPath]);
+    setActivePath(keepPath);
+    setBuffers((prev) => {
+      const kept = prev[keepPath];
+      return kept ? { [keepPath]: kept } : {};
+    });
+  }, []);
+
+  const handleCloseAllScriptFiles = useCallback(() => {
+    const opened = openPathsRef.current;
+    if (opened.length === 0) return;
+    const dirtyCount = opened.filter((p) => {
+      const b = buffersRef.current[p];
+      return Boolean(b && !b.loading && b.source !== b.savedSource);
+    }).length;
+    if (
+      dirtyCount > 0 &&
+      !window.confirm(
+        `${dirtyCount} script(s) have unsaved changes. Close all scripts anyway?`,
+      )
+    ) {
+      return;
+    }
+    setOpenPaths([]);
+    setActivePath('');
+    setBuffers({});
+  }, []);
+
+  const activeBuffer = activePath ? (buffers[activePath] ?? EMPTY_BUFFER) : null;
+  const activeDirty = Boolean(
+    activeBuffer && !activeBuffer.loading && activeBuffer.source !== activeBuffer.savedSource,
+  );
+  const activeDiagnostics = activeBuffer?.diagnostics ?? [];
+  const activeUsages = activeBuffer?.usages ?? [];
+
+  // Refresh usages whenever the user switches to a different open script tab
+  useEffect(() => {
+    if (!activePath || !isActive) return;
+    void refreshUsages(activePath);
+  }, [activePath, isActive, refreshUsages]);
+
+  const jumpToUsage = useCallback(
+    (u: ScriptUsageRef) => {
+      const entry = catalogByPath.get(u.assetPath);
+      if (entry) {
+        onOpenAsset(entry, { entityId: u.entityId });
+      }
+    },
+    [catalogByPath, onOpenAsset],
+  );
+
+  const sortedUsages = useMemo(() => {
+    if (activeUsages.length <= 1) return activeUsages;
+    return [...activeUsages].sort((a, b) => {
+      if (a.assetKind !== b.assetKind) {
+        return a.assetKind === 'prefab' ? -1 : 1;
+      }
+      return `${a.assetName}:${a.entityName}`.localeCompare(
+        `${b.assetName}:${b.entityName}`,
+      );
+    });
+  }, [activeUsages]);
+
+  const usageJumpMenuSections = useMemo<PopoverMenuSection[]>(() => {
+    const prefabs = sortedUsages.filter((u) => u.assetKind === 'prefab');
+    const scenes = sortedUsages.filter((u) => u.assetKind === 'scene');
+    const sections: PopoverMenuSection[] = [];
+    if (prefabs.length > 0) {
+      sections.push({
+        title: `Prefabs (${prefabs.length})`,
+        items: prefabs.map((u) => ({
+          id: `${u.assetPath}:${u.entityId}`,
+          label: `${u.assetName} → ${u.entityName}`,
+          icon: <IconPrefab size={11} />,
+          shortcut: `#${u.entityId}`,
+          onSelect: () => jumpToUsage(u),
+        })),
+      });
+    }
+    if (scenes.length > 0) {
+      sections.push({
+        title: `Scenes (${scenes.length})`,
+        items: scenes.map((u) => ({
+          id: `${u.assetPath}:${u.entityId}`,
+          label: `${u.assetName} → ${u.entityName}`,
+          icon: <IconScene size={11} />,
+          shortcut: `#${u.entityId}`,
+          onSelect: () => jumpToUsage(u),
+        })),
+      });
+    }
+    return sections;
+  }, [sortedUsages, jumpToUsage]);
 
   const scriptRecord = useMemo(() => {
     void scriptRev;
-    return scriptRegistry.getRecord(asset.path);
-  }, [asset.path, scriptRev]);
+    return activePath ? scriptRegistry.getRecord(activePath) : undefined;
+  }, [activePath, scriptRev]);
 
   const serializedSchema = useMemo(() => {
-    if (!scriptRecord?.definition) return null;
-    return serializeScriptDefinition(asset.path, scriptRecord.definition);
-  }, [asset.path, scriptRecord]);
-
-  const catalogByPath = useMemo(() => {
-    const map = new Map<string, (typeof catalog.entries)[number]>();
-    for (const e of catalog.entries) {
-      map.set(e.path, e);
-    }
-    return map;
-  }, [catalog.entries]);
+    if (!activePath || !scriptRecord?.definition) return null;
+    return serializeScriptDefinition(activePath, scriptRecord.definition);
+  }, [activePath, scriptRecord]);
 
   const errorCount = useMemo(
-    () => diagnostics.filter((d) => d.severity === 'error').length,
-    [diagnostics],
+    () => activeDiagnostics.filter((d) => d.severity === 'error').length,
+    [activeDiagnostics],
   );
-  const warningCount = diagnostics.length - errorCount;
+  const warningCount = activeDiagnostics.length - errorCount;
+
+  const activeJumpToLine = useMemo(() => {
+    if (!jumpRequest || jumpRequest.path !== activePath) return null;
+    return { line: jumpRequest.line, seq: jumpRequest.seq };
+  }, [jumpRequest, activePath]);
+
+  const renderScriptsListPanel = useCallback(() => {
+    return (
+      <div className="dojo-panel-surface">
+        <div className="dojo-panel-toolbar" style={{ gap: 4 }}>
+          <div className="dojo-inspector-search" style={{ flex: 1 }}>
+            <IconSearch size={12} />
+            <input
+              type="text"
+              placeholder="Filter scripts..."
+              value={scriptFilter}
+              onChange={(e) => setScriptFilter(e.target.value)}
+            />
+          </div>
+          <RichTooltip simpleText="New TypeScript Script">
+            <button
+              type="button"
+              className="dojo-icon-btn sm"
+              onClick={() => void handleCreateNewScript()}
+            >
+              <IconPlus size={12} />
+            </button>
+          </RichTooltip>
+        </div>
+
+        <div style={{ flex: 1, minHeight: 0, padding: '4px 4px' }}>
+          {filteredScripts.length === 0 ? (
+            <div className="dojo-browser-empty" style={{ padding: 14 }}>
+              No scripts found.
+            </div>
+          ) : (
+            <VirtualList
+              items={filteredScripts}
+              rowHeight={26}
+              gap={2}
+              style={{ height: '100%', overflowY: 'auto' }}
+              getKey={(s) => s.path}
+              renderRow={(s) => {
+                const isSel = s.path === activePath;
+                const isOpened = openPathSet.has(s.path);
+                const buf = buffers[s.path];
+                const isFileDirty = Boolean(
+                  buf && !buf.loading && buf.source !== buf.savedSource,
+                );
+                return (
+                  <div
+                    className={`dojo-list-item ${isSel ? 'selected' : ''}`}
+                    onClick={() => openScriptFile(s.path)}
+                    title={`assets/${s.path}`}
+                  >
+                    <span className="dojo-list-item-main">
+                      <IconCode size={11} />
+                      <span className="dojo-ellipsis">{s.fileName}</span>
+                    </span>
+                    <span className="dojo-list-item-meta">
+                      {isFileDirty ? (
+                        <span className="dojo-status-dot yellow" title="Unsaved changes" />
+                      ) : isOpened ? (
+                        <span className="dojo-status-dot blue" title="Open in editor" />
+                      ) : null}
+                    </span>
+                  </div>
+                );
+              }}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }, [
+    scriptFilter,
+    filteredScripts,
+    activePath,
+    openPathSet,
+    buffers,
+    handleCreateNewScript,
+    openScriptFile,
+  ]);
 
   const renderCodePanel = useCallback(() => {
     return (
@@ -284,7 +712,96 @@ export function ScriptEditorView({
           background: 'var(--gray-sunken)',
         }}
       >
-        {externalChangedBanner && (
+        {/* Multi-file script tab bar inside the unified Code workspace */}
+        {openPaths.length > 0 && (
+          <div className="dojo-code-file-tabs" role="tablist">
+            {openPaths.map((path) => {
+              const isFileAct = path === activePath;
+              const buf = buffers[path];
+              const isFileDirty = Boolean(
+                buf && !buf.loading && buf.source !== buf.savedSource,
+              );
+              const fileName = getFileNameFromPath(path);
+              return (
+                <div
+                  key={path}
+                  role="tab"
+                  aria-selected={isFileAct}
+                  className={`dojo-code-file-tab ${isFileAct ? 'active' : ''}`}
+                  title={`assets/${path}`}
+                  onClick={() => setActivePath(path)}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      handleCloseScriptFile(path);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    openContextMenu(e, {
+                      sections: [
+                        {
+                          title: fileName,
+                          items: [
+                            {
+                              id: 'close_file',
+                              label: 'Close',
+                              icon: <IconClose size={10} />,
+                              onSelect: () => handleCloseScriptFile(path),
+                            },
+                            {
+                              id: 'close_other_files',
+                              label: 'Close Others',
+                              disabled: openPaths.length <= 1,
+                              onSelect: () => handleCloseOtherScriptFiles(path),
+                            },
+                            {
+                              id: 'close_all_files',
+                              label: 'Close All Scripts',
+                              onSelect: handleCloseAllScriptFiles,
+                            },
+                          ],
+                        },
+                        {
+                          items: [
+                            {
+                              id: 'copy_script_path',
+                              label: 'Copy Asset Path',
+                              onSelect: () => {
+                                const text = `assets/${path}`;
+                                void navigator.clipboard
+                                  ?.writeText(text)
+                                  .then(
+                                    () => onToast(`Copied ${text}`, 'info'),
+                                    () => onToast(text, 'info'),
+                                  );
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    });
+                  }}
+                >
+                  <IconCode size={11} />
+                  <span>{fileName}</span>
+                  {isFileDirty && <span className="dojo-tab-dirty-dot" />}
+                  <button
+                    type="button"
+                    className="dojo-code-file-tab-close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCloseScriptFile(path);
+                    }}
+                  >
+                    <IconClose size={10} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {activeBuffer?.externalChangedBanner && (
           <div
             style={{
               padding: '5px 10px',
@@ -309,7 +826,10 @@ export function ScriptEditorView({
               <button
                 type="button"
                 className="dojo-btn compact"
-                onClick={() => setExternalChangedBanner(false)}
+                onClick={() =>
+                  activePath &&
+                  patchBuffer(activePath, { externalChangedBanner: false })
+                }
               >
                 Keep Mine
               </button>
@@ -317,9 +837,31 @@ export function ScriptEditorView({
           </div>
         )}
 
-        <div style={{ flex: 1, minHeight: 0 }}>
-          {loading ? (
-            <div className="dojo-browser-empty">Loading script...</div>
+        <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+          {!activePath || !activeBuffer ? (
+            <div
+              className="dojo-browser-empty"
+              style={{
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 10,
+              }}
+            >
+              <span>Select a script from the left panel or Content Browser</span>
+              <button
+                type="button"
+                className="dojo-btn primary"
+                onClick={() => void handleCreateNewScript()}
+              >
+                <IconPlus size={12} />
+                <span>New Script</span>
+              </button>
+            </div>
+          ) : activeBuffer.loading ? (
+            <div className="dojo-browser-empty">Loading script source...</div>
           ) : (
             <Suspense
               fallback={
@@ -329,12 +871,13 @@ export function ScriptEditorView({
               }
             >
               <LazyCodeMirrorCanvas
-                value={source}
+                fileKey={activePath}
+                value={activeBuffer.source}
                 readOnly={readOnly}
-                diagnostics={diagnostics}
-                jumpToLine={jumpToLine}
+                diagnostics={activeDiagnostics}
+                jumpToLine={activeJumpToLine}
                 onChange={handleSourceChange}
-                onSave={() => void handleSave()}
+                onSave={() => void handleSaveActive()}
               />
             </Suspense>
           )}
@@ -342,18 +885,34 @@ export function ScriptEditorView({
       </div>
     );
   }, [
+    openPaths,
+    activePath,
+    buffers,
+    activeBuffer,
     readOnly,
-    externalChangedBanner,
-    loading,
-    source,
-    diagnostics,
-    jumpToLine,
+    activeDiagnostics,
+    activeJumpToLine,
+    openContextMenu,
+    handleCloseScriptFile,
+    handleCloseOtherScriptFiles,
+    handleCloseAllScriptFiles,
     handleReloadFromDisk,
-    handleSave,
+    handleCreateNewScript,
     handleSourceChange,
+    handleSaveActive,
+    patchBuffer,
+    onToast,
   ]);
 
   const renderInspectorPanel = useCallback(() => {
+    if (!activePath) {
+      return (
+        <div className="dojo-browser-empty" style={{ padding: 14 }}>
+          No active script selected.
+        </div>
+      );
+    }
+
     const propEntries = serializedSchema
       ? Object.entries(serializedSchema.props)
       : [];
@@ -368,7 +927,6 @@ export function ScriptEditorView({
           display: 'flex',
           flexDirection: 'column',
           background: 'var(--gray-panel)',
-          overflow: 'hidden',
         }}
       >
         <div
@@ -380,72 +938,98 @@ export function ScriptEditorView({
             color: 'var(--text-primary)',
           }}
         >
-          Exported Script Schema
+          Exported Schema
         </div>
 
-        <div style={{ padding: '8px 10px', fontSize: 11, color: 'var(--text-secondary)' }}>
+        <div style={{ padding: '8px 10px', fontSize: 11 }}>
           {scriptRecord?.error ? (
-            <div style={{ color: '#f87171', lineHeight: 1.5 }}>
+            <div style={{ color: '#f87171', fontFamily: 'var(--font-mono)' }}>
               {scriptRecord.error}
             </div>
           ) : serializedSchema ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                {serializedSchema.displayName}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ color: 'var(--text-secondary)' }}>
+                Class:{' '}
+                <strong style={{ color: 'var(--text-primary)' }}>
+                  {serializedSchema.displayName}
+                </strong>
               </div>
-              {serializedSchema.description && (
-                <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                  {serializedSchema.description}
-                </div>
-              )}
 
-              <div style={{ marginTop: 4, fontSize: 10, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-                Props ({propEntries.length})
-              </div>
-              {propEntries.length === 0 ? (
-                <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>No declared props</div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  {propEntries.map(([key, meta]) => (
+              <div>
+                <div
+                  style={{
+                    fontSize: 10,
+                    color: 'var(--text-muted)',
+                    textTransform: 'uppercase',
+                    marginBottom: 4,
+                  }}
+                >
+                  Props ({propEntries.length})
+                </div>
+                {propEntries.length === 0 ? (
+                  <div style={{ color: 'var(--text-muted)' }}>None</div>
+                ) : (
+                  propEntries.map(([key, meta]) => (
                     <div
                       key={key}
                       style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '3px 6px',
+                        padding: '4px 6px',
+                        marginBottom: 3,
                         borderRadius: 3,
                         background: 'var(--gray-sunken)',
-                        fontFamily: 'var(--font-mono)',
-                        fontSize: 10.5,
                       }}
                     >
-                      <span style={{ color: 'var(--text-primary)' }}>{key}</span>
-                      <span style={{ color: '#60a5fa' }}>{meta.kind}</span>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 10.5,
+                        }}
+                      >
+                        <span style={{ color: 'var(--text-primary)' }}>{key}</span>
+                        <span style={{ color: 'var(--blue-300)' }}>{meta.kind}</span>
+                      </div>
+                      {meta.description && (
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                          {meta.description}
+                        </div>
+                      )}
                     </div>
-                  ))}
-                </div>
-              )}
-
-              <div style={{ marginTop: 6, fontSize: 10, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-                Signals ({signalEntries.length})
+                  ))
+                )}
               </div>
-              {signalEntries.length === 0 ? (
-                <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>No declared signals</div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  {signalEntries.map(([sigName, meta]) => (
+
+              {signalEntries.length > 0 && (
+                <div>
+                  <div
+                    style={{
+                      fontSize: 10,
+                      color: 'var(--text-muted)',
+                      textTransform: 'uppercase',
+                      marginBottom: 4,
+                    }}
+                  >
+                    Signals ({signalEntries.length})
+                  </div>
+                  {signalEntries.map(([key, meta]) => (
                     <div
-                      key={sigName}
+                      key={key}
                       style={{
-                        padding: '3px 6px',
+                        padding: '4px 6px',
+                        marginBottom: 3,
                         borderRadius: 3,
                         background: 'var(--gray-sunken)',
-                        fontSize: 10.5,
                       }}
                     >
-                      <div style={{ fontFamily: 'var(--font-mono)', color: '#fb923c' }}>
-                        {sigName}
+                      <div
+                        style={{
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 10.5,
+                          color: 'var(--orange-300)',
+                        }}
+                      >
+                        {key}
                       </div>
                       {meta.description && (
                         <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
@@ -476,25 +1060,25 @@ export function ScriptEditorView({
             alignItems: 'center',
           }}
         >
-          <span>Used By ({usages.length})</span>
+          <span>Used By ({activeUsages.length})</span>
           <button
             type="button"
             className="dojo-icon-btn sm"
             title="Refresh References"
-            onClick={() => void refreshUsages()}
+            onClick={() => void refreshUsages(activePath)}
           >
             <IconRefresh size={10} />
           </button>
         </div>
 
         <div style={{ flex: 1, minHeight: 0, padding: '4px 6px' }}>
-          {usages.length === 0 ? (
+          {activeUsages.length === 0 ? (
             <div className="dojo-browser-empty" style={{ padding: 14 }}>
               Not attached to any scene or prefab entity yet.
             </div>
           ) : (
             <VirtualList
-              items={usages}
+              items={activeUsages}
               rowHeight={34}
               gap={3}
               style={{ height: '100%', overflowY: 'auto' }}
@@ -564,16 +1148,17 @@ export function ScriptEditorView({
       </div>
     );
   }, [
+    activePath,
     serializedSchema,
     scriptRecord,
-    usages,
+    activeUsages,
     catalogByPath,
     onOpenAsset,
     refreshUsages,
   ]);
 
   const renderDiagnosticsPanel = useCallback(() => {
-    if (diagnostics.length === 0) {
+    if (!activePath || activeDiagnostics.length === 0) {
       return (
         <div className="dojo-browser-empty" style={{ padding: 12 }}>
           No TypeScript diagnostics.
@@ -583,7 +1168,7 @@ export function ScriptEditorView({
     return (
       <div style={{ height: '100%', background: 'var(--gray-sunken)', padding: 4 }}>
         <VirtualList
-          items={diagnostics}
+          items={activeDiagnostics}
           rowHeight={26}
           style={{ height: '100%', overflowY: 'auto' }}
           getKey={(d, idx) => `${d.line}:${d.column}:${d.code}:${idx}`}
@@ -606,7 +1191,11 @@ export function ScriptEditorView({
                 fontFamily: 'var(--font-mono)',
               }}
               onClick={() =>
-                setJumpToLine({ line: d.line, seq: Date.now() })
+                setJumpRequest({
+                  path: activePath,
+                  line: d.line,
+                  seq: Date.now(),
+                })
               }
             >
               <span style={{ opacity: 0.75, minWidth: 52 }}>
@@ -628,26 +1217,35 @@ export function ScriptEditorView({
         />
       </div>
     );
-  }, [diagnostics]);
+  }, [activePath, activeDiagnostics]);
 
   const panels = useMemo<DockPanelDef[]>(
     () => [
       {
+        id: 'scripts_explorer',
+        title: 'Scripts',
+        icon: <IconFolder size={12} />,
+        defaultSidebarSide: 'left',
+        render: renderScriptsListPanel,
+      },
+      {
         id: 'code_viewport',
-        title: asset.fileName,
+        title: 'Editor',
         icon: <IconCode size={12} />,
         closable: false,
+        minimizable: false,
         render: renderCodePanel,
       },
       {
         id: 'script_inspector',
         title: 'Script Inspector',
         icon: <IconSliders size={12} />,
+        defaultSidebarSide: 'right',
         render: renderInspectorPanel,
       },
       {
         id: 'diagnostics',
-        title: `Diagnostics (${diagnostics.length})`,
+        title: `Diagnostics (${activeDiagnostics.length})`,
         icon: <IconTerminal size={12} />,
         render: renderDiagnosticsPanel,
       },
@@ -660,8 +1258,8 @@ export function ScriptEditorView({
       },
     ],
     [
-      asset.fileName,
-      diagnostics.length,
+      activeDiagnostics.length,
+      renderScriptsListPanel,
       renderCodePanel,
       renderInspectorPanel,
       renderDiagnosticsPanel,
@@ -673,7 +1271,14 @@ export function ScriptEditorView({
     const codePanel = api.addPanel({
       id: 'code_viewport',
       component: 'slot',
-      title: asset.fileName,
+      title: 'Editor',
+    });
+    api.addPanel({
+      id: 'scripts_explorer',
+      component: 'slot',
+      title: 'Scripts',
+      position: { referencePanel: codePanel, direction: 'left' },
+      initialWidth: 210,
     });
     api.addPanel({
       id: 'script_inspector',
@@ -689,82 +1294,170 @@ export function ScriptEditorView({
       position: { referencePanel: codePanel, direction: 'below' },
       initialHeight: 130,
     });
-  }, [asset.fileName]);
+  }, []);
 
   return (
     <EditorWorkspaceLayout
       toolbar={
         <EditorToolbar
           save={{
-            dirty,
-            saving,
-            onSave: handleSave,
-            tooltip: 'Save Script & Trigger HMR (Cmd/Ctrl + S)',
+            dirty: activeDirty,
+            saving: Boolean(activeBuffer?.saving),
+            onSave: handleSaveActive,
+            tooltip: activePath
+              ? `Save ${getFileNameFromPath(activePath)} & Trigger HMR (Cmd/Ctrl + S)`
+              : 'No active script',
           }}
           left={
-            <EditorToolbarGroup>
-              <RichTooltip
-                simpleText={
-                  readOnly
-                    ? 'Read-Only View Mode (Click to unlock editing)'
-                    : 'Edit Mode (Click to lock read-only)'
-                }
-              >
-                <button
-                  type="button"
-                  className={`dojo-btn compact ${readOnly ? 'active' : 'subtle'}`}
-                  onClick={() => setReadOnly((v) => !v)}
-                >
-                  {readOnly ? <IconLock size={11} /> : <IconUnlock size={11} />}
-                  <span>{readOnly ? 'View' : 'Edit'}</span>
-                </button>
-              </RichTooltip>
+            <>
+              {dirtyPaths.length > 1 && (
+                <RichTooltip simpleText="Save All Modified Scripts">
+                  <button
+                    type="button"
+                    className="dojo-btn compact"
+                    onClick={() => void handleSaveAll()}
+                  >
+                    <IconSave size={11} />
+                    <span>Save All ({dirtyPaths.length})</span>
+                  </button>
+                </RichTooltip>
+              )}
 
-              <RichTooltip simpleText="Reload from Disk">
-                <button
-                  type="button"
-                  className="dojo-icon-btn sm"
-                  onClick={() => void handleReloadFromDisk()}
+              <EditorToolbarGroup>
+                <RichTooltip
+                  simpleText={
+                    readOnly
+                      ? 'Read-Only View Mode (Click to unlock editing)'
+                      : 'Edit Mode (Click to lock read-only)'
+                  }
                 >
-                  <IconRefresh size={12} />
-                </button>
-              </RichTooltip>
+                  <button
+                    type="button"
+                    className={`dojo-btn compact ${readOnly ? 'active' : 'subtle'}`}
+                    onClick={() => setReadOnly((v) => !v)}
+                  >
+                    {readOnly ? <IconLock size={11} /> : <IconUnlock size={11} />}
+                    <span>{readOnly ? 'View' : 'Edit'}</span>
+                  </button>
+                </RichTooltip>
 
-              <RichTooltip simpleText="Open in External IDE (Cursor / VSCode)">
-                <button
-                  type="button"
-                  className="dojo-btn compact subtle"
-                  onClick={() => void handleOpenExternal()}
-                >
-                  <IconExternal size={11} />
-                  <span>IDE</span>
-                </button>
-              </RichTooltip>
-            </EditorToolbarGroup>
+                <RichTooltip simpleText="Reload Current Script from Disk">
+                  <button
+                    type="button"
+                    className="dojo-icon-btn sm"
+                    disabled={!activePath}
+                    onClick={() => void handleReloadFromDisk()}
+                  >
+                    <IconRefresh size={12} />
+                  </button>
+                </RichTooltip>
+
+                <RichTooltip simpleText="Open in External IDE (Cursor / VSCode)">
+                  <button
+                    type="button"
+                    className="dojo-btn compact subtle"
+                    disabled={!activePath}
+                    onClick={() => void handleOpenExternal()}
+                  >
+                    <IconExternal size={11} />
+                    <span>IDE</span>
+                  </button>
+                </RichTooltip>
+              </EditorToolbarGroup>
+
+              {activePath && (
+                <>
+                  <EditorToolbarSeparator />
+                  {sortedUsages.length === 0 ? (
+                    <RichTooltip simpleText="Not attached to any Prefab or Scene">
+                      <button
+                        type="button"
+                        className="dojo-btn compact subtle"
+                        disabled
+                      >
+                        <IconPrefab size={11} />
+                        <span>Unmounted</span>
+                      </button>
+                    </RichTooltip>
+                  ) : sortedUsages.length === 1 ? (
+                    <RichTooltip
+                      simpleText={`Jump to ${
+                        sortedUsages[0].assetKind === 'prefab'
+                          ? 'Prefab'
+                          : 'Scene'
+                      }: ${sortedUsages[0].assetName} → ${sortedUsages[0].entityName}`}
+                    >
+                      <button
+                        type="button"
+                        className="dojo-btn compact"
+                        onClick={() => jumpToUsage(sortedUsages[0])}
+                      >
+                        {sortedUsages[0].assetKind === 'prefab' ? (
+                          <IconPrefab size={11} />
+                        ) : (
+                          <IconScene size={11} />
+                        )}
+                        <span>{sortedUsages[0].assetName}</span>
+                      </button>
+                    </RichTooltip>
+                  ) : (
+                    <PopoverMenu
+                      minWidth={230}
+                      sections={usageJumpMenuSections}
+                      trigger={({ open, toggle }) => (
+                        <RichTooltip
+                          simpleText={`Jump to mounted Prefab / Scene (${sortedUsages.length})`}
+                        >
+                          <button
+                            type="button"
+                            className={`dojo-btn compact ${open ? 'active' : ''}`}
+                            onClick={toggle}
+                          >
+                            {sortedUsages.some((u) => u.assetKind === 'prefab') ? (
+                              <IconPrefab size={11} />
+                            ) : (
+                              <IconScene size={11} />
+                            )}
+                            <span>Mounted ({sortedUsages.length})</span>
+                            <IconChevronDown size={10} />
+                          </button>
+                        </RichTooltip>
+                      )}
+                    />
+                  )}
+                </>
+              )}
+            </>
           }
           center={
-            <span
-              className={`dojo-pill-badge ${
-                errorCount > 0 ? 'orange' : warningCount > 0 ? 'yellow' : 'green'
-              }`}
-              style={{ fontVariantNumeric: 'tabular-nums' }}
-            >
-              {checkingDiags
-                ? 'Checking...'
-                : errorCount > 0
-                  ? `${errorCount} Error${errorCount > 1 ? 's' : ''}`
-                  : warningCount > 0
-                    ? `TS OK · ${warningCount} Warn`
-                    : 'TS OK'}
-            </span>
+            activePath ? (
+              <span
+                className={`dojo-pill-badge ${
+                  errorCount > 0 ? 'orange' : warningCount > 0 ? 'yellow' : 'green'
+                }`}
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+              >
+                {activeBuffer?.checkingDiags
+                  ? 'Checking...'
+                  : errorCount > 0
+                    ? `${errorCount} Error${errorCount > 1 ? 's' : ''}`
+                    : warningCount > 0
+                      ? `TS OK · ${warningCount} Warn`
+                      : 'TS OK'}
+              </span>
+            ) : null
           }
-          right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
+          right={
+            activePath ? (
+              <span className="dojo-toolbar-path">assets/{activePath}</span>
+            ) : null
+          }
         />
       }
     >
       <DojoDockWorkspace
         ref={dockRef}
-        workspaceKey="dojo.dock.scriptEditor.v1"
+        workspaceKey="dojo.dock.scriptEditor.v2"
         panels={panels}
         buildDefaultLayout={buildDefaultLayout}
         onLayoutStateChange={onDockStateChange}
