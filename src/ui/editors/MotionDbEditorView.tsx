@@ -69,13 +69,13 @@ import {
   IconPause,
   IconPlay,
   IconRefresh,
-  IconSave,
   IconSearch,
   IconSliders,
   IconTrash,
 } from '../icons/DojoIcons';
 import { RichTooltip } from '../primitives/RichTooltip';
 import { VirtualList, VirtualListHandle } from '../primitives/VirtualList';
+import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
 
 const _tmpStartPos = new THREE.Vector3();
 const _tmpStartRot = new THREE.Quaternion();
@@ -2016,32 +2016,6 @@ export function MotionDbEditorView({
             engine={engine}
             snap={snap}
             mode="motion_db_editor"
-            extraRightControls={
-              <div style={{ display: 'flex', gap: 4 }}>
-                <RichTooltip simpleText="Rebuild Pose Search Index">
-                  <button
-                    type="button"
-                    className="dojo-btn compact"
-                    disabled={building}
-                    onClick={() => void handleRebuild()}
-                  >
-                    <IconRefresh size={11} />
-                    <span>{building ? 'Building' : 'Rebuild'}</span>
-                  </button>
-                </RichTooltip>
-                <RichTooltip simpleText="Save .dmm.json (Cmd/Ctrl + S)">
-                  <button
-                    type="button"
-                    className={`dojo-btn compact ${dirty ? 'primary' : 'subtle'}`}
-                    disabled={saving}
-                    onClick={() => void handleSave()}
-                  >
-                    <IconSave size={11} />
-                    <span>{saving ? 'Saving' : dirty ? 'Save *' : 'Saved'}</span>
-                  </button>
-                </RichTooltip>
-              </div>
-            }
           />
         ),
       },
@@ -2069,12 +2043,8 @@ export function MotionDbEditorView({
     ],
     [
       dirty,
-      building,
-      saving,
       engine,
       snap,
-      handleRebuild,
-      handleSave,
       renderAssetsPanel,
       renderStatsPanel,
       renderPosesPanel,
@@ -2120,12 +2090,40 @@ export function MotionDbEditorView({
   }, []);
 
   return (
-    <DojoDockWorkspace
-      ref={dockRef}
-      workspaceKey="motion_db_editor"
-      panels={panels}
-      buildDefaultLayout={buildDefaultLayout}
-      onLayoutStateChange={onDockStateChange}
-    />
+    <EditorWorkspaceLayout
+      toolbar={
+        <EditorToolbar
+          save={{
+            dirty,
+            saving,
+            alwaysEnabled: true,
+            onSave: handleSave,
+            tooltip: 'Save .dmm.json (Cmd/Ctrl + S)',
+          }}
+          center={
+            <RichTooltip simpleText="Rebuild Pose Search Index">
+              <button
+                type="button"
+                className="dojo-btn primary"
+                disabled={building}
+                onClick={() => void handleRebuild()}
+              >
+                <IconRefresh size={12} />
+                <span>{building ? 'Building...' : 'Rebuild Index'}</span>
+              </button>
+            </RichTooltip>
+          }
+          right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
+        />
+      }
+    >
+      <DojoDockWorkspace
+        ref={dockRef}
+        workspaceKey="motion_db_editor"
+        panels={panels}
+        buildDefaultLayout={buildDefaultLayout}
+        onLayoutStateChange={onDockStateChange}
+      />
+    </EditorWorkspaceLayout>
   );
 }

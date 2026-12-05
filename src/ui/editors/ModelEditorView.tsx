@@ -31,13 +31,13 @@ import {
   IconFolder,
   IconPlus,
   IconReset,
-  IconSave,
   IconSearch,
   IconSliders,
   IconSocket,
   IconTrash,
 } from '../icons/DojoIcons';
 import { RichTooltip } from '../primitives/RichTooltip';
+import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
 
 export function ModelEditorView({
   asset,
@@ -822,19 +822,6 @@ export function ModelEditorView({
             engine={engine}
             snap={snap}
             mode="model_editor"
-            extraRightControls={
-              <RichTooltip simpleText="Save .dmesh.json (Cmd/Ctrl + S)">
-                <button
-                  type="button"
-                  className={`dojo-btn compact ${dirty ? 'primary' : 'subtle'}`}
-                  disabled={saving}
-                  onClick={() => void handleSave()}
-                >
-                  <IconSave size={11} />
-                  <span>{saving ? 'Saving' : dirty ? 'Save *' : 'Saved'}</span>
-                </button>
-              </RichTooltip>
-            }
           />
         ),
       },
@@ -855,10 +842,8 @@ export function ModelEditorView({
     ],
     [
       dirty,
-      saving,
       engine,
       snap,
-      handleSave,
       renderSkeletonPanel,
       renderPreviewPanel,
       renderDetailsPanel,
@@ -896,12 +881,27 @@ export function ModelEditorView({
   }, []);
 
   return (
-    <DojoDockWorkspace
-      ref={dockRef}
-      workspaceKey="model_editor"
-      panels={panels}
-      buildDefaultLayout={buildDefaultLayout}
-      onLayoutStateChange={onDockStateChange}
-    />
+    <EditorWorkspaceLayout
+      toolbar={
+        <EditorToolbar
+          save={{
+            dirty,
+            saving,
+            alwaysEnabled: true,
+            onSave: handleSave,
+            tooltip: 'Save .dmesh.json (Cmd/Ctrl + S)',
+          }}
+          right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
+        />
+      }
+    >
+      <DojoDockWorkspace
+        ref={dockRef}
+        workspaceKey="model_editor"
+        panels={panels}
+        buildDefaultLayout={buildDefaultLayout}
+        onLayoutStateChange={onDockStateChange}
+      />
+    </EditorWorkspaceLayout>
   );
 }

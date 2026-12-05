@@ -55,7 +55,6 @@ import {
   IconPrefab,
   IconRedo,
   IconRotate,
-  IconSave,
   IconScale,
   IconScene,
   IconSearch,
@@ -88,8 +87,15 @@ import { PopoverMenu, PopoverMenuSection } from '../../primitives/PopoverMenu';
 import { RichTooltip } from '../../primitives/RichTooltip';
 import { VirtualList } from '../../primitives/VirtualList';
 import { ViewportPanel } from '../../viewport/ViewportPanel';
+import {
+  EditorToolbar,
+  EditorToolbarGroup,
+  EditorWorkspaceLayout,
+} from '../EditorToolbar';
 import type { AssetEditorProps } from '../types';
 import { useAssetEditorLifecycle } from '../useAssetEditorLifecycle';
+
+const PIE_TIME_SCALES = [0.1, 0.25, 0.5, 1.0, 1.5];
 
 export interface WorldEditorCoreProps extends AssetEditorProps {
   kind: SceneKind;
@@ -1384,10 +1390,6 @@ export function WorldEditorCore({
   ]);
 
   const renderViewportPanel = useCallback(() => {
-    void historyVersion;
-    const canUndo = historyRef.current.canUndo();
-    const canRedo = historyRef.current.canRedo();
-
     return (
       <ViewportPanel
         engine={engine}
@@ -1458,116 +1460,9 @@ export function WorldEditorCore({
                     <IconMagnet size={12} />
                   </button>
                 </RichTooltip>
-
-                <span style={{ width: 6 }} />
-
-                <RichTooltip simpleText="Undo (Ctrl+Z)">
-                  <button
-                    type="button"
-                    className="dojo-icon-btn sm"
-                    disabled={!canUndo}
-                    onClick={() => handleUndo()}
-                  >
-                    <IconUndo size={12} />
-                  </button>
-                </RichTooltip>
-                <RichTooltip simpleText="Redo (Ctrl+Shift+Z)">
-                  <button
-                    type="button"
-                    className="dojo-icon-btn sm"
-                    disabled={!canRedo}
-                    onClick={() => handleRedo()}
-                  >
-                    <IconRedo size={12} />
-                  </button>
-                </RichTooltip>
               </div>
             )}
           </>
-        }
-        extraRightControls={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            {!isPlaying ? (
-              <RichTooltip
-                simpleText={
-                  kind === 'prefab'
-                    ? 'Preview Test Prefab (PIE)'
-                    : 'Play In Editor (PIE)'
-                }
-              >
-                <button
-                  type="button"
-                  className="dojo-btn compact primary"
-                  onClick={() => void engine.enterPlayMode(asset.path)}
-                >
-                  <IconPlay size={11} />
-                  <span>{kind === 'prefab' ? 'Test' : 'Play'}</span>
-                </button>
-              </RichTooltip>
-            ) : (
-              <>
-                <span
-                  style={{
-                    fontSize: 10.5,
-                    fontFamily: 'var(--font-mono)',
-                    padding: '2px 6px',
-                    borderRadius: 3,
-                    background: 'rgba(34, 197, 94, 0.2)',
-                    color: '#4ade80',
-                  }}
-                >
-                  PIE {snap.pieElapsedTime.toFixed(1)}s
-                </span>
-                {isPausedPie ? (
-                  <button
-                    type="button"
-                    className="dojo-icon-btn sm active"
-                    title="Resume PIE"
-                    onClick={() => void engine.enterPlayMode(asset.path)}
-                  >
-                    <IconPlay size={11} />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="dojo-icon-btn sm"
-                    title="Pause PIE"
-                    onClick={() => engine.pausePlayMode(asset.path)}
-                  >
-                    <IconPause size={11} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="dojo-icon-btn sm"
-                  title="Step 1 Frame"
-                  onClick={() => engine.stepPlayFrame(asset.path)}
-                >
-                  <IconStepForward size={11} />
-                </button>
-                <button
-                  type="button"
-                  className="dojo-btn compact"
-                  style={{ background: 'rgba(239, 68, 68, 0.22)', color: '#f87171' }}
-                  title="Stop PIE and Restore Edit World"
-                  onClick={() => engine.exitPlayMode(asset.path)}
-                >
-                  <IconStop size={11} />
-                  <span>Stop</span>
-                </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              className={`dojo-btn compact ${dirty ? 'primary' : ''}`}
-              disabled={saving || !dirty}
-              onClick={() => void handleSave()}
-            >
-              <IconSave size={11} />
-              <span>{saving ? 'Saving' : 'Save'}</span>
-            </button>
-          </div>
         }
       />
     );
@@ -1577,21 +1472,12 @@ export function WorldEditorCore({
     workspaceMode,
     isActive,
     isPlaying,
-    isPausedPie,
-    asset.path,
-    kind,
     gizmoMode,
     gizmoSpace,
     gizmoSnap,
-    historyVersion,
-    dirty,
-    saving,
     changeGizmoMode,
     toggleGizmoSpace,
     toggleGizmoSnap,
-    handleUndo,
-    handleRedo,
-    handleSave,
     handleViewportPointerDown,
     handleViewportPointerUp,
     getViewportSelectionMenu,
@@ -2320,17 +2206,178 @@ export function WorldEditorCore({
     [kind],
   );
 
+  const speedMenuSections = useMemo<PopoverMenuSection[]>(
+    () => [
+      {
+        title: 'Time Scale',
+        items: PIE_TIME_SCALES.map((s) => ({
+          id: String(s),
+          label: `${s}x`,
+          active: Math.abs(snap.timeScale - s) < 0.01,
+          onSelect: () => engine.setTimeScale(s),
+        })),
+      },
+    ],
+    [engine, snap.timeScale],
+  );
+
+  void historyVersion;
+  const canUndo = !isPlaying && historyRef.current.canUndo();
+  const canRedo = !isPlaying && historyRef.current.canRedo();
+
   return (
-    <DojoDockWorkspace
-      ref={dockRef}
-      workspaceKey={
-        kind === 'prefab'
-          ? 'dojo.dock.prefabEditor.v2'
-          : 'dojo.dock.sceneEditor.v2'
+    <EditorWorkspaceLayout
+      toolbar={
+        <EditorToolbar
+          save={{
+            dirty,
+            saving,
+            onSave: handleSave,
+            tooltip:
+              kind === 'prefab'
+                ? 'Save Prefab (Cmd/Ctrl + S)'
+                : 'Save Scene (Cmd/Ctrl + S)',
+          }}
+          left={
+            <EditorToolbarGroup>
+              <RichTooltip simpleText="Undo (Ctrl+Z)">
+                <button
+                  type="button"
+                  className="dojo-icon-btn sm"
+                  disabled={!canUndo}
+                  onClick={() => handleUndo()}
+                >
+                  <IconUndo size={13} />
+                </button>
+              </RichTooltip>
+              <RichTooltip simpleText="Redo (Ctrl+Shift+Z)">
+                <button
+                  type="button"
+                  className="dojo-icon-btn sm"
+                  disabled={!canRedo}
+                  onClick={() => handleRedo()}
+                >
+                  <IconRedo size={13} />
+                </button>
+              </RichTooltip>
+            </EditorToolbarGroup>
+          }
+          center={
+            <>
+              <EditorToolbarGroup>
+                {!isPlaying ? (
+                  <RichTooltip
+                    simpleText={
+                      kind === 'prefab'
+                        ? 'Preview Test Prefab (PIE)'
+                        : 'Play In Editor (PIE)'
+                    }
+                  >
+                    <button
+                      type="button"
+                      className="dojo-btn primary"
+                      onClick={() => void engine.enterPlayMode(asset.path)}
+                    >
+                      <IconPlay size={12} />
+                      <span>{kind === 'prefab' ? 'Test' : 'Play'}</span>
+                    </button>
+                  </RichTooltip>
+                ) : (
+                  <>
+                    <RichTooltip
+                      simpleText={isPausedPie ? 'Resume PIE' : 'Pause PIE'}
+                    >
+                      <button
+                        type="button"
+                        className={`dojo-icon-btn ${isPausedPie ? 'active' : ''}`}
+                        onClick={() =>
+                          isPausedPie
+                            ? void engine.enterPlayMode(asset.path)
+                            : engine.pausePlayMode(asset.path)
+                        }
+                      >
+                        {isPausedPie ? (
+                          <IconPlay size={13} />
+                        ) : (
+                          <IconPause size={13} />
+                        )}
+                      </button>
+                    </RichTooltip>
+
+                    <RichTooltip simpleText="Step 1 Frame">
+                      <button
+                        type="button"
+                        className="dojo-icon-btn"
+                        onClick={() => engine.stepPlayFrame(asset.path)}
+                      >
+                        <IconStepForward size={13} />
+                      </button>
+                    </RichTooltip>
+
+                    <RichTooltip simpleText="Stop PIE and Restore Edit World">
+                      <button
+                        type="button"
+                        className="dojo-btn"
+                        style={{
+                          background: 'rgba(239, 68, 68, 0.22)',
+                          color: '#f87171',
+                        }}
+                        onClick={() => engine.exitPlayMode(asset.path)}
+                      >
+                        <IconStop size={11} />
+                        <span>Stop</span>
+                      </button>
+                    </RichTooltip>
+                  </>
+                )}
+              </EditorToolbarGroup>
+
+              <PopoverMenu
+                align="right"
+                minWidth={110}
+                sections={speedMenuSections}
+                trigger={({ open, toggle }) => (
+                  <RichTooltip simpleText="Simulation Time Scale">
+                    <button
+                      type="button"
+                      className={`dojo-btn subtle dojo-mono ${open ? 'active' : ''}`}
+                      onClick={toggle}
+                    >
+                      <span>{snap.timeScale}x</span>
+                      <IconChevronDown size={10} />
+                    </button>
+                  </RichTooltip>
+                )}
+              />
+
+              {isPlaying && (
+                <span
+                  className={`dojo-toolbar-pie-badge ${isPausedPie ? 'paused' : ''}`}
+                >
+                  <span className="dojo-toolbar-pie-dot" />
+                  <span>
+                    {isPausedPie ? 'PAUSED' : 'PIE'}{' '}
+                    {snap.pieElapsedTime.toFixed(1)}s
+                  </span>
+                </span>
+              )}
+            </>
+          }
+          right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
+        />
       }
-      panels={panels}
-      buildDefaultLayout={buildDefaultLayout}
-      onLayoutStateChange={onDockStateChange}
-    />
+    >
+      <DojoDockWorkspace
+        ref={dockRef}
+        workspaceKey={
+          kind === 'prefab'
+            ? 'dojo.dock.prefabEditor.v2'
+            : 'dojo.dock.sceneEditor.v2'
+        }
+        panels={panels}
+        buildDefaultLayout={buildDefaultLayout}
+        onLayoutStateChange={onDockStateChange}
+      />
+    </EditorWorkspaceLayout>
   );
 }

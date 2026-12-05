@@ -148,7 +148,9 @@ UI 是交付给创作者的**完整产品**，不是工程师的调试笔记或 
 
 ```text
 +-------------------------------------------------------------------+
-| Top Studio Bar (36px, --gray-tabwell): Brand | Tabs | Window | Ops|
+| Top Studio Bar (32px, --gray-tabwell): Brand | Window | Tabs      |
++-------------------------------------------------------------------+
+| Contextual Editor Toolbar (36px, --gray-panel): Save | Ops | Info |
 +----+---------------------------------------------------------+----+
 | L  |                                                         | R  |
 | e  |                 Center Dock Workspace                   | i  |
@@ -166,6 +168,12 @@ UI 是交付给创作者的**完整产品**，不是工程师的调试笔记或 
 | Bottom Status Bar (26px, --gray-tabwell): [Content] | Status      |
 +-------------------------------------------------------------------+
 ```
+
+#### 上下文主工具栏规范（UE5-style Contextual Editor Toolbar）
+- **职责分层**：将「全局页签栏（`App.tsx`）」「编辑器上下文主工具栏（`EditorToolbar`，随激活编辑器动态变化）」「视口局部工具条（`ViewportPanel`）」三层解耦：
+  - **顶栏（`32px`）**：仅保留 `DOJO` 品牌、`Window` 布局菜单与多资产页签，不再硬编码 `Play / Pause / Step / TimeScale`；
+  - **上下文主工具栏（`36px`，`--gray-panel`，与激活 Tab 无缝衔接）**：由各资产编辑器通过统一壳组件 `EditorWorkspaceLayout` + `EditorToolbar`（`src/ui/editors/EditorToolbar.tsx`）在自身保活根节点内渲染——既天然继承 `KeepAliveAssetEditorTab` 的 `React.memo` 渲染隔离（切页不触发 `App.tsx` 级联重绘），又固定了 `Save` 在最左侧的统一肌肉记忆位置；中间区承载当前编辑器的核心指令（如 Scene/Prefab 的 PIE `Play/Test · Pause · Step · Stop · TimeScale`、Script 的 TS 诊断徽章、MotionDb 的 `Rebuild Index`、AnimBlueprint 的编译状态与 `Apply to Playground`、Chooser 的 `Run in Playground`、NormalizationSet 的 `Rebuild & Compare MAD`），左侧次位按需放置如 Scene/Prefab 的 `Undo / Redo`、AnimEditor 的 `Preview Model`、Script 的 `View/Edit · Reload · IDE`；
+  - **视口工具条（`28px`）**：彻底回归 3D 视口本身职责（`View Mode`、`Show`、Scene/Prefab `Q/W/E/R` Gizmo/Space/Snap、相机回正 `F`、FPS），不再承担 `Save`、`Play`、`Rebuild` 等资产级指令；AnimEditor 的播放传输控制保留在底部 `AnimTimeline` 面板内，不在主工具栏重复。
 
 ### 4.2 视口零遮挡铁律
 1. **默认态零重叠**：Outliner、Details、Timeline、Notify Monitor 等全部位于 `dockview` 分栏树中，通过拖拽深灰 Gutter（Splitter）与 Viewport 动态分配面积，**绝不压在 Viewport 上方**。

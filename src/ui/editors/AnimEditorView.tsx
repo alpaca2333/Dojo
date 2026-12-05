@@ -50,11 +50,11 @@ import {
   IconCube,
   IconFilm,
   IconFolder,
-  IconSave,
   IconSliders,
   IconTrash,
 } from '../icons/DojoIcons';
 import { RichTooltip } from '../primitives/RichTooltip';
+import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
 
 const NOTIFY_PRESETS = [
   'PlaySound',
@@ -1497,8 +1497,6 @@ export function AnimEditorView({
         currentTime={snap.currentTime}
         paused={snap.paused}
         timeScale={snap.timeScale}
-        dirty={dirty}
-        saving={saving}
         selection={selection}
         activeNotifyStateIds={activeNotifyStateIds}
         curveValues={snap.curveValues}
@@ -1508,7 +1506,6 @@ export function AnimEditorView({
         onStepFrames={(d) => engine.stepEditorFrames(d)}
         onSetTimeScale={(s) => engine.setTimeScale(s)}
         onMutateDoc={mutateDoc}
-        onSave={() => void handleSave()}
       />
     );
   }, [
@@ -1517,77 +1514,21 @@ export function AnimEditorView({
     snap.paused,
     snap.timeScale,
     snap.curveValues,
-    dirty,
-    saving,
     selection,
     activeNotifyStateIds,
     engine,
     mutateDoc,
-    handleSave,
   ]);
 
   const renderViewportPanel = useCallback(() => {
-    const report = snap.activeClipMatchReport;
-    const matchRatio =
-      report && report.totalTrackCount > 0
-        ? report.matchedCount / report.totalTrackCount
-        : 1;
-    const currentLabel =
-      (previewModelPath && modelEntryByPath.get(previewModelPath)?.name) ||
-      previewModelPath ||
-      'Mannequin (Procedural)';
-    const previewModelTooltip = report
-      ? `Preview Mesh: ${currentLabel} (${report.matchedCount}/${report.totalTrackCount} bones)`
-      : `Preview Mesh: ${currentLabel}`;
-
     return (
       <ViewportPanel
         engine={engine}
         snap={snap}
         mode="anim_editor"
-        extraLeftControls={
-          <ObjectPicker
-            variant="toolbar"
-            kind="model"
-            value={previewModelPath}
-            options={modelOptions}
-            placeholder="Mannequin"
-            loading={switchingModel}
-            statusTone={matchRatio < 0.99 ? 'warn' : 'ok'}
-            tooltip={previewModelTooltip}
-            locateLabel="Open Model Asset"
-            onChange={(v) => void handleSwitchPreviewModel(v)}
-            onLocate={previewModelPath ? handleLocatePreviewModel : undefined}
-          />
-        }
-        extraRightControls={
-          <RichTooltip simpleText="Save .danim (Cmd/Ctrl + S)">
-            <button
-              type="button"
-              className={`dojo-btn compact ${dirty ? 'primary' : 'subtle'}`}
-              disabled={saving}
-              onClick={() => void handleSave()}
-            >
-              <IconSave size={11} />
-              <span>{saving ? 'Saving' : dirty ? 'Save *' : 'Saved'}</span>
-            </button>
-          </RichTooltip>
-        }
       />
     );
-  }, [
-    engine,
-    snap,
-    previewModelPath,
-    switchingModel,
-    modelOptions,
-    modelEntryByPath,
-    dirty,
-    saving,
-    handleSwitchPreviewModel,
-    handleLocatePreviewModel,
-    handleSave,
-  ]);
+  }, [engine, snap]);
 
   const panels = useMemo<DockPanelDef[]>(
     () => [
@@ -1662,13 +1603,56 @@ export function AnimEditorView({
     });
   }, []);
 
+  const matchReport = snap.activeClipMatchReport;
+  const previewMatchRatio =
+    matchReport && matchReport.totalTrackCount > 0
+      ? matchReport.matchedCount / matchReport.totalTrackCount
+      : 1;
+  const currentPreviewLabel =
+    (previewModelPath && modelEntryByPath.get(previewModelPath)?.name) ||
+    previewModelPath ||
+    'Mannequin (Procedural)';
+  const previewModelTooltip = matchReport
+    ? `Preview Mesh: ${currentPreviewLabel} (${matchReport.matchedCount}/${matchReport.totalTrackCount} bones)`
+    : `Preview Mesh: ${currentPreviewLabel}`;
+
   return (
-    <DojoDockWorkspace
-      ref={dockRef}
-      workspaceKey="anim_editor"
-      panels={panels}
-      buildDefaultLayout={buildDefaultLayout}
-      onLayoutStateChange={onDockStateChange}
-    />
+    <EditorWorkspaceLayout
+      toolbar={
+        <EditorToolbar
+          save={{
+            dirty,
+            saving,
+            alwaysEnabled: true,
+            onSave: handleSave,
+            tooltip: 'Save .danim (Cmd/Ctrl + S)',
+          }}
+          left={
+            <ObjectPicker
+              variant="toolbar"
+              kind="model"
+              value={previewModelPath}
+              options={modelOptions}
+              placeholder="Mannequin"
+              loading={switchingModel}
+              statusTone={previewMatchRatio < 0.99 ? 'warn' : 'ok'}
+              tooltip={previewModelTooltip}
+              locateLabel="Open Model Asset"
+              onChange={(v) => void handleSwitchPreviewModel(v)}
+              onLocate={previewModelPath ? handleLocatePreviewModel : undefined}
+            />
+          }
+          right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
+        />
+      }
+    >
+      <DojoDockWorkspace
+        ref={dockRef}
+        workspaceKey="anim_editor"
+        panels={panels}
+        buildDefaultLayout={buildDefaultLayout}
+        onLayoutStateChange={onDockStateChange}
+      />
+    </EditorWorkspaceLayout>
   );
 }

@@ -45,13 +45,13 @@ import {
   IconPlay,
   IconPlus,
   IconReset,
-  IconSave,
   IconSliders,
   IconTrash,
 } from '../icons/DojoIcons';
 import { PopoverMenu } from '../primitives/PopoverMenu';
 import { useContextMenu } from '../primitives/ContextMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
+import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
 
 const NODE_WIDTH = 206;
 const NODE_HEADER_H = 26;
@@ -701,25 +701,10 @@ export function AnimBlueprintEditorView({
       );
     }
 
-    const errorCount = compiled.issues.filter((i) => i.severity === 'error').length;
-    const warnCount = compiled.issues.filter((i) => i.severity === 'warning').length;
-
     return (
       <div className="dojo-abp-root">
         <div className="dojo-abp-toolbar">
           <div className="dojo-abp-toolbar-left">
-            <span
-              className={`dojo-pill-badge ${
-                errorCount > 0 ? 'orange' : warnCount > 0 ? 'yellow' : 'green'
-              }`}
-            >
-              {errorCount > 0
-                ? `${errorCount} Error${errorCount > 1 ? 's' : ''}`
-                : warnCount > 0
-                  ? `Compiled · ${warnCount} Warn`
-                  : `Compiled · ${compiled.executionOrder.length} Nodes`}
-            </span>
-
             <PopoverMenu
               sections={addNodeMenuSections}
               trigger={({ open, toggle }) => (
@@ -761,23 +746,6 @@ export function AnimBlueprintEditorView({
             <span className="dojo-abp-zoom-label">
               {Math.round(zoom * 100)}%
             </span>
-            <button
-              type="button"
-              className="dojo-btn compact"
-              onClick={handleApplyToPlayground}
-            >
-              <IconBolt size={11} />
-              <span>Apply to Playground</span>
-            </button>
-            <button
-              type="button"
-              className={`dojo-btn compact ${dirty ? 'accent' : ''}`}
-              disabled={saving}
-              onClick={() => void handleSave()}
-            >
-              <IconSave size={11} />
-              <span>{saving ? 'Saving...' : 'Save'}</span>
-            </button>
           </div>
         </div>
 
@@ -1127,10 +1095,6 @@ export function AnimBlueprintEditorView({
     addNodeMenuSections,
     handleAutoLayout,
     zoom,
-    handleApplyToPlayground,
-    dirty,
-    saving,
-    handleSave,
     pan,
     handleCanvasPointerMove,
     handleCanvasPointerUp,
@@ -1868,13 +1832,67 @@ export function AnimBlueprintEditorView({
     });
   }, []);
 
+  const abpErrorCount = compiled
+    ? compiled.issues.filter((i) => i.severity === 'error').length
+    : 0;
+  const abpWarnCount = compiled
+    ? compiled.issues.filter((i) => i.severity === 'warning').length
+    : 0;
+
   return (
-    <DojoDockWorkspace
-      ref={dockRef}
-      workspaceKey="anim_blueprint_editor"
-      panels={panels}
-      buildDefaultLayout={buildDefaultLayout}
-      onLayoutStateChange={onDockStateChange}
-    />
+    <EditorWorkspaceLayout
+      toolbar={
+        <EditorToolbar
+          save={{
+            dirty,
+            saving,
+            alwaysEnabled: true,
+            onSave: handleSave,
+            tooltip: 'Save Anim Blueprint (Cmd/Ctrl + S)',
+          }}
+          center={
+            <>
+              {compiled && (
+                <span
+                  className={`dojo-pill-badge ${
+                    abpErrorCount > 0
+                      ? 'orange'
+                      : abpWarnCount > 0
+                        ? 'yellow'
+                        : 'green'
+                  }`}
+                >
+                  {abpErrorCount > 0
+                    ? `${abpErrorCount} Error${abpErrorCount > 1 ? 's' : ''}`
+                    : abpWarnCount > 0
+                      ? `Compiled · ${abpWarnCount} Warn`
+                      : `Compiled · ${compiled.executionOrder.length} Nodes`}
+                </span>
+              )}
+              <RichTooltip simpleText="Compile & Apply Blueprint to Playground Character">
+                <button
+                  type="button"
+                  className="dojo-btn primary"
+                  disabled={!doc}
+                  onClick={handleApplyToPlayground}
+                >
+                  <IconBolt size={12} />
+                  <span>Apply to Playground</span>
+                </button>
+              </RichTooltip>
+            </>
+          }
+          right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
+        />
+      }
+    >
+      <DojoDockWorkspace
+        ref={dockRef}
+        workspaceKey="anim_blueprint_editor"
+        panels={panels}
+        buildDefaultLayout={buildDefaultLayout}
+        onLayoutStateChange={onDockStateChange}
+      />
+    </EditorWorkspaceLayout>
   );
 }

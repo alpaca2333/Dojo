@@ -44,9 +44,10 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 
 ### 选定方案
 - **零遮挡工作室外壳（`src/App.tsx`）**：
-  - **顶栏（36px）**：品牌标识、`Window` 面板管理与 `Reset Layout` 菜单、多资产页签（`Playground` + 已打开的资产页签，带脏状态黄色圆点）、以及 Playground 紧凑传输控制（Play/Pause、`+1F`、倍速下拉）。
+  - **顶栏（32px）**：品牌标识、`Window` 面板管理与 `Reset Layout` 菜单、多资产页签（已打开的资产页签，带脏状态黄色圆点）。
+  - **UE5 风格上下文主工具栏（`src/ui/editors/EditorToolbar.tsx`，36px）**：紧贴激活资产页签下方并与之以 `--gray-panel` 无缝衔接，随当前打开的资产编辑器动态变化。最左侧固定统一 `Save` 按钮，左侧次位与中间主操作区按编辑器类型展示核心命令（Scene/Prefab 的 `Undo/Redo` 与 PIE `Play/Test · Pause · Step · Stop · TimeScale`、Script 的 `View/Edit · Reload · IDE` 与 TS 诊断状态、Anim 的 `Preview Model` 选择器、MotionDb 的 `Rebuild Index`、NormalizationSet 的 `Rebuild & Compare MAD`、Chooser 的求值模式与 `Run in Playground`、AnimBlueprint 的编译状态与 `Apply to Playground`）。
   - **中心工作区（`src/ui/dock/DojoDockWorkspace.tsx`）**：基于 `dockview-react` 构建无边框中性灰阶平铺分栏工作区，支持任意面板拖拽停靠、五向落点预览、页面内悬浮窗、最大化、收起到左/右侧边栏抽屉及 `localStorage` 布局持久化。
-  - **一等公民视口面板（`src/ui/viewport/ViewportPanel.tsx`）**：3D Viewport 作为可拖拽/停靠/悬浮的独立 Dock Panel，顶部内嵌 28px 极简工具条（`View Mode`、`Show` 聚类下拉、回正、FPS），底层通过 `DojoEngine.attachViewport` + `ResizeObserver` 实现 WebGL 上下文零重建保活。
+  - **一等公民视口面板（`src/ui/viewport/ViewportPanel.tsx`）**：3D Viewport 作为可拖拽/停靠/悬浮的独立 Dock Panel，顶部内嵌 28px 极简工具条（聚焦纯粹视口职责：`View Mode`、`Show` 聚类下拉、Scene/Prefab Gizmo 变换控制、回正、FPS），底层通过 `DojoEngine.attachViewport` + `ResizeObserver` 实现 WebGL 上下文零重建保活。
   - **底部状态栏（26px）**：左侧 `Content Drawer` 入口（快捷键 `Cmd/Ctrl + Space`），右侧极简操作提示。
 - **编辑器注册表（`src/ui/editors/AssetEditorRegistry.ts`）**：
   - 定义统一组件契约 `AssetEditorProps`（`src/ui/editors/types.ts`，支持带行号/实体 ID 的 `navRequest` 跳转），通过 `registerAssetEditor({ kind, title, badge, component })` 按资产类型分发独立 Docking 编辑器视图。

@@ -32,11 +32,11 @@ import {
   IconFolder,
   IconPlus,
   IconRefresh,
-  IconSave,
   IconSearch,
   IconSliders,
   IconTrash,
 } from '../icons/DojoIcons';
+import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
 import type { AssetEditorProps } from './types';
 import { useAssetEditorLifecycle } from './useAssetEditorLifecycle';
 
@@ -433,34 +433,6 @@ export function NormalizationSetEditorView({
 
     return (
       <div className="dojo-panel-surface">
-        <div className="dojo-editor-topbar">
-          <div className="dojo-editor-topbar-left">
-            <span className="dojo-pill-badge ue-norm">NORM</span>
-            <span className="dojo-editor-title">{normDoc.name}</span>
-            {dirty && <span className="dojo-pill-badge orange">Unsaved</span>}
-          </div>
-          <div className="dojo-editor-topbar-right">
-            <button
-              type="button"
-              className="dojo-btn accent compact"
-              disabled={building || normDoc.databases.length === 0}
-              onClick={() => void handleRebuild()}
-            >
-              <IconRefresh size={11} />
-              <span>{building ? 'Building MAD...' : 'Rebuild & Compare MAD'}</span>
-            </button>
-            <button
-              type="button"
-              className="dojo-btn compact"
-              disabled={saving || !dirty}
-              onClick={() => void handleSave()}
-            >
-              <IconSave size={11} />
-              <span>{saving ? 'Saving...' : 'Save'}</span>
-            </button>
-          </div>
-        </div>
-
         <div className="dojo-norm-kpi-strip">
           <div className="dojo-norm-kpi">
             <span className="dojo-norm-kpi-label">Member DBs</span>
@@ -616,11 +588,6 @@ export function NormalizationSetEditorView({
   }, [
     loading,
     normDoc,
-    dirty,
-    building,
-    saving,
-    handleRebuild,
-    handleSave,
     buildResult,
     filteredChannelSummaries,
     channelFilter,
@@ -728,12 +695,39 @@ export function NormalizationSetEditorView({
   }, []);
 
   return (
-    <DojoDockWorkspace
-      ref={dockRef}
-      workspaceKey="normalization_set_editor"
-      panels={panels}
-      buildDefaultLayout={buildDefaultLayout}
-      onLayoutStateChange={onDockStateChange}
-    />
+    <EditorWorkspaceLayout
+      toolbar={
+        <EditorToolbar
+          save={{
+            dirty,
+            saving,
+            onSave: handleSave,
+            tooltip: 'Save Normalization Set (Cmd/Ctrl + S)',
+          }}
+          center={
+            <RichTooltip simpleText="Rebuild Shared MAD Deviations Across Member Databases">
+              <button
+                type="button"
+                className="dojo-btn accent"
+                disabled={building || !normDoc || normDoc.databases.length === 0}
+                onClick={() => void handleRebuild()}
+              >
+                <IconRefresh size={12} />
+                <span>{building ? 'Building MAD...' : 'Rebuild & Compare MAD'}</span>
+              </button>
+            </RichTooltip>
+          }
+          right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
+        />
+      }
+    >
+      <DojoDockWorkspace
+        ref={dockRef}
+        workspaceKey="normalization_set_editor"
+        panels={panels}
+        buildDefaultLayout={buildDefaultLayout}
+        onLayoutStateChange={onDockStateChange}
+      />
+    </EditorWorkspaceLayout>
   );
 }

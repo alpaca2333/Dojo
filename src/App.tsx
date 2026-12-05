@@ -39,14 +39,10 @@ import {
   IconFilm,
   IconFolder,
   IconLayout,
-  IconPause,
-  IconPlay,
   IconPrefab,
   IconReset,
   IconScene,
   IconSchema,
-  IconStepForward,
-  IconStop,
 } from './ui/icons/DojoIcons';
 import { PopoverMenu, PopoverMenuSection } from './ui/primitives/PopoverMenu';
 import { useContextMenu } from './ui/primitives/ContextMenu';
@@ -118,8 +114,6 @@ const EMPTY_SNAPSHOT: EngineSnapshot = {
   animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
   screenMessages: EMPTY_SCREEN_MESSAGES,
 };
-
-const TIME_SCALES = [0.1, 0.25, 0.5, 1.0, 1.5];
 
 interface ToastState {
   id: number;
@@ -681,21 +675,6 @@ export function App() {
     ];
   }, [dockRevision, activeTabId, getActiveDock]);
 
-  const speedMenuSections = useMemo<PopoverMenuSection[]>(
-    () => [
-      {
-        title: 'Time Scale',
-        items: TIME_SCALES.map((s) => ({
-          id: String(s),
-          label: `${s}x`,
-          active: Math.abs(snap.timeScale - s) < 0.01,
-          onSelect: () => engine?.setTimeScale(s),
-        })),
-      },
-    ],
-    [engine, snap.timeScale],
-  );
-
   const startContentDrawerResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -852,86 +831,6 @@ export function App() {
               );
             })}
           </div>
-        </div>
-
-        <div className="dojo-studio-right">
-          {isWorldTabActive && activeEditorAsset && engine && (
-            <>
-              {!activeIsPlaying ? (
-                <RichTooltip simpleText="Play In Editor (PIE)">
-                  <button
-                    type="button"
-                    className="dojo-btn compact primary"
-                    onClick={() => void engine.enterPlayMode(activeEditorAsset.path)}
-                  >
-                    <IconPlay size={12} />
-                    <span>Play</span>
-                  </button>
-                </RichTooltip>
-              ) : (
-                <>
-                  <RichTooltip
-                    simpleText={
-                      snap.playState === 'paused' ? 'Resume PIE' : 'Pause PIE'
-                    }
-                  >
-                    <button
-                      type="button"
-                      className={`dojo-icon-btn ${snap.playState === 'paused' ? 'active' : ''}`}
-                      onClick={() =>
-                        snap.playState === 'paused'
-                          ? void engine.enterPlayMode(activeEditorAsset.path)
-                          : engine.pausePlayMode(activeEditorAsset.path)
-                      }
-                    >
-                      {snap.playState === 'paused' ? (
-                        <IconPlay size={13} />
-                      ) : (
-                        <IconPause size={13} />
-                      )}
-                    </button>
-                  </RichTooltip>
-
-                  <RichTooltip simpleText="Step 1 Frame">
-                    <button
-                      type="button"
-                      className="dojo-icon-btn"
-                      onClick={() => engine.stepPlayFrame(activeEditorAsset.path)}
-                    >
-                      <IconStepForward size={13} />
-                    </button>
-                  </RichTooltip>
-
-                  <RichTooltip simpleText="Stop PIE">
-                    <button
-                      type="button"
-                      className="dojo-icon-btn"
-                      style={{ color: '#f87171' }}
-                      onClick={() => engine.exitPlayMode(activeEditorAsset.path)}
-                    >
-                      <IconStop size={12} />
-                    </button>
-                  </RichTooltip>
-                </>
-              )}
-
-              <PopoverMenu
-                align="right"
-                minWidth={110}
-                sections={speedMenuSections}
-                trigger={({ open, toggle }) => (
-                  <button
-                    type="button"
-                    className={`dojo-btn subtle dojo-mono ${open ? 'active' : ''}`}
-                    onClick={toggle}
-                  >
-                    <span>{snap.timeScale}x</span>
-                    <IconChevronDown size={10} />
-                  </button>
-                )}
-              />
-            </>
-          )}
         </div>
       </div>
 

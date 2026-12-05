@@ -13,7 +13,6 @@ import {
   IconPause,
   IconPlay,
   IconPlus,
-  IconSave,
   IconStepBack,
   IconStepForward,
   IconTrash,
@@ -36,8 +35,6 @@ export interface AnimTimelineProps {
   currentTime: number;
   paused: boolean;
   timeScale: number;
-  dirty: boolean;
-  saving: boolean;
   selection: TimelineSelection;
   activeNotifyStateIds: Set<string>;
   curveValues: Record<string, number>;
@@ -47,7 +44,6 @@ export interface AnimTimelineProps {
   onStepFrames: (delta: number) => void;
   onSetTimeScale: (scale: number) => void;
   onMutateDoc: (updater: (prev: DanimDocument) => DanimDocument) => void;
-  onSave: () => void;
 }
 
 const TIME_SCALES = [0.1, 0.25, 0.5, 1.0];
@@ -59,8 +55,6 @@ export function AnimTimeline({
   currentTime,
   paused,
   timeScale,
-  dirty,
-  saving,
   selection,
   activeNotifyStateIds,
   curveValues,
@@ -70,7 +64,6 @@ export function AnimTimeline({
   onStepFrames,
   onSetTimeScale,
   onMutateDoc,
-  onSave,
 }: AnimTimelineProps) {
   const [zoom, setZoom] = useState(1.0);
   const [snapToFrame, setSnapToFrame] = useState(true);
@@ -737,18 +730,6 @@ export function AnimTimeline({
               onChange={setZoom}
             />
           </div>
-
-          <RichTooltip simpleText="Save .danim (Cmd/Ctrl + S)">
-            <button
-              type="button"
-              className={`dojo-btn compact ${dirty ? 'primary' : 'subtle'}`}
-              disabled={saving}
-              onClick={onSave}
-            >
-              <IconSave size={11} />
-              <span>{saving ? 'Saving' : dirty ? 'Save *' : 'Saved'}</span>
-            </button>
-          </RichTooltip>
         </div>
       </div>
 

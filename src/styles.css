@@ -105,7 +105,7 @@ body,
 }
 
 .dojo-studio-bar {
-  height: 36px;
+  height: 32px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -154,7 +154,7 @@ body,
   align-items: flex-end;
   gap: 2px;
   height: 100%;
-  padding-top: 5px;
+  padding-top: 4px;
   overflow-x: auto;
   min-width: 0;
 }
@@ -164,7 +164,7 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 31px;
+  height: 28px;
   padding: 0 10px;
   background: transparent;
   border: none;
@@ -229,7 +229,7 @@ body,
   min-height: 0;
   position: relative;
   display: flex;
-  padding: 3px 0;
+  padding: 0 0 3px 0;
   background: var(--gray-gutter);
 }
 
@@ -244,6 +244,141 @@ body,
 
 .dojo-tab-pane.hidden {
   display: none;
+}
+
+/* ==================== UE5-style Contextual Editor Toolbar ==================== */
+
+.dojo-editor-workspace {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--gray-gutter);
+}
+
+.dojo-editor-dock-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+
+.dojo-editor-toolbar {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 10px;
+  background: var(--gray-panel);
+  user-select: none;
+}
+
+.dojo-editor-toolbar-left,
+.dojo-editor-toolbar-center,
+.dojo-editor-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dojo-editor-toolbar-left {
+  flex: 1 1 0;
+  justify-content: flex-start;
+}
+
+.dojo-editor-toolbar-center {
+  flex: 0 0 auto;
+  justify-content: center;
+}
+
+.dojo-editor-toolbar-right {
+  flex: 1 1 0;
+  justify-content: flex-end;
+}
+
+.dojo-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background: var(--gray-sunken);
+}
+
+.dojo-toolbar-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+.dojo-toolbar-save-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+  gap: 5px;
+}
+
+.dojo-toolbar-save-btn.dirty {
+  background: var(--gray-elevated-2);
+  color: var(--text-primary);
+}
+
+.dojo-toolbar-save-btn.dirty:hover:not(:disabled) {
+  background: var(--gray-elevated-3);
+}
+
+.dojo-toolbar-dirty-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--status-yellow);
+  flex-shrink: 0;
+}
+
+.dojo-toolbar-pie-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 3px;
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dojo-toolbar-pie-badge.paused {
+  background: rgba(234, 179, 8, 0.18);
+  color: #facc15;
+}
+
+.dojo-toolbar-pie-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.dojo-toolbar-path {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dojo-status-bar {

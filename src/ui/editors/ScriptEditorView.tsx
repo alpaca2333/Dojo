@@ -26,7 +26,6 @@ import {
   IconLock,
   IconPrefab,
   IconRefresh,
-  IconSave,
   IconScene,
   IconSliders,
   IconTerminal,
@@ -34,6 +33,11 @@ import {
 } from '../icons/DojoIcons';
 import { RichTooltip } from '../primitives/RichTooltip';
 import { VirtualList } from '../primitives/VirtualList';
+import {
+  EditorToolbar,
+  EditorToolbarGroup,
+  EditorWorkspaceLayout,
+} from './EditorToolbar';
 import type { AssetEditorProps } from './types';
 import { useAssetEditorLifecycle } from './useAssetEditorLifecycle';
 
@@ -280,109 +284,6 @@ export function ScriptEditorView({
           background: 'var(--gray-sunken)',
         }}
       >
-        <div
-          style={{
-            height: 30,
-            padding: '0 8px',
-            background: 'var(--gray-tabwell)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            flexShrink: 0,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-            <IconCode size={12} />
-            <span
-              style={{
-                fontSize: 11,
-                fontFamily: 'var(--font-mono)',
-                color: 'var(--text-primary)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              assets/{asset.path}
-            </span>
-            {dirty && <span className="dojo-status-dot yellow" title="Unsaved changes" />}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <span
-              style={{
-                fontSize: 10.5,
-                padding: '2px 6px',
-                borderRadius: 3,
-                background:
-                  errorCount > 0
-                    ? 'rgba(239, 68, 68, 0.2)'
-                    : 'rgba(34, 197, 94, 0.16)',
-                color:
-                  errorCount > 0 ? '#f87171' : '#4ade80',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {checkingDiags
-                ? 'Checking...'
-                : errorCount > 0
-                  ? `${errorCount} Error${errorCount > 1 ? 's' : ''}`
-                  : warningCount > 0
-                    ? `OK · ${warningCount} Warn`
-                    : 'TS OK'}
-            </span>
-
-            <RichTooltip
-              simpleText={
-                readOnly
-                  ? 'Read-Only View Mode (Click to unlock editing)'
-                  : 'Edit Mode (Click to lock read-only)'
-              }
-            >
-              <button
-                type="button"
-                className={`dojo-btn compact ${readOnly ? 'active' : ''}`}
-                onClick={() => setReadOnly((v) => !v)}
-              >
-                {readOnly ? <IconLock size={11} /> : <IconUnlock size={11} />}
-                <span>{readOnly ? 'View' : 'Edit'}</span>
-              </button>
-            </RichTooltip>
-
-            <RichTooltip simpleText="Reload from Disk">
-              <button
-                type="button"
-                className="dojo-icon-btn sm"
-                onClick={() => void handleReloadFromDisk()}
-              >
-                <IconRefresh size={11} />
-              </button>
-            </RichTooltip>
-
-            <RichTooltip simpleText="Open in External IDE (Cursor / VSCode)">
-              <button
-                type="button"
-                className="dojo-btn compact"
-                onClick={() => void handleOpenExternal()}
-              >
-                <IconExternal size={11} />
-                <span>IDE</span>
-              </button>
-            </RichTooltip>
-
-            <button
-              type="button"
-              className={`dojo-btn compact ${dirty ? 'primary' : ''}`}
-              disabled={saving || !dirty}
-              onClick={() => void handleSave()}
-            >
-              <IconSave size={11} />
-              <span>{saving ? 'Saving' : 'Save'}</span>
-            </button>
-          </div>
-        </div>
-
         {externalChangedBanner && (
           <div
             style={{
@@ -441,20 +342,13 @@ export function ScriptEditorView({
       </div>
     );
   }, [
-    asset.path,
-    dirty,
-    errorCount,
-    warningCount,
-    checkingDiags,
     readOnly,
-    saving,
     externalChangedBanner,
     loading,
     source,
     diagnostics,
     jumpToLine,
     handleReloadFromDisk,
-    handleOpenExternal,
     handleSave,
     handleSourceChange,
   ]);
@@ -798,12 +692,83 @@ export function ScriptEditorView({
   }, [asset.fileName]);
 
   return (
-    <DojoDockWorkspace
-      ref={dockRef}
-      workspaceKey="dojo.dock.scriptEditor.v1"
-      panels={panels}
-      buildDefaultLayout={buildDefaultLayout}
-      onLayoutStateChange={onDockStateChange}
-    />
+    <EditorWorkspaceLayout
+      toolbar={
+        <EditorToolbar
+          save={{
+            dirty,
+            saving,
+            onSave: handleSave,
+            tooltip: 'Save Script & Trigger HMR (Cmd/Ctrl + S)',
+          }}
+          left={
+            <EditorToolbarGroup>
+              <RichTooltip
+                simpleText={
+                  readOnly
+                    ? 'Read-Only View Mode (Click to unlock editing)'
+                    : 'Edit Mode (Click to lock read-only)'
+                }
+              >
+                <button
+                  type="button"
+                  className={`dojo-btn compact ${readOnly ? 'active' : 'subtle'}`}
+                  onClick={() => setReadOnly((v) => !v)}
+                >
+                  {readOnly ? <IconLock size={11} /> : <IconUnlock size={11} />}
+                  <span>{readOnly ? 'View' : 'Edit'}</span>
+                </button>
+              </RichTooltip>
+
+              <RichTooltip simpleText="Reload from Disk">
+                <button
+                  type="button"
+                  className="dojo-icon-btn sm"
+                  onClick={() => void handleReloadFromDisk()}
+                >
+                  <IconRefresh size={12} />
+                </button>
+              </RichTooltip>
+
+              <RichTooltip simpleText="Open in External IDE (Cursor / VSCode)">
+                <button
+                  type="button"
+                  className="dojo-btn compact subtle"
+                  onClick={() => void handleOpenExternal()}
+                >
+                  <IconExternal size={11} />
+                  <span>IDE</span>
+                </button>
+              </RichTooltip>
+            </EditorToolbarGroup>
+          }
+          center={
+            <span
+              className={`dojo-pill-badge ${
+                errorCount > 0 ? 'orange' : warningCount > 0 ? 'yellow' : 'green'
+              }`}
+              style={{ fontVariantNumeric: 'tabular-nums' }}
+            >
+              {checkingDiags
+                ? 'Checking...'
+                : errorCount > 0
+                  ? `${errorCount} Error${errorCount > 1 ? 's' : ''}`
+                  : warningCount > 0
+                    ? `TS OK · ${warningCount} Warn`
+                    : 'TS OK'}
+            </span>
+          }
+          right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
+        />
+      }
+    >
+      <DojoDockWorkspace
+        ref={dockRef}
+        workspaceKey="dojo.dock.scriptEditor.v1"
+        panels={panels}
+        buildDefaultLayout={buildDefaultLayout}
+        onLayoutStateChange={onDockStateChange}
+      />
+    </EditorWorkspaceLayout>
   );
 }

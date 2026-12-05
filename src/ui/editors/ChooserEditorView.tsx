@@ -44,9 +44,9 @@ import {
   IconOutliner,
   IconPlay,
   IconPlus,
-  IconSave,
   IconTrash,
 } from '../icons/DojoIcons';
+import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
 import type { AssetEditorProps } from './types';
 import { useAssetEditorLifecycle } from './useAssetEditorLifecycle';
 
@@ -626,48 +626,6 @@ export function ChooserEditorView({
 
     return (
       <div className="dojo-panel-surface">
-        <div className="dojo-editor-topbar">
-          <div className="dojo-editor-topbar-left">
-            <span className="dojo-pill-badge ue-chooser">CHOOSER</span>
-            <span className="dojo-editor-title">{chooserDoc.name}</span>
-            {dirty && <span className="dojo-pill-badge orange">Unsaved</span>}
-          </div>
-          <div className="dojo-editor-topbar-right">
-            <div style={{ width: 170 }}>
-              <SegmentedControl
-                value={chooserDoc.mode}
-                options={[
-                  { value: 'all_results', label: 'AllResults' },
-                  { value: 'first_match', label: 'FirstMatch' },
-                ]}
-                onChange={(m) =>
-                  mutateDoc((prev) => ({
-                    ...prev,
-                    mode: m as ChooserEvaluationMode,
-                  }))
-                }
-              />
-            </div>
-            <button
-              type="button"
-              className="dojo-btn compact"
-              onClick={() => void handleLoadInPlayground()}
-            >
-              <IconPlay size={11} />
-              <span>Run in Playground</span>
-            </button>
-            <button
-              type="button"
-              className="dojo-btn accent compact"
-              disabled={saving || !dirty}
-              onClick={() => void handleSave()}
-            >
-              <IconSave size={11} />
-              <span>{saving ? 'Saving...' : 'Save'}</span>
-            </button>
-          </div>
-        </div>
-
         {/* Sub-toolbar for Active Table & Fallback */}
         <div className="dojo-panel-toolbar dojo-chooser-subbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -931,12 +889,7 @@ export function ChooserEditorView({
     chooserDoc,
     activeTable,
     simTrace,
-    dirty,
-    saving,
-    mutateDoc,
     mutateActiveTable,
-    handleLoadInPlayground,
-    handleSave,
     dbPickerOptions,
     dbEntryByPath,
     onOpenAsset,
@@ -1275,12 +1228,58 @@ export function ChooserEditorView({
   }, []);
 
   return (
-    <DojoDockWorkspace
-      ref={dockRef}
-      workspaceKey="chooser_editor"
-      panels={panels}
-      buildDefaultLayout={buildDefaultLayout}
-      onLayoutStateChange={onDockStateChange}
-    />
+    <EditorWorkspaceLayout
+      toolbar={
+        <EditorToolbar
+          save={{
+            dirty,
+            saving,
+            onSave: handleSave,
+            tooltip: 'Save Chooser Table (Cmd/Ctrl + S)',
+          }}
+          center={
+            <>
+              {chooserDoc && (
+                <div style={{ width: 170 }}>
+                  <SegmentedControl
+                    value={chooserDoc.mode}
+                    options={[
+                      { value: 'all_results', label: 'AllResults' },
+                      { value: 'first_match', label: 'FirstMatch' },
+                    ]}
+                    onChange={(m) =>
+                      mutateDoc((prev) => ({
+                        ...prev,
+                        mode: m as ChooserEvaluationMode,
+                      }))
+                    }
+                  />
+                </div>
+              )}
+              <RichTooltip simpleText="Save & Load This Chooser in Active Playground">
+                <button
+                  type="button"
+                  className="dojo-btn primary"
+                  disabled={!chooserDoc}
+                  onClick={() => void handleLoadInPlayground()}
+                >
+                  <IconPlay size={12} />
+                  <span>Run in Playground</span>
+                </button>
+              </RichTooltip>
+            </>
+          }
+          right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
+        />
+      }
+    >
+      <DojoDockWorkspace
+        ref={dockRef}
+        workspaceKey="chooser_editor"
+        panels={panels}
+        buildDefaultLayout={buildDefaultLayout}
+        onLayoutStateChange={onDockStateChange}
+      />
+    </EditorWorkspaceLayout>
   );
 }
