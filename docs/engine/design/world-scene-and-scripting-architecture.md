@@ -34,13 +34,45 @@
 
 ### 选定方案
 - `DojoEngine` 保持单 `WebGLRenderer` + 单 `LFPStylePipeline`，按 `SceneSession` 管理每个打开的场景/预制体页签：
-  - **Edit World**：加载 `SceneDocument`，支持自由飞行/Orbit 相机、左键射线拾取、`TransformControls` Gizmo（`Q/W/E/R` + 吸附）与资产拖拽落地，不推进物理和普通脚本；
-  - **PIE World**：点击 Play 时深拷贝当前 `SceneDocument` 实例化独立 `DojoWorld(mode = 'play')` 运行 Rapier 物理、触发器信号（`onTriggerEnter/Exit`）、脚本与主角 `CharacterController + AnimPipeline`；Stop 时完整释放 PIE 世界（含 Rapier WASM 与 GPU 资源），零污染恢复 Edit 态；
+  - **Edit World**：加载 `SceneDocument`，支持自由飞行/Orbit 相机、左键射线拾取、`TransformControls` Gizmo（`Q/W/E/R` + 吸附）与资产拖拽落地，不推进物理和普通脚本；**Edit 预览态零预加载 Motion Matching 资产**（仅加载场景实体实际引用的模型）。
+  - **PIE World**：点击 Play 时深拷贝当前 `SceneDocument` 实例化独立 `DojoWorld(mode = 'play')` 运行 Rapier 物理、触发器信号（`onTriggerEnter/Exit`）与脚本；仅当场景存在带 `characterController` / `animPipeline` 的主角实体时，按组件配置的模型、动画蓝图与 Motion Matching 资产**懒加载并缓存复用**；Stop 时完整释放 PIE 世界（含 Rapier WASM 与 GPU 资源），零污染恢复 Edit 态；
   - **Headless Mode**：`DojoWorld(mode = 'headless')` 跳过渲染与模型 GPU 加载，直接运行真实 Rapier 物理与 TS 脚本，供自动化确定性测试使用。
 
 ### 影响范围
 - `src/engine/world/DojoWorld.ts`、`src/engine/DojoEngine.ts`
+- `src/engine/runtime/PlayerSimulationRuntime.ts`、`src/engine/motionmatching/MotionMatchingAssetCache.ts`
+- `src/engine/camera/SpringArmCamera.ts`
 - `src/ui/editors/world/WorldEditorCore.tsx`、`src/ui/editors/SceneEditorView.tsx`、`src/ui/editors/PrefabEditorView.tsx`
+
+---
+
+## 2.1 PIE 状态隔离：只读资产缓存与短生命周期 `PlayerSimulationRuntime`
+
+### 背景 / 问题
+早期实现将 `MotionMatchingController`、`AnimPipeline`、`AnimEvalContext`、`RootMotionSteerer`、运动计时器以及零分配临时输入对象（如 `mmPrePhysicsInputScratch`）直接挂在长生命周期宿主 `DojoEngine` 上，并在 PIE 切换时复用。这导致第二次 PIE 出现严重状态污染：`mmPrePhysicsInputScratch` 保留第一次 PIE 已销毁 `CharacterController` 的 `position/quaternion` 悬空引用，同时轨迹预测历史、惯性混合、FootLock 锚点与弹簧臂平滑状态未清零，引起 Motion Matching 检索彻底错乱。
+
+### 选定方案
+按生命周期将运行数据严格切分为两层，从结构上杜绝跨 PIE 状态残留：
+- **长生命周期只读资产缓存层（`MotionMatchingAssetCache` + `blueprintDocCache`）**：
+  - `src/engine/motionmatching/MotionMatchingAssetCache.ts` 按 `sourcePath + skeletonSignature` 缓存冻结后的 `ReadonlyMotionMatchingRuntimeBundle`（仅含 `.danim` 剪辑、特征矩阵、PCA 矩阵、KD-Tree 与 Chooser/NormalizationSet 配置，禁止携带任何播放游标、历史缓冲或控制器引用）。
+  - 资产落盘保存或文件系统 SSE 变更时自动按依赖路径精准失效；二次 PIE 直接 0ms 复用只读索引，无需重复下载 270MB+ 动作数据或重建 KD-Tree。
+  - `AnimBlueprintDoc` 缓存读取后在加载到 `AnimPipeline` 前深拷贝，避免运行期微调污染缓存。
+- **单次 PIE 短生命周期运行容器（`PlayerSimulationRuntime`）**：
+  - `src/engine/runtime/PlayerSimulationRuntime.ts` 封装单次运行的全部可变角色运行态：`CharacterController`、`DojoCharacterAsset`、独立 `MotionMatchingController`、`AnimPlayer`、`AnimPipeline`、`AnimEvalContext`、`Pose`、`RootMotionSteerer`、`AnimNotifyRunner`、全部落地/转向计时器、轨迹采样与每帧零分配 scratch 结构，以及专属 `AbortController`。
+  - 每次 `enterPlayMode()` 全新构造并挂载至 `pieWorld.scene`，同时调用 `SpringArmCamera.snapToTarget()` 立即对齐相机枢轴与朝向、清空宿主瞬态输入；`exitPlayMode()` 完整调用 `piePlayer.dispose()`（中止未完成异步加载、断开物理/碰撞体引用、释放 GPU 资源）与 `pieWorld.dispose()`。
+  - 异步进入 PIE 过程通过 `pieTransitionSeq` + `pieInitAbortController` 防重入与支持中途取消。
+
+### 取舍与原因
+- 相比在 `DojoEngine` 上维护易遗漏的手动 `resetAllPieState()` 清单，将所有可变运行态收敛到「Play 创建、Stop 销毁」的独立对象内，使新增任何运行态字段默认跟随 PIE 生命周期自动隔离。
+- 仅在只读缓存层保留昂贵的 Motion Matching 编译产物，在保证严格状态隔离的同时，维持二次及后续 PIE 的瞬时启动体验。
+
+### 自动化防回归门禁
+- `tools/verify_scene.mjs`（`npm run verify:scene`）内置「连续多轮 PIE 确定性回归测试」：`冷启动 Run #1 -> 含蹲伏/转向/改参数/空中中止的污染 Run #2 -> 干净 Run #3`，复用同一只读 `MotionMatchingAssetCache`，逐帧断言 Run #1 与 Run #3 的位置、朝向、速度、落地状态、Motion Matching 命中 Clip/PoseIdx/Cost 与 FootLock 状态完全一致。
+
+### 影响范围
+- `src/engine/motionmatching/MotionMatchingAssetCache.ts`、`src/engine/assets/DojoAssetManager.ts`
+- `src/engine/runtime/PlayerSimulationRuntime.ts`、`src/engine/DojoEngine.ts`、`src/engine/camera/SpringArmCamera.ts`、`src/engine/world/DojoWorld.ts`
+- `tools/verify_scene.mjs`
 
 ---
 

@@ -53,6 +53,12 @@ export interface DojoWorldOptions {
   scriptResolver?: ScriptResolver;
   modelLoader?: (path: string) => Promise<DojoCharacterAsset>;
   inputApi?: ScriptInputAPI;
+  /**
+   * When true in `play` mode, skips loading static `modelMesh` visuals for
+   * player-controlled `characterController` entities because `PlayerSimulationRuntime`
+   * mounts its own dedicated animated character instance.
+   */
+  skipPlayerModelLoad?: boolean;
 }
 
 const DEFAULT_INPUT_API: ScriptInputAPI = {
@@ -123,6 +129,7 @@ export class DojoWorld {
   private readonly prefabLookup: PrefabLookup;
   private readonly scriptResolver: ScriptResolver;
   private readonly modelLoader?: (path: string) => Promise<DojoCharacterAsset>;
+  private readonly skipPlayerModelLoad: boolean;
 
   private readonly entityMap = new Map<string, Entity>();
   private readonly entityOrder: Entity[] = [];
@@ -160,6 +167,7 @@ export class DojoWorld {
     this.prefabLookup = options.prefabLookup ?? (() => null);
     this.scriptResolver = options.scriptResolver ?? (() => null);
     this.modelLoader = options.modelLoader;
+    this.skipPlayerModelLoad = Boolean(options.skipPlayerModelLoad);
 
     this.debugDraw = options.mode === 'headless' ? null : new DebugDraw();
     this.editorCamera = new EditorCameraController(options.aspect ?? 16 / 9);
@@ -717,7 +725,13 @@ export class DojoWorld {
     }
 
     const modelComp = entity.getComponent('modelMesh');
-    if (modelComp && this.mode !== 'headless') {
+    const isPlayerControlledCC =
+      this.mode === 'play' &&
+      this.skipPlayerModelLoad &&
+      entity.getComponent('characterController')?.props?.playerControlled !==
+        false &&
+      Boolean(entity.getComponent('characterController'));
+    if (modelComp && this.mode !== 'headless' && !isPlayerControlledCC) {
       const assetPath =
         typeof modelComp.props?.asset === 'string'
           ? modelComp.props.asset.trim()

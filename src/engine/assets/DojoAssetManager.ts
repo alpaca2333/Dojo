@@ -35,6 +35,11 @@ import {
   createDefaultPoseSearchChooser,
 } from '../motionmatching/PoseSearchChooser';
 import {
+  MotionMatchingRuntimeBundle,
+  dojoMotionAssetCache,
+} from '../motionmatching/MotionMatchingAssetCache';
+export type { MotionMatchingRuntimeBundle };
+import {
   AnimBlueprintDoc,
   createDefaultAnimBlueprintDoc,
   normalizeAnimBlueprintDoc,
@@ -96,25 +101,6 @@ export interface MotionLoadProgress {
 export interface ByteDownloadProgress {
   loadedBytes: number;
   totalBytes?: number;
-}
-
-export interface MotionMatchingRuntimeBundle {
-  sourceKind: 'database' | 'chooser';
-  sourcePath: string;
-  chooserDoc: PoseSearchChooserDoc | null;
-  indicesByPath: Map<string, PoseSearchIndex>;
-  primaryDatabasePath: string;
-  normalizationSets: Map<string, PoseSearchNormalizationSetDoc>;
-  totalBuildTimeMs: number;
-  downloadTimeMs: number;
-  indexBuildTimeMs: number;
-  loadedAnimCount: number;
-  loadedAnimBytes: number;
-  totalPoses: number;
-  expectedAnimCount: number;
-  failedDbCount: number;
-  failedSchemaCount: number;
-  failedAnimCount: number;
 }
 
 export interface AssetEntry {
@@ -611,6 +597,7 @@ export class DojoAssetManager {
   ): Promise<void> {
     const encoded = encodeDanim(danim.doc, danim.binary);
     await this.writeFileBytes(animPath, encoded);
+    dojoMotionAssetCache.invalidateByAssetPaths([animPath]);
   }
 
   public async loadPoseSchema(
@@ -629,6 +616,7 @@ export class DojoAssetManager {
     doc: PoseSearchSchemaDoc,
   ): Promise<void> {
     await this.writeFileJson(relPath, doc);
+    dojoMotionAssetCache.invalidateByAssetPaths([relPath]);
   }
 
   public async createPoseSchema(
@@ -659,6 +647,7 @@ export class DojoAssetManager {
     doc: PoseSearchDatabaseDoc,
   ): Promise<void> {
     await this.writeFileJson(relPath, doc);
+    dojoMotionAssetCache.invalidateByAssetPaths([relPath]);
   }
 
   public async createMotionDatabase(
@@ -690,6 +679,7 @@ export class DojoAssetManager {
     doc: PoseSearchNormalizationSetDoc,
   ): Promise<void> {
     await this.writeFileJson(relPath, doc);
+    dojoMotionAssetCache.invalidateByAssetPaths([relPath]);
   }
 
   public async createNormalizationSet(
@@ -721,6 +711,7 @@ export class DojoAssetManager {
     doc: PoseSearchChooserDoc,
   ): Promise<void> {
     await this.writeFileJson(relPath, doc);
+    dojoMotionAssetCache.invalidateByAssetPaths([relPath]);
   }
 
   public async createMotionChooser(

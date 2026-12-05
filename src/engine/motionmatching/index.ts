@@ -7,4 +7,5 @@ export * from './PoseHistory';
 export * from './Inertializer';
 export * from './RootMotionSteerer';
 export * from './MotionMatchingController';
+export * from './MotionMatchingAssetCache';
 export * from './MotionMatchingDebugDraw';

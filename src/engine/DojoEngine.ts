@@ -1,9 +1,6 @@
 import * as THREE from 'three';
 import { PhysicsWorld, TriggerOverlapEvent } from './physics/PhysicsWorld';
-import {
-  CharacterController,
-  CharacterControllerWorldMotionOverride,
-} from './physics/CharacterController';
+import { CharacterController } from './physics/CharacterController';
 import { SpringArmCamera } from './camera/SpringArmCamera';
 import { DebugDraw } from './debug/DebugDraw';
 import { dojoConsole } from './ConsoleStore';
@@ -11,7 +8,6 @@ import type { SceneDocument } from './scene/SceneTypes';
 import { scriptRegistry } from './scripting/ScriptRegistry';
 import type { ScriptInputAPI } from './scripting/sdk';
 import { DojoWorld } from './world/DojoWorld';
-import type { Entity } from './world/Entity';
 import {
   GizmoMode,
   GizmoSpace,
@@ -24,17 +20,15 @@ import {
   MeshPartSummary,
   disposeCharacterAsset,
 } from './assets/DojoAssetLoader';
-import { DojoModelMeta, ModelSocketDef } from './assets/ModelMeta';
+import { DojoModelMeta } from './assets/ModelMeta';
 import { createProceduralMannequin } from './procedural/ProceduralMannequin';
-import { AnimPlayer, AnimGraphMode } from './anim/AnimPlayer';
+import { AnimGraphMode } from './anim/AnimPlayer';
 import { DojoAnimClip, SkeletonMatchReport } from './anim/AnimClip';
 import {
-  AnimNotifyRunner,
   ActiveNotifyStateSnapshot,
   FiredNotifyLog,
   AnimNotifyCallbacks,
 } from './anim/AnimNotifyRunner';
-import { Pose } from './anim/Pose';
 import {
   ScreenMessageItem,
   ScreenMessageManager,
@@ -43,11 +37,8 @@ import {
 import {
   AnimBlueprintDebugSnapshot,
   AnimBlueprintDoc,
-  AnimEvalContext,
-  AnimPipeline,
   EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
   FootLockNodeParams,
-  MotionMatchingPrePhysicsInput,
   createDefaultAnimBlueprintDoc,
 } from './anim/pipeline';
 import { BoneRetargetingMode, DojoSkeleton } from './anim/Skeleton';
@@ -67,15 +58,16 @@ import {
 import {
   CharacterRotationMode,
   MotionGait,
-  MotionMatchingController,
   MotionMatchingDebugSnapshot,
-  MotionMatchingQueryContext,
   MotionMatchingRuntimeOverrides,
-  RootMotionSteerer,
-  drawFeatureVectorDebug,
-  drawTransformTrajectoryDebug,
+  ReadonlyMotionMatchingRuntimeBundle,
+  dojoMotionAssetCache,
 } from './motionmatching';
 export type { CharacterRotationMode, MotionGait };
+import {
+  PlayerSimulationRuntime,
+  PlayerStepInput,
+} from './runtime/PlayerSimulationRuntime';
 import { DOJO_PALETTE } from '../theme/palette';
 import {
   LFPStyleSettings,
@@ -144,11 +136,13 @@ export interface SceneSession {
   readonly kind: 'scene' | 'prefab';
   readonly editWorld: DojoWorld;
   pieWorld: DojoWorld | null;
-  pieCharacterController: CharacterController | null;
-  piePlayerEntity: Entity | null;
+  /** Ephemeral per-PIE character runtime: instantiated on Play and destroyed on Stop. */
+  piePlayer: PlayerSimulationRuntime | null;
   readonly viewportTools: ViewportTools;
   playState: PlayState;
   selectedEntityId: string | null;
+  pieTransitionSeq: number;
+  pieInitAbortController: AbortController | null;
 }
 
 export interface DebugFlags {
@@ -386,16 +380,6 @@ function areSnapshotsShallowEqual(
 const _camForward = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _moveInput = new THREE.Vector3();
-const _charForwardScratch = new THREE.Vector3();
-const _charWorldMat = new THREE.Matrix4();
-const _sockBoneCompMat = new THREE.Matrix4();
-const _sockLocalMat = new THREE.Matrix4();
-const _sockWorldMat = new THREE.Matrix4();
-const _sockPos = new THREE.Vector3();
-const _sockQuat = new THREE.Quaternion();
-const _sockEuler = new THREE.Euler(0, 0, 0, 'XYZ');
-const _sockScale = new THREE.Vector3();
-const _hitboxWorldPos = new THREE.Vector3();
 
 // Tight character-following directional shadow frustum (CSM Cascade-0 style) with texel snapping
 const SHADOW_FRUSTUM_HALF_EXTENT = 8.5;
@@ -419,21 +403,20 @@ export class DojoEngine {
   private lastPixelRatio = 0;
   private readonly renderer: THREE.WebGLRenderer;
 
-  // World 1: Playground Game World
+  // World 1: Legacy Standalone Playground Game World (Mobile / standalone shell)
   private readonly scene = new THREE.Scene();
   private readonly springArm: SpringArmCamera;
   private readonly debugDraw = new DebugDraw(14000);
-  private readonly notifyRunner = new AnimNotifyRunner();
   private mainDirLight: THREE.DirectionalLight | null = null;
+  private legacyPhysics: PhysicsWorld | null = null;
+  private legacyPlayerRuntime: PlayerSimulationRuntime | null = null;
 
   // World 2: Isolated Studio Asset Preview Scene (for Model & Animation Editors)
   private readonly previewScene: AssetPreviewScene;
 
-  // World 3+: Generic Multi-World Scene & Prefab Sessions (Edit + PIE)
+  // World 3+: Generic Multi-World Scene & Prefab Sessions (Edit + ephemeral PIE)
   private readonly sceneSessions = new Map<string, SceneSession>();
   private activeSceneSessionId: string | null = null;
-  private legacyPhysics: PhysicsWorld | null = null;
-  private legacyCharacterController: CharacterController | null = null;
   private readonly pieTriggerEventsScratch: TriggerOverlapEvent[] = [];
   private readonly keysJustPressed = new Set<string>();
   private gizmoMode: GizmoMode = 'translate';
@@ -472,45 +455,28 @@ export class DojoEngine {
   private lightningEnabled = true;
   private lightningIntensity = 1.0;
 
-  private physics!: PhysicsWorld;
-  private characterController!: CharacterController;
-  private characterRootGroup = new THREE.Group();
+  // Read-only caches (immutable across PIE sessions; invalidated on asset change)
+  private readonly blueprintDocCache = new Map<string, AnimBlueprintDoc>();
+  private readonly motionLoadAbortByRuntime = new WeakMap<
+    PlayerSimulationRuntime,
+    AbortController
+  >();
+  private unsubscribeAssetChanges: (() => void) | null = null;
 
-  private currentAsset!: DojoCharacterAsset;
-  private animPlayer!: AnimPlayer;
-  private motionMatcher!: MotionMatchingController;
-  private currentPose!: Pose;
-  private readonly animPipeline = new AnimPipeline(
-    createDefaultAnimBlueprintDoc(),
-    DEFAULT_ANIM_BLUEPRINT_PATH,
-  );
-  private readonly animEvalCtx = new AnimEvalContext();
-  private activeBlueprintPath = DEFAULT_ANIM_BLUEPRINT_PATH;
-  private blueprintLoadSeq = 0;
-  private blueprintLoadedOnce = false;
-  private pendingPipelineTeleport = false;
-  private mmPrePhysicsInputScratch: MotionMatchingPrePhysicsInput | null = null;
-  private activeMotionDbPath = DEFAULT_MOTION_MATCHING_DB_PATH;
-  private motionDbLoadSeq = 0;
-  private motionDbLoading = false;
   private playgroundModelLoadSeq = 0;
   private readonly disposeAbortController = new AbortController();
-  private motionDbAbortController: AbortController | null = null;
   private modelLoadAbortController: AbortController | null = null;
   private workspaceMode: WorkspaceMode = 'playground';
   private previewOwnerId: string | null = null;
   private readonly previewCameraByOwner = new Map<string, PreviewCameraState>();
-  private lastCurveValues: Record<string, number> = {};
 
-  // Simulation controls (Playground)
+  // Host simulation controls
   private isDisposed = false;
   private rafId = 0;
   private lastTimestamp = 0;
   private paused = false;
   private pendingStepFrames = 0;
   private timeScale = 1.0;
-  private enableFootIK = true;
-  private enableFootLock = true;
   private readonly screenMessages = new ScreenMessageManager();
 
   public debugFlags: DebugFlags = {
@@ -529,7 +495,7 @@ export class DojoEngine {
     showMMBlockTransition: false,
   };
 
-  // Input & character motion context state (Playground)
+  // Host input device state (cleared on every PIE enter / exit / mode switch)
   private readonly keysDown = new Set<string>();
   /** Analog stick axes in screen space (+x camera right, +y camera forward), magnitude <= 1. */
   private virtualMoveX = 0;
@@ -537,48 +503,18 @@ export class DojoEngine {
   private virtualMoveActive = false;
   /** Gait selected by the on-screen Walk / Run / Sprint control. */
   private virtualMoveGait: MotionGait = 'run';
-  private jumpQueued = false;
-  private attackQueued = false;
-  private isCrouching = false;
-  private rotationMode: CharacterRotationMode = 'orient_to_movement';
   private rmbTargetLockHeld = false;
-  private wasGrounded = true;
-  private airTime = 0;
-  private lastAirVerticalSpeed = 0;
-  private landLightTimer = 0;
-  private landHeavyTimer = 0;
-  private pivotHoldTimer = 0;
-  private readonly smoothedCharVel = new THREE.Vector3();
-  private readonly mmFutureVelScratch = new THREE.Vector3();
-  private readonly rootMotionSteerer = new RootMotionSteerer();
-  private readonly steeredVelScratch = new THREE.Vector3();
-  private readonly steeredFacingScratch = new THREE.Quaternion();
-  private readonly worldMotionOverrideScratch: CharacterControllerWorldMotionOverride =
-    {
-      velocityXZ: this.steeredVelScratch,
-      facingQuat: this.steeredFacingScratch,
-    };
-  private readonly motionContextScratch: MotionMatchingQueryContext = {
-    movementMode: 'on_ground',
-    stance: 'stand',
-    movementState: 'idle',
-    gait: 'run',
-    speed2D: 0,
-    timeToLand: 0,
-    isStarting: false,
-    isPivoting: false,
-    shouldTurnInPlace: false,
-    shouldSpinTransition: false,
-    justLandedLight: false,
-    justLandedHeavy: false,
-    justTraversed: false,
-    currentDatabaseTags: [],
+  private readonly playerStepInputScratch: PlayerStepInput = {
+    simDt: 0,
+    moveInputDir: _moveInput,
+    inputMagnitude: 0,
+    cameraYawRad: Math.PI,
+    effectiveRotationMode: 'orient_to_movement',
+    analogGait: null,
+    rawSprintHeld: false,
+    rawWalkHeld: false,
+    rawCrouchHeld: false,
   };
-
-  // Root Motion trail history (Playground)
-  private readonly trailPoints: THREE.Vector3[] = [];
-  private readonly maxTrailPoints = 140;
-  private trailSampleTimer = 0;
 
   // Telemetry & React external-store subscription
   private fpsAccumulator = 0;
@@ -587,8 +523,6 @@ export class DojoEngine {
   private currentFps = 60;
   private lastFrameMs = 0;
   private reportedFrameMs = 0;
-  private lastRMDelta: [number, number, number] = [0, 0, 0];
-  private lastRMSpeed = 0;
   private uiNotifyTimer = 0;
   private snapshotCache!: EngineSnapshot;
   private readonly listeners = new Set<() => void>();
@@ -599,22 +533,26 @@ export class DojoEngine {
   private cachedClipsKey = '';
   private cachedClipsSummary: ClipSummary[] = EMPTY_CLIPS;
 
-  private readonly notifyCallbacks: AnimNotifyCallbacks = {
-    onNotify: (notify) => {
-      if (
-        notify.type === 'TriggerLightning' ||
-        (notify.type === 'SpawnVFX' &&
-          String(notify.payload?.vfx ?? '').toLowerCase().includes('lightning'))
-      ) {
-        if (this.lightningEnabled) {
-          this.lightning.triggerAllStrikes(0.55);
+  private createNotifyCallbacks(
+    lightningResolver: () => LightningSystem | null,
+  ): AnimNotifyCallbacks {
+    return {
+      onNotify: (notify) => {
+        if (
+          notify.type === 'TriggerLightning' ||
+          (notify.type === 'SpawnVFX' &&
+            String(notify.payload?.vfx ?? '').toLowerCase().includes('lightning'))
+        ) {
+          if (this.lightningEnabled) {
+            lightningResolver()?.triggerAllStrikes(0.55);
+          }
         }
-      }
-      this.rebuildAndNotifySnapshot();
-    },
-    onStateBegin: () => this.rebuildAndNotifySnapshot(),
-    onStateEnd: () => this.rebuildAndNotifySnapshot(),
-  };
+        this.rebuildAndNotifySnapshot();
+      },
+      onStateBegin: () => this.rebuildAndNotifySnapshot(),
+      onStateEnd: () => this.rebuildAndNotifySnapshot(),
+    };
+  }
 
   constructor(container?: HTMLElement) {
     this.parkingContainer = document.createElement('div');
@@ -676,8 +614,6 @@ export class DojoEngine {
       this.rebuildAndNotifySnapshot();
     };
 
-    this.scene.add(this.characterRootGroup);
-
     this.lfpUniforms = createLFPStyleSharedUniforms(this.playgroundLfpSettings);
     this.lfpPipeline = new LFPStylePipeline(this.renderer, this.debugDraw.lineSegments);
 
@@ -695,6 +631,24 @@ export class DojoEngine {
     } else {
       this.parkingContainer.appendChild(this.renderer.domElement);
     }
+
+    // Automatically invalidate read-only Motion/Blueprint caches when disk assets change
+    this.unsubscribeAssetChanges = dojoAssetManager.subscribeAssetChanges(
+      (evt) => {
+        const paths = evt.reason === 'reconnect' ? [] : evt.paths;
+        dojoMotionAssetCache.invalidateByAssetPaths(paths);
+        if (paths.length === 0) {
+          this.blueprintDocCache.clear();
+        } else {
+          for (const p of paths) {
+            const norm = p.replace(/\\/g, '/').replace(/^\/+/, '');
+            if (norm.toLowerCase().endsWith('.dabp.json')) {
+              this.blueprintDocCache.delete(norm);
+            }
+          }
+        }
+      },
+    );
 
     this.snapshotCache = this.buildSnapshot(false);
     this.bindInputEvents();
@@ -773,33 +727,47 @@ export class DojoEngine {
     this.lfpPipeline.resize();
   }
 
-  public async init(): Promise<void> {
+  public async init(options: { eagerPlayground?: boolean } = {}): Promise<void> {
     if (!this.rafId) {
       this.lastTimestamp = performance.now();
       this.rafId = requestAnimationFrame(this.tick);
     }
-    this.physics = await PhysicsWorld.create();
-    if (this.isDisposed) return;
-    this.legacyPhysics = this.physics;
+    if (options.eagerPlayground) {
+      await this.ensureLegacyPlaygroundReady();
+    } else {
+      this.rebuildAndNotifySnapshot();
+    }
+  }
 
-    applyLFPStyleToHierarchy(this.physics.gymGroup, this.lfpUniforms);
-    this.scene.add(this.physics.gymGroup);
-    this.characterController = new CharacterController(this.physics);
-    this.legacyCharacterController = this.characterController;
+  private getActivePlayerRuntime(): PlayerSimulationRuntime | null {
+    if (this.workspaceMode === 'playground') {
+      return this.legacyPlayerRuntime;
+    }
+    if (this.isInSceneWorldMode()) {
+      return this.getActiveSceneSession()?.piePlayer ?? null;
+    }
+    return null;
+  }
 
-    const showcase = createDojoLightningShowcase(this.lightning);
-    this.lightningPylonGroup = showcase.pylonGroup;
-    applyLFPStyleToHierarchy(showcase.pylonGroup, this.lfpUniforms);
-    this.scene.add(showcase.pylonGroup);
-    this.scene.add(this.lightning.group);
-    this.lightning.setFogDensity(0.017);
+  private getAnyLivePlayerRuntime(): PlayerSimulationRuntime | null {
+    const active = this.getActivePlayerRuntime();
+    if (active) return active;
+    for (const s of this.sceneSessions.values()) {
+      if (s.piePlayer && !s.piePlayer.isDisposed) {
+        return s.piePlayer;
+      }
+    }
+    return this.legacyPlayerRuntime;
+  }
 
-    let initialCharacter: DojoCharacterAsset;
-    const initialModelLabel =
-      DEFAULT_PLAYGROUND_MODEL_PATH.split('/').pop() ??
-      DEFAULT_PLAYGROUND_MODEL_PATH;
+  private async loadCharacterAssetWithProgress(
+    modelPath: string,
+    signal: AbortSignal,
+  ): Promise<DojoCharacterAsset> {
+    const cleanModelPath = modelPath || DEFAULT_PLAYGROUND_MODEL_PATH;
+    const modelLabel = cleanModelPath.split('/').pop() ?? cleanModelPath;
     let lastModelProgressUiMs = 0;
-    this.screenMessages.add(`Downloading Model · ${initialModelLabel}`, {
+    this.screenMessages.add(`Downloading Model · ${modelLabel}`, {
       key: 'model_loading',
       duration: Infinity,
       severity: 'info',
@@ -808,10 +776,10 @@ export class DojoEngine {
     });
     this.rebuildAndNotifySnapshot();
     try {
-      initialCharacter = await dojoAssetManager.loadModel(
-        DEFAULT_PLAYGROUND_MODEL_PATH,
+      return await dojoAssetManager.loadModel(
+        cleanModelPath,
         (p: ByteDownloadProgress) => {
-          if (this.isDisposed) return;
+          if (this.isDisposed || signal.aborted) return;
           const now = performance.now();
           const hasTotal = typeof p.totalBytes === 'number' && p.totalBytes > 0;
           const ratio = hasTotal ? Math.min(1, p.loadedBytes / p.totalBytes!) : 0;
@@ -821,7 +789,7 @@ export class DojoEngine {
           const detail = hasTotal
             ? `${formatByteSize(p.loadedBytes)} / ${formatByteSize(p.totalBytes!)} · ${Math.round(ratio * 100)}%`
             : formatByteSize(p.loadedBytes);
-          this.screenMessages.add(`Downloading Model · ${initialModelLabel}`, {
+          this.screenMessages.add(`Downloading Model · ${modelLabel}`, {
             key: 'model_loading',
             duration: Infinity,
             severity: 'info',
@@ -830,21 +798,98 @@ export class DojoEngine {
           });
           this.rebuildAndNotifySnapshot();
         },
-        this.disposeAbortController.signal,
+        signal,
       );
-      if (this.isDisposed) {
-        disposeCharacterAsset(initialCharacter);
-        return;
-      }
-    } catch (err) {
-      if (this.isDisposed || isAbortError(err)) return;
-      initialCharacter = createProceduralMannequin();
     } finally {
       if (!this.isDisposed) {
         this.screenMessages.remove('model_loading');
       }
     }
-    this.mountPlaygroundCharacter(initialCharacter);
+  }
+
+  private async loadCachedBlueprintDoc(
+    blueprintPath: string,
+    signal: AbortSignal,
+  ): Promise<AnimBlueprintDoc | undefined> {
+    const norm = blueprintPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!norm) return undefined;
+    const cached = this.blueprintDocCache.get(norm);
+    if (cached) return cached;
+    try {
+      const doc = await dojoAssetManager.loadAnimBlueprint(norm, signal);
+      if (!signal.aborted && !this.isDisposed) {
+        this.blueprintDocCache.set(norm, structuredClone(doc));
+      }
+      return doc;
+    } catch (err) {
+      if (isAbortError(err) || signal.aborted) throw err;
+      return undefined;
+    }
+  }
+
+  private resolveCachedMotionBundle(
+    motionAssetPath: string,
+    skeleton: DojoSkeleton,
+  ): ReadonlyMotionMatchingRuntimeBundle | null {
+    if (!motionAssetPath) return null;
+    const direct = dojoMotionAssetCache.get(motionAssetPath, skeleton);
+    if (direct) return direct;
+    if (motionAssetPath === DEFAULT_MOTION_MATCHING_DB_PATH) {
+      return (
+        dojoMotionAssetCache.get(FALLBACK_MOTION_MATCHING_DB_PATH, skeleton) ??
+        dojoMotionAssetCache.get(SECONDARY_FALLBACK_MM_PATH, skeleton)
+      );
+    }
+    return null;
+  }
+
+  /**
+   * Initializes the legacy standalone Playground world (used by MobileViewportShell).
+   * On desktop Scene Editor, physics / character / Motion Matching are loaded lazily
+   * on-demand ONLY when entering PIE on a scene that contains a playable character.
+   */
+  public async ensureLegacyPlaygroundReady(): Promise<void> {
+    if (this.legacyPhysics && this.legacyPlayerRuntime) return;
+
+    if (!this.legacyPhysics) {
+      const phys = await PhysicsWorld.create();
+      if (this.isDisposed) {
+        phys.dispose();
+        return;
+      }
+      this.legacyPhysics = phys;
+
+      applyLFPStyleToHierarchy(phys.gymGroup, this.lfpUniforms);
+      this.scene.add(phys.gymGroup);
+
+      const showcase = createDojoLightningShowcase(this.lightning);
+      this.lightningPylonGroup = showcase.pylonGroup;
+      applyLFPStyleToHierarchy(showcase.pylonGroup, this.lfpUniforms);
+      this.scene.add(showcase.pylonGroup);
+      this.scene.add(this.lightning.group);
+      this.lightning.setFogDensity(0.017);
+    }
+
+    if (!this.legacyPlayerRuntime) {
+      let loadedChar: DojoCharacterAsset;
+      try {
+        loadedChar = await this.loadCharacterAssetWithProgress(
+          DEFAULT_PLAYGROUND_MODEL_PATH,
+          this.disposeAbortController.signal,
+        );
+      } catch (err) {
+        if (this.isDisposed || isAbortError(err)) return;
+        loadedChar = createProceduralMannequin();
+      }
+      if (this.isDisposed) {
+        disposeCharacterAsset(loadedChar);
+        return;
+      }
+      await this.mountLegacyPlaygroundCharacter(loadedChar, {
+        autoloadMotionDb: true,
+        autoloadBlueprint: true,
+      });
+    }
 
     this.rebuildAndNotifySnapshot();
     if (!this.rafId) {
@@ -928,7 +973,8 @@ export class DojoEngine {
         session &&
           session.playState !== 'edit' &&
           session.pieWorld &&
-          session.pieCharacterController,
+          session.piePlayer &&
+          !session.piePlayer.isDisposed,
       );
     }
     return false;
@@ -948,98 +994,132 @@ export class DojoEngine {
     syncLFPStyleSharedUniforms(this.lfpUniforms, active);
   }
 
-  private mountPlaygroundCharacter(asset: DojoCharacterAsset): void {
-    const prevAsset = this.currentAsset;
-    this.characterRootGroup.clear();
-    if (prevAsset && prevAsset !== asset) {
-      disposeCharacterAsset(prevAsset);
-    }
+  private triggerMotionDbLoadForRuntime(
+    runtime: PlayerSimulationRuntime,
+    wantedDbPath: string,
+  ): void {
+    const showFinalLoadFailure = (reason: unknown) => {
+      if (this.isDisposed || runtime.isDisposed || isAbortError(reason)) {
+        return;
+      }
+      if (
+        runtime.animPlayer.mode === 'motion_matching' &&
+        runtime.animPlayer.clips.size > 0
+      ) {
+        runtime.animPlayer.mode = 'locomotion';
+      } else {
+        this.screenMessages.add(
+          `MM Load Failed · ${formatMotionAssetLabel(wantedDbPath)}`,
+          {
+            key: 'mm_error',
+            duration: 12,
+            severity: 'error',
+            detail:
+              reason instanceof Error ? reason.message : 'Network or asset error',
+          },
+        );
+      }
+      this.rebuildAndNotifySnapshot();
+    };
 
-    this.currentAsset = asset;
-    applyLFPStyleToHierarchy(asset.rootObject, this.lfpUniforms, {
-      normalizeRoughnessToLFP: true,
-    });
-    this.characterRootGroup.add(asset.rootObject);
-    asset.rootObject.visible = this.debugFlags.showMesh;
-
-    this.notifyRunner.reset(this.notifyCallbacks, true);
-    const prevMode = this.animPlayer?.mode ?? 'motion_matching';
-    this.animPlayer = new AnimPlayer(asset.skeleton, asset.clips);
-    this.animPlayer.mode = prevMode;
-    const prevOverrides = this.motionMatcher?.overrides;
-    this.motionMatcher = new MotionMatchingController(asset.skeleton);
-    if (prevOverrides) {
-      this.motionMatcher.setOverrides(prevOverrides);
-    }
-    this.currentPose = new Pose(asset.skeleton.boneCount);
-    this.currentPose.resetToBindPose(asset.skeleton);
-    this.currentPose.computeComponentSpace(asset.skeleton);
-    for (const sm of asset.skinnedMeshes) {
-      this.currentPose.applyToSkinnedMesh(sm, asset.skeleton);
-    }
-
-    if (this.activeMotionDbPath) {
-      const wantedDbPath = this.activeMotionDbPath;
-      const showFinalLoadFailure = (reason: unknown) => {
-        if (this.isDisposed || this.currentAsset !== asset || isAbortError(reason)) {
-          return;
-        }
-        if (
-          this.animPlayer?.mode === 'motion_matching' &&
-          asset.clips.length > 0
-        ) {
-          this.animPlayer.mode = 'locomotion';
-        } else {
-          this.screenMessages.add(
-            `MM Load Failed · ${formatMotionAssetLabel(wantedDbPath)}`,
-            {
-              key: 'mm_error',
-              duration: 12,
-              severity: 'error',
-              detail:
-                reason instanceof Error ? reason.message : 'Network or asset error',
-            },
-          );
-        }
-        this.rebuildAndNotifySnapshot();
-      };
-
-      void this.loadMotionMatchingDatabase(wantedDbPath).catch((err) => {
-        if (this.isDisposed || this.currentAsset !== asset || isAbortError(err)) {
+    void this.loadMotionMatchingForRuntime(runtime, wantedDbPath).catch(
+      (err) => {
+        if (this.isDisposed || runtime.isDisposed || isAbortError(err)) {
           return;
         }
         if (wantedDbPath === DEFAULT_MOTION_MATCHING_DB_PATH) {
-          void this.loadMotionMatchingDatabase(
+          void this.loadMotionMatchingForRuntime(
+            runtime,
             FALLBACK_MOTION_MATCHING_DB_PATH,
           ).catch((err2) => {
-            if (
-              this.isDisposed ||
-              this.currentAsset !== asset ||
-              isAbortError(err2)
-            ) {
+            if (this.isDisposed || runtime.isDisposed || isAbortError(err2)) {
               return;
             }
-            void this.loadMotionMatchingDatabase(
+            void this.loadMotionMatchingForRuntime(
+              runtime,
               SECONDARY_FALLBACK_MM_PATH,
             ).catch(showFinalLoadFailure);
           });
         } else {
           showFinalLoadFailure(err);
         }
-      });
+      },
+    );
+  }
+
+  private async mountLegacyPlaygroundCharacter(
+    asset: DojoCharacterAsset,
+    options: { autoloadMotionDb?: boolean; autoloadBlueprint?: boolean } = {},
+  ): Promise<void> {
+    if (!this.legacyPhysics) {
+      disposeCharacterAsset(asset);
+      return;
+    }
+    const autoloadMotionDb = options.autoloadMotionDb ?? true;
+    const autoloadBlueprint = options.autoloadBlueprint ?? true;
+
+    const prev = this.legacyPlayerRuntime;
+    const prevMode = prev?.animPlayer.mode ?? 'motion_matching';
+    const prevOverrides = prev?.motionMatcher.overrides;
+    const prevBpPath = prev?.activeBlueprintPath || DEFAULT_ANIM_BLUEPRINT_PATH;
+    const prevMotionPath =
+      prev?.activeMotionDbPath || DEFAULT_MOTION_MATCHING_DB_PATH;
+    const prevCC = prev?.characterController ?? null;
+
+    if (prev) {
+      prev.dispose();
+      this.legacyPlayerRuntime = null;
     }
 
-    this.animEvalCtx.bindSkeleton(asset.skeleton, asset.meta);
-    this.animPipeline.reset();
-    this.pendingPipelineTeleport = true;
-    this.mmPrePhysicsInputScratch = null;
+    const cc = prevCC ?? new CharacterController(this.legacyPhysics);
+    cc.teleport(0, 0.05, 0);
+    cc.quaternion.identity();
 
-    if (!this.blueprintLoadedOnce && this.activeBlueprintPath) {
-      this.blueprintLoadedOnce = true;
-      void this.loadAnimBlueprint(this.activeBlueprintPath, false).catch(() => {
-        // Keep built-in default blueprint doc if disk asset is missing
-      });
+    let bpDoc: AnimBlueprintDoc | undefined;
+    if (autoloadBlueprint && prevBpPath) {
+      try {
+        bpDoc = await this.loadCachedBlueprintDoc(
+          prevBpPath,
+          this.disposeAbortController.signal,
+        );
+      } catch {
+        bpDoc = undefined;
+      }
+      if (this.isDisposed) {
+        disposeCharacterAsset(asset);
+        return;
+      }
     }
+
+    const cachedBundle =
+      autoloadMotionDb && prevMotionPath
+        ? this.resolveCachedMotionBundle(prevMotionPath, asset.skeleton)
+        : null;
+
+    const runtime = new PlayerSimulationRuntime({
+      physics: this.legacyPhysics,
+      characterController: cc,
+      skeleton: asset.skeleton,
+      characterAsset: asset,
+      ownsCharacterAsset: true,
+      mountScene: this.scene,
+      initialBlueprintDoc: bpDoc,
+      initialBlueprintPath: prevBpPath,
+      initialMotionBundle: cachedBundle,
+      initialMotionAssetPath: prevMotionPath,
+      initialAnimMode: prevMode,
+      showMesh: this.debugFlags.showMesh,
+      lfpUniforms: this.lfpUniforms,
+      notifyCallbacks: this.createNotifyCallbacks(() => this.lightning),
+      initialMmOverrides: prevOverrides,
+    });
+    this.legacyPlayerRuntime = runtime;
+    this.springArm.snapToTarget(cc.position, { yaw: Math.PI, pitch: 0.34 });
+
+    if (autoloadMotionDb && prevMotionPath && !cachedBundle) {
+      this.triggerMotionDbLoadForRuntime(runtime, prevMotionPath);
+    }
+    this.rebuildAndNotifySnapshot();
   }
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
@@ -1088,19 +1168,21 @@ export class DojoEngine {
         this.keysJustPressed.add(code);
       }
       this.keysDown.add(code);
+      const runtime = this.getActivePlayerRuntime();
       if (code === 'Space') {
         e.preventDefault();
-        this.jumpQueued = true;
-        if (this.isCrouching) {
-          this.isCrouching = false;
-        }
+        runtime?.requestJump();
       } else if (code === 'KeyC' && !e.repeat) {
-        this.isCrouching = !this.isCrouching;
-        this.rebuildAndNotifySnapshot();
+        if (runtime) {
+          runtime.isCrouching = !runtime.isCrouching;
+          this.rebuildAndNotifySnapshot();
+        }
       } else if (code === 'KeyT' && !e.repeat) {
         this.toggleRotationMode();
       } else if (code === 'KeyF' || code === 'KeyJ') {
-        this.attackQueued = true;
+        if (runtime) {
+          runtime.attackQueued = true;
+        }
       } else if (code === 'KeyP') {
         this.togglePause();
       } else if (code === 'BracketRight' && this.paused) {
@@ -1169,14 +1251,16 @@ export class DojoEngine {
   };
 
   private readonly onCanvasClick = (e: MouseEvent) => {
+    const runtime = this.getActivePlayerRuntime();
     if (
+      runtime &&
       this.isPlayerControlActive() &&
       this.springArm.isPointerLocked &&
       e.button === 0 &&
       !e.altKey &&
-      this.animPlayer?.mode === 'locomotion'
+      runtime.animPlayer.mode === 'locomotion'
     ) {
-      this.attackQueued = true;
+      runtime.attackQueued = true;
     }
   };
 
@@ -1190,8 +1274,8 @@ export class DojoEngine {
 
   public dispose(): void {
     this.isDisposed = true;
-    this.motionDbAbortController?.abort();
-    this.motionDbAbortController = null;
+    this.unsubscribeAssetChanges?.();
+    this.unsubscribeAssetChanges = null;
     this.modelLoadAbortController?.abort();
     this.modelLoadAbortController = null;
     this.disposeAbortController.abort();
@@ -1207,9 +1291,10 @@ export class DojoEngine {
     for (const id of Array.from(this.sceneSessions.keys())) {
       this.releaseSceneSession(id);
     }
+    this.legacyPlayerRuntime?.dispose();
+    this.legacyPlayerRuntime = null;
     this.legacyPhysics?.dispose();
     this.legacyPhysics = null;
-    disposeCharacterAsset(this.currentAsset);
     this.previewScene.dispose();
     this.springArm.dispose();
     this.lightning.dispose();
@@ -1285,8 +1370,14 @@ export class DojoEngine {
 
       this.debugDraw.clear();
 
-      if (this.physics && this.characterController && this.currentAsset) {
-        this.stepPlaygroundSimulation(simDt, rawDt);
+      if (this.legacyPlayerRuntime && !this.legacyPlayerRuntime.isDisposed) {
+        this.stepPlayerRuntimeWithCamera(
+          this.legacyPlayerRuntime,
+          simDt,
+          rawDt,
+          undefined,
+          true,
+        );
       }
 
       if (simDt > 0) {
@@ -1316,15 +1407,10 @@ export class DojoEngine {
     }
   };
 
-  private stepPlaygroundSimulation(
+  private fillPlayerStepInput(
     simDt: number,
-    rawDt: number,
-    outTriggerEvents?: TriggerOverlapEvent[],
-  ): void {
-    const skeleton = this.currentAsset.skeleton;
-
-    // 1) Gather planar movement intent relative to camera yaw.
-    // Keyboard is digital (magnitude 1); the on-screen stick is analog (0..1).
+    runtime: PlayerSimulationRuntime,
+  ): PlayerStepInput {
     this.springArm.getPlanarBasis(_camForward, _camRight);
     _moveInput.set(0, 0, 0);
     let inputMagnitude = 0;
@@ -1349,523 +1435,49 @@ export class DojoEngine {
       }
       inputMagnitude = Math.min(1, _moveInput.length());
     }
-    if (inputMagnitude > 1e-4) {
-      if (inputMagnitude > 0.05) {
-        _moveInput.multiplyScalar(1 / inputMagnitude);
-      } else {
-        // Below the movement deadzone: no legal move intent, so never feed a
-        // normalized direction into the controller / Motion Matching.
-        _moveInput.set(0, 0, 0);
-      }
-    }
-    const hasMoveInput = inputMagnitude > 0.05;
-    const analogGait = this.virtualMoveActive ? this.virtualMoveGait : null;
-    const isTargetLock = this.getEffectiveRotationMode() === 'strafe';
-    // Camera planar forward yaw from SpringArmCamera (character +Z aligns with camera view dir)
-    const cameraForwardYaw = Math.atan2(
-      -Math.sin(this.springArm.yaw),
-      -Math.cos(this.springArm.yaw),
-    );
-    const desiredFacingYaw = isTargetLock ? cameraForwardYaw : undefined;
 
-    const rawSprintHeld =
+    const inp = this.playerStepInputScratch;
+    inp.simDt = simDt;
+    inp.moveInputDir = _moveInput;
+    inp.inputMagnitude = inputMagnitude;
+    inp.cameraYawRad = this.springArm.yaw;
+    inp.effectiveRotationMode = this.getEffectiveRotationMode(runtime);
+    inp.analogGait = this.virtualMoveActive ? this.virtualMoveGait : null;
+    inp.rawSprintHeld =
       this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
-    // GASP Strafe rule: only allow Sprint when moving roughly forward relative to camera facing
-    // (dot >= 0.5, within ±60°); sideways/backward strafing falls back to Run for 8-way strafe clips.
-    const moveForwardDot = hasMoveInput
-      ? _moveInput.x * -Math.sin(this.springArm.yaw) +
-        _moveInput.z * -Math.cos(this.springArm.yaw)
-      : 1;
-    // GASP Strafe rule: sprint only counts when moving roughly forward relative
-    // to camera facing (dot >= 0.5, within ±60°). This applies to keyboard Shift
-    // AND the mobile Sprint control; sideways/backward strafing falls back to Run
-    // so 8-way strafe clips are used instead of sprint clips.
-    const sprintAllowed = !isTargetLock || moveForwardDot >= 0.5;
-    const isSprinting = analogGait
-      ? analogGait === 'sprint' && sprintAllowed
-      : rawSprintHeld && sprintAllowed;
-    const isWalking = analogGait
-      ? analogGait === 'walk'
-      : this.keysDown.has('AltLeft') || this.keysDown.has('AltRight');
-    const isCtrlHeld =
+    inp.rawWalkHeld =
+      this.keysDown.has('AltLeft') || this.keysDown.has('AltRight');
+    inp.rawCrouchHeld =
       this.keysDown.has('ControlLeft') || this.keysDown.has('ControlRight');
-
-    // Auto-uncrouch when sprinting
-    if (isSprinting && this.isCrouching && hasMoveInput) {
-      this.isCrouching = false;
-    }
-    const effectiveCrouching =
-      (this.isCrouching || isCtrlHeld) && !(isSprinting && hasMoveInput);
-
-    // Effective gait: Sprint control in a non-sprintable strafe direction falls
-    // back to Run (target speed + Motion Matching bucket must match).
-    const activeGait: MotionGait =
-      analogGait === 'sprint' && !sprintAllowed
-        ? 'run'
-        : analogGait ??
-          (isSprinting ? 'sprint' : isWalking ? 'walk' : 'run');
-    const targetMaxSpeed = effectiveCrouching
-      ? activeGait === 'walk'
-        ? 1.5
-        : 2.1
-      : activeGait === 'walk'
-        ? 2.0
-        : activeGait === 'sprint'
-          ? 7.0
-          : 5.0;
-
-    const isMM =
-      this.animPlayer.mode === 'motion_matching' &&
-      Boolean(this.motionMatcher?.getIndex());
-    const mmDriveMode = isMM
-      ? this.motionMatcher.getEffectiveDriveMode()
-      : 'raw_root_motion';
-    const isSteeredMM =
-      isMM &&
-      this.animPlayer.extractRootMotion &&
-      mmDriveMode === 'steered_root_motion';
-    const isKinematicMM = isMM && mmDriveMode === 'kinematic_cmc';
-    const useRMForController =
-      this.animPlayer.extractRootMotion &&
-      !isKinematicMM &&
-      (isMM ||
-        this.animPlayer.isMontagePlaying() ||
-        this.animPlayer.mode === 'manual_clip' ||
-        this.hasLocomotionRootMotion());
-
-    const jumpReq = this.jumpQueued;
-    if (simDt > 0) this.jumpQueued = false;
-
-    const controllerInput =
-      this.animPlayer.mode === 'locomotion' || isMM
-        ? _moveInput
-        : _moveInput.set(0, 0, 0);
-
-    // Airborne and takeoff frames run Physics BEFORE Motion Matching so takeoff
-    // and landing impact trigger Jump/Land transitions on the exact same frame
-    // (0-frame air/ground lag). Grounded locomotion frames keep Anim -> Physics
-    // so ground Root Motion drives the capsule.
-    const physicsFirstThisFrame =
-      isMM &&
-      simDt > 0 &&
-      (!this.characterController.isGrounded || jumpReq);
-
-    if (physicsFirstThisFrame) {
-      let worldMotionOverride:
-        | CharacterControllerWorldMotionOverride
-        | undefined;
-      if (isSteeredMM) {
-        this.rootMotionSteerer.step(
-          {
-            dt: simDt,
-            rawDeltaPos: this.currentPose.rootMotionDelta.deltaPos,
-            rawDeltaRot: this.currentPose.rootMotionDelta.deltaRot,
-            charQuat: this.characterController.quaternion,
-            moveInputDir: controllerInput,
-            isGrounded: false,
-            isPivoting: false,
-            didJump: false,
-            jumpBlendTime: this.motionMatcher.lastTransitionBlendTime,
-            targetMaxSpeed,
-            desiredFacingYaw,
-          },
-          this.steeredVelScratch,
-          this.steeredFacingScratch,
-        );
-        worldMotionOverride = this.worldMotionOverrideScratch;
-      }
-
-      const effectiveTurnOverride = isKinematicMM ? 8.0 : undefined;
-      this.characterController.update(
-        simDt,
-        controllerInput,
-        isSprinting,
-        jumpReq,
-        useRMForController,
-        this.currentPose.rootMotionDelta,
-        this.animPlayer.isMontagePlaying(),
-        targetMaxSpeed,
-        effectiveTurnOverride,
-        worldMotionOverride,
-        desiredFacingYaw,
-      );
-      this.rootMotionSteerer.syncWorldVelocity(this.characterController.velocity);
-      this.physics.step(simDt, outTriggerEvents);
-    }
-
-    // Track landing edge & air vertical velocity (require real airtime so 1-frame KCC micro-bounces never trigger Land)
-    const groundedNow = this.characterController.isGrounded;
-    if (!groundedNow) {
-      if (simDt > 0) this.airTime += simDt;
-      this.lastAirVerticalSpeed = Math.min(
-        this.lastAirVerticalSpeed,
-        this.characterController.verticalSpeed,
-      );
-    } else {
-      if (
-        !this.wasGrounded &&
-        this.airTime >= 0.16 &&
-        this.lastAirVerticalSpeed <= -1.2
-      ) {
-        if (Math.abs(this.lastAirVerticalSpeed) >= 7.0) {
-          this.landHeavyTimer = 0.12;
-          this.landLightTimer = 0;
-        } else {
-          this.landLightTimer = 0.12;
-          this.landHeavyTimer = 0;
-        }
-      }
-      this.airTime = 0;
-      this.lastAirVerticalSpeed = 0;
-    }
-    this.wasGrounded = groundedNow;
-
-    if (simDt > 0) {
-      if (this.landLightTimer > 0) {
-        this.landLightTimer = Math.max(0, this.landLightTimer - simDt);
-      }
-      if (this.landHeavyTimer > 0) {
-        this.landHeavyTimer = Math.max(0, this.landHeavyTimer - simDt);
-      }
-      if (this.pivotHoldTimer > 0) {
-        this.pivotHoldTimer = Math.max(0, this.pivotHoldTimer - simDt);
-      }
-    }
-
-    if (this.attackQueued) {
-      this.attackQueued = false;
-      if (this.animPlayer.attackClipName) {
-        this.animPlayer.triggerMontage(this.animPlayer.attackClipName);
-      }
-    }
-
-    // 2) Drive BlendSpace parameter smoothly from input
-    if (simDt > 0 && this.animPlayer.mode === 'locomotion') {
-      const hasInput = hasMoveInput;
-      const targetParam = hasInput ? (isSprinting ? 1.0 : 0.5) : 0.0;
-      const dampRate = hasInput ? 10.0 : 12.0;
-      this.animPlayer.locomotionParam = THREE.MathUtils.lerp(
-        this.animPlayer.locomotionParam,
-        targetParam,
-        1 - Math.exp(-dampRate * simDt),
-      );
-    }
-
-    // 3) Evaluate Explicit Animation Pose + Root Motion Delta
-    // Lightly filter raw RootMotion velocity in Pure RM mode; Steered RM and CMC
-    // already produce smooth velocity, so avoid redundant lag during braking/stops.
-    if (simDt > 0) {
-      if (
-        isMM &&
-        (mmDriveMode === 'steered_root_motion' ||
-          mmDriveMode === 'kinematic_cmc')
-      ) {
-        this.smoothedCharVel.copy(this.characterController.velocity);
-      } else {
-        const velAlpha = 1 - Math.exp(-22 * simDt);
-        this.smoothedCharVel.lerp(this.characterController.velocity, velAlpha);
-      }
-      if (this.smoothedCharVel.lengthSq() < 1e-4) {
-        this.smoothedCharVel.set(0, 0, 0);
-      }
-    }
-
-    let mmTurnSpeedOverride: number | undefined;
-    let isPivotingNow = false;
-
-    if (isMM) {
-      // Build GASP-style MotionMatchingQueryContext (zero-GC)
-      const vel = this.smoothedCharVel;
-      const speed2D = Math.hypot(vel.x, vel.z);
-      const hasInput = hasMoveInput;
-      // GASP rule: MovementState is intent-driven (HasAcceleration).
-      // Releasing WASD while Speed2D > 0.2 m/s immediately flips MovementState -> 'idle'
-      // so Chooser routes to Stand Idles -> Walk/Run/Sprint Stops + InterruptOnDatabaseChange!
-      const isMoving = hasInput;
-
-      // Detect sharp direction reversal (Pivot)
-      if (hasInput && speed2D > 1.2 && groundedNow) {
-        const invSpd = 1 / speed2D;
-        const dot =
-          (vel.x * invSpd) * _moveInput.x + (vel.z * invSpd) * _moveInput.z;
-        if (dot <= -0.45) {
-          this.pivotHoldTimer = 0.22;
-        }
-      } else if (!hasInput) {
-        this.pivotHoldTimer = 0;
-      }
-      const isPivoting = this.pivotHoldTimer > 0;
-
-      // Estimate future speed from TrajectoryPredictor (or targetMaxSpeed when accelerating from rest)
-      this.motionMatcher.trajectoryPredictor.getVelocityAtTime(
-        0.5,
-        this.mmFutureVelScratch,
-        0.05,
-      );
-      const futureSpeed = Math.max(
-        Math.hypot(this.mmFutureVelScratch.x, this.mmFutureVelScratch.z),
-        hasInput ? targetMaxSpeed : 0,
-      );
-      const activeTags = this.motionMatcher.getActiveDatabaseTags();
-      const inPivotDb = activeTags.includes('Pivots');
-      isPivotingNow = isPivoting || inPivotDb;
-      const isStarting =
-        groundedNow &&
-        isMoving &&
-        hasInput &&
-        !isPivoting &&
-        !inPivotDb &&
-        futureSpeed - speed2D >= 1.0;
-
-      mmTurnSpeedOverride = isPivotingNow ? 2.0 : 5.5;
-
-      const vSpeed = this.characterController.verticalSpeed;
-      const timeToLand =
-        !groundedNow && vSpeed < -0.2
-          ? Math.max(
-              0,
-              Math.min(
-                2.0,
-                Math.max(0, this.characterController.position.y) /
-                  Math.max(0.5, -vSpeed),
-              ),
-            )
-          : !groundedNow
-            ? 0.8
-            : 0;
-
-      let shouldTurnInPlace = false;
-      if (isTargetLock && groundedNow && !isMoving && speed2D < 0.25) {
-        _charForwardScratch
-          .set(0, 0, 1)
-          .applyQuaternion(this.characterController.quaternion);
-        const charYaw = Math.atan2(_charForwardScratch.x, _charForwardScratch.z);
-        let yawDiff = cameraForwardYaw - charYaw;
-        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-        const camYawRate = Math.abs(
-          this.motionMatcher.trajectoryPredictor.getControllerYawRate(),
-        );
-        shouldTurnInPlace = Math.abs(yawDiff) > 0.35 || camYawRate > 0.85;
-      }
-
-      const ctx = this.motionContextScratch;
-      ctx.movementMode = groundedNow ? 'on_ground' : 'in_air';
-      ctx.stance = effectiveCrouching ? 'crouch' : 'stand';
-      ctx.movementState = isMoving ? 'moving' : 'idle';
-      ctx.gait = activeGait;
-      ctx.speed2D = speed2D;
-      ctx.timeToLand = timeToLand;
-      ctx.isStarting = isStarting;
-      ctx.isPivoting = isPivoting;
-      ctx.shouldTurnInPlace = shouldTurnInPlace;
-      ctx.shouldSpinTransition = false;
-      ctx.justLandedLight = this.landLightTimer > 0;
-      ctx.justLandedHeavy = this.landHeavyTimer > 0;
-      ctx.justTraversed = false;
-      ctx.currentDatabaseTags = activeTags;
-
-      if (!this.mmPrePhysicsInputScratch) {
-        this.mmPrePhysicsInputScratch = {
-          controller: this.motionMatcher,
-          charPos: this.characterController.position,
-          charFacing: this.characterController.quaternion,
-          charVelocity: this.smoothedCharVel,
-          desiredInputDir: _moveInput,
-          isSprinting,
-          extractRootMotion: this.animPlayer.extractRootMotion,
-          motionContext: ctx,
-          targetMaxSpeed,
-          controllerYawRad: this.springArm.yaw,
-          isGrounded: groundedNow,
-          desiredFacingYawRad: desiredFacingYaw,
-        };
-      } else {
-        this.mmPrePhysicsInputScratch.controller = this.motionMatcher;
-        this.mmPrePhysicsInputScratch.isSprinting = isSprinting;
-        this.mmPrePhysicsInputScratch.extractRootMotion =
-          this.animPlayer.extractRootMotion;
-        this.mmPrePhysicsInputScratch.motionContext = ctx;
-        this.mmPrePhysicsInputScratch.targetMaxSpeed = targetMaxSpeed;
-        this.mmPrePhysicsInputScratch.controllerYawRad = this.springArm.yaw;
-        this.mmPrePhysicsInputScratch.isGrounded = groundedNow;
-        this.mmPrePhysicsInputScratch.desiredFacingYawRad = desiredFacingYaw;
-      }
-
-      // Phase 1 (Pre-Physics): Execute compiled AnimPipeline source & blend nodes
-      this.animEvalCtx.dt = simDt;
-      this.animEvalCtx.extractRootMotion = this.animPlayer.extractRootMotion;
-      this.animEvalCtx.animPlayer = this.animPlayer;
-      this.animEvalCtx.motionMatchingInput = this.mmPrePhysicsInputScratch;
-      this.animPipeline.evaluatePrePhysics(this.currentPose, this.animEvalCtx);
-
-      // Consume JustLanded edge trigger as soon as Motion Matching has entered a Lands bucket
-      // so the character never re-enters a Land clip twice or stalls when the player acts right after landing.
-      if (
-        (this.landLightTimer > 0 || this.landHeavyTimer > 0) &&
-        this.motionMatcher.getActiveDatabaseTags().includes('Lands')
-      ) {
-        this.landLightTimer = 0;
-        this.landHeavyTimer = 0;
-      }
-    } else {
-      this.animEvalCtx.motionMatchingInput = null;
-      this.animPlayer.update(simDt, this.currentPose);
-      this.animEvalCtx.lastEvaluatedSample = this.animPlayer.lastEvaluatedSample;
-    }
-    const rm = this.currentPose.rootMotionDelta;
-
-    const evalSample = isMM
-      ? (this.animEvalCtx.lastEvaluatedSample ??
-        this.motionMatcher.lastEvaluatedSample)
-      : this.animPlayer.lastEvaluatedSample;
-    if (evalSample) {
-      this.lastCurveValues = evalSample.clip.evaluateAllCurves(
-        evalSample.currTime,
-      );
-      if (simDt > 0) {
-        this.notifyRunner.step(
-          evalSample.clip,
-          evalSample.prevTime,
-          evalSample.currTime,
-          evalSample.weight,
-          simDt,
-          this.notifyCallbacks,
-        );
-      }
-    } else {
-      this.lastCurveValues = {};
-      this.notifyRunner.reset(this.notifyCallbacks, true);
-    }
-
-    if (simDt > 0) {
-      this.lastRMDelta = [rm.deltaPos.x, rm.deltaPos.y, rm.deltaPos.z];
-      this.lastRMSpeed = rm.deltaPos.length() / simDt;
-    }
-
-    // 4) Drive Rapier Character Controller (skipped here if already stepped pre-anim for air/takeoff)
-    if (!physicsFirstThisFrame) {
-      let worldMotionOverride:
-        | CharacterControllerWorldMotionOverride
-        | undefined;
-      if (isSteeredMM && simDt > 0) {
-        this.rootMotionSteerer.step(
-          {
-            dt: simDt,
-            rawDeltaPos: rm.deltaPos,
-            rawDeltaRot: rm.deltaRot,
-            charQuat: this.characterController.quaternion,
-            moveInputDir: controllerInput,
-            isGrounded: groundedNow,
-            isPivoting: isPivotingNow,
-            didJump: this.motionMatcher.didJumpThisFrame,
-            jumpBlendTime: this.motionMatcher.lastTransitionBlendTime,
-            targetMaxSpeed,
-            desiredFacingYaw,
-          },
-          this.steeredVelScratch,
-          this.steeredFacingScratch,
-        );
-        worldMotionOverride = this.worldMotionOverrideScratch;
-      }
-
-      const effectiveTurnOverride = isKinematicMM
-        ? 8.0
-        : isMM && useRMForController && !isSteeredMM
-          ? mmTurnSpeedOverride
-          : undefined;
-
-      this.characterController.update(
-        simDt,
-        controllerInput,
-        isSprinting,
-        jumpReq,
-        useRMForController,
-        rm,
-        this.animPlayer.isMontagePlaying(),
-        targetMaxSpeed,
-        effectiveTurnOverride,
-        worldMotionOverride,
-        desiredFacingYaw,
-      );
-
-      if (simDt > 0) {
-        this.rootMotionSteerer.syncWorldVelocity(this.characterController.velocity);
-      }
-
-      this.physics.step(simDt, outTriggerEvents);
-    }
-
-    this.characterRootGroup.position.copy(this.characterController.position);
-    this.characterRootGroup.quaternion.copy(
-      this.characterController.quaternion,
-    );
-    this.characterRootGroup.updateMatrixWorld(true);
-    _charWorldMat.copy(this.characterRootGroup.matrixWorld);
-
-    this.updateShadowFrustum(this.characterController.position);
-
-    // 5) Phase 2 (Post-Physics): FK + FootLockNode -> GroundFootIKNode -> LegIKSolverNode
-    this.animEvalCtx.dt = simDt;
-    this.animEvalCtx.physics = this.physics;
-    this.animEvalCtx.characterCollider = this.characterController.collider;
-    this.animEvalCtx.curveValues = this.lastCurveValues;
-    this.animEvalCtx.allowFootIK = this.enableFootIK;
-    this.animEvalCtx.allowFootLock = this.enableFootLock;
-    this.animEvalCtx.showIKRays = this.debugFlags.showIKRays;
-    this.animEvalCtx.showFootLockDebug = this.debugFlags.showFootLockDebug;
-    this.animEvalCtx.didTeleport = this.pendingPipelineTeleport;
-    this.pendingPipelineTeleport = false;
-    this.animEvalCtx.syncWorldTransform(
-      this.characterController.position,
-      this.characterController.quaternion,
-      _charWorldMat,
-      this.characterController.velocity,
-      this.characterController.isGrounded,
-      this.characterController.floorNormal,
-    );
-    this.animPipeline.evaluatePostPhysics(this.currentPose, this.animEvalCtx);
-
-    // 6) Upload Final Pose to SkinnedMesh(es)
-    for (const sm of this.currentAsset.skinnedMeshes) {
-      this.currentPose.applyToSkinnedMesh(sm, skeleton);
-    }
-
-    // 8) Update SpringArm Camera
-    this.springArm.update(
-      rawDt,
-      this.characterController.position,
-      this.physics,
-      this.characterController.collider,
-    );
-
-    // 9) Record Root Motion Breadcrumb Trail & 3D Debug Draw
-    if (simDt > 0) {
-      this.trailSampleTimer += simDt;
-      if (this.trailSampleTimer >= 0.035) {
-        this.trailSampleTimer = 0;
-        const p = this.characterController.position.clone();
-        p.y += 0.03;
-        if (
-          this.trailPoints.length === 0 ||
-          this.trailPoints[this.trailPoints.length - 1].distanceToSquared(p) >
-            0.0009
-        ) {
-          this.trailPoints.push(p);
-          if (this.trailPoints.length > this.maxTrailPoints) {
-            this.trailPoints.shift();
-          }
-        }
-      }
-    }
-
-    this.emitPlaygroundDebugVisuals();
+    return inp;
   }
 
-  private hasLocomotionRootMotion(): boolean {
-    const walk = this.animPlayer.clips.get(this.animPlayer.walkClipName);
-    const run = this.animPlayer.clips.get(this.animPlayer.runClipName);
-    return Boolean(walk?.hasRootMotion || run?.hasRootMotion);
+  private stepPlayerRuntimeWithCamera(
+    runtime: PlayerSimulationRuntime,
+    simDt: number,
+    rawDt: number,
+    outTriggerEvents?: TriggerOverlapEvent[],
+    updateLegacyShadowFrustum = false,
+  ): void {
+    runtime.syncDebugEvalFlags(
+      this.debugFlags.showIKRays,
+      this.debugFlags.showFootLockDebug,
+    );
+    const stepInput = this.fillPlayerStepInput(simDt, runtime);
+    runtime.step(stepInput, outTriggerEvents);
+
+    if (updateLegacyShadowFrustum) {
+      this.updateShadowFrustum(runtime.characterController.position);
+    }
+
+    this.springArm.update(
+      rawDt,
+      runtime.characterController.position,
+      runtime.physics,
+      runtime.characterController.collider,
+    );
+
+    runtime.emitDebugVisuals(this.debugDraw, this.debugFlags);
   }
 
   private updateShadowFrustum(focusPos: THREE.Vector3): void {
@@ -1893,121 +1505,6 @@ export class DojoEngine {
     this.mainDirLight.position.copy(_snappedShadowTarget).add(_keyLightOffset);
     this.mainDirLight.target.updateMatrixWorld();
     this.mainDirLight.updateMatrixWorld();
-  }
-
-  private computeSocketWorldMatrix(
-    sock: ModelSocketDef,
-    out: THREE.Matrix4,
-  ): boolean {
-    const skel = this.currentAsset.skeleton;
-    const boneIdx = skel.findBoneIndex(sock.boneName);
-    if (boneIdx < 0) return false;
-    this.currentPose.getComponentMatrix(boneIdx, _sockBoneCompMat);
-    _sockPos.set(sock.position[0], sock.position[1], sock.position[2]);
-    _sockEuler.set(
-      THREE.MathUtils.degToRad(sock.rotationEulerDeg[0]),
-      THREE.MathUtils.degToRad(sock.rotationEulerDeg[1]),
-      THREE.MathUtils.degToRad(sock.rotationEulerDeg[2]),
-      'XYZ',
-    );
-    _sockQuat.setFromEuler(_sockEuler);
-    _sockScale.set(sock.scale[0], sock.scale[1], sock.scale[2]);
-    _sockLocalMat.compose(_sockPos, _sockQuat, _sockScale);
-
-    out
-      .copy(_charWorldMat)
-      .multiply(_sockBoneCompMat)
-      .multiply(_sockLocalMat);
-    return true;
-  }
-
-  private emitPlaygroundDebugVisuals(): void {
-    const skeleton = this.currentAsset.skeleton;
-
-    if (this.debugFlags.showSkeleton) {
-      this.debugDraw.drawSkeleton(
-        this.currentPose,
-        skeleton,
-        _charWorldMat,
-        this.debugFlags.showJointAxes,
-      );
-    }
-
-    if (this.debugFlags.showSockets && this.currentAsset.meta?.sockets) {
-      for (const sock of this.currentAsset.meta.sockets) {
-        if (this.computeSocketWorldMatrix(sock, _sockWorldMat)) {
-          this.debugDraw.drawTransformAxes(_sockWorldMat, 0.14);
-          _hitboxWorldPos.setFromMatrixPosition(_sockWorldMat);
-          this.debugDraw.drawWireSphere(
-            _hitboxWorldPos,
-            0.026,
-            DOJO_PALETTE.orange400,
-            10,
-          );
-        }
-      }
-    }
-
-    if (this.debugFlags.showCapsule) {
-      this.debugDraw.drawWireCapsule(
-        this.characterController.position,
-        this.characterController.capsuleRadius,
-        this.characterController.capsuleHalfHeight,
-        this.characterController.isGrounded
-          ? DOJO_PALETTE.green500
-          : DOJO_PALETTE.yellow500,
-      );
-    }
-
-    if (this.debugFlags.showRootMotionTrail && this.trailPoints.length >= 2) {
-      for (let i = 1; i < this.trailPoints.length; i++) {
-        this.debugDraw.addLine(
-          this.trailPoints[i - 1],
-          this.trailPoints[i],
-          DOJO_PALETTE.orange500,
-        );
-      }
-    }
-
-    // Pipeline Post-Physics 3D Debug Visualization (FootLock anchors + Ground IK rays)
-    this.animPipeline.drawDebug(this.debugDraw, this.animEvalCtx);
-
-    // Motion Matching 3D Debug Visualization (Query Trajectory vs Matched Pose Features)
-    if (
-      this.animPlayer?.mode === 'motion_matching' &&
-      this.motionMatcher?.getIndex()
-    ) {
-      const mmIndex = this.motionMatcher.getIndex()!;
-      const mmRes = this.motionMatcher.lastResult;
-
-      if (this.debugFlags.showMMTrajectory) {
-        // Live Query Trajectory (History = red, Future = cobalt blue)
-        drawTransformTrajectoryDebug(
-          this.debugDraw,
-          this.motionMatcher.trajectoryPredictor.trajectory,
-          0.045,
-        );
-      }
-
-      if (mmRes?.valid && mmRes.poseIdx >= 0) {
-        const matchedVec = mmIndex.getPoseVectorSlice(mmRes.poseIdx);
-        drawFeatureVectorDebug(
-          this.debugDraw,
-          mmIndex.schema,
-          matchedVec,
-          this.characterController.position,
-          this.characterController.quaternion,
-          {
-            drawTrajectory: this.debugFlags.showMMTrajectory,
-            drawPoseBones: this.debugFlags.showMMPoseFeatures,
-            overrideColorHex: this.debugFlags.showMMTrajectory
-              ? undefined
-              : DOJO_PALETTE.green500,
-            heightOffset: 0.06,
-          },
-        );
-      }
-    }
   }
 
   // ==================== Scene & Prefab Multi-World Sessions (Edit + PIE) ====================
@@ -2076,11 +1573,12 @@ export class DojoEngine {
         kind,
         editWorld,
         pieWorld: null,
-        pieCharacterController: null,
-        piePlayerEntity: null,
+        piePlayer: null,
         viewportTools,
         playState: 'edit',
         selectedEntityId: null,
+        pieTransitionSeq: 0,
+        pieInitAbortController: null,
       };
       this.sceneSessions.set(sessionId, session);
     }
@@ -2152,7 +1650,7 @@ export class DojoEngine {
   public releaseSceneSession(sessionId: string): void {
     const session = this.sceneSessions.get(sessionId);
     if (!session) return;
-    if (session.playState !== 'edit') {
+    if (session.playState !== 'edit' || session.pieInitAbortController) {
       this.exitPlayMode(sessionId);
     }
     session.viewportTools.unbind();
@@ -2216,7 +1714,7 @@ export class DojoEngine {
       ? this.sceneSessions.get(sessionId)
       : this.getActiveSceneSession();
     if (!session) return;
-    if (session.playState !== 'edit' && session.pieCharacterController) {
+    if (session.playState !== 'edit' && session.piePlayer) {
       this.springArm.yaw = Math.PI;
       this.springArm.pitch = 0.34;
       return;
@@ -2270,139 +1768,312 @@ export class DojoEngine {
       this.rebuildAndNotifySnapshot();
       return;
     }
-    if (session.playState === 'playing') return;
+    if (session.playState === 'playing' || session.pieInitAbortController) {
+      return;
+    }
 
     const sourceDoc = session.editWorld.getSourceDoc();
     if (!sourceDoc) return;
 
-    // Ensure prefabs and scripts (including nested prefab scripts) are up to date before PIE
-    await dojoAssetManager.preloadAllPrefabs();
-    const scriptPaths = new Set<string>(scriptRegistry.listKnownPaths());
-    for (const e of sourceDoc.entities) {
-      for (const c of e.components) {
-        if (c.type === 'script' && c.script) {
-          scriptPaths.add(c.script);
+    const transitionSeq = ++session.pieTransitionSeq;
+    const initAbort = new AbortController();
+    session.pieInitAbortController = initAbort;
+    const onDisposeAbort = () => initAbort.abort();
+    this.disposeAbortController.signal.addEventListener(
+      'abort',
+      onDisposeAbort,
+      { once: true },
+    );
+
+    const isCancelled = () =>
+      this.isDisposed ||
+      transitionSeq !== session.pieTransitionSeq ||
+      initAbort.signal.aborted;
+
+    let pieWorld: DojoWorld | null = null;
+    let piePlayer: PlayerSimulationRuntime | null = null;
+    let loadedChar: DojoCharacterAsset | null = null;
+
+    try {
+      // Ensure prefabs and scripts (including nested prefab scripts) are up to date before PIE
+      await dojoAssetManager.preloadAllPrefabs(initAbort.signal);
+      if (isCancelled()) return;
+
+      const scriptPaths = new Set<string>(scriptRegistry.listKnownPaths());
+      for (const e of sourceDoc.entities) {
+        for (const c of e.components) {
+          if (c.type === 'script' && c.script) {
+            scriptPaths.add(c.script);
+          }
         }
       }
-    }
-    await scriptRegistry.preloadAll(Array.from(scriptPaths));
+      await scriptRegistry.preloadAll(Array.from(scriptPaths));
+      if (isCancelled()) return;
 
-    session.editWorld.editorCamera.enabled = false;
-    session.editWorld.editorCamera.unbind();
-    session.viewportTools.unbind();
+      session.editWorld.editorCamera.enabled = false;
+      session.editWorld.editorCamera.unbind();
+      session.viewportTools.unbind();
 
-    const aspect =
-      Math.max(1, this.lastViewportW) / Math.max(1, this.lastViewportH);
-    const pieWorld = new DojoWorld({
-      mode: 'play',
-      aspect,
-      renderer: this.renderer,
-      lfpUniforms: this.lfpUniforms,
-      studioBackdrop: session.kind === 'prefab',
-      prefabLookup: dojoAssetManager.getCachedPrefabDoc,
-      scriptResolver: (p) => scriptRegistry.getCached(p),
-      modelLoader: (p) => dojoAssetManager.loadModel(p),
-      inputApi: this.scriptInputApi,
-    });
-    // Copy editor camera framing so non-player scenes open at the exact same vantage point
-    pieWorld.editorCamera.target.copy(session.editWorld.editorCamera.target);
-    pieWorld.editorCamera.yaw = session.editWorld.editorCamera.yaw;
-    pieWorld.editorCamera.pitch = session.editWorld.editorCamera.pitch;
-    pieWorld.editorCamera.distance = session.editWorld.editorCamera.distance;
-    pieWorld.editorCamera.syncFromOrbit();
-
-    await pieWorld.loadScene(sourceDoc);
-
-    // Attach playable GASP character controller & AnimPipeline if scene contains a player entity
-    const playerEntity = pieWorld.findPrimaryPlayerEntity() ?? null;
-    let pieCC: CharacterController | null = null;
-    if (playerEntity && pieWorld.physics) {
-      const ccProps = playerEntity.getComponent('characterController')?.props ?? {};
-      pieCC = new CharacterController(pieWorld.physics, {
-        capsuleRadius: Number(ccProps.capsuleRadius ?? 0.32),
-        capsuleHalfHeight: Number(ccProps.capsuleHalfHeight ?? 0.58),
-        walkSpeed: Number(ccProps.walkSpeed ?? 2.0),
-        runSpeed: Number(ccProps.runSpeed ?? 5.0),
-        jumpSpeed: Number(ccProps.jumpSpeed ?? 6.8),
+      const aspect =
+        Math.max(1, this.lastViewportW) / Math.max(1, this.lastViewportH);
+      pieWorld = new DojoWorld({
+        mode: 'play',
+        aspect,
+        renderer: this.renderer,
+        lfpUniforms: this.lfpUniforms,
+        studioBackdrop: session.kind === 'prefab',
+        prefabLookup: dojoAssetManager.getCachedPrefabDoc,
+        scriptResolver: (p) => scriptRegistry.getCached(p),
+        modelLoader: (p) => dojoAssetManager.loadModel(p),
+        inputApi: this.scriptInputApi,
+        skipPlayerModelLoad: true,
       });
-      const startPos = playerEntity.transform.getWorldPosition();
-      const startQuat = playerEntity.transform.getWorldQuaternion();
-      pieCC.teleport(startPos.x, startPos.y, startPos.z);
-      pieCC.quaternion.copy(startQuat);
-      // Register player capsule collider with PhysicsWorld so TriggerZone sensors detect player!
-      pieWorld.physics.registerColliderEntity(
-        pieCC.collider,
-        playerEntity.id,
-        false,
-      );
+      // Copy editor camera framing so non-player scenes open at the exact same vantage point
+      pieWorld.editorCamera.target.copy(session.editWorld.editorCamera.target);
+      pieWorld.editorCamera.yaw = session.editWorld.editorCamera.yaw;
+      pieWorld.editorCamera.pitch = session.editWorld.editorCamera.pitch;
+      pieWorld.editorCamera.distance = session.editWorld.editorCamera.distance;
+      pieWorld.editorCamera.syncFromOrbit();
 
-      // Apply animPipeline component settings if authored on the player entity
-      const animProps = playerEntity.getComponent('animPipeline')?.props;
-      if (animProps) {
-        if (typeof animProps.extractRootMotion === 'boolean' && this.animPlayer) {
-          this.animPlayer.extractRootMotion = animProps.extractRootMotion;
-        }
-        if (typeof animProps.enableFootIK === 'boolean') {
-          this.enableFootIK = animProps.enableFootIK;
-        }
-        if (typeof animProps.enableFootLock === 'boolean') {
-          this.enableFootLock = animProps.enableFootLock;
-        }
-        if (
-          animProps.rotationMode === 'orient_to_movement' ||
-          animProps.rotationMode === 'strafe'
-        ) {
-          this.rotationMode = animProps.rotationMode;
-        }
+      await pieWorld.loadScene(sourceDoc);
+      if (isCancelled()) {
+        pieWorld.dispose();
+        pieWorld = null;
+        return;
       }
 
-      // Bind engine's live animated character onto PIE world while hiding static edit visual
-      playerEntity.visualGroup.visible = false;
-      this.physics = pieWorld.physics;
-      this.characterController = pieCC;
-      this.characterRootGroup.position.copy(startPos);
-      this.characterRootGroup.quaternion.copy(startQuat);
-      pieWorld.scene.add(this.characterRootGroup);
-      this.pendingPipelineTeleport = true;
-      this.trailPoints.length = 0;
+      // Reset all host transient input state before starting the new PIE simulation
+      this.keysDown.clear();
+      this.keysJustPressed.clear();
+      this.clearVirtualMoveInput();
+      this.rmbTargetLockHeld = false;
+      this.pendingStepFrames = 0;
 
-      // Sync directional light shadow follow target if scene has a directional light
-      const dirLightEntity = pieWorld
-        .getEntities()
-        .find((e) => e.lightObject instanceof THREE.DirectionalLight);
-      if (dirLightEntity?.lightObject instanceof THREE.DirectionalLight) {
-        pieWorld.scene.add(dirLightEntity.lightObject.target);
-      }
+      // Instantiate an ephemeral PlayerSimulationRuntime ONLY if this scene has a player entity
+      const playerEntity = pieWorld.findPrimaryPlayerEntity() ?? null;
+      if (playerEntity && pieWorld.physics) {
+        const modelPath =
+          typeof playerEntity.getComponent('modelMesh')?.props?.asset === 'string'
+            ? (playerEntity.getComponent('modelMesh')!.props!.asset as string)
+            : DEFAULT_PLAYGROUND_MODEL_PATH;
+        const ccProps =
+          playerEntity.getComponent('characterController')?.props ?? {};
+        const animProps = playerEntity.getComponent('animPipeline')?.props;
+        const blueprintPath =
+          typeof animProps?.blueprintAsset === 'string'
+            ? animProps.blueprintAsset
+            : '';
+        const explicitMotionPath =
+          typeof animProps?.motionAsset === 'string'
+            ? animProps.motionAsset
+            : '';
+        const animMode: AnimGraphMode =
+          animProps?.animMode === 'motion_matching' ||
+          animProps?.animMode === 'locomotion' ||
+          animProps?.animMode === 'manual_clip'
+            ? animProps.animMode
+            : explicitMotionPath
+              ? 'motion_matching'
+              : 'locomotion';
 
-      // Apply SpringArmCamera settings if present on player or camera entity
-      const armComp =
-        playerEntity.getComponent('springArmCamera') ??
-        pieWorld
+        try {
+          loadedChar = await this.loadCharacterAssetWithProgress(
+            modelPath,
+            initAbort.signal,
+          );
+        } catch (err) {
+          if (isCancelled() || isAbortError(err)) {
+            pieWorld.dispose();
+            pieWorld = null;
+            return;
+          }
+          loadedChar = createProceduralMannequin();
+        }
+        if (isCancelled()) {
+          disposeCharacterAsset(loadedChar);
+          loadedChar = null;
+          pieWorld.dispose();
+          pieWorld = null;
+          return;
+        }
+
+        let bpDoc: AnimBlueprintDoc | undefined;
+        if (blueprintPath) {
+          try {
+            bpDoc = await this.loadCachedBlueprintDoc(
+              blueprintPath,
+              initAbort.signal,
+            );
+          } catch (err) {
+            if (isCancelled() || isAbortError(err)) {
+              disposeCharacterAsset(loadedChar);
+              loadedChar = null;
+              pieWorld.dispose();
+              pieWorld = null;
+              return;
+            }
+            bpDoc = undefined;
+          }
+        }
+        if (isCancelled()) {
+          disposeCharacterAsset(loadedChar);
+          loadedChar = null;
+          pieWorld.dispose();
+          pieWorld = null;
+          return;
+        }
+
+        const walkSpeed = Number(ccProps.walkSpeed ?? 2.0);
+        const runSpeed = Number(ccProps.runSpeed ?? 5.0);
+        const sprintSpeed = Number(ccProps.sprintSpeed ?? 7.0);
+        const pieCC = new CharacterController(pieWorld.physics, {
+          capsuleRadius: Number(ccProps.capsuleRadius ?? 0.32),
+          capsuleHalfHeight: Number(ccProps.capsuleHalfHeight ?? 0.58),
+          walkSpeed,
+          runSpeed,
+          jumpSpeed: Number(ccProps.jumpSpeed ?? 6.8),
+        });
+        const startPos = playerEntity.transform.getWorldPosition();
+        const startQuat = playerEntity.transform.getWorldQuaternion();
+        pieCC.teleport(startPos.x, startPos.y, startPos.z);
+        pieCC.quaternion.copy(startQuat);
+        pieWorld.physics.registerColliderEntity(
+          pieCC.collider,
+          playerEntity.id,
+          false,
+        );
+
+        const blueprintMmNode = bpDoc?.nodes.find(
+          (n) => n.type === 'motion_matching' && n.enabled,
+        );
+        const blueprintMotionPath =
+          blueprintMmNode &&
+          typeof (blueprintMmNode.params as { sourcePath?: unknown }).sourcePath ===
+            'string'
+            ? ((blueprintMmNode.params as { sourcePath: string }).sourcePath ?? '')
+            : '';
+        const effectiveMotionPath = explicitMotionPath || blueprintMotionPath;
+
+        // Read-only compiled cache hit -> 0ms instant attach on PIE Run #2+
+        const cachedBundle =
+          animMode === 'motion_matching' && effectiveMotionPath
+            ? this.resolveCachedMotionBundle(
+                effectiveMotionPath,
+                loadedChar.skeleton,
+              )
+            : null;
+
+        playerEntity.visualGroup.visible = false;
+
+        const pieWorldRef = pieWorld;
+        piePlayer = new PlayerSimulationRuntime({
+          physics: pieWorld.physics,
+          characterController: pieCC,
+          skeleton: loadedChar.skeleton,
+          characterAsset: loadedChar,
+          ownsCharacterAsset: true,
+          mountScene: pieWorld.scene,
+          playerEntity,
+          initialBlueprintDoc: bpDoc,
+          initialBlueprintPath: blueprintPath,
+          initialMotionBundle: cachedBundle,
+          initialMotionAssetPath: effectiveMotionPath,
+          initialAnimMode: animMode,
+          extractRootMotion:
+            typeof animProps?.extractRootMotion === 'boolean'
+              ? animProps.extractRootMotion
+              : true,
+          enableFootIK:
+            typeof animProps?.enableFootIK === 'boolean'
+              ? animProps.enableFootIK
+              : true,
+          enableFootLock:
+            typeof animProps?.enableFootLock === 'boolean'
+              ? animProps.enableFootLock
+              : true,
+          rotationMode:
+            animProps?.rotationMode === 'orient_to_movement' ||
+            animProps?.rotationMode === 'strafe'
+              ? animProps.rotationMode
+              : 'orient_to_movement',
+          walkSpeed,
+          runSpeed,
+          sprintSpeed,
+          showMesh: this.debugFlags.showMesh,
+          lfpUniforms: this.lfpUniforms,
+          notifyCallbacks: this.createNotifyCallbacks(() =>
+            pieWorldRef.findPrimaryLightningSystem(),
+          ),
+        });
+        // Ownership transferred to piePlayer
+        loadedChar = null;
+
+        // Sync directional light shadow follow target if scene has a directional light
+        const dirLightEntity = pieWorld
           .getEntities()
-          .map((e) => e.getComponent('springArmCamera'))
-          .find(Boolean);
-      if (armComp?.props) {
-        if (typeof armComp.props.distance === 'number') {
-          this.springArm.targetArmLength = armComp.props.distance;
+          .find((e) => e.lightObject instanceof THREE.DirectionalLight);
+        if (dirLightEntity?.lightObject instanceof THREE.DirectionalLight) {
+          pieWorld.scene.add(dirLightEntity.lightObject.target);
         }
-        if (typeof armComp.props.heightOffset === 'number') {
-          this.springArm.pivotOffset.y = armComp.props.heightOffset;
+
+        // Snap SpringArmCamera cleanly to spawn so Frame 0 has zero carryover from prior PIE runs
+        const armComp =
+          playerEntity.getComponent('springArmCamera') ??
+          pieWorld
+            .getEntities()
+            .map((e) => e.getComponent('springArmCamera'))
+            .find(Boolean);
+        this.springArm.snapToTarget(startPos, {
+          yaw: Math.PI,
+          pitch: 0.34,
+          targetArmLength:
+            typeof armComp?.props?.distance === 'number'
+              ? armComp.props.distance
+              : 4.2,
+          pivotOffsetY:
+            typeof armComp?.props?.heightOffset === 'number'
+              ? armComp.props.heightOffset
+              : 1.38,
+          fov:
+            typeof armComp?.props?.fov === 'number'
+              ? armComp.props.fov
+              : 52,
+        });
+
+        // Cache miss (PIE Run #1): load Motion Matching asynchronously scoped to this piePlayer
+        if (
+          animMode === 'motion_matching' &&
+          effectiveMotionPath &&
+          !cachedBundle
+        ) {
+          this.triggerMotionDbLoadForRuntime(piePlayer, effectiveMotionPath);
         }
       }
-      this.springArm.yaw = Math.PI;
-      this.springArm.pitch = 0.34;
-    }
 
-    session.pieWorld = pieWorld;
-    session.pieCharacterController = pieCC;
-    session.piePlayerEntity = playerEntity;
-    session.playState = 'playing';
-    this.paused = false;
-    this.keysDown.clear();
-    this.syncSceneSessionInputRouting(session);
-    this.syncActiveLfpUniforms();
-    dojoConsole.info('PIE', `Started Play In Editor for "${sourceDoc.name}"`);
-    this.rebuildAndNotifySnapshot();
+      session.pieWorld = pieWorld;
+      session.piePlayer = piePlayer;
+      session.playState = 'playing';
+      this.paused = false;
+      this.syncSceneSessionInputRouting(session);
+      this.syncActiveLfpUniforms();
+      dojoConsole.info('PIE', `Started Play In Editor for "${sourceDoc.name}"`);
+      this.rebuildAndNotifySnapshot();
+    } catch (err) {
+      if (loadedChar) disposeCharacterAsset(loadedChar);
+      if (piePlayer) piePlayer.dispose();
+      if (pieWorld) pieWorld.dispose();
+      if (!isAbortError(err) && !isCancelled()) {
+        throw err;
+      }
+    } finally {
+      this.disposeAbortController.signal.removeEventListener(
+        'abort',
+        onDisposeAbort,
+      );
+      if (session.pieInitAbortController === initAbort) {
+        session.pieInitAbortController = null;
+      }
+    }
   }
 
   public pausePlayMode(sessionId?: string): void {
@@ -2434,30 +2105,44 @@ export class DojoEngine {
     const session = sessionId
       ? this.sceneSessions.get(sessionId)
       : this.getActiveSceneSession();
-    if (!session || session.playState === 'edit') return;
+    if (!session) return;
+
+    // Cancel any in-flight async enterPlayMode transition
+    session.pieTransitionSeq++;
+    if (session.pieInitAbortController) {
+      session.pieInitAbortController.abort();
+      session.pieInitAbortController = null;
+    }
+
+    const wasActive =
+      session.playState !== 'edit' ||
+      session.pieWorld !== null ||
+      session.piePlayer !== null;
+    if (!wasActive) return;
 
     this.springArm.exitPointerLock();
     this.springArm.enabled = false;
     this.keysDown.clear();
+    this.keysJustPressed.clear();
+    this.clearVirtualMoveInput();
     this.rmbTargetLockHeld = false;
+    this.pendingStepFrames = 0;
 
-    if (session.piePlayerEntity) {
-      if (this.characterRootGroup.parent === session.pieWorld?.scene) {
-        session.pieWorld.scene.remove(this.characterRootGroup);
-      }
-      this.scene.add(this.characterRootGroup);
-      if (this.legacyPhysics && this.legacyCharacterController) {
-        this.physics = this.legacyPhysics;
-        this.characterController = this.legacyCharacterController;
-      }
+    this.screenMessages.remove('mm_loading');
+    this.screenMessages.remove('mm_ready');
+    this.screenMessages.remove('mm_error');
+    this.screenMessages.remove('model_loading');
+    this.screenMessages.remove('viewport_pointer_lock');
+
+    // Fully destroy ephemeral PIE player runtime & PIE world (zero carryover to next PIE run)
+    if (session.piePlayer) {
+      session.piePlayer.dispose();
+      session.piePlayer = null;
     }
-
     if (session.pieWorld) {
       session.pieWorld.dispose();
       session.pieWorld = null;
     }
-    session.pieCharacterController = null;
-    session.piePlayerEntity = null;
     session.playState = 'edit';
     this.paused = false;
 
@@ -2476,11 +2161,11 @@ export class DojoEngine {
       if (session) {
         const world = session.pieWorld ?? session.editWorld;
         const cam =
-          session.pieWorld && session.pieCharacterController
+          session.pieWorld && session.piePlayer
             ? this.springArm.camera
             : world.activeCamera;
         const dbg =
-          session.pieWorld && session.pieCharacterController
+          session.pieWorld && session.piePlayer
             ? this.debugDraw.lineSegments
             : world.debugDraw?.lineSegments ?? this.debugDraw.lineSegments;
         this.lfpPipeline.render(world.scene, cam, dbg);
@@ -2517,7 +2202,7 @@ export class DojoEngine {
       session.editWorld.editorCamera.enabled = false;
       session.editWorld.editorCamera.unbind();
       session.viewportTools.unbind();
-      if (session.pieCharacterController) {
+      if (session.piePlayer) {
         this.springArm.enabled = true;
         session.pieWorld.editorCamera.enabled = false;
         session.pieWorld.editorCamera.unbind();
@@ -2554,12 +2239,7 @@ export class DojoEngine {
       this.pendingStepFrames -= 1;
     }
 
-    if (
-      session.pieCharacterController &&
-      session.piePlayerEntity &&
-      this.currentAsset &&
-      pieWorld.physics
-    ) {
+    if (session.piePlayer && !session.piePlayer.isDisposed && pieWorld.physics) {
       this.debugDraw.clear();
       this.pieTriggerEventsScratch.length = 0;
 
@@ -2567,14 +2247,12 @@ export class DojoEngine {
         pieWorld.prePhysicsStep(simDt);
       }
 
-      this.stepPlaygroundSimulation(simDt, rawDt, this.pieTriggerEventsScratch);
-
-      // Keep Player Entity transform synced with CharacterController for scripts & sensors
-      session.piePlayerEntity.object3d.position.copy(
-        session.pieCharacterController.position,
-      );
-      session.piePlayerEntity.object3d.quaternion.copy(
-        session.pieCharacterController.quaternion,
+      this.stepPlayerRuntimeWithCamera(
+        session.piePlayer,
+        simDt,
+        rawDt,
+        this.pieTriggerEventsScratch,
+        false,
       );
 
       pieWorld.postPhysicsStep(simDt, this.pieTriggerEventsScratch);
@@ -2819,7 +2497,11 @@ export class DojoEngine {
   }
 
   public getCurrentSkeleton(): DojoSkeleton | null {
-    return this.currentAsset?.skeleton ?? null;
+    return (
+      this.getAnyLivePlayerRuntime()?.skeleton ??
+      this.previewScene.getCharacterAsset()?.skeleton ??
+      null
+    );
   }
 
   private readonly _projCamFwd = new THREE.Vector3();
@@ -2828,17 +2510,19 @@ export class DojoEngine {
   private readonly _projCard = new THREE.Vector3();
 
   /**
-   * Projects a shoulder anchor and side-offset card anchor for the Playground
-   * character into viewport CSS pixel coordinates (zero allocations).
+   * Projects a shoulder anchor and side-offset card anchor for the active playable
+   * character (PIE or Legacy Playground) into viewport CSS pixel coordinates (zero allocations).
    */
   public projectCharacterChooserAnchor(
     out: CharacterScreenAnchor,
     sideOffsetMeters = 0.72,
     heightMeters = 1.42,
   ): boolean {
+    const runtime = this.getActivePlayerRuntime();
     if (
-      this.workspaceMode !== 'playground' ||
-      !this.characterController ||
+      !this.isPlayerControlActive() ||
+      !runtime ||
+      runtime.isDisposed ||
       !this.springArm ||
       !this.hostContainer
     ) {
@@ -2854,7 +2538,7 @@ export class DojoEngine {
     }
 
     this.springArm.getPlanarBasis(this._projCamFwd, this._projCamRight);
-    const pos = this.characterController.position;
+    const pos = runtime.characterController.position;
 
     // Leader origin near character's right shoulder
     this._projOrigin.set(
@@ -2898,12 +2582,14 @@ export class DojoEngine {
   }
 
   public setCrouching(crouching: boolean): void {
-    this.isCrouching = crouching;
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.isCrouching = crouching;
     this.rebuildAndNotifySnapshot();
   }
 
   public getCrouching(): boolean {
-    return this.isCrouching;
+    return this.getActivePlayerRuntime()?.isCrouching ?? false;
   }
 
   /**
@@ -2911,10 +2597,7 @@ export class DojoEngine {
    * Mirrors the Space-key path: the jump is consumed on the next simulated frame.
    */
   public requestJump(): void {
-    this.jumpQueued = true;
-    if (this.isCrouching) {
-      this.isCrouching = false;
-    }
+    this.getActivePlayerRuntime()?.requestJump();
   }
 
   /**
@@ -2958,16 +2641,16 @@ export class DojoEngine {
     return this.virtualMoveGait;
   }
 
-  private getEffectiveRotationMode(): CharacterRotationMode {
-    return this.rmbTargetLockHeld ? 'strafe' : this.rotationMode;
+  private getEffectiveRotationMode(
+    runtime: PlayerSimulationRuntime | null = this.getActivePlayerRuntime(),
+  ): CharacterRotationMode {
+    if (this.rmbTargetLockHeld) return 'strafe';
+    return runtime?.rotationMode ?? 'orient_to_movement';
   }
 
   private syncPointerLockScreenMessage(): void {
     const key = 'viewport_pointer_lock';
-    if (
-      !this.springArm.isPointerLocked ||
-      this.workspaceMode !== 'playground'
-    ) {
+    if (!this.springArm.isPointerLocked || !this.isPlayerControlActive()) {
       this.screenMessages.remove(key);
       return;
     }
@@ -3000,8 +2683,9 @@ export class DojoEngine {
   }
 
   public setRotationMode(mode: CharacterRotationMode): void {
-    if (this.rotationMode === mode) return;
-    this.rotationMode = mode;
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime || runtime.rotationMode === mode) return;
+    runtime.rotationMode = mode;
     const touchPrimary =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
@@ -3028,8 +2712,10 @@ export class DojoEngine {
   }
 
   public toggleRotationMode(): void {
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
     this.setRotationMode(
-      this.rotationMode === 'strafe' ? 'orient_to_movement' : 'strafe',
+      runtime.rotationMode === 'strafe' ? 'orient_to_movement' : 'strafe',
     );
   }
 
@@ -3041,32 +2727,68 @@ export class DojoEngine {
     return this.loadMotionMatchingDatabase(assetPath);
   }
 
-  public async loadMotionMatchingDatabase(dbPath: string): Promise<void> {
-    const seq = ++this.motionDbLoadSeq;
-    this.motionDbAbortController?.abort();
-    this.motionDbAbortController = null;
-    this.activeMotionDbPath = dbPath;
-    if (!this.currentAsset || !this.motionMatcher || this.isDisposed) return;
+  public async loadMotionMatchingDatabase(
+    dbPath: string,
+    options: { bypassCache?: boolean } = {},
+  ): Promise<void> {
+    if (options.bypassCache && dbPath) {
+      dojoMotionAssetCache.invalidateSource(dbPath);
+    }
+    const runtime = this.getAnyLivePlayerRuntime();
+    if (!runtime || runtime.isDisposed || this.isDisposed) return;
+    return this.loadMotionMatchingForRuntime(runtime, dbPath, options);
+  }
+
+  private async loadMotionMatchingForRuntime(
+    runtime: PlayerSimulationRuntime,
+    dbPath: string,
+    options: { bypassCache?: boolean } = {},
+  ): Promise<void> {
+    if (this.isDisposed || runtime.isDisposed) return;
+
+    const seq = ++runtime.motionDbLoadSeq;
+    const prevAbort = this.motionLoadAbortByRuntime.get(runtime);
+    if (prevAbort) {
+      prevAbort.abort();
+      this.motionLoadAbortByRuntime.delete(runtime);
+    }
+    runtime.activeMotionDbPath = dbPath;
+
     if (!dbPath) {
-      this.motionDbLoading = false;
+      runtime.motionDbLoading = false;
       this.screenMessages.remove('mm_loading');
       this.screenMessages.remove('mm_error');
-      this.motionMatcher.setIndex(null, '');
+      runtime.motionMatcher.setIndex(null, '');
       this.rebuildAndNotifySnapshot();
       return;
     }
-    const targetAsset = this.currentAsset;
-    const targetMatcher = this.motionMatcher;
+
+    // Read-only compiled cache hit -> instant 0ms attachment onto fresh MotionMatchingController
+    if (!options.bypassCache) {
+      const cached = dojoMotionAssetCache.get(dbPath, runtime.skeleton);
+      if (cached) {
+        runtime.motionDbLoading = false;
+        this.screenMessages.remove('mm_loading');
+        this.screenMessages.remove('mm_error');
+        runtime.attachMotionMatchingBundle(cached);
+        this.rebuildAndNotifySnapshot();
+        return;
+      }
+    }
+
     const loadAbort = new AbortController();
-    this.motionDbAbortController = loadAbort;
-    const onDisposeAbort = () => loadAbort.abort();
+    this.motionLoadAbortByRuntime.set(runtime, loadAbort);
+    const onParentAbort = () => loadAbort.abort();
     this.disposeAbortController.signal.addEventListener(
       'abort',
-      onDisposeAbort,
+      onParentAbort,
       { once: true },
     );
+    runtime.abortController.signal.addEventListener('abort', onParentAbort, {
+      once: true,
+    });
 
-    this.motionDbLoading = true;
+    runtime.motionDbLoading = true;
     const mmLabel = formatMotionAssetLabel(dbPath);
     let lastPhase: MotionLoadProgress['phase'] | null = null;
     let lastUiPushMs = 0;
@@ -3081,16 +2803,16 @@ export class DojoEngine {
       progress: 0,
     });
     this.rebuildAndNotifySnapshot();
+
     try {
       const bundle = await dojoAssetManager.loadAndBuildMotionRuntime(
         dbPath,
-        targetAsset.skeleton,
+        runtime.skeleton,
         (p: MotionLoadProgress) => {
           if (
             this.isDisposed ||
-            seq !== this.motionDbLoadSeq ||
-            this.currentAsset !== targetAsset ||
-            this.motionMatcher !== targetMatcher
+            runtime.isDisposed ||
+            seq !== runtime.motionDbLoadSeq
           ) {
             return;
           }
@@ -3103,7 +2825,9 @@ export class DojoEngine {
           lastPhase = p.phase;
           lastUiPushMs = now;
 
-          const pct = Math.round(Math.max(0, Math.min(1, p.phaseProgress)) * 100);
+          const pct = Math.round(
+            Math.max(0, Math.min(1, p.phaseProgress)) * 100,
+          );
           let text: string;
           let detail: string;
           switch (p.phase) {
@@ -3142,11 +2866,11 @@ export class DojoEngine {
         },
         loadAbort.signal,
       );
+
       if (
         this.isDisposed ||
-        seq !== this.motionDbLoadSeq ||
-        this.currentAsset !== targetAsset ||
-        this.motionMatcher !== targetMatcher
+        runtime.isDisposed ||
+        seq !== runtime.motionDbLoadSeq
       ) {
         return;
       }
@@ -3156,7 +2880,14 @@ export class DojoEngine {
         );
       }
 
-      this.motionDbLoading = false;
+      // Freeze & publish to read-only cache so subsequent PIE runs attach in 0ms
+      const frozenBundle = dojoMotionAssetCache.set(
+        dbPath,
+        runtime.skeleton,
+        bundle,
+      );
+
+      runtime.motionDbLoading = false;
       this.screenMessages.remove('mm_loading');
       const dlSec = (bundle.downloadTimeMs / 1000).toFixed(1);
       const idxSec = (bundle.indexBuildTimeMs / 1000).toFixed(2);
@@ -3191,33 +2922,33 @@ export class DojoEngine {
           detail: `DL ${dlSec}s${sizeStr} · Index ${idxSec}s`,
         });
       }
-      targetMatcher.setChooserRuntime(bundle);
-      if (this.characterController) {
-        targetMatcher.resetState(
-          this.characterController.position,
-          this.characterController.quaternion,
-        );
-      }
+
+      runtime.attachMotionMatchingBundle(frozenBundle);
       this.rebuildAndNotifySnapshot();
     } catch (err) {
       if (
         this.isDisposed ||
-        seq !== this.motionDbLoadSeq ||
+        runtime.isDisposed ||
+        seq !== runtime.motionDbLoadSeq ||
         isAbortError(err)
       ) {
         return;
       }
-      this.motionDbLoading = false;
+      runtime.motionDbLoading = false;
       this.screenMessages.remove('mm_loading');
       this.rebuildAndNotifySnapshot();
       throw err;
     } finally {
       this.disposeAbortController.signal.removeEventListener(
         'abort',
-        onDisposeAbort,
+        onParentAbort,
       );
-      if (this.motionDbAbortController === loadAbort) {
-        this.motionDbAbortController = null;
+      runtime.abortController.signal.removeEventListener(
+        'abort',
+        onParentAbort,
+      );
+      if (this.motionLoadAbortByRuntime.get(runtime) === loadAbort) {
+        this.motionLoadAbortByRuntime.delete(runtime);
       }
     }
   }
@@ -3225,24 +2956,16 @@ export class DojoEngine {
   public setMotionMatchingOverrides(
     patch: Partial<MotionMatchingRuntimeOverrides>,
   ): void {
-    if (!this.motionMatcher) return;
-    this.motionMatcher.setOverrides(patch);
-    if (patch.driveMode !== undefined && this.characterController) {
-      this.rootMotionSteerer.syncWorldVelocity(this.characterController.velocity);
-    }
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.setMotionMatchingOverrides(patch);
     this.rebuildAndNotifySnapshot();
   }
 
   public resetMotionMatching(): void {
-    if (!this.motionMatcher || !this.characterController) return;
-    this.smoothedCharVel.set(0, 0, 0);
-    this.rootMotionSteerer.reset();
-    this.animPipeline.reset();
-    this.pendingPipelineTeleport = true;
-    this.motionMatcher.resetState(
-      this.characterController.position,
-      this.characterController.quaternion,
-    );
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.resetMotionMatching();
     this.rebuildAndNotifySnapshot();
   }
 
@@ -3303,32 +3026,31 @@ export class DojoEngine {
   }
 
   public setAnimMode(mode: AnimGraphMode): void {
-    if (!this.animPlayer) return;
-    this.animPlayer.mode = mode;
-    this.animPipeline.reset();
-    this.pendingPipelineTeleport = true;
-    if (mode === 'motion_matching' && this.motionMatcher && this.characterController) {
-      this.motionMatcher.resetState(
-        this.characterController.position,
-        this.characterController.quaternion,
-      );
-      if (
-        !this.motionMatcher.getIndex() &&
-        !this.motionDbLoading &&
-        this.activeMotionDbPath
-      ) {
-        void this.loadMotionMatchingDatabase(this.activeMotionDbPath).catch(() => {});
-      }
+    const runtime = this.getAnyLivePlayerRuntime();
+    if (!runtime || runtime.isDisposed) return;
+    runtime.animPlayer.mode = mode;
+    runtime.resetMotionMatching();
+    if (
+      mode === 'motion_matching' &&
+      !runtime.motionMatcher.getIndex() &&
+      !runtime.motionDbLoading &&
+      runtime.activeMotionDbPath
+    ) {
+      void this.loadMotionMatchingForRuntime(
+        runtime,
+        runtime.activeMotionDbPath,
+      ).catch(() => {});
     }
     this.rebuildAndNotifySnapshot();
   }
 
   public setManualClip(clipName: string): void {
-    if (!this.animPlayer) return;
-    this.animPlayer.setManualOverrideClip(null);
-    this.animPlayer.showBindPose = false;
-    this.animPlayer.manualClipName = clipName;
-    this.animPlayer.seekManualClip(0);
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.animPlayer.setManualOverrideClip(null);
+    runtime.animPlayer.showBindPose = false;
+    runtime.animPlayer.manualClipName = clipName;
+    runtime.animPlayer.seekManualClip(0);
     this.rebuildAndNotifySnapshot();
   }
 
@@ -3338,13 +3060,16 @@ export class DojoEngine {
       this.rebuildAndNotifySnapshot();
       return;
     }
-    if (!this.animPlayer) return;
-    this.animPlayer.seekManualClip(time);
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.animPlayer.seekManualClip(time);
     if (this.paused) {
-      this.animPlayer.update(0, this.currentPose);
-      this.currentPose.computeComponentSpace(this.currentAsset.skeleton);
-      for (const sm of this.currentAsset.skinnedMeshes) {
-        this.currentPose.applyToSkinnedMesh(sm, this.currentAsset.skeleton);
+      runtime.animPlayer.update(0, runtime.currentPose);
+      runtime.currentPose.computeComponentSpace(runtime.skeleton);
+      if (runtime.characterAsset) {
+        for (const sm of runtime.characterAsset.skinnedMeshes) {
+          runtime.currentPose.applyToSkinnedMesh(sm, runtime.skeleton);
+        }
       }
     }
     this.rebuildAndNotifySnapshot();
@@ -3355,36 +3080,48 @@ export class DojoEngine {
       this.previewScene.extractRootMotion = enabled;
       if (!enabled) this.previewScene.resetTransform();
       this.previewScene.evaluateImmediate();
-    } else if (this.animPlayer) {
-      this.animPlayer.extractRootMotion = enabled;
+    } else {
+      const runtime = this.getActivePlayerRuntime();
+      if (runtime) {
+        runtime.animPlayer.extractRootMotion = enabled;
+      }
     }
     this.rebuildAndNotifySnapshot();
   }
 
   public setLockInPlaceWhenNoExtract(enabled: boolean): void {
-    if (!this.animPlayer) return;
-    this.animPlayer.lockInPlaceWhenNoExtract = enabled;
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.animPlayer.lockInPlaceWhenNoExtract = enabled;
     this.rebuildAndNotifySnapshot();
   }
 
   public setEnableFootIK(enabled: boolean): void {
-    this.enableFootIK = enabled;
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.enableFootIK = enabled;
     this.rebuildAndNotifySnapshot();
   }
 
   public setEnableFootLock(enabled: boolean): void {
-    this.enableFootLock = enabled;
-    this.animPipeline.setFootLockEnabled(enabled);
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.setEnableFootLock(enabled);
     this.rebuildAndNotifySnapshot();
   }
 
   public setFootLockParams(patch: Partial<FootLockNodeParams>): void {
-    this.animPipeline.patchFootLockParams(patch);
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.setFootLockParams(patch);
     this.rebuildAndNotifySnapshot();
   }
 
   public getActiveAnimBlueprintPath(): string {
-    return this.activeBlueprintPath;
+    return (
+      this.getAnyLivePlayerRuntime()?.activeBlueprintPath ??
+      DEFAULT_ANIM_BLUEPRINT_PATH
+    );
   }
 
   public applyAnimBlueprintDoc(
@@ -3392,38 +3129,23 @@ export class DojoEngine {
     assetPath?: string,
     syncMotionSource = true,
   ): void {
-    if (assetPath !== undefined) {
-      this.activeBlueprintPath = assetPath;
-    }
-    this.animPipeline.loadBlueprint(doc, assetPath);
-
-    const flNode = this.animPipeline.getFootLockNode();
-    if (flNode) {
-      this.enableFootLock = flNode.enabled;
+    if (assetPath) {
+      const norm = assetPath.replace(/\\/g, '/').replace(/^\/+/, '');
+      this.blueprintDocCache.set(norm, structuredClone(doc));
     }
 
-    const mmParams = this.animPipeline.getMotionMatchingParams();
-    const inertParams = this.animPipeline.getInertializationParams();
-    if (this.motionMatcher) {
-      const overridePatch: Partial<MotionMatchingRuntimeOverrides> = {};
-      if (mmParams) {
-        overridePatch.driveMode = mmParams.driveMode;
-        overridePatch.searchMode = mmParams.searchMode;
-        overridePatch.enablePlayRateWarping = mmParams.enablePlayRateWarping;
-      }
-      if (inertParams) {
-        overridePatch.useInertialization = inertParams.mode === 'inertialization';
-        overridePatch.blendTime = inertParams.blendTime;
-      }
-      if (Object.keys(overridePatch).length > 0) {
-        this.motionMatcher.setOverrides(overridePatch);
-      }
+    const runtime = this.getAnyLivePlayerRuntime();
+    if (runtime && !runtime.isDisposed) {
+      const nextMotionSource = runtime.applyAnimBlueprintDoc(doc, assetPath);
       if (
         syncMotionSource &&
-        mmParams?.sourcePath &&
-        mmParams.sourcePath !== this.activeMotionDbPath
+        nextMotionSource &&
+        nextMotionSource !== runtime.activeMotionDbPath
       ) {
-        void this.loadMotionMatchingDatabase(mmParams.sourcePath).catch(() => {});
+        void this.loadMotionMatchingForRuntime(
+          runtime,
+          nextMotionSource,
+        ).catch(() => {});
       }
     }
 
@@ -3434,8 +3156,8 @@ export class DojoEngine {
     assetPath: string,
     syncMotionSource = true,
   ): Promise<void> {
-    const seq = ++this.blueprintLoadSeq;
-    this.activeBlueprintPath = assetPath;
+    const runtime = this.getAnyLivePlayerRuntime();
+    const seq = runtime ? ++runtime.blueprintLoadSeq : 0;
     if (!assetPath) {
       this.applyAnimBlueprintDoc(
         createDefaultAnimBlueprintDoc(),
@@ -3448,15 +3170,19 @@ export class DojoEngine {
       assetPath,
       this.disposeAbortController.signal,
     );
-    if (this.isDisposed || seq !== this.blueprintLoadSeq) return;
+    if (this.isDisposed) return;
+    if (runtime && (runtime.isDisposed || seq !== runtime.blueprintLoadSeq)) {
+      return;
+    }
     this.applyAnimBlueprintDoc(doc, assetPath, syncMotionSource);
   }
 
   public triggerAttackMontage(): void {
-    if (!this.animPlayer) return;
-    if (this.animPlayer.attackClipName) {
-      this.animPlayer.mode = 'locomotion';
-      this.animPlayer.triggerMontage(this.animPlayer.attackClipName);
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    if (runtime.animPlayer.attackClipName) {
+      runtime.animPlayer.mode = 'locomotion';
+      runtime.animPlayer.triggerMontage(runtime.animPlayer.attackClipName);
     }
   }
 
@@ -3466,33 +3192,23 @@ export class DojoEngine {
       this.rebuildAndNotifySnapshot();
       return;
     }
-    if (!this.characterController) return;
-    this.characterController.teleport(0, 0.05, 0);
-    this.characterController.quaternion.identity();
-    this.wasGrounded = this.characterController.isGrounded;
-    this.airTime = 0;
-    this.lastAirVerticalSpeed = 0;
-    this.landLightTimer = 0;
-    this.landHeavyTimer = 0;
-    this.pivotHoldTimer = 0;
-    this.smoothedCharVel.set(0, 0, 0);
-    this.rootMotionSteerer.reset();
-    this.animPipeline.reset();
-    this.pendingPipelineTeleport = true;
-    this.trailPoints.length = 0;
-    if (this.motionMatcher) {
-      this.motionMatcher.resetState(
-        this.characterController.position,
-        this.characterController.quaternion,
-      );
-    }
+    const runtime = this.getActivePlayerRuntime();
+    if (!runtime) return;
+    runtime.resetPosition();
+    this.springArm.snapToTarget(runtime.characterController.position, {
+      yaw: Math.PI,
+      pitch: 0.34,
+      targetArmLength: this.springArm.targetArmLength,
+      pivotOffsetY: this.springArm.pivotOffset.y,
+    });
     this.rebuildAndNotifySnapshot();
   }
 
   public setDebugFlags(partial: Partial<DebugFlags>): void {
     this.debugFlags = { ...this.debugFlags, ...partial };
-    if (this.currentAsset) {
-      this.currentAsset.rootObject.visible = this.debugFlags.showMesh;
+    this.legacyPlayerRuntime?.setMeshVisible(this.debugFlags.showMesh);
+    for (const s of this.sceneSessions.values()) {
+      s.piePlayer?.setMeshVisible(this.debugFlags.showMesh);
     }
     const previewChar = this.previewScene.getCharacterAsset();
     if (previewChar) {
@@ -3570,13 +3286,16 @@ export class DojoEngine {
         characterAsset.clips.push(c);
       }
       this.playgroundModelLoadSeq++;
-      this.mountPlaygroundCharacter(characterAsset);
+      await this.mountLegacyPlaygroundCharacter(characterAsset);
       this.resetCharacterPosition();
-    } else if (extraClips.length > 0 && this.animPlayer) {
-      for (const c of extraClips) {
-        this.animPlayer.addClip(c);
+    } else if (extraClips.length > 0) {
+      const runtime = this.getActivePlayerRuntime();
+      if (runtime) {
+        for (const c of extraClips) {
+          runtime.animPlayer.addClip(c);
+        }
+        runtime.animPlayer.autoBindStandardClips();
       }
-      this.animPlayer.autoBindStandardClips();
     }
     this.rebuildAndNotifySnapshot();
   }
@@ -3598,44 +3317,18 @@ export class DojoEngine {
       { once: true },
     );
 
-    const modelLabel = modelPath.split('/').pop() ?? modelPath;
-    let lastUiMs = 0;
-    this.screenMessages.add(`Downloading Model · ${modelLabel}`, {
-      key: 'model_loading',
-      duration: Infinity,
-      severity: 'info',
-      detail: '0%',
-      progress: 0,
-    });
-    this.rebuildAndNotifySnapshot();
     let asset: DojoCharacterAsset;
     try {
-      asset = await dojoAssetManager.loadModel(
+      asset = await this.loadCharacterAssetWithProgress(
         modelPath,
-        (p: ByteDownloadProgress) => {
-          if (this.isDisposed || seq !== this.playgroundModelLoadSeq) return;
-          const now = performance.now();
-          const hasTotal = typeof p.totalBytes === 'number' && p.totalBytes > 0;
-          const ratio = hasTotal ? Math.min(1, p.loadedBytes / p.totalBytes!) : 0;
-          const done = hasTotal && p.loadedBytes >= p.totalBytes!;
-          if (!done && now - lastUiMs < 80) return;
-          lastUiMs = now;
-          const detail = hasTotal
-            ? `${formatByteSize(p.loadedBytes)} / ${formatByteSize(p.totalBytes!)} · ${Math.round(ratio * 100)}%`
-            : formatByteSize(p.loadedBytes);
-          this.screenMessages.add(`Downloading Model · ${modelLabel}`, {
-            key: 'model_loading',
-            duration: Infinity,
-            severity: 'info',
-            detail,
-            progress: hasTotal ? ratio : undefined,
-          });
-          this.rebuildAndNotifySnapshot();
-        },
         modelAbort.signal,
       );
     } catch (err) {
-      if (this.isDisposed || seq !== this.playgroundModelLoadSeq || isAbortError(err)) {
+      if (
+        this.isDisposed ||
+        seq !== this.playgroundModelLoadSeq ||
+        isAbortError(err)
+      ) {
         return;
       }
       throw err;
@@ -3648,7 +3341,6 @@ export class DojoEngine {
         this.modelLoadAbortController = null;
       }
       if (!this.isDisposed && seq === this.playgroundModelLoadSeq) {
-        this.screenMessages.remove('model_loading');
         this.rebuildAndNotifySnapshot();
       }
     }
@@ -3656,7 +3348,7 @@ export class DojoEngine {
       disposeCharacterAsset(asset);
       return;
     }
-    this.mountPlaygroundCharacter(asset);
+    await this.mountLegacyPlaygroundCharacter(asset);
     this.resetCharacterPosition();
   }
 
@@ -3671,8 +3363,9 @@ export class DojoEngine {
   public resetToProceduralMannequin(): void {
     this.playgroundModelLoadSeq++;
     const procedural = createProceduralMannequin();
-    this.mountPlaygroundCharacter(procedural);
-    this.resetCharacterPosition();
+    void this.mountLegacyPlaygroundCharacter(procedural).then(() => {
+      this.resetCharacterPosition();
+    });
   }
 
   // ==================== Store Subscription API ====================
@@ -3836,7 +3529,8 @@ export class DojoEngine {
   }
 
   private rebuildAndNotifySnapshot(): void {
-    const next = this.buildSnapshot(Boolean(this.currentAsset));
+    const runtime = this.getActivePlayerRuntime();
+    const next = this.buildSnapshot(Boolean(runtime && !runtime.isDisposed));
     if (areSnapshotsShallowEqual(this.snapshotCache, next)) {
       return;
     }
@@ -3855,62 +3549,6 @@ export class DojoEngine {
     const snapPieTime = activeSession?.pieWorld
       ? Number(activeSession.pieWorld.elapsedTime.toFixed(2))
       : 0;
-
-    if (
-      !ready ||
-      !this.currentAsset ||
-      !this.animPlayer ||
-      !this.characterController
-    ) {
-      return {
-        ready: false,
-        workspaceMode: this.workspaceMode,
-        playState: snapPlayState,
-        activeSceneSessionId: this.activeSceneSessionId,
-        activeWorldEntityCount: snapEntityCount,
-        pieElapsedTime: snapPieTime,
-        fps: 0,
-        frameTimeMs: 0,
-        paused: this.paused,
-        timeScale: this.timeScale,
-        assetName: 'Initializing...',
-        boneCount: 0,
-        bones: EMPTY_BONES,
-        clips: EMPTY_CLIPS,
-        meshSummaries: EMPTY_MESHES,
-        materialNames: EMPTY_STRINGS,
-        highlightedBoneName: null,
-        animMode: 'motion_matching',
-        activeStateLabel: '-',
-        manualClipName: '',
-        currentTime: 0,
-        duration: 1,
-        normalizedTime: 0,
-        activeSampleRate: 60,
-        locomotionParam: 0,
-        extractRootMotion: true,
-        lockInPlaceWhenNoExtract: false,
-        enableFootIK: this.enableFootIK,
-        enableFootLock: this.enableFootLock,
-        rotationMode: this.getEffectiveRotationMode(),
-        isGrounded: true,
-        position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
-        speedHorizontal: 0,
-        lastRootMotionDelta: this.reuseVec3Tuple(prev?.lastRootMotionDelta, 0, 0, 0),
-        lastRootMotionSpeed: 0,
-        activeClipMatchReport: null,
-        activeNotifyStates: EMPTY_NOTIFY_STATES,
-        recentNotifyLogs: EMPTY_NOTIFY_LOGS,
-        curveValues: EMPTY_CURVE_VALUES,
-        debugFlags: this.debugFlags,
-        lfpStyle: this.playgroundLfpSettings,
-        lightningEnabled: this.lightningEnabled,
-        lightningIntensity: this.lightningIntensity,
-        motionMatching: EMPTY_MM_SNAPSHOT,
-        animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
-        screenMessages: this.screenMessages.getSnapshot(),
-      };
-    }
 
     if (this.isInPreviewMode()) {
       const pChar = this.previewScene.getCharacterAsset();
@@ -3951,7 +3589,7 @@ export class DojoEngine {
         lockInPlaceWhenNoExtract: false,
         enableFootIK: false,
         enableFootLock: false,
-        rotationMode: this.getEffectiveRotationMode(),
+        rotationMode: this.getEffectiveRotationMode(null),
 
         isGrounded: true,
         position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
@@ -3986,39 +3624,92 @@ export class DojoEngine {
       };
     }
 
-    const rawMmSnap = this.motionMatcher
-      ? this.motionMatcher.getDebugSnapshot(
-          this.animPlayer.mode === 'motion_matching',
-        )
-      : EMPTY_MM_SNAPSHOT;
+    const runtime = this.getActivePlayerRuntime();
+    if (!ready || !runtime || runtime.isDisposed) {
+      return {
+        ready: Boolean(activeWorld),
+        workspaceMode: this.workspaceMode,
+        playState: snapPlayState,
+        activeSceneSessionId: this.activeSceneSessionId,
+        activeWorldEntityCount: snapEntityCount,
+        pieElapsedTime: snapPieTime,
+        fps: this.currentFps,
+        frameTimeMs: this.reportedFrameMs,
+        paused: this.paused,
+        timeScale: this.timeScale,
+        assetName: activeWorld?.getSourceDoc()?.name ?? 'Scene',
+        boneCount: 0,
+        bones: EMPTY_BONES,
+        clips: EMPTY_CLIPS,
+        meshSummaries: EMPTY_MESHES,
+        materialNames: EMPTY_STRINGS,
+        highlightedBoneName: null,
+        animMode: 'motion_matching',
+        activeStateLabel: snapPlayState === 'edit' ? 'Edit Mode' : '-',
+        manualClipName: '',
+        currentTime: 0,
+        duration: 1,
+        normalizedTime: 0,
+        activeSampleRate: 60,
+        locomotionParam: 0,
+        extractRootMotion: true,
+        lockInPlaceWhenNoExtract: false,
+        enableFootIK: true,
+        enableFootLock: true,
+        rotationMode: this.getEffectiveRotationMode(null),
+        isGrounded: true,
+        position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
+        speedHorizontal: 0,
+        lastRootMotionDelta: this.reuseVec3Tuple(prev?.lastRootMotionDelta, 0, 0, 0),
+        lastRootMotionSpeed: 0,
+        activeClipMatchReport: null,
+        activeNotifyStates: EMPTY_NOTIFY_STATES,
+        recentNotifyLogs: EMPTY_NOTIFY_LOGS,
+        curveValues: EMPTY_CURVE_VALUES,
+        debugFlags: this.debugFlags,
+        lfpStyle: activeWorld ? activeWorld.lfpSettings : this.playgroundLfpSettings,
+        lightningEnabled: this.lightningEnabled,
+        lightningIntensity: this.lightningIntensity,
+        motionMatching: EMPTY_MM_SNAPSHOT,
+        animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
+        screenMessages: this.screenMessages.getSnapshot(),
+      };
+    }
+
+    const rawMmSnap = runtime.motionMatcher.getDebugSnapshot(
+      runtime.animPlayer.mode === 'motion_matching',
+    );
     const mmSnap =
-      !rawMmSnap.databasePath && this.motionDbLoading && this.activeMotionDbPath
+      !rawMmSnap.databasePath &&
+      runtime.motionDbLoading &&
+      runtime.activeMotionDbPath
         ? {
             ...rawMmSnap,
-            databasePath: this.activeMotionDbPath,
+            databasePath: runtime.activeMotionDbPath,
             databaseName: 'Loading...',
           }
         : rawMmSnap;
     const summary =
-      this.animPlayer.mode === 'motion_matching'
+      runtime.animPlayer.mode === 'motion_matching'
         ? {
             activeLabel: mmSnap.active
               ? `MM: ${mmSnap.currentClipName} (#${mmSnap.currentPoseIdx})`
-              : this.motionDbLoading
+              : runtime.motionDbLoading
                 ? 'Motion Matching (Loading...)'
                 : 'Motion Matching (No DB)',
             normalizedTime: 0,
             duration: 1,
             currentTime: mmSnap.currentTime,
           }
-        : this.animPlayer.getActiveSummary();
-    const pos = this.characterController.position;
-    const vel = this.characterController.velocity;
+        : runtime.animPlayer.getActiveSummary();
+    const pos = runtime.characterController.position;
+    const vel = runtime.characterController.velocity;
     const speedH = Math.hypot(vel.x, vel.z);
-    const activeManual = this.animPlayer.getActiveManualClip();
+    const activeManual = runtime.animPlayer.getActiveManualClip();
     const matchReport = activeManual
-      ? activeManual.getSkeletonMatchReport(this.currentAsset.skeleton)
+      ? activeManual.getSkeletonMatchReport(runtime.skeleton)
       : null;
+    const charAsset = runtime.characterAsset;
 
     return {
       ready: true,
@@ -4032,32 +3723,32 @@ export class DojoEngine {
       paused: this.paused,
       timeScale: this.timeScale,
 
-      assetName: this.currentAsset.name,
-      assetPath: this.currentAsset.assetPath,
-      boneCount: this.currentAsset.skeleton.boneCount,
-      bones: this.getCachedBonesSummary(this.currentAsset.skeleton),
-      clips: this.getCachedClipsSummary(this.animPlayer.clips.values()),
-      modelMeta: this.currentAsset.meta,
-      meshSummaries: this.currentAsset.meshSummaries ?? EMPTY_MESHES,
-      materialNames: this.currentAsset.materialNames ?? EMPTY_STRINGS,
+      assetName: charAsset?.name ?? 'Character',
+      assetPath: charAsset?.assetPath,
+      boneCount: runtime.skeleton.boneCount,
+      bones: this.getCachedBonesSummary(runtime.skeleton),
+      clips: this.getCachedClipsSummary(runtime.animPlayer.clips.values()),
+      modelMeta: charAsset?.meta,
+      meshSummaries: charAsset?.meshSummaries ?? EMPTY_MESHES,
+      materialNames: charAsset?.materialNames ?? EMPTY_STRINGS,
       highlightedBoneName: null,
 
-      animMode: this.animPlayer.mode,
+      animMode: runtime.animPlayer.mode,
       activeStateLabel: summary.activeLabel,
-      manualClipName: this.animPlayer.manualClipName,
+      manualClipName: runtime.animPlayer.manualClipName,
       currentTime: summary.currentTime,
       duration: summary.duration,
       normalizedTime: summary.normalizedTime,
       activeSampleRate: activeManual?.sampleRate ?? 60,
-      locomotionParam: this.animPlayer.locomotionParam,
+      locomotionParam: runtime.animPlayer.locomotionParam,
 
-      extractRootMotion: this.animPlayer.extractRootMotion,
-      lockInPlaceWhenNoExtract: this.animPlayer.lockInPlaceWhenNoExtract,
-      enableFootIK: this.enableFootIK,
-      enableFootLock: this.enableFootLock,
-      rotationMode: this.getEffectiveRotationMode(),
+      extractRootMotion: runtime.animPlayer.extractRootMotion,
+      lockInPlaceWhenNoExtract: runtime.animPlayer.lockInPlaceWhenNoExtract,
+      enableFootIK: runtime.enableFootIK,
+      enableFootLock: runtime.enableFootLock,
+      rotationMode: this.getEffectiveRotationMode(runtime),
 
-      isGrounded: this.characterController.isGrounded,
+      isGrounded: runtime.characterController.isGrounded,
       position: this.reuseVec3Tuple(
         prev?.position,
         Number(pos.x.toFixed(2)),
@@ -4066,21 +3757,24 @@ export class DojoEngine {
       ),
       speedHorizontal: Number(speedH.toFixed(2)),
       lastRootMotionDelta:
-        prev && tuplesEqual3(prev.lastRootMotionDelta, this.lastRMDelta)
+        prev && tuplesEqual3(prev.lastRootMotionDelta, runtime.lastRMDelta)
           ? prev.lastRootMotionDelta
-          : this.lastRMDelta,
-      lastRootMotionSpeed: Number(this.lastRMSpeed.toFixed(2)),
+          : runtime.lastRMDelta,
+      lastRootMotionSpeed: Number(runtime.lastRMSpeed.toFixed(2)),
 
       activeClipMatchReport: matchReport,
       activeNotifyStates: this.reuseNotifyStates(
         prev?.activeNotifyStates,
-        this.notifyRunner.getActiveStates(),
+        runtime.notifyRunner.getActiveStates(),
       ),
       recentNotifyLogs: this.reuseNotifyLogs(
         prev?.recentNotifyLogs,
-        this.notifyRunner.getRecentLogs(),
+        runtime.notifyRunner.getRecentLogs(),
       ),
-      curveValues: this.reuseCurveValues(prev?.curveValues, this.lastCurveValues),
+      curveValues: this.reuseCurveValues(
+        prev?.curveValues,
+        runtime.lastCurveValues,
+      ),
 
       debugFlags: this.debugFlags,
       lfpStyle: activeWorld ? activeWorld.lfpSettings : this.playgroundLfpSettings,
@@ -4089,7 +3783,7 @@ export class DojoEngine {
       motionMatching: mmSnap,
       animBlueprint: this.reuseAnimBlueprintSnapshot(
         prev?.animBlueprint,
-        this.animPipeline.getDebugSnapshot(this.animEvalCtx),
+        runtime.animPipeline.getDebugSnapshot(runtime.animEvalCtx),
       ),
       screenMessages: this.screenMessages.getSnapshot(),
     };

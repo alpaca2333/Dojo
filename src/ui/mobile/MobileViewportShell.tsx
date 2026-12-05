@@ -26,6 +26,11 @@ export const MobileViewportShell = memo(function MobileViewportShell({
   const [gait, setGait] = useState<MotionGait>('run');
 
   useEffect(() => {
+    engine.setWorkspaceMode('playground');
+    void engine.ensureLegacyPlaygroundReady();
+  }, [engine]);
+
+  useEffect(() => {
     engine.setVirtualMoveGait(gait);
   }, [engine, gait]);
 

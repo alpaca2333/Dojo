@@ -302,6 +302,8 @@ export class MotionMatchingController {
     this.wantedPlayRate = 1.0;
     this.elapsedSinceSearch = 999;
     this.jumpCount = 0;
+    this.transitionSeq = 0;
+    this.clock = 0;
     this.lastResult = null;
     this.lastEvaluatedSample = null;
     this.didJumpThisFrame = false;

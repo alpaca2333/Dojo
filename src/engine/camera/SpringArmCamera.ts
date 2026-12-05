@@ -290,6 +290,48 @@ export class SpringArmCamera {
   }
 
   /**
+   * Immediately snaps the spring arm pivot, arm length, orientation, and camera
+   * transform to a fresh spawn target with zero smoothing carryover from prior PIE runs.
+   */
+  public snapToTarget(
+    targetFootPos: THREE.Vector3,
+    options?: {
+      yaw?: number;
+      pitch?: number;
+      targetArmLength?: number;
+      pivotOffsetY?: number;
+      fov?: number;
+    },
+  ): void {
+    this.yaw = options?.yaw ?? Math.PI;
+    this.pitch = options?.pitch ?? 0.34;
+    this.targetArmLength = options?.targetArmLength ?? 4.2;
+    this.currentArmLength = this.targetArmLength;
+    this.pivotOffset.set(0, options?.pivotOffsetY ?? 1.38, 0);
+    if (options?.fov !== undefined && Number.isFinite(options.fov)) {
+      this.camera.fov = options.fov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.smoothedPivot.addVectors(targetFootPos, this.pivotOffset);
+    this.isDragging = false;
+    this.setRightButtonDown(false);
+
+    // Synchronize camera world matrix immediately so Frame 0 planar basis is exact
+    const cosPitch = Math.cos(this.pitch);
+    _offset.set(
+      Math.sin(this.yaw) * cosPitch,
+      Math.sin(this.pitch),
+      Math.cos(this.yaw) * cosPitch,
+    );
+    _rayDir.copy(_offset).normalize();
+    this.camera.position
+      .copy(this.smoothedPivot)
+      .addScaledVector(_rayDir, this.currentArmLength);
+    this.camera.lookAt(this.smoothedPivot);
+    this.camera.updateMatrixWorld(true);
+  }
+
+  /**
    * Returns camera-planar forward and right unit vectors on the XZ plane for WASD input.
    */
   public getPlanarBasis(
