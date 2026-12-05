@@ -11,6 +11,7 @@ import {
   IconBlueprint,
   IconChevronDown,
   IconClose,
+  IconCode,
   IconCompass,
   IconCube,
   IconDatabase,
@@ -20,7 +21,9 @@ import {
   IconFilm,
   IconFolder,
   IconPlus,
+  IconPrefab,
   IconRefresh,
+  IconScene,
   IconSchema,
   IconSearch,
   IconTrash,
@@ -81,7 +84,7 @@ function getZoomMetrics(zoom: number): {
     const t = zoom / 33;
     return {
       tier: 'compact',
-      minCardWidth: Math.round(168 + t * 52),
+      minCardWidth: Math.round(188 + t * 52),
       cardHeight: Math.round(52 + t * 10),
       metaHeight: 0,
     };
@@ -114,11 +117,24 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export const DOJO_ASSET_DRAG_MIME = 'application/x-dojo-asset';
+
+type AssetBrowserKindFilter =
+  | 'all'
+  | 'world'
+  | 'script'
+  | 'model'
+  | 'animation'
+  | 'motion';
+
 function matchesKindFilter(
   entry: AssetEntry,
-  kindFilter: 'all' | 'model' | 'animation' | 'motion',
+  kindFilter: AssetBrowserKindFilter,
 ): boolean {
   if (kindFilter === 'all') return true;
+  if (kindFilter === 'world') {
+    return entry.kind === 'scene' || entry.kind === 'prefab';
+  }
   if (kindFilter === 'motion') {
     return (
       entry.kind === 'pose_schema' ||
@@ -137,6 +153,24 @@ function getAssetTypeMeta(kind: AssetEntry['kind']): {
   fullTypeLabel: string;
 } {
   switch (kind) {
+    case 'scene':
+      return {
+        accentClass: 'ue-scene',
+        badgeLabel: 'SCENE',
+        fullTypeLabel: 'Scene / Level',
+      };
+    case 'prefab':
+      return {
+        accentClass: 'ue-prefab',
+        badgeLabel: 'PREFAB',
+        fullTypeLabel: 'Prefab',
+      };
+    case 'script':
+      return {
+        accentClass: 'ue-script',
+        badgeLabel: 'TS',
+        fullTypeLabel: 'TypeScript Script',
+      };
     case 'model':
       return {
         accentClass: 'ue-model',
@@ -182,6 +216,31 @@ function getAssetTypeMeta(kind: AssetEntry['kind']): {
   }
 }
 
+function renderAssetTypeIcon(kind: AssetEntry['kind'], size: number) {
+  switch (kind) {
+    case 'scene':
+      return <IconScene size={size} />;
+    case 'prefab':
+      return <IconPrefab size={size} />;
+    case 'script':
+      return <IconCode size={size} />;
+    case 'model':
+      return <IconCube size={size} />;
+    case 'animation':
+      return <IconFilm size={size} />;
+    case 'pose_schema':
+      return <IconSchema size={size} />;
+    case 'normalization_set':
+      return <IconActivity size={size} />;
+    case 'motion_chooser':
+      return <IconCompass size={size} />;
+    case 'anim_blueprint':
+      return <IconBlueprint size={size} />;
+    case 'motion_db':
+      return <IconDatabase size={size} />;
+  }
+}
+
 export const AssetBrowser = memo(function AssetBrowser({
   catalog,
   loading,
@@ -201,7 +260,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   const canGoBack = navHistory.index > 0;
   const canGoForward = navHistory.index < navHistory.stack.length - 1;
 
-  const [kindFilter, setKindFilter] = useState<'all' | 'model' | 'animation' | 'motion'>('all');
+  const [kindFilter, setKindFilter] = useState<AssetBrowserKindFilter>('all');
   const [query, setQuery] = useState('');
   const [zoom, setZoom] = useState<number>(readInitialZoom);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -514,8 +573,11 @@ export const AssetBrowser = memo(function AssetBrowser({
   const tileWidth = tier === 'compact' ? 0 : Math.min(minCardWidth, innerWidth);
   const cardHeight =
     tier === 'compact' ? baseCardHeight : tileWidth + metaHeight;
+  const compactThumbSize = Math.round(36 + (zoom / 33) * 6);
   const assetIconSize =
-    tier === 'compact' ? 12 : Math.max(44, Math.round(tileWidth * 0.56));
+    tier === 'compact'
+      ? Math.round(20 + (zoom / 33) * 4)
+      : Math.max(44, Math.round(tileWidth * 0.56));
   const folderIconSize =
     tier === 'compact'
       ? Math.round(32 + (zoom / 33) * 6)
@@ -682,6 +744,75 @@ export const AssetBrowser = memo(function AssetBrowser({
     }
   };
 
+  const handleCreateScene = async (baseDir: string = selectedDir) => {
+    const raw = window.prompt('New Scene Name:', 'NewScene');
+    if (!raw) return;
+    const clean = raw.trim().replace(/[\\/]+/g, '');
+    if (!clean) return;
+    try {
+      const createdPath = await dojoAssetManager.createSceneAsset(
+        baseDir || 'scenes',
+        clean,
+      );
+      await onRefresh();
+      onToast(`Created assets/${createdPath}`, 'success');
+      const refreshed = await dojoAssetManager.listAssets();
+      const createdEntry = refreshed.entries.find((e) => e.path === createdPath);
+      if (createdEntry) onOpenAsset(createdEntry);
+    } catch (err) {
+      onToast(
+        `Create scene failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  };
+
+  const handleCreatePrefab = async (baseDir: string = selectedDir) => {
+    const raw = window.prompt('New Prefab Name:', 'NewPrefab');
+    if (!raw) return;
+    const clean = raw.trim().replace(/[\\/]+/g, '');
+    if (!clean) return;
+    try {
+      const createdPath = await dojoAssetManager.createPrefabAsset(
+        baseDir || 'prefabs',
+        clean,
+      );
+      await onRefresh();
+      onToast(`Created assets/${createdPath}`, 'success');
+      const refreshed = await dojoAssetManager.listAssets();
+      const createdEntry = refreshed.entries.find((e) => e.path === createdPath);
+      if (createdEntry) onOpenAsset(createdEntry);
+    } catch (err) {
+      onToast(
+        `Create prefab failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  };
+
+  const handleCreateScript = async (baseDir: string = selectedDir) => {
+    const raw = window.prompt('New TypeScript Script Name:', 'NewBehavior');
+    if (!raw) return;
+    const clean = raw.trim().replace(/[\\/]+/g, '');
+    if (!clean) return;
+    try {
+      const createdPath = await dojoAssetManager.createScriptAsset(
+        baseDir || 'scripts',
+        clean,
+      );
+      await onRefresh();
+      onToast(`Created assets/${createdPath}`, 'success');
+      const refreshed = await dojoAssetManager.listAssets();
+      const createdEntry = refreshed.entries.find((e) => e.path === createdPath);
+      if (createdEntry) onOpenAsset(createdEntry);
+    } catch (err) {
+      onToast(
+        `Create script failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  };
+
   const handleCreateAnimBlueprint = async (baseDir: string = selectedDir) => {
     const raw = window.prompt(
       'New Animation Blueprint Name:',
@@ -830,6 +961,29 @@ export const AssetBrowser = memo(function AssetBrowser({
                 ],
               },
               {
+                title: 'World & Gameplay',
+                items: [
+                  {
+                    id: 'new_scene',
+                    label: 'Scene / Level...',
+                    icon: <IconScene size={11} />,
+                    onSelect: () => void handleCreateScene(),
+                  },
+                  {
+                    id: 'new_prefab',
+                    label: 'Prefab...',
+                    icon: <IconPrefab size={11} />,
+                    onSelect: () => void handleCreatePrefab(),
+                  },
+                  {
+                    id: 'new_script',
+                    label: 'TypeScript Script...',
+                    icon: <IconCode size={11} />,
+                    onSelect: () => void handleCreateScript(),
+                  },
+                ],
+              },
+              {
                 title: 'Motion Matching',
                 items: [
                   {
@@ -923,11 +1077,13 @@ export const AssetBrowser = memo(function AssetBrowser({
         </div>
 
         <div className="dojo-browser-right">
-          <div style={{ width: 204 }}>
+          <div style={{ width: 296 }}>
             <SegmentedControl
               value={kindFilter}
               options={[
                 { value: 'all', label: 'All' },
+                { value: 'world', label: 'Worlds' },
+                { value: 'script', label: 'Scripts' },
                 { value: 'model', label: 'Models' },
                 { value: 'animation', label: 'Anims' },
                 { value: 'motion', label: 'Motion' },
@@ -1126,6 +1282,29 @@ export const AssetBrowser = memo(function AssetBrowser({
                       label: 'Import Assets...',
                       icon: <IconUpload size={11} />,
                       onSelect: () => fileInputRef.current?.click(),
+                    },
+                  ],
+                },
+                {
+                  title: 'World & Gameplay',
+                  items: [
+                    {
+                      id: 'new_scene_ctx',
+                      label: 'New Scene / Level...',
+                      icon: <IconScene size={11} />,
+                      onSelect: () => void handleCreateScene(selectedDir),
+                    },
+                    {
+                      id: 'new_prefab_ctx',
+                      label: 'New Prefab...',
+                      icon: <IconPrefab size={11} />,
+                      onSelect: () => void handleCreatePrefab(selectedDir),
+                    },
+                    {
+                      id: 'new_script_ctx',
+                      label: 'New TypeScript Script...',
+                      icon: <IconCode size={11} />,
+                      onSelect: () => void handleCreateScript(selectedDir),
                     },
                   ],
                 },
@@ -1350,10 +1529,31 @@ export const AssetBrowser = memo(function AssetBrowser({
                     });
                   };
 
+                  const thumbUrl = entry.thumbnailPath
+                    ? `/assets/${entry.thumbnailPath
+                        .split('/')
+                        .map(encodeURIComponent)
+                        .join('/')}?v=${Math.floor(entry.mtimeMs)}`
+                    : null;
+
+                  const onAssetDragStart = (e: React.DragEvent) => {
+                    e.dataTransfer.setData(
+                      DOJO_ASSET_DRAG_MIME,
+                      JSON.stringify({
+                        path: entry.path,
+                        kind: entry.kind,
+                        name: entry.name,
+                      }),
+                    );
+                    e.dataTransfer.effectAllowed = 'copy';
+                  };
+
                   if (tier === 'compact') {
                     return (
                       <div
                         key={key}
+                        draggable
+                        onDragStart={onAssetDragStart}
                         className={`dojo-asset-card compact ${accentClass} ${isSelected ? 'selected' : ''}`}
                         style={{ height: cardHeight }}
                         title={`${entry.name} (${fullTypeLabel}) · assets/${entry.path}`}
@@ -1364,34 +1564,52 @@ export const AssetBrowser = memo(function AssetBrowser({
                         <span
                           className={`dojo-asset-card-accent-left ${accentClass}`}
                         />
-                        <div className="dojo-asset-card-name multiline">
-                          {entry.name}
+                        <div
+                          className={`dojo-asset-compact-thumb ${accentClass} ${thumbUrl ? 'has-image' : ''}`}
+                          style={{
+                            width: compactThumbSize,
+                            height: compactThumbSize,
+                          }}
+                        >
+                          {thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={entry.name}
+                              className="dojo-asset-card-img"
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          ) : (
+                            renderAssetTypeIcon(entry.kind, assetIconSize)
+                          )}
                         </div>
-                        <div className="dojo-asset-compact-foot">
-                          <span className={`dojo-pill-badge ${accentClass}`}>
-                            {badgeLabel}
-                          </span>
-                          {entry.metaPath && (
-                            <span className="dojo-pill-badge ue-meta">META</span>
-                          )}
-                          {isOpened && (
-                            <span className="dojo-status-dot orange" />
-                          )}
+                        <div className="dojo-asset-compact-body">
+                          <div className="dojo-asset-card-name multiline">
+                            {entry.name}
+                          </div>
+                          <div className="dojo-asset-compact-foot">
+                            <span className={`dojo-pill-badge ${accentClass}`}>
+                              {badgeLabel}
+                            </span>
+                            {entry.metaPath && (
+                              <span className="dojo-pill-badge ue-meta">
+                                META
+                              </span>
+                            )}
+                            {isOpened && (
+                              <span className="dojo-status-dot orange" />
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
                   }
 
-                  const thumbUrl = entry.thumbnailPath
-                    ? `/assets/${entry.thumbnailPath
-                        .split('/')
-                        .map(encodeURIComponent)
-                        .join('/')}?v=${Math.floor(entry.mtimeMs)}`
-                    : null;
-
                   return (
                     <div
                       key={key}
+                      draggable
+                      onDragStart={onAssetDragStart}
                       className={`dojo-asset-card ${tier} ${accentClass} ${isSelected ? 'selected' : ''}`}
                       style={{ height: cardHeight }}
                       title={`${entry.name} (${fullTypeLabel}) · assets/${entry.path}`}
@@ -1410,20 +1628,8 @@ export const AssetBrowser = memo(function AssetBrowser({
                             loading="lazy"
                             decoding="async"
                           />
-                        ) : entry.kind === 'model' ? (
-                          <IconCube size={assetIconSize} />
-                        ) : entry.kind === 'animation' ? (
-                          <IconFilm size={assetIconSize} />
-                        ) : entry.kind === 'pose_schema' ? (
-                          <IconSchema size={assetIconSize} />
-                        ) : entry.kind === 'normalization_set' ? (
-                          <IconActivity size={assetIconSize} />
-                        ) : entry.kind === 'motion_chooser' ? (
-                          <IconCompass size={assetIconSize} />
-                        ) : entry.kind === 'anim_blueprint' ? (
-                          <IconBlueprint size={assetIconSize} />
                         ) : (
-                          <IconDatabase size={assetIconSize} />
+                          renderAssetTypeIcon(entry.kind, assetIconSize)
                         )}
 
                         <div className="dojo-asset-thumb-badges">

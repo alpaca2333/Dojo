@@ -6,6 +6,27 @@ export interface RaycastHit {
   toi: number;
   point: THREE.Vector3;
   normal: THREE.Vector3;
+  entityId?: string;
+}
+
+export interface PhysicsWorldCreateOptions {
+  buildDefaultGym?: boolean;
+  gravity?: [number, number, number];
+}
+
+export interface EntityPhysicsHandle {
+  entityId: string;
+  body: RAPIER.RigidBody;
+  collider: RAPIER.Collider;
+  bodyType: 'fixed' | 'dynamic' | 'kinematic';
+  isTrigger: boolean;
+  offset: [number, number, number];
+}
+
+export interface TriggerOverlapEvent {
+  type: 'enter' | 'exit';
+  triggerEntityId: string;
+  otherEntityId: string;
 }
 
 export class PhysicsWorld {
@@ -15,18 +36,29 @@ export class PhysicsWorld {
   public readonly gymGroup = new THREE.Group();
   public readonly dummyPosition = new THREE.Vector3(0, 0, 5.5);
 
+  private readonly eventQueue: RAPIER.EventQueue;
+  private readonly colliderToEntity = new Map<number, string>();
+  private readonly sensorHandles = new Set<number>();
+  private readonly entityHandles = new Map<string, EntityPhysicsHandle>();
+  private disposed = false;
+
   private readonly reusableRay = new RAPIER.Ray(
     { x: 0, y: 0, z: 0 },
     { x: 0, y: -1, z: 0 },
   );
 
-  private constructor(world: RAPIER.World) {
+  private constructor(world: RAPIER.World, buildDefaultGym: boolean) {
     this.world = world;
+    this.eventQueue = new RAPIER.EventQueue(true);
     this.gymGroup.name = 'DojoGymEnvironment';
-    this.buildTestGym();
+    if (buildDefaultGym) {
+      this.buildTestGym();
+    }
   }
 
-  public static async create(): Promise<PhysicsWorld> {
+  public static async create(
+    options: PhysicsWorldCreateOptions = {},
+  ): Promise<PhysicsWorld> {
     if (!PhysicsWorld.initialized) {
       if (!PhysicsWorld.initPromise) {
         PhysicsWorld.initPromise = RAPIER.init()
@@ -40,14 +72,229 @@ export class PhysicsWorld {
       }
       await PhysicsWorld.initPromise;
     }
-    const world = new RAPIER.World({ x: 0, y: -16.0, z: 0 });
-    return new PhysicsWorld(world);
+    const g = options.gravity ?? [0, -16.0, 0];
+    const world = new RAPIER.World({ x: g[0], y: g[1], z: g[2] });
+    return new PhysicsWorld(world, options.buildDefaultGym ?? true);
   }
 
-  public step(dt: number): void {
-    if (dt <= 0) return;
+  public setGravity(gravity: [number, number, number]): void {
+    if (this.disposed) return;
+    this.world.gravity = { x: gravity[0], y: gravity[1], z: gravity[2] };
+  }
+
+  public registerColliderEntity(
+    collider: RAPIER.Collider,
+    entityId: string,
+    isTrigger = false,
+  ): void {
+    this.colliderToEntity.set(collider.handle, entityId);
+    if (isTrigger) {
+      this.sensorHandles.add(collider.handle);
+    }
+  }
+
+  public unregisterColliderEntity(collider: RAPIER.Collider): void {
+    this.colliderToEntity.delete(collider.handle);
+    this.sensorHandles.delete(collider.handle);
+  }
+
+  public createEntityPhysics(params: {
+    entityId: string;
+    bodyType: 'fixed' | 'dynamic' | 'kinematic';
+    position: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+    shape: 'box' | 'sphere' | 'capsule' | 'cylinder';
+    size?: [number, number, number];
+    radius?: number;
+    height?: number;
+    offset?: [number, number, number];
+    friction?: number;
+    restitution?: number;
+    mass?: number;
+    linearDamping?: number;
+    angularDamping?: number;
+    gravityScale?: number;
+    lockRotations?: boolean;
+    isTrigger?: boolean;
+  }): EntityPhysicsHandle {
+    this.removeEntityPhysics(params.entityId);
+
+    let bodyDesc: RAPIER.RigidBodyDesc;
+    if (params.bodyType === 'dynamic') {
+      bodyDesc = RAPIER.RigidBodyDesc.dynamic();
+    } else if (params.bodyType === 'kinematic') {
+      bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased();
+    } else {
+      bodyDesc = RAPIER.RigidBodyDesc.fixed();
+    }
+
+    const offset: [number, number, number] = params.offset ?? [0, 0, 0];
+    const worldOffset = new THREE.Vector3(offset[0], offset[1], offset[2]).applyQuaternion(
+      params.quaternion,
+    );
+
+    bodyDesc
+      .setTranslation(
+        params.position.x + worldOffset.x,
+        params.position.y + worldOffset.y,
+        params.position.z + worldOffset.z,
+      )
+      .setRotation({
+        x: params.quaternion.x,
+        y: params.quaternion.y,
+        z: params.quaternion.z,
+        w: params.quaternion.w,
+      });
+
+    if (params.bodyType === 'dynamic') {
+      if (typeof params.linearDamping === 'number') {
+        bodyDesc.setLinearDamping(params.linearDamping);
+      }
+      if (typeof params.angularDamping === 'number') {
+        bodyDesc.setAngularDamping(params.angularDamping);
+      }
+      if (typeof params.gravityScale === 'number') {
+        bodyDesc.setGravityScale(params.gravityScale);
+      }
+      if (params.lockRotations) {
+        bodyDesc.lockRotations();
+      }
+    }
+
+    const body = this.world.createRigidBody(bodyDesc);
+
+    let colDesc: RAPIER.ColliderDesc;
+    const size = params.size ?? [1, 1, 1];
+    const radius = Math.max(0.02, params.radius ?? 0.5);
+    const height = Math.max(0.04, params.height ?? 1.0);
+
+    switch (params.shape) {
+      case 'sphere':
+        colDesc = RAPIER.ColliderDesc.ball(radius);
+        break;
+      case 'capsule':
+        colDesc = RAPIER.ColliderDesc.capsule(Math.max(0.01, height * 0.5), radius);
+        break;
+      case 'cylinder':
+        colDesc = RAPIER.ColliderDesc.cylinder(Math.max(0.01, height * 0.5), radius);
+        break;
+      case 'box':
+      default:
+        colDesc = RAPIER.ColliderDesc.cuboid(
+          Math.max(0.01, size[0] * 0.5),
+          Math.max(0.01, size[1] * 0.5),
+          Math.max(0.01, size[2] * 0.5),
+        );
+        break;
+    }
+
+    if (typeof params.friction === 'number') {
+      colDesc.setFriction(params.friction);
+    }
+    if (typeof params.restitution === 'number') {
+      colDesc.setRestitution(params.restitution);
+    }
+    if (params.bodyType === 'dynamic' && typeof params.mass === 'number') {
+      colDesc.setMass(Math.max(0.01, params.mass));
+    }
+    const isTrigger = Boolean(params.isTrigger);
+    if (isTrigger) {
+      colDesc.setSensor(true);
+    }
+    colDesc.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
+
+    const collider = this.world.createCollider(colDesc, body);
+    this.registerColliderEntity(collider, params.entityId, isTrigger);
+
+    const handle: EntityPhysicsHandle = {
+      entityId: params.entityId,
+      body,
+      collider,
+      bodyType: params.bodyType,
+      isTrigger,
+      offset,
+    };
+    this.entityHandles.set(params.entityId, handle);
+    return handle;
+  }
+
+  public removeEntityPhysics(entityId: string): void {
+    const existing = this.entityHandles.get(entityId);
+    if (!existing) return;
+    this.unregisterColliderEntity(existing.collider);
+    if (!this.disposed) {
+      try {
+        this.world.removeRigidBody(existing.body);
+      } catch {
+        // ignore if already removed
+      }
+    }
+    this.entityHandles.delete(entityId);
+  }
+
+  public getEntityPhysics(entityId: string): EntityPhysicsHandle | undefined {
+    return this.entityHandles.get(entityId);
+  }
+
+  public getAllEntityPhysics(): IterableIterator<EntityPhysicsHandle> {
+    return this.entityHandles.values();
+  }
+
+  public step(dt: number, outTriggerEvents?: TriggerOverlapEvent[]): void {
+    if (this.disposed || dt <= 0) return;
     this.world.timestep = Math.min(dt, 1 / 20);
+    this.world.step(this.eventQueue);
+
+    if (outTriggerEvents) {
+      this.eventQueue.drainCollisionEvents((h1, h2, started) => {
+        const e1 = this.colliderToEntity.get(h1);
+        const e2 = this.colliderToEntity.get(h2);
+        if (!e1 || !e2 || e1 === e2) return;
+        const s1 = this.sensorHandles.has(h1);
+        const s2 = this.sensorHandles.has(h2);
+        if (s1) {
+          outTriggerEvents.push({
+            type: started ? 'enter' : 'exit',
+            triggerEntityId: e1,
+            otherEntityId: e2,
+          });
+        }
+        if (s2) {
+          outTriggerEvents.push({
+            type: started ? 'enter' : 'exit',
+            triggerEntityId: e2,
+            otherEntityId: e1,
+          });
+        }
+      });
+    } else {
+      this.eventQueue.drainCollisionEvents(() => {});
+    }
+  }
+
+  /** Updates broad-phase / query BVH so immediate raycasts succeed on frame 0. */
+  public flushQueryPipeline(): void {
+    if (this.disposed) return;
+    this.world.timestep = 0;
     this.world.step();
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.entityHandles.clear();
+    this.colliderToEntity.clear();
+    this.sensorHandles.clear();
+    try {
+      this.eventQueue.free();
+    } catch {
+      // ignore
+    }
+    try {
+      this.world.free();
+    } catch {
+      // ignore
+    }
   }
 
   public raycast(
@@ -56,6 +303,7 @@ export class PhysicsWorld {
     maxDist: number,
     excludeCollider?: RAPIER.Collider,
   ): RaycastHit | null {
+    if (this.disposed) return null;
     this.reusableRay.origin = { x: origin.x, y: origin.y, z: origin.z };
     this.reusableRay.dir = {
       x: direction.x,
@@ -82,6 +330,7 @@ export class PhysicsWorld {
         hit.normal.y,
         hit.normal.z,
       ).normalize(),
+      entityId: this.colliderToEntity.get(hit.collider.handle),
     };
   }
 

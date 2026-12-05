@@ -12,6 +12,13 @@
 
 ```text
 assets/
+├── scenes/
+│   └── Playground.dscene.json      # 场景 / 关卡资产（启动默认打开）
+├── prefabs/
+│   ├── Player_Mannequin.dprefab.json
+│   └── SlidingGate.dprefab.json    # 可嵌套预制体资产
+├── scripts/
+│   └── SlidingDoor.ts              # defineScript TypeScript 玩法脚本
 ├── models/
 │   ├── SKM_SchoolGirl.glb          # 模型二进制资产
 │   └── SKM_SchoolGirl.dmesh.json   # 同级模型伴生配置（资产浏览器自动归并到模型卡片）
@@ -42,8 +49,8 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
   - **一等公民视口面板（`src/ui/viewport/ViewportPanel.tsx`）**：3D Viewport 作为可拖拽/停靠/悬浮的独立 Dock Panel，顶部内嵌 28px 极简工具条（`View Mode`、`Show` 聚类下拉、回正、FPS），底层通过 `DojoEngine.attachViewport` + `ResizeObserver` 实现 WebGL 上下文零重建保活。
   - **底部状态栏（26px）**：左侧 `Content Drawer` 入口（快捷键 `Cmd/Ctrl + Space`），右侧极简操作提示。
 - **编辑器注册表（`src/ui/editors/AssetEditorRegistry.ts`）**：
-  - 定义统一组件契约 `AssetEditorProps`（`src/ui/editors/types.ts`），通过 `registerAssetEditor({ kind, title, badge, component })` 按资产类型分发独立 Docking 编辑器视图。
-  - 当前已注册 `model -> ModelEditorView`、`animation -> AnimEditorView`；未来扩展新资产类型只需实现视图并注册，无需改动主壳或资产浏览器。
+  - 定义统一组件契约 `AssetEditorProps`（`src/ui/editors/types.ts`，支持带行号/实体 ID 的 `navRequest` 跳转），通过 `registerAssetEditor({ kind, title, badge, component })` 按资产类型分发独立 Docking 编辑器视图。
+  - 当前已注册 `scene -> SceneEditorView`、`prefab -> PrefabEditorView`、`script -> ScriptEditorView`、`model -> ModelEditorView`、`animation -> AnimEditorView` 以及全部 Motion Matching / AnimBlueprint 专属编辑器；启动默认打开 `assets/scenes/Playground.dscene.json`。
 
 ### 影响范围
 - `src/App.tsx`
@@ -60,19 +67,25 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 采用 UE5 `Content Drawer` 交互范式，支持两种形态无缝切换：
 - **临时抽屉形态**：通过底部状态栏按钮或 `Cmd/Ctrl + Space` 瞬时滑出，支持拖拽顶边调高，点击外部或 `Esc` 收回。
 - **正式 Dock Panel 形态**：点击抽屉右上角 `Dock in Layout` 即可停靠进当前工作区布局树底部（与 Viewport 垂直平分空间、零遮挡）。
-- **核心能力**：左侧递归目录树与资产计数、面包屑与目录前进/后退历史栈、新建目录、类型分段过滤（`All / Models / Anims / Motion`）、实时检索、三档缩放滑块（含 `Ctrl + Wheel`）、拖拽/按钮导入外部 `.glb / .gltf / .danim`、双击打开专属编辑界面、重命名与删除。
-- **文件夹与资产视觉区分**：遵循 UE5 Content Browser 范式——**文件夹**采用无外框的实心暖金渐变大图标（`IconUeFolder`，占瓦片宽度的 90%，无卡片背景、无底色条，居中名称，仅 Hover / 选中时浮现柔和底色）；**资产**保留正方形暗色缩略框 + 类型色条 + 左上角类型徽章，无缩略图时默认类型图标按瓦片宽度等比放大（56% `tileWidth`）并细化线宽，保证两者在同网格内一眼区分。
+- **核心能力**：左侧递归目录树与资产计数、面包屑与目录前进/后退历史栈、新建目录与新建 Scene / Prefab / Script / Motion Matching 资产、类型分段过滤（`All / Worlds / Scripts / Models / Anims / Motion`）、实时检索、三档缩放滑块（含 `Ctrl + Wheel`）、拖拽/按钮导入外部 `.glb / .gltf / .danim`、支持拖拽 `.glb / .dprefab.json / .ts` 直接落入 3D 视口或 Outliner 实体、双击打开专属编辑界面、重命名与删除。
+- **文件夹与资产视觉区分**：遵循 UE5 Content Browser 范式——**文件夹**采用无外框的实心暖金渐变大图标（`IconUeFolder`，占瓦片宽度的 90%，无卡片背景、无底色条，居中名称，仅 Hover / 选中时浮现柔和底色）；**资产**保留正方形暗色缩略框 + 类型色条 + 左上角类型徽章，无缩略图时默认类型图标按瓦片宽度等比放大（56% `tileWidth`）并细化线宽；缩放至 `compact` 紧凑档位时，资产卡片在左侧色条旁保留紧凑方形缩略图/类型图标槽（36–42px），与文件夹图标视觉对齐，保证两者在所有缩放档位下均可一眼区分。
 - **全局鼠标侧键劫持与分层路由（`src/ui/navigation/mouseNavInterceptor.ts`）**：
   - 采用 **DOM 事件拦截（`mousedown` / `mouseup` / `auxclick` 的 `button 3 & 4` + `keydown` 的 `BrowserBack` / `BrowserForward` / `Alt + ArrowLeft/Right`）+ History 三槽同 URL 哨兵（`back ← center → forward`）** 双层机制，兼容绕过 DOM 直接走系统 `WM_APPCOMMAND` 的鼠标驱动，彻底防止误触浏览器的页面后退/前进离开 Dojo。
   - 按上下文优先级路由：**Content Drawer 打开态（优先级 30） > 鼠标悬停或焦点所在的 Docked 资源浏览器（优先级 20，执行文件夹目录前进/后退） > 全局工作区与已打开资产页签访问历史（优先级 0，执行页签切换前进/后退）**。
 
 ---
 
-## 4. Playground 工作区（`src/ui/workspaces/PlaygroundWorkspace.tsx`）
+## 4. 场景、预制体与脚本专属编辑界面
 
-参照 UE Level Editor 的极简一级界面与 **Outliner + Details 上下文联动** 思路：
-- **一级常驻三栏**：左侧 `Outliner`（`Character`、`Shading`、`Lightning VFX`、`World`）、中央独立 `Viewport`（顶栏聚合 `View Mode` 与 `Show` 调试开关）、右侧上下文联动 `Details`（全 UE K-V 属性矩阵 + Hover Rich Tooltip + 单行 Reset）。
-- **右侧边栏（默认收起）**：`Clips`（单动画逐帧检视列表）、`Skeleton`（骨骼树）、`Telemetry`（只读性能与运动指标），单击侧边栏标签临时滑出抽屉或一键 `Dock in Layout`。
+原硬编码 `PlaygroundWorkspace` 已演进替换为统一数据驱动的世界与脚本编辑器体系（均接入 `useAssetEditorLifecycle` 保活与 `VirtualList` 虚拟化）：
+
+- **场景编辑器（`SceneEditorView` / `WorldEditorCore`，`*.dscene.json`）**：
+  - 左上主 `Viewport`（`Q/W/E/R` TransformControls Gizmo、World/Local、吸附、左键射线拾取、拖拽模型/预制体/脚本落地、Undo/Redo 与 PIE `Play / Pause / +1F / Stop`）；
+  - 左下 `Content Browser` + `Console` 同组页签（默认激活 `Content Browser`，`Console` 支持点击堆栈直达脚本对应行）；
+  - 右侧上下分栏：上方虚拟化 `Outliner`（父子拖拽重排、搜索、新建实体模板、Save as Prefab / Unpack、显隐切换），下方上下文 `Details`（Schema 自动渲染内置组件与脚本 Props、EntityPicker 支持从 Outliner 拖拽实体、`+ Add Component`、`+ New Script` 与脚本源码一键跳转）；
+  - 最右侧边栏收起 `World Settings` 与 `PIE & Motion`。
+- **预制体编辑器（`PrefabEditorView`，`*.dprefab.json`）**：共享 `WorldEditorCore`，运行在隔离的 Studio `DojoWorld` 中，支持独立 `Test` 试跑与保存后热同步引用实例。
+- **脚本编辑器（`ScriptEditorView`，`*.ts`）**：按需懒加载 **CodeMirror 6**，支持 View（只读锁）/ Edit 切换、TS 增量诊断波浪线、磁盘外部/AI 改动热同步、`Cmd/Ctrl+S` 保存触发 HMR；右侧专属 `Script Inspector` 实时展示导出的 `props / signals` 与全项目引用反查 `Used By`（点击直达对应场景实体）。
 
 ---
 

@@ -1,0 +1,495 @@
+import {
+  PropSchemaMap,
+  SerializedPropMeta,
+  buildDefaultProps,
+  prop,
+  serializePropSchema,
+} from './PropSchema';
+
+export type ComponentCategory =
+  | 'Rendering'
+  | 'Physics'
+  | 'Character'
+  | 'Animation'
+  | 'Camera'
+  | 'Lighting'
+  | 'VFX'
+  | 'Scripting';
+
+export interface ComponentDefinition<
+  S extends PropSchemaMap = PropSchemaMap,
+> {
+  type: string;
+  label: string;
+  category: ComponentCategory;
+  description: string;
+  allowMultiple?: boolean;
+  props: S;
+}
+
+export interface SerializedComponentSchema {
+  type: string;
+  label: string;
+  category: ComponentCategory;
+  description: string;
+  allowMultiple: boolean;
+  props: Record<string, SerializedPropMeta>;
+}
+
+const registry = new Map<string, ComponentDefinition>();
+
+export function defineComponent<S extends PropSchemaMap>(
+  def: ComponentDefinition<S>,
+): ComponentDefinition<S> {
+  registry.set(def.type, def as unknown as ComponentDefinition);
+  return def;
+}
+
+export function getComponentDef(type: string): ComponentDefinition | undefined {
+  ensureBuiltInComponentsRegistered();
+  return registry.get(type);
+}
+
+export function listComponentDefs(): ComponentDefinition[] {
+  ensureBuiltInComponentsRegistered();
+  return Array.from(registry.values());
+}
+
+export function getDefaultComponentProps(
+  type: string,
+  overrides?: Record<string, unknown>,
+): Record<string, unknown> {
+  const def = getComponentDef(type);
+  if (!def) return overrides ? { ...overrides } : {};
+  return buildDefaultProps(def.props, overrides);
+}
+
+export function serializeComponentRegistry(): SerializedComponentSchema[] {
+  ensureBuiltInComponentsRegistered();
+  return Array.from(registry.values()).map((def) => ({
+    type: def.type,
+    label: def.label,
+    category: def.category,
+    description: def.description,
+    allowMultiple: Boolean(def.allowMultiple),
+    props: serializePropSchema(def.props),
+  }));
+}
+
+let builtInsRegistered = false;
+
+export function ensureBuiltInComponentsRegistered(): void {
+  if (builtInsRegistered) return;
+  builtInsRegistered = true;
+
+  defineComponent({
+    type: 'primitiveMesh',
+    label: 'Primitive Mesh',
+    category: 'Rendering',
+    description:
+      'Procedural geometric mesh (box, plane, cylinder, sphere, metric grid floor).',
+    props: {
+      shape: prop.enum(
+        'box',
+        [
+          { value: 'box', label: 'Box' },
+          { value: 'plane', label: 'Plane' },
+          { value: 'cylinder', label: 'Cylinder' },
+          { value: 'sphere', label: 'Sphere' },
+          { value: 'capsule', label: 'Capsule' },
+          { value: 'metricGrid', label: 'Metric Grid Floor' },
+        ],
+        { label: 'Shape' },
+      ),
+      size: prop.vec3([1, 1, 1], { label: 'Size', step: 0.1, unit: 'm' }),
+      radius: prop.number(0.5, {
+        label: 'Radius',
+        min: 0.02,
+        max: 50,
+        step: 0.05,
+        unit: 'm',
+      }),
+      height: prop.number(1.0, {
+        label: 'Height',
+        min: 0.02,
+        max: 100,
+        step: 0.05,
+        unit: 'm',
+      }),
+      color: prop.color('#9aa3b0', { label: 'Color' }),
+      roughness: prop.number(0.6, {
+        label: 'Roughness',
+        min: 0,
+        max: 1,
+        step: 0.02,
+      }),
+      metalness: prop.number(0.06, {
+        label: 'Metalness',
+        min: 0,
+        max: 1,
+        step: 0.02,
+      }),
+      castShadow: prop.boolean(true, { label: 'Cast Shadow' }),
+      receiveShadow: prop.boolean(true, { label: 'Receive Shadow' }),
+      edgeLines: prop.boolean(true, { label: 'Metric Edge Lines' }),
+      gridDivisions: prop.number(60, {
+        label: 'Grid Divisions',
+        min: 2,
+        max: 200,
+        step: 1,
+      }),
+      majorDivisions: prop.number(12, {
+        label: 'Major Divisions',
+        min: 1,
+        max: 100,
+        step: 1,
+      }),
+    },
+  });
+
+  defineComponent({
+    type: 'modelMesh',
+    label: 'Model Mesh',
+    category: 'Rendering',
+    description: 'Loads a .glb/.gltf model asset (static or skinned mesh).',
+    props: {
+      asset: prop.asset('model', { label: 'Model Asset' }),
+      castShadow: prop.boolean(true, { label: 'Cast Shadow' }),
+      receiveShadow: prop.boolean(true, { label: 'Receive Shadow' }),
+      visible: prop.boolean(true, { label: 'Visible' }),
+    },
+  });
+
+  defineComponent({
+    type: 'rigidBody',
+    label: 'Rigid Body',
+    category: 'Physics',
+    description: 'Rapier physics body controlling entity motion in Play Mode.',
+    props: {
+      bodyType: prop.enum(
+        'fixed',
+        [
+          { value: 'fixed', label: 'Fixed (Static)' },
+          { value: 'dynamic', label: 'Dynamic' },
+          { value: 'kinematic', label: 'Kinematic Position' },
+        ],
+        { label: 'Body Type' },
+      ),
+      mass: prop.number(1.0, {
+        label: 'Mass',
+        min: 0.01,
+        max: 10000,
+        step: 0.1,
+        unit: 'kg',
+      }),
+      linearDamping: prop.number(0.05, {
+        label: 'Linear Damping',
+        min: 0,
+        max: 20,
+        step: 0.05,
+      }),
+      angularDamping: prop.number(0.1, {
+        label: 'Angular Damping',
+        min: 0,
+        max: 20,
+        step: 0.05,
+      }),
+      gravityScale: prop.number(1.0, {
+        label: 'Gravity Scale',
+        min: -5,
+        max: 10,
+        step: 0.1,
+      }),
+      lockRotations: prop.boolean(false, { label: 'Lock Rotations' }),
+    },
+  });
+
+  defineComponent({
+    type: 'collider',
+    label: 'Collider',
+    category: 'Physics',
+    description: 'Rapier collision volume or sensor trigger zone.',
+    props: {
+      shape: prop.enum(
+        'box',
+        [
+          { value: 'box', label: 'Box' },
+          { value: 'sphere', label: 'Sphere' },
+          { value: 'capsule', label: 'Capsule' },
+          { value: 'cylinder', label: 'Cylinder' },
+        ],
+        { label: 'Shape' },
+      ),
+      size: prop.vec3([1, 1, 1], { label: 'Size', step: 0.1, unit: 'm' }),
+      radius: prop.number(0.5, {
+        label: 'Radius',
+        min: 0.02,
+        max: 50,
+        step: 0.05,
+        unit: 'm',
+      }),
+      height: prop.number(1.0, {
+        label: 'Height',
+        min: 0.02,
+        max: 100,
+        step: 0.05,
+        unit: 'm',
+      }),
+      offset: prop.vec3([0, 0, 0], { label: 'Offset', step: 0.05, unit: 'm' }),
+      friction: prop.number(0.8, {
+        label: 'Friction',
+        min: 0,
+        max: 2,
+        step: 0.05,
+      }),
+      restitution: prop.number(0.0, {
+        label: 'Restitution',
+        min: 0,
+        max: 1,
+        step: 0.05,
+      }),
+      isTrigger: prop.boolean(false, { label: 'Is Trigger (Sensor)' }),
+    },
+  });
+
+  defineComponent({
+    type: 'characterController',
+    label: 'Character Controller',
+    category: 'Character',
+    description:
+      'Kinematic capsule controller with stair step-up, slope grounding, and root motion support.',
+    props: {
+      playerControlled: prop.boolean(true, { label: 'Player Controlled' }),
+      capsuleRadius: prop.number(0.32, {
+        label: 'Capsule Radius',
+        min: 0.1,
+        max: 2,
+        step: 0.02,
+        unit: 'm',
+      }),
+      capsuleHalfHeight: prop.number(0.58, {
+        label: 'Capsule Half Height',
+        min: 0.1,
+        max: 2,
+        step: 0.02,
+        unit: 'm',
+      }),
+      walkSpeed: prop.number(2.0, {
+        label: 'Walk Speed',
+        min: 0.2,
+        max: 20,
+        step: 0.1,
+        unit: 'm/s',
+      }),
+      runSpeed: prop.number(5.0, {
+        label: 'Run Speed',
+        min: 0.5,
+        max: 25,
+        step: 0.1,
+        unit: 'm/s',
+      }),
+      sprintSpeed: prop.number(7.0, {
+        label: 'Sprint Speed',
+        min: 1.0,
+        max: 30,
+        step: 0.1,
+        unit: 'm/s',
+      }),
+      jumpSpeed: prop.number(6.8, {
+        label: 'Jump Velocity',
+        min: 0,
+        max: 25,
+        step: 0.2,
+        unit: 'm/s',
+      }),
+    },
+  });
+
+  defineComponent({
+    type: 'animPipeline',
+    label: 'Animation Pipeline',
+    category: 'Animation',
+    description:
+      'Programmable two-phase animation pipeline with Motion Matching, Foot Locking, and Ground Foot IK.',
+    props: {
+      blueprintAsset: prop.asset('anim_blueprint', {
+        label: 'Anim Blueprint',
+        default: 'motion/ABP_GASP_Locomotion.dabp.json',
+      }),
+      motionAsset: prop.asset(['motion_chooser', 'motion_db'], {
+        label: 'Motion Source',
+        default: 'motion/gasp_dense/CHT_GASP_Dense.dchooser.json',
+      }),
+      animMode: prop.enum(
+        'motion_matching',
+        [
+          { value: 'motion_matching', label: 'Motion Matching' },
+          { value: 'locomotion', label: 'BlendSpace' },
+          { value: 'manual_clip', label: 'Manual Clip' },
+        ],
+        { label: 'Graph Mode' },
+      ),
+      extractRootMotion: prop.boolean(true, { label: 'Extract Root Motion' }),
+      enableFootIK: prop.boolean(true, { label: 'Enable Foot IK' }),
+      enableFootLock: prop.boolean(true, { label: 'Enable Foot Lock' }),
+      rotationMode: prop.enum(
+        'orient_to_movement',
+        [
+          { value: 'orient_to_movement', label: 'Orient to Movement' },
+          { value: 'strafe', label: 'Strafe (Target Lock)' },
+        ],
+        { label: 'Rotation Mode' },
+      ),
+    },
+  });
+
+  defineComponent({
+    type: 'springArmCamera',
+    label: 'Spring Arm Camera',
+    category: 'Camera',
+    description: 'Third-person orbit camera that follows a target entity in Play Mode.',
+    props: {
+      targetEntity: prop.entity({ label: 'Follow Target' }),
+      distance: prop.number(5.2, {
+        label: 'Arm Distance',
+        min: 1.0,
+        max: 25,
+        step: 0.1,
+        unit: 'm',
+      }),
+      heightOffset: prop.number(1.35, {
+        label: 'Height Offset',
+        min: -2,
+        max: 5,
+        step: 0.05,
+        unit: 'm',
+      }),
+      fov: prop.number(50, {
+        label: 'FOV',
+        min: 20,
+        max: 110,
+        step: 1,
+        unit: 'deg',
+      }),
+      isMainCamera: prop.boolean(true, { label: 'Main Camera' }),
+    },
+  });
+
+  defineComponent({
+    type: 'camera',
+    label: 'Camera',
+    category: 'Camera',
+    description: 'Fixed or script-driven perspective camera.',
+    props: {
+      fov: prop.number(50, {
+        label: 'FOV',
+        min: 15,
+        max: 120,
+        step: 1,
+        unit: 'deg',
+      }),
+      near: prop.number(0.1, { label: 'Near Clip', min: 0.01, max: 10, step: 0.05 }),
+      far: prop.number(250, { label: 'Far Clip', min: 10, max: 5000, step: 10 }),
+      isMainCamera: prop.boolean(false, { label: 'Main Camera' }),
+    },
+  });
+
+  defineComponent({
+    type: 'light',
+    label: 'Light',
+    category: 'Lighting',
+    description: 'Directional, point, spot, or hemisphere light source.',
+    props: {
+      lightType: prop.enum(
+        'directional',
+        [
+          { value: 'directional', label: 'Directional' },
+          { value: 'point', label: 'Point' },
+          { value: 'spot', label: 'Spot' },
+          { value: 'hemisphere', label: 'Hemisphere' },
+        ],
+        { label: 'Type' },
+      ),
+      color: prop.color('#fff6e8', { label: 'Color' }),
+      groundColor: prop.color('#5a6475', { label: 'Ground Color' }),
+      intensity: prop.number(2.0, {
+        label: 'Intensity',
+        min: 0,
+        max: 30,
+        step: 0.1,
+      }),
+      distance: prop.number(20, {
+        label: 'Range',
+        min: 0,
+        max: 200,
+        step: 0.5,
+        unit: 'm',
+      }),
+      angleDeg: prop.number(40, {
+        label: 'Spot Angle',
+        min: 5,
+        max: 89,
+        step: 1,
+        unit: 'deg',
+      }),
+      penumbra: prop.number(0.35, {
+        label: 'Penumbra',
+        min: 0,
+        max: 1,
+        step: 0.05,
+      }),
+      castShadow: prop.boolean(true, { label: 'Cast Shadow' }),
+      shadowRange: prop.number(26, {
+        label: 'Shadow Range',
+        min: 4,
+        max: 100,
+        step: 1,
+        unit: 'm',
+      }),
+    },
+  });
+
+  defineComponent({
+    type: 'lightningVfx',
+    label: 'Lightning VFX',
+    category: 'VFX',
+    description: 'Procedural electric arc showcase and combat VFX emitter.',
+    props: {
+      enabled: prop.boolean(true, { label: 'Enabled' }),
+      intensity: prop.number(1.0, {
+        label: 'Intensity',
+        min: 0,
+        max: 4,
+        step: 0.05,
+      }),
+      fogDensity: prop.number(0.017, {
+        label: 'Glow Fog Density',
+        min: 0,
+        max: 0.1,
+        step: 0.002,
+      }),
+      preset: prop.enum(
+        'dojo_showcase',
+        [
+          { value: 'dojo_showcase', label: 'Dojo Pylon Showcase' },
+          { value: 'emitter_only', label: 'Emitter Only' },
+        ],
+        { label: 'Preset' },
+      ),
+    },
+  });
+
+  defineComponent({
+    type: 'script',
+    label: 'Script',
+    category: 'Scripting',
+    description:
+      'Attaches a TypeScript gameplay script (.ts) defined via defineScript().',
+    allowMultiple: true,
+    props: {
+      script: prop.asset('script', { label: 'Script Asset' }),
+    },
+  });
+}
+
+ensureBuiltInComponentsRegistered();

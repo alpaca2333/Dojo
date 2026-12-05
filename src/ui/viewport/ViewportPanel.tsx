@@ -30,6 +30,19 @@ export interface ViewportPanelProps {
   extraRightControls?: React.ReactNode;
   /** Touch/mobile shell: keep only the 3D canvas, hide toolbar and debug HUDs. */
   chromeless?: boolean;
+  onCanvasPointerDown?: (
+    e: React.PointerEvent<HTMLDivElement>,
+    hostEl: HTMLDivElement,
+  ) => void;
+  onCanvasPointerUp?: (
+    e: React.PointerEvent<HTMLDivElement>,
+    hostEl: HTMLDivElement,
+  ) => void;
+  onCanvasDragOver?: (e: React.DragEvent<HTMLDivElement>) => void;
+  onCanvasDrop?: (
+    e: React.DragEvent<HTMLDivElement>,
+    hostEl: HTMLDivElement,
+  ) => void;
 }
 
 export function ViewportPanel({
@@ -40,6 +53,10 @@ export function ViewportPanel({
   extraLeftControls,
   extraRightControls,
   chromeless,
+  onCanvasPointerDown,
+  onCanvasPointerUp,
+  onCanvasDragOver,
+  onCanvasDrop,
 }: ViewportPanelProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const cleanupRmbRef = useRef<(() => void) | null>(null);
@@ -116,7 +133,7 @@ export function ViewportPanel({
       ],
     };
 
-    if (mode === 'playground') {
+    if (mode === 'playground' || mode === 'scene_editor' || mode === 'prefab_editor') {
       return [
         common,
         {
@@ -215,6 +232,8 @@ export function ViewportPanel({
   const handleResetCamera = useCallback(() => {
     if (mode === 'playground') {
       engine.resetCharacterPosition();
+    } else if (mode === 'scene_editor' || mode === 'prefab_editor') {
+      engine.resetSceneCamera();
     } else {
       engine.resetPreviewCamera();
     }
@@ -222,10 +241,19 @@ export function ViewportPanel({
 
   // In editor viewports, distinguish RMB orbit drag (> 4px) from RMB single click
   // on pointerup so macOS (which fires contextmenu on mousedown) never pops a menu
-  // while orbiting the camera. Playground mode keeps pure camera control.
+  // while orbiting the camera. Playground / active PIE play mode keeps pure camera control.
   const handleCanvasPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      if (hostRef.current) {
+        onCanvasPointerDown?.(e, hostRef.current);
+      }
       if (mode === 'playground') return;
+      if (
+        (mode === 'scene_editor' || mode === 'prefab_editor') &&
+        snap.playState !== 'edit'
+      ) {
+        return;
+      }
       if (e.button !== 2 || isDevNativeMenuBypass(e)) return;
 
       cleanupRmbRef.current?.();
@@ -286,6 +314,8 @@ export function ViewportPanel({
     },
     [
       mode,
+      snap.playState,
+      onCanvasPointerDown,
       openContextMenuAt,
       handleResetCamera,
       viewModeSections,
@@ -355,10 +385,22 @@ export function ViewportPanel({
         ref={hostRef}
         className="dojo-viewport-canvas-host"
         onPointerDown={handleCanvasPointerDown}
+        onPointerUp={(e) => {
+          if (hostRef.current) {
+            onCanvasPointerUp?.(e, hostRef.current);
+          }
+        }}
+        onDragOver={onCanvasDragOver}
+        onDrop={(e) => {
+          if (hostRef.current) {
+            onCanvasDrop?.(e, hostRef.current);
+          }
+        }}
       >
         <ScreenMessageOverlay engine={engine} />
         {!chromeless &&
-          mode === 'playground' &&
+          (mode === 'playground' ||
+            (mode === 'scene_editor' && snap.playState !== 'edit')) &&
           snap.debugFlags.showMMChooserDebug &&
           snap.animMode === 'motion_matching' && (
             <CharacterChooserDebugOverlay

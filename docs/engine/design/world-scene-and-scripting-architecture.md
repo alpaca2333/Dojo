@@ -1,0 +1,74 @@
+# 通用世界、场景/预制体体系与 TypeScript 脚本架构设计
+
+本文档沉淀 Dojo 从动作验证沙盒升级为 AI-Native 游戏引擎的核心架构决策：统一场景与预制体数据模型、多 `DojoWorld` Edit/PIE 隔离、声明式 TypeScript 脚本系统、无 UI `CommandBus` 以及 AI 工具链闭环。
+
+---
+
+## 1. 混合架构范式：UE5 壳层 + 改良 Godot 场景骨架 + TS/Schema 内核
+
+### 背景 / 问题
+原 Dojo 的 Playground 场地、灯光与角色逻辑硬编码在 `DojoEngine.ts` 与 `PhysicsWorld.ts` 中，开发者无法在引擎内搭场景、组合可复用预制体或编写游戏逻辑；同时演进方向明确要求 **AI 友好**（Coding Agent 能低成本高准确率读写资产并自我验证）。
+
+### 选定方案
+- **编辑器壳层与动画管线延续 UE5 范式**：保留 Docking 无边框灰阶 UI、Content Drawer、Outliner + Details 联动以及 Motion Matching / `.dabp.json` 动画管线。
+- **场景与预制体骨架借鉴 Godot 并做多组件改良**：
+  - 关卡（`assets/scenes/*.dscene.json`）与预制体（`assets/prefabs/*.dprefab.json`）底层共享同一套纯文本 `SceneDocument` JSON Schema（扁平 `entities[]` + `parentId` + 稳定可读 `id` + 递归嵌套 `prefab` + 最小 Diff `overrides`）；
+  - 单个 `Entity` 支持挂载**多个**强类型组件（`ComponentRegistry`）与多个独立 `.ts` 脚本，避免 Godot 单节点单脚本导致的节点膨胀和脆弱路径引用。
+- **逻辑载体统一为纯 TypeScript**：通过 `defineScript` 工厂函数（零装饰器）编写逻辑，统一一套 `PropSchema`（`src/engine/scene/PropSchema.ts`）驱动 Details 面板渲染、JSON 序列化、TS 类型推导与 AI Manifest。
+
+### 取舍与原因
+- 纯文本 JSON 场景 + 标准 TypeScript 脚本天然适配 Git Diff 与 LLM 上下文，避开二进制关卡与可视化玩法蓝图对 AI 造成的高噪声障碍；同时 `.dscene.json` 与 `.dprefab.json` 拆分后缀便于资产浏览器筛选与编辑器区分默认舞台（关卡 World Settings vs 预制体 Studio 舞台）。
+
+### 影响范围
+- `src/engine/scene/`（`PropSchema.ts`、`SceneTypes.ts`、`ComponentRegistry.ts`、`PrefabResolver.ts`）
+- `src/engine/world/`（`Entity.ts`、`DojoWorld.ts`、`EditorCameraController.ts`、`ViewportTools.ts`）
+- `src/engine/physics/PhysicsWorld.ts`、`src/engine/DojoEngine.ts`
+- `assets/scenes/Playground.dscene.json`、`assets/prefabs/*.dprefab.json`
+
+---
+
+## 2. 多世界调度与 Edit / PIE 严格隔离
+
+### 背景 / 问题
+若在编辑态直接推进 Rapier 物理和玩法脚本，会导致场景资产被运行期位移和状态污染；且一个工程内需要同时打开多个场景/预制体与资产编辑器页签。
+
+### 选定方案
+- `DojoEngine` 保持单 `WebGLRenderer` + 单 `LFPStylePipeline`，按 `SceneSession` 管理每个打开的场景/预制体页签：
+  - **Edit World**：加载 `SceneDocument`，支持自由飞行/Orbit 相机、左键射线拾取、`TransformControls` Gizmo（`Q/W/E/R` + 吸附）与资产拖拽落地，不推进物理和普通脚本；
+  - **PIE World**：点击 Play 时深拷贝当前 `SceneDocument` 实例化独立 `DojoWorld(mode = 'play')` 运行 Rapier 物理、触发器信号（`onTriggerEnter/Exit`）、脚本与主角 `CharacterController + AnimPipeline`；Stop 时完整释放 PIE 世界（含 Rapier WASM 与 GPU 资源），零污染恢复 Edit 态；
+  - **Headless Mode**：`DojoWorld(mode = 'headless')` 跳过渲染与模型 GPU 加载，直接运行真实 Rapier 物理与 TS 脚本，供自动化确定性测试使用。
+
+### 影响范围
+- `src/engine/world/DojoWorld.ts`、`src/engine/DojoEngine.ts`
+- `src/ui/editors/world/WorldEditorCore.tsx`、`src/ui/editors/SceneEditorView.tsx`、`src/ui/editors/PrefabEditorView.tsx`
+
+---
+
+## 3. 脚本挂载、HMR 热重载与异常沙盒
+
+### 选定方案
+- **挂载机制**：脚本作为实体上可多挂的 `type: "script"` 组件，以相对 `assets/` 的源码路径（如 `scripts/SlidingDoor.ts`）绑定，场景仅记录覆盖后的 `props`。
+- **SDK 契约（`dojo/script`）**：导出 `defineScript`、`prop`（含 `prop.entity()` 稳定实体引用与 `prop.asset()` 资产引用）与 `signal`（Godot 风格强类型实体信号），在 `vite.config.ts` 与 `tsconfig.json` 中配置路径别名。
+- **发现与热更新**：`ScriptRegistry` 通过 Vite `import.meta.glob('/assets/scripts/**/*.ts')` 兼顾生产静态打包与开发态动态 `import()` 热载（含新建 `.ts` 即时生效与 SSE 联动刷新）。
+- **容错隔离**：`ScriptRunner` 按实现的钩子预分组（零帧循环分配），全部生命周期调用包裹 `try/catch`，单脚本报错写入 `ConsoleStore`（带脚本路径与行号）并仅熔断该脚本实例，不崩溃编辑器。
+
+### 影响范围
+- `src/engine/scripting/`（`sdk.ts`、`SignalBus.ts`、`ScriptRegistry.ts`、`ScriptRunner.ts`）
+- `src/engine/ConsoleStore.ts`、`src/ui/panels/ConsolePanel.tsx`
+- `src/ui/editors/ScriptEditorView.tsx`、`src/ui/editors/script/CodeMirrorCanvas.tsx`
+- `vite.config.ts`、`tsconfig.json`
+
+---
+
+## 4. Command Bus、Undo/Redo 与 AI-Native 闭环
+
+### 选定方案
+- **无 UI `CommandBus`（`src/engine/commands/CommandBus.ts`）**：所有实体增删改、变换、组件与脚本编辑均走纯数据 `SceneCommand` reducer，天然支撑按页签隔离的 `SceneCommandHistory`（支持 `transactionId` 拖拽合并的 Undo/Redo）以及外部自动化驱动。
+- **Engine Capability Manifest（`npm run manifest`）**：自动导出 `.dojo/manifest.json`（组件 Schema、脚本 Props/Signals、资产清单、Command 列表）与 `.dojo/scene.schema.json`，供 AI 零幻觉生成场景与脚本。
+- **静态校验 + Headless 步进测试（`npm run verify:scene`）**：校验全部 `.dscene.json`/`.dprefab.json` 结构与引用完整性，并无头确定性验证真实物理、脚本与信号流。
+- **本地受控 Runtime MCP Bridge（`tools/vite/dojoMcpBridgePlugin.ts` + `tools/dojo-mcp-server.mjs`）**：仅限本机回环连接，暴露 `get_engine_manifest`、`get_scene_graph`、`inspect_entity`、`execute_command`、`control_pie`、`get_console_logs` 与 `capture_viewport_screenshot`；所有写操作走 `CommandBus`，可被开发者在 Dojo 内 `Ctrl+Z` 撤销。
+
+### 影响范围
+- `src/engine/commands/CommandBus.ts`、`src/engine/mcp/DojoMcpBridgeClient.ts`
+- `tools/generate_engine_manifest.mjs`、`tools/verify_scene.mjs`
+- `tools/vite/dojoMcpBridgePlugin.ts`、`tools/dojo-mcp-server.mjs`

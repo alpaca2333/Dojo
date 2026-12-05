@@ -8,6 +8,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import {
+  DEFAULT_SCENE_PATH,
   DojoEngine,
   EMPTY_MM_SNAPSHOT,
   EngineSnapshot,
@@ -22,14 +23,15 @@ import {
 } from './engine/assets/DojoAssetManager';
 import { AssetBrowser } from './ui/browser/AssetBrowser';
 import { getAssetEditor } from './ui/editors/AssetEditorRegistry';
+import type { AssetNavRequest, AssetOpenTarget } from './ui/editors/types';
 import { TabActivityContext } from './ui/editors/useAssetEditorLifecycle';
-import { PlaygroundWorkspace } from './ui/workspaces/PlaygroundWorkspace';
 import type { DojoDockHandle } from './ui/dock/DojoDockWorkspace';
 import {
   IconActivity,
   IconBlueprint,
   IconChevronDown,
   IconClose,
+  IconCode,
   IconCompass,
   IconCube,
   IconDatabase,
@@ -38,9 +40,12 @@ import {
   IconLayout,
   IconPause,
   IconPlay,
+  IconPrefab,
   IconReset,
+  IconScene,
   IconSchema,
   IconStepForward,
+  IconStop,
 } from './ui/icons/DojoIcons';
 import { PopoverMenu, PopoverMenuSection } from './ui/primitives/PopoverMenu';
 import { useContextMenu } from './ui/primitives/ContextMenu';
@@ -48,10 +53,15 @@ import { RichTooltip } from './ui/primitives/RichTooltip';
 import { mouseNavInterceptor } from './ui/navigation/mouseNavInterceptor';
 import { useMobileViewport } from './ui/mobile/mobileDetection';
 import { MobileViewportShell } from './ui/mobile/MobileViewportShell';
+import { attachDojoMcpBridgeClient } from './engine/mcp/DojoMcpBridgeClient';
 
 const EMPTY_SNAPSHOT: EngineSnapshot = {
   ready: false,
-  workspaceMode: 'playground',
+  workspaceMode: 'scene_editor',
+  playState: 'edit',
+  activeSceneSessionId: null,
+  activeWorldEntityCount: 0,
+  pieElapsedTime: 0,
   fps: 0,
   frameTimeMs: 0,
   paused: false,
@@ -116,73 +126,6 @@ interface ToastState {
   tone: 'info' | 'success' | 'error';
 }
 
-interface KeepAlivePlaygroundTabProps {
-  isActive: boolean;
-  engine: DojoEngine;
-  snap: EngineSnapshot;
-  catalog: AssetCatalog;
-  registerDockRef: (
-    tabId: string,
-    ref: React.RefObject<DojoDockHandle> | null,
-  ) => void;
-  onDockStateChange: () => void;
-  renderContentBrowser: () => React.ReactNode;
-  onOpenAsset: (entry: AssetEntry) => void;
-  onToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
-}
-
-const KeepAlivePlaygroundTab = memo(
-  function KeepAlivePlaygroundTab({
-    isActive,
-    engine,
-    snap,
-    catalog,
-    registerDockRef,
-    onDockStateChange,
-    renderContentBrowser,
-    onOpenAsset,
-    onToast,
-  }: KeepAlivePlaygroundTabProps) {
-    const localDockRef = useRef<DojoDockHandle | null>(null);
-
-    useEffect(() => {
-      registerDockRef('playground', localDockRef);
-      return () => registerDockRef('playground', null);
-    }, [registerDockRef]);
-
-    return (
-      <TabActivityContext.Provider value={isActive}>
-        <div className={`dojo-tab-pane ${isActive ? '' : 'hidden'}`}>
-          <PlaygroundWorkspace
-            engine={engine}
-            snap={snap}
-            catalog={catalog}
-            dockRef={localDockRef}
-            onDockStateChange={onDockStateChange}
-            renderContentBrowser={renderContentBrowser}
-            onOpenAsset={onOpenAsset}
-            onToast={onToast}
-          />
-        </div>
-      </TabActivityContext.Provider>
-    );
-  },
-  (prev, next) => {
-    // Inactive kept-alive tab skips all 20Hz/60Hz snap re-renders!
-    if (!prev.isActive && !next.isActive) {
-      return (
-        prev.engine === next.engine &&
-        prev.catalog === next.catalog &&
-        prev.registerDockRef === next.registerDockRef &&
-        prev.onDockStateChange === next.onDockStateChange &&
-        prev.onOpenAsset === next.onOpenAsset &&
-        prev.onToast === next.onToast
-      );
-    }
-    return false;
-  },
-);
-
 interface KeepAliveAssetEditorTabProps {
   tab: AssetEntry;
   isActive: boolean;
@@ -198,7 +141,8 @@ interface KeepAliveAssetEditorTabProps {
   onDirtyChange: (assetPath: string, dirty: boolean) => void;
   onCatalogRefresh: () => Promise<void>;
   onToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
-  onOpenAsset: (entry: AssetEntry) => void;
+  onOpenAsset: (entry: AssetEntry, target?: AssetOpenTarget) => void;
+  navRequest?: AssetNavRequest;
 }
 
 const KeepAliveAssetEditorTab = memo(
@@ -215,6 +159,7 @@ const KeepAliveAssetEditorTab = memo(
     onCatalogRefresh,
     onToast,
     onOpenAsset,
+    navRequest,
   }: KeepAliveAssetEditorTabProps) {
     const localDockRef = useRef<DojoDockHandle | null>(null);
     const editorDef = getAssetEditor(tab.kind);
@@ -243,6 +188,7 @@ const KeepAliveAssetEditorTab = memo(
             onCatalogRefresh={onCatalogRefresh}
             onToast={onToast}
             onOpenAsset={onOpenAsset}
+            navRequest={navRequest}
           />
         </div>
       </TabActivityContext.Provider>
@@ -260,12 +206,38 @@ const KeepAliveAssetEditorTab = memo(
         prev.onDirtyChange === next.onDirtyChange &&
         prev.onCatalogRefresh === next.onCatalogRefresh &&
         prev.onToast === next.onToast &&
-        prev.onOpenAsset === next.onOpenAsset
+        prev.onOpenAsset === next.onOpenAsset &&
+        prev.navRequest === next.navRequest
       );
     }
     return false;
   },
 );
+
+function renderTabIcon(kind: AssetEntry['kind']) {
+  switch (kind) {
+    case 'scene':
+      return <IconScene size={12} />;
+    case 'prefab':
+      return <IconPrefab size={12} />;
+    case 'script':
+      return <IconCode size={12} />;
+    case 'model':
+      return <IconCube size={12} />;
+    case 'animation':
+      return <IconFilm size={12} />;
+    case 'pose_schema':
+      return <IconSchema size={12} />;
+    case 'normalization_set':
+      return <IconActivity size={12} />;
+    case 'motion_chooser':
+      return <IconCompass size={12} />;
+    case 'anim_blueprint':
+      return <IconBlueprint size={12} />;
+    case 'motion_db':
+      return <IconDatabase size={12} />;
+  }
+}
 
 export function App() {
   const [engine, setEngine] = useState<DojoEngine | null>(null);
@@ -280,17 +252,17 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerHeight, setDrawerHeight] = useState(260);
   const [openTabs, setOpenTabs] = useState<AssetEntry[]>([]);
-  const [activeTabId, setActiveTabId] = useState<'playground' | string>(
-    'playground',
-  );
+  const [activeTabId, setActiveTabId] = useState<string>('');
   const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({});
+  const [navMap, setNavMap] = useState<Record<string, AssetNavRequest>>({});
   const [toast, setToast] = useState<ToastState | null>(null);
   const [dockRevision, setDockRevision] = useState(0);
 
+  const initialSceneOpenedRef = useRef(false);
   const dockRefsMap = useRef<Map<string, React.RefObject<DojoDockHandle>>>(
     new Map(),
   );
-  const activeTabIdRef = useRef<'playground' | string>(activeTabId);
+  const activeTabIdRef = useRef<string>(activeTabId);
   activeTabIdRef.current = activeTabId;
 
   const registerDockRef = useCallback(
@@ -313,34 +285,28 @@ export function App() {
   const catalogRefreshInFlightRef = useRef(false);
   const catalogRefreshQueuedRef = useRef(false);
   const tabHistoryRef = useRef<{ stack: string[]; index: number }>({
-    stack: ['playground'],
-    index: 0,
+    stack: [],
+    index: -1,
   });
   const openTabsRef = useRef<AssetEntry[]>(openTabs);
   openTabsRef.current = openTabs;
   const { openContextMenu } = useContextMenu();
 
-  const activateTab = useCallback(
-    (tabId: 'playground' | string, recordHistory = true) => {
-      setActiveTabId(tabId);
-      if (tabId === 'playground') {
-        engine?.setWorkspaceMode('playground');
-      }
-      if (recordHistory) {
-        const hist = tabHistoryRef.current;
-        const cur = hist.stack[hist.index];
-        if (cur !== tabId) {
-          const next = hist.stack.slice(0, hist.index + 1);
-          next.push(tabId);
-          if (next.length > 64) {
-            next.splice(0, next.length - 64);
-          }
-          tabHistoryRef.current = { stack: next, index: next.length - 1 };
+  const activateTab = useCallback((tabId: string, recordHistory = true) => {
+    setActiveTabId(tabId);
+    if (recordHistory && tabId) {
+      const hist = tabHistoryRef.current;
+      const cur = hist.stack[hist.index];
+      if (cur !== tabId) {
+        const next = hist.stack.slice(0, hist.index + 1);
+        next.push(tabId);
+        if (next.length > 64) {
+          next.splice(0, next.length - 64);
         }
+        tabHistoryRef.current = { stack: next, index: next.length - 1 };
       }
-    },
-    [engine],
-  );
+    }
+  }, []);
 
   // Install global mouse Back/Forward interceptor (fallback navigates open editor tab history)
   useEffect(() => {
@@ -348,7 +314,7 @@ export function App() {
     return mouseNavInterceptor.register((ctx) => {
       const hist = tabHistoryRef.current;
       const isValidTab = (id: string) =>
-        id === 'playground' || openTabsRef.current.some((t) => t.path === id);
+        openTabsRef.current.some((t) => t.path === id);
 
       if (ctx.direction === 'back') {
         let idx = hist.index - 1;
@@ -388,6 +354,22 @@ export function App() {
     [],
   );
 
+  const openDefaultScene = useCallback(
+    (entries: readonly AssetEntry[]) => {
+      const defaultEntry =
+        entries.find((e) => e.path === DEFAULT_SCENE_PATH) ??
+        entries.find((e) => e.kind === 'scene');
+      if (!defaultEntry) return;
+      setOpenTabs((prev) =>
+        prev.some((t) => t.path === defaultEntry.path)
+          ? prev
+          : [defaultEntry, ...prev],
+      );
+      activateTab(defaultEntry.path);
+    },
+    [activateTab],
+  );
+
   const refreshCatalog = useCallback(async () => {
     if (catalogRefreshInFlightRef.current) {
       catalogRefreshQueuedRef.current = true;
@@ -400,15 +382,25 @@ export function App() {
         catalogRefreshQueuedRef.current = false;
         const data = await dojoAssetManager.listAssets();
         setCatalog(data);
-        setOpenTabs((prev) =>
-          prev
-            .map((t) => data.entries.find((e) => e.path === t.path) ?? t)
-            .filter((t) => data.entries.some((e) => e.path === t.path)),
-        );
-        setActiveTabId((cur) => {
-          if (cur === 'playground') return cur;
-          return data.entries.some((e) => e.path === cur) ? cur : 'playground';
-        });
+
+        if (!initialSceneOpenedRef.current) {
+          initialSceneOpenedRef.current = true;
+          openDefaultScene(data.entries);
+        } else {
+          setOpenTabs((prev) =>
+            prev
+              .map((t) => data.entries.find((e) => e.path === t.path) ?? t)
+              .filter((t) => data.entries.some((e) => e.path === t.path)),
+          );
+          setActiveTabId((cur) => {
+            if (!cur) return cur;
+            if (data.entries.some((e) => e.path === cur)) return cur;
+            const remaining = openTabsRef.current.filter(
+              (t) => t.path !== cur && data.entries.some((e) => e.path === t.path),
+            );
+            return remaining[remaining.length - 1]?.path ?? '';
+          });
+        }
       } while (catalogRefreshQueuedRef.current);
     } catch (err) {
       showToast(
@@ -419,15 +411,17 @@ export function App() {
       catalogRefreshInFlightRef.current = false;
       setCatalogLoading(false);
     }
-  }, [showToast]);
+  }, [openDefaultScene, showToast]);
 
   useEffect(() => {
     const instance = new DojoEngine();
     setEngine(instance);
     void instance.init();
     void refreshCatalog();
+    const detachMcp = attachDojoMcpBridgeClient(instance);
 
     return () => {
+      detachMcp();
       instance.dispose();
       setEngine(null);
     };
@@ -495,7 +489,7 @@ export function App() {
   }, []);
 
   const handleOpenAsset = useCallback(
-    (entry: AssetEntry) => {
+    (entry: AssetEntry, target?: AssetOpenTarget) => {
       const editorDef = getAssetEditor(entry.kind);
       if (!editorDef) {
         showToast(`No editor registered for ${entry.kind}`, 'error');
@@ -504,15 +498,17 @@ export function App() {
       setOpenTabs((prev) =>
         prev.some((t) => t.path === entry.path) ? prev : [...prev, entry],
       );
+      if (target && (target.line || target.entityId)) {
+        setNavMap((prev) => ({
+          ...prev,
+          [entry.path]: { ...target, seq: Date.now() },
+        }));
+      }
       activateTab(entry.path);
       setDrawerOpen(false);
     },
     [showToast, activateTab],
   );
-
-  const handleSwitchToPlayground = useCallback(() => {
-    activateTab('playground');
-  }, [activateTab]);
 
   const handleCloseTab = useCallback(
     (assetPath: string) => {
@@ -526,12 +522,7 @@ export function App() {
         const next = prev.filter((t) => t.path !== assetPath);
         if (activeTabId === assetPath) {
           const fallback = next[next.length - 1];
-          if (fallback) {
-            setActiveTabId(fallback.path);
-          } else {
-            setActiveTabId('playground');
-            engine?.setWorkspaceMode('playground');
-          }
+          setActiveTabId(fallback ? fallback.path : '');
         }
         return next;
       });
@@ -541,7 +532,7 @@ export function App() {
         return copy;
       });
     },
-    [activeTabId, dirtyMap, engine],
+    [activeTabId, dirtyMap],
   );
 
   const handleCloseOtherTabs = useCallback(
@@ -580,10 +571,9 @@ export function App() {
       return;
     }
     setOpenTabs([]);
-    setActiveTabId('playground');
-    engine?.setWorkspaceMode('playground');
+    setActiveTabId('');
     setDirtyMap({});
-  }, [openTabs, dirtyMap, engine]);
+  }, [openTabs, dirtyMap]);
 
   const isExternalFileDrag = (e: React.DragEvent): boolean => {
     const dt = e.dataTransfer;
@@ -627,9 +617,9 @@ export function App() {
   }, []);
 
   const activeEditorAsset =
-    activeTabId === 'playground'
-      ? null
-      : openTabs.find((t) => t.path === activeTabId) ?? null;
+    openTabs.find((t) => t.path === activeTabId) ?? null;
+  const isWorldTabActive =
+    activeEditorAsset?.kind === 'scene' || activeEditorAsset?.kind === 'prefab';
 
   const renderDockedBrowser = useCallback(
     () => (
@@ -719,7 +709,6 @@ export function App() {
   );
 
   // Touch-first phones/tablets keep only the WebGL viewport + on-screen joystick.
-  // The dock workspace and all editor panels stay unmounted on mobile.
   if (isMobile) {
     return (
       <div className="dojo-shell dojo-shell-mobile">
@@ -734,6 +723,12 @@ export function App() {
       </div>
     );
   }
+
+  const activeIsPlaying =
+    isWorldTabActive &&
+    activeEditorAsset &&
+    snap.activeSceneSessionId === activeEditorAsset.path &&
+    snap.playState !== 'edit';
 
   return (
     <div
@@ -776,47 +771,6 @@ export function App() {
           />
 
           <div className="dojo-tab-strip">
-            <button
-              type="button"
-              className={`dojo-editor-tab ${activeTabId === 'playground' ? 'active' : ''}`}
-              onClick={handleSwitchToPlayground}
-              onContextMenu={(e) => {
-                openContextMenu(e, {
-                  sections: [
-                    {
-                      title: 'Playground',
-                      items: [
-                        {
-                          id: 'reset_layout',
-                          label: 'Reset Layout',
-                          icon: <IconReset size={11} />,
-                          onSelect: () => {
-                            if (activeTabId !== 'playground') {
-                              handleSwitchToPlayground();
-                            }
-                            dockRefsMap.current.get('playground')?.current?.resetLayout();
-                          },
-                        },
-                        ...(openTabs.length > 0
-                          ? [
-                              {
-                                id: 'close_all_editors',
-                                label: 'Close All Asset Tabs',
-                                icon: <IconClose size={10} />,
-                                onSelect: handleCloseAllTabs,
-                              },
-                            ]
-                          : []),
-                      ],
-                    },
-                  ],
-                });
-              }}
-            >
-              <IconCube size={12} />
-              <span>Playground</span>
-            </button>
-
             {openTabs.map((tab) => {
               const isAct = activeTabId === tab.path;
               const isDirty = Boolean(dirtyMap[tab.path]);
@@ -872,21 +826,7 @@ export function App() {
                   }}
                   title={`assets/${tab.path}`}
                 >
-                  {tab.kind === 'model' ? (
-                    <IconCube size={12} />
-                  ) : tab.kind === 'animation' ? (
-                    <IconFilm size={12} />
-                  ) : tab.kind === 'pose_schema' ? (
-                    <IconSchema size={12} />
-                  ) : tab.kind === 'normalization_set' ? (
-                    <IconActivity size={12} />
-                  ) : tab.kind === 'motion_chooser' ? (
-                    <IconCompass size={12} />
-                  ) : tab.kind === 'anim_blueprint' ? (
-                    <IconBlueprint size={12} />
-                  ) : (
-                    <IconDatabase size={12} />
-                  )}
+                  {renderTabIcon(tab.kind)}
                   <span>{tab.name}</span>
                   {isDirty && <span className="dojo-tab-dirty-dot" />}
                   <button
@@ -906,27 +846,65 @@ export function App() {
         </div>
 
         <div className="dojo-studio-right">
-          {activeTabId === 'playground' && (
+          {isWorldTabActive && activeEditorAsset && engine && (
             <>
-              <RichTooltip simpleText={snap.paused ? 'Resume (P)' : 'Pause (P)'}>
-                <button
-                  type="button"
-                  className={`dojo-icon-btn ${snap.paused ? 'active' : ''}`}
-                  onClick={() => engine?.togglePause()}
-                >
-                  {snap.paused ? <IconPlay size={13} /> : <IconPause size={13} />}
-                </button>
-              </RichTooltip>
+              {!activeIsPlaying ? (
+                <RichTooltip simpleText="Play In Editor (PIE)">
+                  <button
+                    type="button"
+                    className="dojo-btn compact primary"
+                    onClick={() => void engine.enterPlayMode(activeEditorAsset.path)}
+                  >
+                    <IconPlay size={12} />
+                    <span>Play</span>
+                  </button>
+                </RichTooltip>
+              ) : (
+                <>
+                  <RichTooltip
+                    simpleText={
+                      snap.playState === 'paused' ? 'Resume PIE' : 'Pause PIE'
+                    }
+                  >
+                    <button
+                      type="button"
+                      className={`dojo-icon-btn ${snap.playState === 'paused' ? 'active' : ''}`}
+                      onClick={() =>
+                        snap.playState === 'paused'
+                          ? void engine.enterPlayMode(activeEditorAsset.path)
+                          : engine.pausePlayMode(activeEditorAsset.path)
+                      }
+                    >
+                      {snap.playState === 'paused' ? (
+                        <IconPlay size={13} />
+                      ) : (
+                        <IconPause size={13} />
+                      )}
+                    </button>
+                  </RichTooltip>
 
-              <RichTooltip simpleText="Step Frame (])">
-                <button
-                  type="button"
-                  className="dojo-icon-btn"
-                  onClick={() => engine?.stepSingleFrame()}
-                >
-                  <IconStepForward size={13} />
-                </button>
-              </RichTooltip>
+                  <RichTooltip simpleText="Step 1 Frame">
+                    <button
+                      type="button"
+                      className="dojo-icon-btn"
+                      onClick={() => engine.stepPlayFrame(activeEditorAsset.path)}
+                    >
+                      <IconStepForward size={13} />
+                    </button>
+                  </RichTooltip>
+
+                  <RichTooltip simpleText="Stop PIE">
+                    <button
+                      type="button"
+                      className="dojo-icon-btn"
+                      style={{ color: '#f87171' }}
+                      onClick={() => engine.exitPlayMode(activeEditorAsset.path)}
+                    >
+                      <IconStop size={12} />
+                    </button>
+                  </RichTooltip>
+                </>
+              )}
 
               <PopoverMenu
                 align="right"
@@ -950,21 +928,6 @@ export function App() {
 
       {/* Main Dock Stage (Keep-Alive Tabs: switching tabs never unmounts or reloads editors) */}
       <div className="dojo-main-stage">
-        {engine && (
-          <KeepAlivePlaygroundTab
-            key="playground"
-            isActive={activeTabId === 'playground'}
-            engine={engine}
-            snap={snap}
-            catalog={catalog}
-            registerDockRef={registerDockRef}
-            onDockStateChange={handleDockStateChange}
-            renderContentBrowser={renderDockedBrowser}
-            onOpenAsset={handleOpenAsset}
-            onToast={showToast}
-          />
-        )}
-
         {engine &&
           openTabs.map((tab) => (
             <KeepAliveAssetEditorTab
@@ -981,8 +944,47 @@ export function App() {
               onCatalogRefresh={refreshCatalog}
               onToast={showToast}
               onOpenAsset={handleOpenAsset}
+              navRequest={navMap[tab.path]}
             />
           ))}
+
+        {openTabs.length === 0 && (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 12,
+              background: 'var(--gray-sunken)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <div style={{ fontSize: 13, color: 'var(--text-primary)', fontWeight: 600 }}>
+              No open asset tabs
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="dojo-btn primary"
+                onClick={() => openDefaultScene(catalog.entries)}
+              >
+                <IconScene size={12} />
+                <span>Open Playground Scene</span>
+              </button>
+              <button
+                type="button"
+                className="dojo-btn"
+                onClick={() => setDrawerOpen(true)}
+              >
+                <IconFolder size={12} />
+                <span>Content Drawer</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Transient Bottom Content Drawer (UE5 Ctrl/Cmd + Space) */}
         {drawerOpen && (
@@ -1027,9 +1029,17 @@ export function App() {
         </div>
 
         <div className="dojo-status-right">
-          {activeTabId === 'playground' ? (
+          {activeIsPlaying ? (
             <span className="dojo-status-hint">
-              WASD Move · Shift Sprint · Space Jump · F Attack · RMB Orbit
+              PIE Active · WASD Move · Shift Sprint · Space Jump · F Attack · RMB Orbit
+            </span>
+          ) : activeEditorAsset?.kind === 'script' ? (
+            <span className="dojo-status-hint">
+              Cmd+S Save &amp; HMR · Cmd+F Search · Toggle View/Edit Lock
+            </span>
+          ) : isWorldTabActive ? (
+            <span className="dojo-status-hint">
+              Q/W/E/R Gizmo · RMB+WASD Fly · Alt+LMB Orbit · F Focus · Ctrl+Z/Y Undo · Cmd+S Save
             </span>
           ) : (
             <span className="dojo-status-hint">

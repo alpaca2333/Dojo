@@ -39,8 +39,18 @@ import {
   createDefaultAnimBlueprintDoc,
   normalizeAnimBlueprintDoc,
 } from '../anim/pipeline/AnimBlueprintTypes';
+import {
+  SceneDocument,
+  createEmptyPrefabDoc,
+  createEmptySceneDoc,
+  normalizeSceneDoc,
+} from '../scene/SceneTypes';
+import { createScriptTemplate } from '../scripting/ScriptRegistry';
 
 export type AssetKind =
+  | 'scene'
+  | 'prefab'
+  | 'script'
   | 'model'
   | 'animation'
   | 'pose_schema'
@@ -48,6 +58,24 @@ export type AssetKind =
   | 'normalization_set'
   | 'motion_chooser'
   | 'anim_blueprint';
+
+export interface ScriptDiagnostic {
+  line: number;
+  column: number;
+  endLine: number;
+  endColumn: number;
+  severity: 'error' | 'warning';
+  code: number;
+  message: string;
+}
+
+export interface ScriptUsageRef {
+  assetPath: string;
+  assetName: string;
+  assetKind: 'scene' | 'prefab';
+  entityId: string;
+  entityName: string;
+}
 
 export type MotionLoadPhase =
   | 'metadata'
@@ -213,6 +241,7 @@ async function runWithConcurrency<T>(
 export class DojoAssetManager {
   private readonly loader = new DojoAssetLoader();
   private readonly changeListeners = new Set<(event: AssetChangeEvent) => void>();
+  private readonly prefabCache = new Map<string, SceneDocument>();
   private eventSource: EventSource | null = null;
   private hasConnectedOnce = false;
   private lastRevision = -1;
@@ -1623,6 +1652,211 @@ export class DojoAssetManager {
     }
 
     return { importedPaths, messages };
+  }
+
+  // ==================== Scene / Prefab / Script Assets ====================
+
+  public getCachedPrefabDoc = (prefabPath: string): SceneDocument | null => {
+    const clean = prefabPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    return this.prefabCache.get(clean) ?? null;
+  };
+
+  public async preloadAllPrefabs(signal?: AbortSignal): Promise<void> {
+    const catalog = await this.listAssets();
+    const prefabs = catalog.entries.filter((e) => e.kind === 'prefab');
+    await runWithConcurrency(
+      prefabs,
+      METADATA_FETCH_CONCURRENCY,
+      async (entry) => {
+        try {
+          const doc = await this.loadSceneDoc(entry.path, signal);
+          this.prefabCache.set(entry.path, doc);
+        } catch {
+          // ignore broken prefab during background preload
+        }
+      },
+      signal,
+    );
+  }
+
+  public async loadSceneDoc(
+    assetPath: string,
+    signal?: AbortSignal,
+  ): Promise<SceneDocument> {
+    const text = await this.readFileText(assetPath, signal);
+    if (text === null) {
+      throw new Error(`Scene asset not found: ${assetPath}`);
+    }
+    const fallbackKind = assetPath.toLowerCase().endsWith('.dprefab.json')
+      ? 'prefab'
+      : 'scene';
+    const fallbackName =
+      assetPath
+        .split('/')
+        .pop()
+        ?.replace(/\.(dscene|dprefab)\.json$/i, '') ?? 'Untitled';
+    const parsed = JSON.parse(text) as unknown;
+    const doc = normalizeSceneDoc(parsed, fallbackKind, fallbackName);
+    if (doc.kind === 'prefab') {
+      this.prefabCache.set(assetPath, doc);
+    }
+    return doc;
+  }
+
+  public async saveSceneDoc(
+    assetPath: string,
+    doc: SceneDocument,
+  ): Promise<void> {
+    await this.writeFileJson(assetPath, doc);
+    if (doc.kind === 'prefab') {
+      this.prefabCache.set(assetPath, structuredClone(doc));
+    }
+  }
+
+  public async createSceneAsset(
+    dir: string,
+    name: string,
+    initialDoc?: SceneDocument,
+  ): Promise<string> {
+    const cleanName = sanitizeBaseName(
+      name.replace(/\.dscene\.json$/i, '').trim() || 'NewScene',
+    );
+    const destDir = dir || 'scenes';
+    const path = joinAssetPath(destDir, `${cleanName}.dscene.json`);
+    const doc = initialDoc ?? createEmptySceneDoc(cleanName);
+    await this.saveSceneDoc(path, doc);
+    return path;
+  }
+
+  public async createPrefabAsset(
+    dir: string,
+    name: string,
+    initialDoc?: SceneDocument,
+  ): Promise<string> {
+    const cleanName = sanitizeBaseName(
+      name.replace(/\.dprefab\.json$/i, '').trim() || 'NewPrefab',
+    );
+    const destDir = dir || 'prefabs';
+    const path = joinAssetPath(destDir, `${cleanName}.dprefab.json`);
+    const doc = initialDoc ?? createEmptyPrefabDoc(cleanName);
+    await this.saveSceneDoc(path, doc);
+    return path;
+  }
+
+  public async loadScriptSource(
+    assetPath: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const text = await this.readFileText(assetPath, signal);
+    if (text === null) {
+      throw new Error(`Script not found: ${assetPath}`);
+    }
+    return text;
+  }
+
+  public async saveScriptSource(
+    assetPath: string,
+    content: string,
+  ): Promise<void> {
+    const bytes = new TextEncoder().encode(content);
+    await this.writeFileBytes(assetPath, bytes);
+  }
+
+  public async createScriptAsset(
+    dir: string,
+    name: string,
+    content?: string,
+  ): Promise<string> {
+    const baseName = sanitizeBaseName(
+      name.replace(/\.ts$/i, '').trim() || 'NewScript',
+    );
+    const destDir = dir || 'scripts';
+    const relPath = joinAssetPath(destDir, `${baseName}.ts`);
+    const code = content ?? createScriptTemplate(baseName);
+    await this.saveScriptSource(relPath, code);
+    return relPath;
+  }
+
+  public async getScriptDiagnostics(
+    assetPath: string,
+    content: string,
+  ): Promise<ScriptDiagnostic[]> {
+    try {
+      const res = await fetch('/__dojo_assets/ts-diagnostics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: assetPath, content }),
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { diagnostics?: ScriptDiagnostic[] };
+      return Array.isArray(data.diagnostics) ? data.diagnostics : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async openInExternalIde(
+    assetPath: string,
+    line?: number,
+  ): Promise<boolean> {
+    try {
+      const res = await fetch('/__dojo_assets/open-external', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: assetPath, line }),
+      });
+      if (!res.ok) return false;
+      const data = (await res.json()) as { ok?: boolean };
+      return Boolean(data.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  public async findScriptUsages(
+    scriptPath: string,
+    signal?: AbortSignal,
+  ): Promise<ScriptUsageRef[]> {
+    const norm = scriptPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const catalog = await this.listAssets();
+    const candidates = catalog.entries.filter(
+      (e) => e.kind === 'scene' || e.kind === 'prefab',
+    );
+    const usages: ScriptUsageRef[] = [];
+    await runWithConcurrency(
+      candidates,
+      METADATA_FETCH_CONCURRENCY,
+      async (entry) => {
+        try {
+          const doc = await this.loadSceneDoc(entry.path, signal);
+          for (const ent of doc.entities) {
+            const usesScript = ent.components.some(
+              (c) =>
+                c.type === 'script' &&
+                (c.script === norm || c.props?.script === norm),
+            );
+            if (usesScript) {
+              usages.push({
+                assetPath: entry.path,
+                assetName: entry.name,
+                assetKind: entry.kind as 'scene' | 'prefab',
+                entityId: ent.id,
+                entityName: ent.name,
+              });
+            }
+          }
+        } catch {
+          // ignore broken scene files
+        }
+      },
+      signal,
+    );
+    usages.sort((a, b) =>
+      `${a.assetPath}:${a.entityName}`.localeCompare(
+        `${b.assetPath}:${b.entityName}`,
+      ),
+    );
+    return usages;
   }
 }
 

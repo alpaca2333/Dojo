@@ -14,7 +14,11 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+    "baseUrl": ".",
+    "paths": {
+      "dojo/script": ["src/engine/scripting/sdk.ts"]
+    }
   },
-  "include": ["src"]
+  "include": ["src", "assets/scripts"]
 }

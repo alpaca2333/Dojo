@@ -1,5 +1,8 @@
 import type { AssetKind } from '../../engine/assets/DojoAssetManager';
 import type { RegisteredAssetEditor } from './types';
+import { SceneEditorView } from './SceneEditorView';
+import { PrefabEditorView } from './PrefabEditorView';
+import { ScriptEditorView } from './ScriptEditorView';
 import { ModelEditorView } from './ModelEditorView';
 import { AnimEditorView } from './AnimEditorView';
 import { PoseSchemaEditorView } from './PoseSchemaEditorView';
@@ -23,6 +26,27 @@ export function listRegisteredAssetEditors(): RegisteredAssetEditor[] {
 }
 
 // Built-in Asset Editors
+registerAssetEditor({
+  kind: 'scene',
+  title: '场景编辑器',
+  badge: 'SCENE',
+  component: SceneEditorView,
+});
+
+registerAssetEditor({
+  kind: 'prefab',
+  title: '预制体编辑器',
+  badge: 'PREFAB',
+  component: PrefabEditorView,
+});
+
+registerAssetEditor({
+  kind: 'script',
+  title: '脚本编辑器',
+  badge: 'TS',
+  component: ScriptEditorView,
+});
+
 registerAssetEditor({
   kind: 'model',
   title: '模型编辑器',

@@ -584,3 +584,124 @@ export function IconMouseRMB({ size = 14, className }: IconProps) {
     </svg>
   );
 }
+
+export function IconScene({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M2.2 11.8L8 14L13.8 11.8V4.2L8 2L2.2 4.2V11.8Z" />
+      <path d="M2.2 4.2L8 6.4L13.8 4.2" />
+      <path d="M8 6.4V14" />
+      <circle cx="8" cy="4.2" r="0.9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconPrefab({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M8 2L13 4.8V11.2L8 14L3 11.2V4.8L8 2Z" />
+      <path d="M5.5 6.4L8 7.8L10.5 6.4" />
+      <path d="M8 7.8V10.6" />
+    </svg>
+  );
+}
+
+export function IconCode({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M5.6 4.2L2.2 8L5.6 11.8" />
+      <path d="M10.4 4.2L13.8 8L10.4 11.8" />
+      <path d="M9 3.4L7 12.6" />
+    </svg>
+  );
+}
+
+export function IconStop({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="3.5" y="3.5" width="9" height="9" rx="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconUndo({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M4.5 6.5H10.2C12 6.5 13.4 7.8 13.4 9.5C13.4 11.2 12 12.5 10.2 12.5H7.2" />
+      <path d="M6.8 4L4.2 6.5L6.8 9" />
+    </svg>
+  );
+}
+
+export function IconRedo({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M11.5 6.5H5.8C4 6.5 2.6 7.8 2.6 9.5C2.6 11.2 4 12.5 5.8 12.5H8.8" />
+      <path d="M9.2 4L11.8 6.5L9.2 9" />
+    </svg>
+  );
+}
+
+export function IconTerminal({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="2" y="2.8" width="12" height="10.4" rx="1.4" />
+      <path d="M4.6 6.2L6.8 8L4.6 9.8" />
+      <path d="M8.2 10H11.4" />
+    </svg>
+  );
+}
+
+export function IconCursor({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M4 2.5L12.5 8.2L8.6 9.1L10.4 13L8.8 13.8L7 9.9L4 12V2.5Z" />
+    </svg>
+  );
+}
+
+export function IconMove({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M8 2V14M2 8H14" />
+      <path d="M6.2 3.8L8 2L9.8 3.8M6.2 12.2L8 14L9.8 12.2" />
+      <path d="M3.8 6.2L2 8L3.8 9.8M12.2 6.2L14 8L12.2 9.8" />
+    </svg>
+  );
+}
+
+export function IconRotate({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M12.8 8A4.8 4.8 0 1 1 11.1 4.3" />
+      <path d="M11.5 2.2V5.2H8.5" />
+    </svg>
+  );
+}
+
+export function IconScale({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="2.5" y="8.5" width="5" height="5" rx="0.6" />
+      <path d="M8.5 7.5L13.5 2.5M9.5 2.5H13.5V6.5" />
+    </svg>
+  );
+}
+
+export function IconLock({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="3.5" y="7" width="9" height="6.5" rx="1.2" />
+      <path d="M5.5 7V5.2A2.5 2.5 0 0 1 10.5 5.2V7" />
+    </svg>
+  );
+}
+
+export function IconUnlock({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <rect x="3.5" y="7" width="9" height="6.5" rx="1.2" />
+      <path d="M5.5 7V5.2A2.5 2.5 0 0 1 10.2 4" />
+    </svg>
+  );
+}

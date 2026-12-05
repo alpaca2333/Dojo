@@ -57,6 +57,32 @@ export class DebugDraw {
     this.vertexCount = 0;
   }
 
+  public addCross(
+    center: THREE.Vector3,
+    halfSize: number,
+    colorHex: number,
+  ): void {
+    _p0.set(center.x - halfSize, center.y, center.z);
+    _p1.set(center.x + halfSize, center.y, center.z);
+    this.addLine(_p0, _p1, colorHex);
+    _p0.set(center.x, center.y - halfSize, center.z);
+    _p1.set(center.x, center.y + halfSize, center.z);
+    this.addLine(_p0, _p1, colorHex);
+    _p0.set(center.x, center.y, center.z - halfSize);
+    _p1.set(center.x, center.y, center.z + halfSize);
+    this.addLine(_p0, _p1, colorHex);
+  }
+
+  public dispose(): void {
+    this.lineSegments.geometry.dispose();
+    const mat = this.lineSegments.material;
+    if (Array.isArray(mat)) {
+      for (const m of mat) m.dispose();
+    } else {
+      mat.dispose();
+    }
+  }
+
   public addLine(
     a: THREE.Vector3,
     b: THREE.Vector3,

@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "kind": "prefab",
+  "name": "SlidingGate",
+  "entities": [
+    {
+      "id": "gate_root",
+      "name": "Sliding Gate",
+      "parentId": null,
+      "enabled": true,
+      "tags": ["interactable"],
+      "transform": {
+        "position": [0, 0, 0],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "components": []
+    },
+    {
+      "id": "door_panel",
+      "name": "Door Panel",
+      "parentId": "gate_root",
+      "enabled": true,
+      "transform": {
+        "position": [0, 1.4, 0],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "components": [
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [2.8, 2.8, 0.28],
+            "color": "#3d6cb9",
+            "roughness": 0.45,
+            "metalness": 0.2,
+            "castShadow": true,
+            "receiveShadow": true,
+            "edgeLines": true
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "kinematic"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [2.8, 2.8, 0.28],
+            "friction": 0.6,
+            "isTrigger": false
+          }
+        },
+        {
+          "type": "script",
+          "id": "sliding_door_script",
+          "enabled": true,
+          "script": "scripts/SlidingDoor.ts",
+          "props": {
+            "openHeight": 2.9,
+            "speed": 4.5,
+            "triggerEntity": "trigger_zone",
+            "autoClose": true,
+            "startOpen": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "trigger_zone",
+      "name": "Door Trigger Zone",
+      "parentId": "gate_root",
+      "enabled": true,
+      "transform": {
+        "position": [0, 1.0, 0],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "components": [
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [3.2, 2.0, 3.6],
+            "isTrigger": true
+          }
+        },
+        {
+          "type": "script",
+          "id": "trigger_zone_script",
+          "enabled": true,
+          "script": "scripts/TriggerZone.ts",
+          "props": {
+            "requiredTag": "",
+            "logEvents": true
+          }
+        }
+      ]
+    }
+  ]
+}

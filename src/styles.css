@@ -2048,19 +2048,55 @@ body,
   box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.55);
 }
 
-/* Compact Zoom Tier: UE accent bar on left, wrapped 2-line name + type badge */
+/* Compact Zoom Tier: UE accent bar on left, compact icon/thumb + wrapped 2-line name + type badge */
 .dojo-asset-card.compact {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 7px 4px 9px;
+}
+
+.dojo-asset-compact-thumb {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.04), transparent 72%),
+    var(--gray-sunken);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  overflow: hidden;
+}
+
+.dojo-asset-compact-thumb > .dojo-icon {
+  stroke-width: 1.35;
+}
+
+.dojo-asset-compact-thumb.has-image {
+  background: var(--gray-sunken);
+}
+
+.dojo-asset-compact-body {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 3px;
-  padding: 5px 7px 5px 9px;
+  gap: 2px;
 }
 
 .dojo-asset-compact-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 4px;
+}
+
+.dojo-asset-compact-foot .dojo-status-dot {
+  margin-left: auto;
 }
 
 .dojo-asset-card-accent-left {
@@ -2505,19 +2541,23 @@ body,
   gap: 6px;
 }
 
-.dojo-asset-card-thumb.ue-model {
+.dojo-asset-card-thumb.ue-model,
+.dojo-asset-compact-thumb.ue-model {
   color: #f1a3f1;
 }
 
-.dojo-asset-card-thumb.ue-anim {
+.dojo-asset-card-thumb.ue-anim,
+.dojo-asset-compact-thumb.ue-anim {
   color: #72b268;
 }
 
-.dojo-asset-card-thumb.ue-schema {
+.dojo-asset-card-thumb.ue-schema,
+.dojo-asset-compact-thumb.ue-schema {
   color: #5bc2e8;
 }
 
-.dojo-asset-card-thumb.ue-mmdb {
+.dojo-asset-card-thumb.ue-mmdb,
+.dojo-asset-compact-thumb.ue-mmdb {
   color: #4aa5cd;
 }
 
@@ -3128,10 +3168,12 @@ body,
   color: #cffafe;
 }
 
-.dojo-asset-card-thumb.ue-norm {
+.dojo-asset-card-thumb.ue-norm,
+.dojo-asset-compact-thumb.ue-norm {
   color: #c084fc;
 }
-.dojo-asset-card-thumb.ue-chooser {
+.dojo-asset-card-thumb.ue-chooser,
+.dojo-asset-compact-thumb.ue-chooser {
   color: #22d3ee;
 }
 
@@ -3775,8 +3817,56 @@ body,
   color: #fcd34d;
 }
 
-.dojo-asset-card-thumb.ue-abp {
+.dojo-asset-card-thumb.ue-abp,
+.dojo-asset-compact-thumb.ue-abp {
   color: #fbbf24;
+}
+
+/* ==================== Scene / Prefab / Script Asset Accents ==================== */
+
+.dojo-asset-card-bar.ue-scene,
+.dojo-asset-card-accent-left.ue-scene {
+  background: #2f81f7;
+}
+
+.dojo-pill-badge.ue-scene {
+  background: rgba(47, 129, 247, 0.2);
+  color: #60a5fa;
+}
+
+.dojo-asset-card-thumb.ue-scene,
+.dojo-asset-compact-thumb.ue-scene {
+  color: #60a5fa;
+}
+
+.dojo-asset-card-bar.ue-prefab,
+.dojo-asset-card-accent-left.ue-prefab {
+  background: #06b6d4;
+}
+
+.dojo-pill-badge.ue-prefab {
+  background: rgba(6, 182, 212, 0.2);
+  color: #22d3ee;
+}
+
+.dojo-asset-card-thumb.ue-prefab,
+.dojo-asset-compact-thumb.ue-prefab {
+  color: #22d3ee;
+}
+
+.dojo-asset-card-bar.ue-script,
+.dojo-asset-card-accent-left.ue-script {
+  background: #10b981;
+}
+
+.dojo-pill-badge.ue-script {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+}
+
+.dojo-asset-card-thumb.ue-script,
+.dojo-asset-compact-thumb.ue-script {
+  color: #34d399;
 }
 
 .dojo-abp-root {

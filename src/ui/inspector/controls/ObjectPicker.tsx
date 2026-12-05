@@ -29,7 +29,11 @@ export interface ObjectPickerProps {
     | 'normalization_set'
     | 'motion_chooser'
     | 'motion_source'
-    | 'anim_blueprint';
+    | 'anim_blueprint'
+    | 'scene'
+    | 'prefab'
+    | 'script'
+    | 'entity';
   placeholder?: string;
   allowClear?: boolean;
   variant?: 'inspector' | 'toolbar';

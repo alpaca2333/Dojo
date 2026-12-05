@@ -7,6 +7,15 @@ import type {
 } from '../../engine/assets/DojoAssetManager';
 import type { DojoDockHandle } from '../dock/DojoDockWorkspace';
 
+export interface AssetOpenTarget {
+  line?: number;
+  entityId?: string;
+}
+
+export interface AssetNavRequest extends AssetOpenTarget {
+  seq: number;
+}
+
 export interface AssetEditorProps {
   asset: AssetEntry;
   catalog: AssetCatalog;
@@ -19,7 +28,8 @@ export interface AssetEditorProps {
   onDirtyChange: (assetPath: string, dirty: boolean) => void;
   onCatalogRefresh: () => Promise<void>;
   onToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
-  onOpenAsset: (entry: AssetEntry) => void;
+  onOpenAsset: (entry: AssetEntry, target?: AssetOpenTarget) => void;
+  navRequest?: AssetNavRequest;
 }
 
 export interface RegisteredAssetEditor {

@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
+import ts from 'typescript';
 
 export interface ScannedAssetEntry {
   path: string;
@@ -10,6 +12,9 @@ export interface ScannedAssetEntry {
   fileName: string;
   ext: string;
   kind:
+    | 'scene'
+    | 'prefab'
+    | 'script'
     | 'model'
     | 'animation'
     | 'pose_schema'
@@ -21,6 +26,16 @@ export interface ScannedAssetEntry {
   mtimeMs: number;
   metaPath?: string;
   thumbnailPath?: string;
+}
+
+export interface TsDiagnosticItem {
+  line: number;
+  column: number;
+  endLine: number;
+  endColumn: number;
+  severity: 'error' | 'warning';
+  code: number;
+  message: string;
 }
 
 export interface AssetListResponse {
@@ -68,6 +83,7 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
 function getMimeType(filePath: string): string {
   const lower = filePath.toLowerCase();
   if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
+  if (lower.endsWith('.ts')) return 'text/typescript; charset=utf-8';
   if (lower.endsWith('.glb')) return 'model/gltf-binary';
   if (lower.endsWith('.gltf')) return 'model/gltf+json';
   if (lower.endsWith('.png')) return 'image/png';
@@ -141,7 +157,16 @@ function scanAssetsDirectory(rootDir: string): AssetListResponse {
         const lower = d.name.toLowerCase();
         let kind: ScannedAssetEntry['kind'] | null = null;
         let ext = '';
-        if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+        if (lower.endsWith('.dscene.json')) {
+          kind = 'scene';
+          ext = '.dscene.json';
+        } else if (lower.endsWith('.dprefab.json')) {
+          kind = 'prefab';
+          ext = '.dprefab.json';
+        } else if (lower.endsWith('.ts') && !lower.endsWith('.d.ts')) {
+          kind = 'script';
+          ext = '.ts';
+        } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
           kind = 'model';
           ext = lower.endsWith('.glb') ? '.glb' : '.gltf';
         } else if (lower.endsWith('.danim')) {
@@ -216,7 +241,202 @@ function getSiblingMetaRelPath(relPath: string): string | null {
   return null;
 }
 
+function patchSceneAssetReferences(
+  rootDir: string,
+  oldRelPath: string,
+  newRelPath: string,
+): number {
+  const lower = oldRelPath.toLowerCase();
+  const isScript = lower.endsWith('.ts');
+  const isPrefab = lower.endsWith('.dprefab.json');
+  if (!isScript && !isPrefab) return 0;
+
+  let patchedCount = 0;
+  const walkAndPatch = (dir: string) => {
+    if (!fs.existsSync(dir)) return;
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (d.name.startsWith('.')) continue;
+      const abs = path.join(dir, d.name);
+      if (d.isDirectory()) {
+        walkAndPatch(abs);
+      } else if (
+        d.isFile() &&
+        (d.name.endsWith('.dscene.json') || d.name.endsWith('.dprefab.json'))
+      ) {
+        try {
+          const rawText = fs.readFileSync(abs, 'utf8');
+          if (!rawText.includes(oldRelPath)) continue;
+          const doc = JSON.parse(rawText) as {
+            entities?: Array<{
+              prefab?: string;
+              overrides?: {
+                self?: { components?: Record<string, unknown> };
+                children?: Record<string, { components?: Record<string, unknown> }>;
+              };
+              components?: Array<{
+                type?: string;
+                script?: string;
+                props?: Record<string, unknown>;
+              }>;
+            }>;
+          };
+          let dirty = false;
+          for (const e of doc.entities ?? []) {
+            if (isPrefab && e.prefab === oldRelPath) {
+              e.prefab = newRelPath;
+              dirty = true;
+            }
+            for (const c of e.components ?? []) {
+              if (isScript && c.script === oldRelPath) {
+                c.script = newRelPath;
+                dirty = true;
+              }
+              if (c.props) {
+                for (const [k, v] of Object.entries(c.props)) {
+                  if (v === oldRelPath) {
+                    c.props[k] = newRelPath;
+                    dirty = true;
+                  }
+                }
+              }
+            }
+            if (isScript && e.overrides?.self?.components && oldRelPath in e.overrides.self.components) {
+              e.overrides.self.components[newRelPath] = e.overrides.self.components[oldRelPath];
+              delete e.overrides.self.components[oldRelPath];
+              dirty = true;
+            }
+            if (isScript && e.overrides?.children) {
+              for (const childPatch of Object.values(e.overrides.children)) {
+                if (childPatch.components && oldRelPath in childPatch.components) {
+                  childPatch.components[newRelPath] = childPatch.components[oldRelPath];
+                  delete childPatch.components[oldRelPath];
+                  dirty = true;
+                }
+              }
+            }
+          }
+          if (dirty) {
+            fs.writeFileSync(abs, JSON.stringify(doc, null, 2) + '\n', 'utf8');
+            patchedCount++;
+          }
+        } catch {
+          // Ignore malformed JSON files during rename patch
+        }
+      }
+    }
+  };
+  walkAndPatch(rootDir);
+  return patchedCount;
+}
+
+function runTsDiagnosticsForScript(
+  projectRoot: string,
+  targetAbsPath: string,
+  content: string,
+): TsDiagnosticItem[] {
+  const normTarget = path.resolve(targetAbsPath);
+  const tsconfigPath = path.join(projectRoot, 'tsconfig.json');
+  let compilerOptions: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    noEmit: true,
+    skipLibCheck: true,
+    baseUrl: projectRoot,
+    paths: {
+      'dojo/script': ['src/engine/scripting/sdk.ts'],
+    },
+  };
+
+  if (fs.existsSync(tsconfigPath)) {
+    const readRes = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+    if (!readRes.error && readRes.config) {
+      const parsed = ts.parseJsonConfigFileContent(
+        readRes.config,
+        ts.sys,
+        projectRoot,
+      );
+      compilerOptions = {
+        ...parsed.options,
+        noEmit: true,
+        skipLibCheck: true,
+      };
+    }
+  }
+
+  const host = ts.createCompilerHost(compilerOptions);
+  const origGetSourceFile = host.getSourceFile.bind(host);
+  const origFileExists = host.fileExists.bind(host);
+  const origReadFile = host.readFile.bind(host);
+
+  const isTarget = (fileName: string) =>
+    path.resolve(fileName).toLowerCase() === normTarget.toLowerCase();
+
+  host.fileExists = (fileName) =>
+    isTarget(fileName) ? true : origFileExists(fileName);
+  host.readFile = (fileName) =>
+    isTarget(fileName) ? content : origReadFile(fileName);
+  host.getSourceFile = (fileName, languageVersion, onError, shouldCreate) => {
+    if (isTarget(fileName)) {
+      return ts.createSourceFile(fileName, content, languageVersion, true);
+    }
+    return origGetSourceFile(fileName, languageVersion, onError, shouldCreate);
+  };
+
+  const program = ts.createProgram([normTarget], compilerOptions, host);
+  const sf = program.getSourceFile(normTarget);
+  if (!sf) return [];
+
+  const rawDiags = [
+    ...program.getSyntacticDiagnostics(sf),
+    ...program.getSemanticDiagnostics(sf),
+  ];
+
+  const items: TsDiagnosticItem[] = [];
+  for (const d of rawDiags) {
+    const start = d.start ?? 0;
+    const len = d.length ?? 1;
+    const startPos = sf.getLineAndCharacterOfPosition(start);
+    const endPos = sf.getLineAndCharacterOfPosition(start + len);
+    items.push({
+      line: startPos.line + 1,
+      column: startPos.character + 1,
+      endLine: endPos.line + 1,
+      endColumn: endPos.character + 1,
+      severity:
+        d.category === ts.DiagnosticCategory.Warning ? 'warning' : 'error',
+      code: d.code,
+      message: ts.flattenDiagnosticMessageText(d.messageText, '\n'),
+    });
+  }
+  return items;
+}
+
+function launchExternalIde(absPath: string, line?: number): boolean {
+  const target = line && line > 0 ? `${absPath}:${line}` : absPath;
+  const candidates: Array<{ cmd: string; args: string[] }> = [
+    { cmd: 'cursor', args: ['-g', target] },
+    { cmd: 'code', args: ['-g', target] },
+  ];
+  for (const c of candidates) {
+    try {
+      const child = spawn(c.cmd, c.args, {
+        detached: true,
+        stdio: 'ignore',
+        shell: process.platform === 'win32',
+      });
+      child.unref();
+      return true;
+    } catch {
+      // try next candidate
+    }
+  }
+  return false;
+}
+
 export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
+  let projectRoot = '';
   let rootDir = '';
   let outDir = 'dist';
 
@@ -224,6 +444,7 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
     name: 'dojo-assets-plugin',
 
     configResolved(config) {
+      projectRoot = config.root;
       rootDir = path.resolve(config.root, assetsDirName);
       outDir = path.resolve(config.root, config.build.outDir);
       if (!fs.existsSync(rootDir)) {
@@ -277,40 +498,50 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
         debounceTimer = setTimeout(broadcastChange, 200);
       };
 
-      try {
-        watcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
-          scheduleBroadcast(typeof filename === 'string' ? filename : undefined);
-        });
-        watcher.on('error', () => {
-          // Keep dev server alive if watcher encounters transient OS errors
-        });
-      } catch {
+      const isMiddlewareOnly = Boolean(server.config.server.middlewareMode);
+      if (!isMiddlewareOnly) {
         try {
-          watcher = fs.watch(rootDir, (_eventType, filename) => {
+          watcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
             scheduleBroadcast(typeof filename === 'string' ? filename : undefined);
           });
-          watcher.on('error', () => {});
+          watcher.on('error', () => {
+            // Keep dev server alive if watcher encounters transient OS errors
+          });
+          watcher.unref?.();
         } catch {
-          watcher = null;
+          try {
+            watcher = fs.watch(rootDir, (_eventType, filename) => {
+              scheduleBroadcast(typeof filename === 'string' ? filename : undefined);
+            });
+            watcher.on('error', () => {});
+            watcher.unref?.();
+          } catch {
+            watcher = null;
+          }
         }
       }
 
-      const heartbeatTimer = setInterval(() => {
-        for (const client of Array.from(sseClients)) {
-          try {
-            client.write(': ping\n\n');
-          } catch {
-            sseClients.delete(client);
-          }
-        }
-      }, 25000);
+      const heartbeatTimer = isMiddlewareOnly
+        ? null
+        : setInterval(() => {
+            for (const client of Array.from(sseClients)) {
+              try {
+                client.write(': ping\n\n');
+              } catch {
+                sseClients.delete(client);
+              }
+            }
+          }, 25000);
+      heartbeatTimer?.unref?.();
 
-      server.httpServer?.once('close', () => {
+      const cleanupResources = () => {
         if (debounceTimer) {
           clearTimeout(debounceTimer);
           debounceTimer = null;
         }
-        clearInterval(heartbeatTimer);
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+        }
         watcher?.close();
         watcher = null;
         for (const client of Array.from(sseClients)) {
@@ -321,16 +552,28 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
           }
         }
         sseClients.clear();
-      });
+      };
+
+      server.httpServer?.once('close', cleanupResources);
+      const origClose = server.close.bind(server);
+      server.close = async () => {
+        cleanupResources();
+        return origClose();
+      };
 
       server.middlewares.use(async (req, res, next) => {
         const rawUrl = req.url ?? '';
         const parsed = new URL(rawUrl, 'http://localhost');
         const pathname = parsed.pathname;
 
-        // Serve /assets/* directly in dev mode
+        // Serve /assets/* directly in dev mode, EXCEPT TypeScript modules (.ts)
+        // which must fall through to Vite's transform pipeline for ESM/HMR execution.
         if (pathname.startsWith('/assets/') && req.method === 'GET') {
           const rel = decodeURIComponent(pathname.slice('/assets/'.length));
+          if (rel.toLowerCase().endsWith('.ts')) {
+            next();
+            return;
+          }
           const abs = resolveInsideRoot(rootDir, rel);
           if (abs && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
             streamFileResponse(req, res, abs);
@@ -463,12 +706,10 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             fs.mkdirSync(path.dirname(toAbs), { recursive: true });
             fs.renameSync(fromAbs, toAbs);
 
-            const fromMetaRel = getSiblingMetaRelPath(
-              toPosix(path.relative(rootDir, fromAbs)),
-            );
-            const toMetaRel = getSiblingMetaRelPath(
-              toPosix(path.relative(rootDir, toAbs)),
-            );
+            const fromRel = toPosix(path.relative(rootDir, fromAbs));
+            const toRel = toPosix(path.relative(rootDir, toAbs));
+            const fromMetaRel = getSiblingMetaRelPath(fromRel);
+            const toMetaRel = getSiblingMetaRelPath(toRel);
             if (fromMetaRel && toMetaRel) {
               const fromMetaAbs = resolveInsideRoot(rootDir, fromMetaRel);
               const toMetaAbs = resolveInsideRoot(rootDir, toMetaRel);
@@ -477,10 +718,61 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
               }
             }
 
+            const patchedScenes = patchSceneAssetReferences(
+              rootDir,
+              fromRel,
+              toRel,
+            );
+
             sendJson(res, 200, {
               ok: true,
-              path: toPosix(path.relative(rootDir, toAbs)),
+              path: toRel,
+              patchedScenes,
             });
+            return;
+          }
+
+          if (
+            pathname === '/__dojo_assets/ts-diagnostics' &&
+            req.method === 'POST'
+          ) {
+            const body = JSON.parse(
+              (await readBodyBuffer(req)).toString('utf8'),
+            ) as { path?: string; content?: string };
+            const abs = resolveInsideRoot(rootDir, body.path ?? '');
+            if (!abs || abs === rootDir || !abs.toLowerCase().endsWith('.ts')) {
+              sendJson(res, 400, { error: 'Invalid TypeScript asset path' });
+              return;
+            }
+            const sourceText =
+              typeof body.content === 'string'
+                ? body.content
+                : fs.existsSync(abs)
+                  ? fs.readFileSync(abs, 'utf8')
+                  : '';
+            const diagnostics = runTsDiagnosticsForScript(
+              projectRoot,
+              abs,
+              sourceText,
+            );
+            sendJson(res, 200, { diagnostics });
+            return;
+          }
+
+          if (
+            pathname === '/__dojo_assets/open-external' &&
+            req.method === 'POST'
+          ) {
+            const body = JSON.parse(
+              (await readBodyBuffer(req)).toString('utf8'),
+            ) as { path?: string; line?: number };
+            const abs = resolveInsideRoot(rootDir, body.path ?? '');
+            if (!abs || abs === rootDir || !fs.existsSync(abs)) {
+              sendJson(res, 400, { error: 'Asset not found' });
+              return;
+            }
+            const ok = launchExternalIde(abs, body.line);
+            sendJson(res, 200, { ok, path: abs });
             return;
           }
 

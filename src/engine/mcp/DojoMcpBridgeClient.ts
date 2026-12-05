@@ -1,0 +1,197 @@
+import { dojoConsole } from '../ConsoleStore';
+import { dojoCommandHub, SceneCommand } from '../commands/CommandBus';
+import type { DojoEngine } from '../DojoEngine';
+
+interface RpcRequestMessage {
+  id: string;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+/**
+ * Connects a live browser DojoEngine instance to the localhost Vite MCP bridge
+ * (`tools/vite/dojoMcpBridgePlugin.ts`) in development mode.
+ * All mutations flow through `dojoCommandHub` so AI tool calls remain undoable via Ctrl+Z.
+ */
+export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
+  const isDev = Boolean(
+    (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV,
+  );
+  if (!isDev || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+
+  const es = new EventSource('/__dojo_mcp/client-stream');
+
+  const sendResult = async (
+    id: string,
+    payload: { ok: boolean; result?: unknown; error?: string },
+  ) => {
+    try {
+      await fetch('/__dojo_mcp/client-result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, ...payload }),
+      });
+    } catch {
+      // ignore transient network errors
+    }
+  };
+
+  const handleRpc = async (msg: RpcRequestMessage) => {
+    const params = msg.params ?? {};
+    try {
+      let result: unknown;
+
+      switch (msg.method) {
+        case 'get_scene_graph': {
+          const target = dojoCommandHub.getActiveTarget();
+          const world = engine.getActiveWorld();
+          const doc = target?.getDoc() ?? world?.getSourceDoc() ?? null;
+          result = {
+            sessionId: target?.sessionId ?? engine.getSnapshot().activeSceneSessionId,
+            playState: engine.getSnapshot().playState,
+            worldSettings: doc?.worldSettings ?? null,
+            entities: (world?.getEntities() ?? []).map((e) => ({
+              id: e.id,
+              name: e.name,
+              parentId: e.parentId,
+              enabled: e.enabled,
+              tags: e.tags,
+              sourcePrefabPath: e.sourcePrefabPath ?? null,
+              worldPose: e.getWorldPoseSummary(),
+              components: e.components.map((c) => ({
+                type: c.type,
+                enabled: c.enabled !== false,
+                script: c.script,
+              })),
+            })),
+          };
+          break;
+        }
+
+        case 'inspect_entity': {
+          const entityId = String(params.entityId ?? '');
+          const world = engine.getActiveWorld();
+          const entity = world?.getEntity(entityId);
+          if (!entity) {
+            throw new Error(`Entity "${entityId}" not found in active world`);
+          }
+          const scriptStates = world?.scriptRunner
+            .getEntityScripts(entityId)
+            .map((s) => ({
+              scriptPath: s.scriptPath,
+              started: s.started,
+              faulted: s.faulted,
+              faultMessage: s.faultMessage,
+              props: s.props,
+              state: s.state,
+            }));
+          result = {
+            id: entity.id,
+            name: entity.name,
+            parentId: entity.parentId,
+            enabled: entity.enabled,
+            tags: entity.tags,
+            localTransform: entity.transform.toDoc(),
+            worldPose: entity.getWorldPoseSummary(),
+            components: entity.components,
+            runtimeScripts: scriptStates ?? [],
+          };
+          break;
+        }
+
+        case 'execute_command': {
+          const target = dojoCommandHub.getActiveTarget();
+          if (!target) {
+            throw new Error('No active scene or prefab editor tab');
+          }
+          const cmd = params.command as SceneCommand | undefined;
+          if (!cmd || typeof cmd.type !== 'string') {
+            throw new Error('Missing command payload');
+          }
+          const execRes = target.executeCommand(cmd);
+          if (params.save === true && execRes.ok) {
+            await target.save();
+          }
+          result = {
+            ok: execRes.ok,
+            createdEntityId: execRes.createdEntityId,
+            selectedEntityId: execRes.selectedEntityId,
+            error: execRes.error,
+          };
+          break;
+        }
+
+        case 'control_pie': {
+          const action = String(params.action ?? '');
+          const session = engine.getActiveSceneSession();
+          if (!session) {
+            throw new Error('No active scene session');
+          }
+          if (action === 'play') {
+            await engine.enterPlayMode(session.id);
+          } else if (action === 'pause') {
+            engine.pausePlayMode(session.id);
+          } else if (action === 'step') {
+            const count = Math.max(1, Math.min(600, Number(params.frames ?? 1)));
+            for (let i = 0; i < count; i++) {
+              engine.stepPlayFrame(session.id);
+            }
+          } else if (action === 'stop') {
+            engine.exitPlayMode(session.id);
+          } else {
+            throw new Error(`Unknown PIE action "${action}"`);
+          }
+          result = {
+            sessionId: session.id,
+            playState: engine.getSnapshot().playState,
+            pieElapsedTime: engine.getSnapshot().pieElapsedTime,
+          };
+          break;
+        }
+
+        case 'get_console_logs': {
+          const limit = Math.max(1, Math.min(500, Number(params.limit ?? 80)));
+          const level = typeof params.level === 'string' ? params.level : null;
+          let logs = dojoConsole.getRecent(limit);
+          if (level && level !== 'all') {
+            logs = logs.filter((l) => l.level === level);
+          }
+          result = { count: logs.length, entries: logs };
+          break;
+        }
+
+        case 'capture_viewport_screenshot': {
+          const dataUrl = engine.captureViewportScreenshot('image/png');
+          const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
+          result = { mimeType: 'image/png', base64 };
+          break;
+        }
+
+        default:
+          throw new Error(`Unknown MCP RPC method "${msg.method}"`);
+      }
+
+      await sendResult(msg.id, { ok: true, result });
+    } catch (err) {
+      await sendResult(msg.id, {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  es.addEventListener('rpc', (ev) => {
+    try {
+      const parsed = JSON.parse((ev as MessageEvent).data) as RpcRequestMessage;
+      void handleRpc(parsed);
+    } catch {
+      // ignore malformed payload
+    }
+  });
+
+  return () => {
+    es.close();
+  };
+}

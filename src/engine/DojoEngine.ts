@@ -1,11 +1,23 @@
 import * as THREE from 'three';
-import { PhysicsWorld } from './physics/PhysicsWorld';
+import { PhysicsWorld, TriggerOverlapEvent } from './physics/PhysicsWorld';
 import {
   CharacterController,
   CharacterControllerWorldMotionOverride,
 } from './physics/CharacterController';
 import { SpringArmCamera } from './camera/SpringArmCamera';
 import { DebugDraw } from './debug/DebugDraw';
+import { dojoConsole } from './ConsoleStore';
+import type { SceneDocument } from './scene/SceneTypes';
+import { scriptRegistry } from './scripting/ScriptRegistry';
+import type { ScriptInputAPI } from './scripting/sdk';
+import { DojoWorld } from './world/DojoWorld';
+import type { Entity } from './world/Entity';
+import {
+  GizmoMode,
+  GizmoSpace,
+  ViewportTools,
+  ViewportToolsCallbacks,
+} from './world/ViewportTools';
 import {
   DojoAssetLoader,
   DojoCharacterAsset,
@@ -87,6 +99,7 @@ import {
   createDojoLightningShowcase,
 } from './vfx/LightningEffect';
 
+export const DEFAULT_SCENE_PATH = 'scenes/Playground.dscene.json';
 export const DEFAULT_PLAYGROUND_MODEL_PATH = 'models/SKM_UEFN_Mannequin.glb';
 export const DEFAULT_ANIM_BLUEPRINT_PATH =
   'motion/ABP_GASP_Locomotion.dabp.json';
@@ -113,6 +126,9 @@ function formatMotionAssetLabel(assetPath: string): string {
 
 export type WorkspaceMode =
   | 'playground'
+  | 'scene_editor'
+  | 'prefab_editor'
+  | 'script_editor'
   | 'model_editor'
   | 'anim_editor'
   | 'schema_editor'
@@ -120,6 +136,20 @@ export type WorkspaceMode =
   | 'normalization_set_editor'
   | 'chooser_editor'
   | 'anim_blueprint_editor';
+
+export type PlayState = 'edit' | 'playing' | 'paused';
+
+export interface SceneSession {
+  readonly id: string;
+  readonly kind: 'scene' | 'prefab';
+  readonly editWorld: DojoWorld;
+  pieWorld: DojoWorld | null;
+  pieCharacterController: CharacterController | null;
+  piePlayerEntity: Entity | null;
+  readonly viewportTools: ViewportTools;
+  playState: PlayState;
+  selectedEntityId: string | null;
+}
 
 export interface DebugFlags {
   showMesh: boolean;
@@ -164,6 +194,10 @@ export interface BoneSummary {
 export interface EngineSnapshot {
   ready: boolean;
   workspaceMode: WorkspaceMode;
+  playState: PlayState;
+  activeSceneSessionId: string | null;
+  activeWorldEntityCount: number;
+  pieElapsedTime: number;
   fps: number;
   frameTimeMs: number;
   paused: boolean;
@@ -300,6 +334,10 @@ function areSnapshotsShallowEqual(
   return (
     a.ready === b.ready &&
     a.workspaceMode === b.workspaceMode &&
+    a.playState === b.playState &&
+    a.activeSceneSessionId === b.activeSceneSessionId &&
+    a.activeWorldEntityCount === b.activeWorldEntityCount &&
+    a.pieElapsedTime === b.pieElapsedTime &&
     a.fps === b.fps &&
     a.frameTimeMs === b.frameTimeMs &&
     a.paused === b.paused &&
@@ -390,6 +428,33 @@ export class DojoEngine {
 
   // World 2: Isolated Studio Asset Preview Scene (for Model & Animation Editors)
   private readonly previewScene: AssetPreviewScene;
+
+  // World 3+: Generic Multi-World Scene & Prefab Sessions (Edit + PIE)
+  private readonly sceneSessions = new Map<string, SceneSession>();
+  private activeSceneSessionId: string | null = null;
+  private legacyPhysics: PhysicsWorld | null = null;
+  private legacyCharacterController: CharacterController | null = null;
+  private readonly pieTriggerEventsScratch: TriggerOverlapEvent[] = [];
+  private readonly keysJustPressed = new Set<string>();
+  private gizmoMode: GizmoMode = 'translate';
+  private gizmoSpace: GizmoSpace = 'world';
+  private gizmoSnapEnabled = false;
+  private readonly scriptInputApi: ScriptInputAPI = {
+    isKeyDown: (code: string) => this.keysDown.has(code),
+    wasKeyPressed: (code: string) => this.keysJustPressed.has(code),
+    getMoveAxis: () => {
+      if (this.virtualMoveActive) {
+        return { x: this.virtualMoveX, y: this.virtualMoveY };
+      }
+      let x = 0;
+      let y = 0;
+      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) x += 1;
+      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) x -= 1;
+      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) y += 1;
+      if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) y -= 1;
+      return { x, y };
+    },
+  };
 
   private readonly assetLoader = new DojoAssetLoader();
   private readonly lfpUniforms: LFPStyleSharedUniforms;
@@ -604,7 +669,7 @@ export class DojoEngine {
       this.rebuildAndNotifySnapshot();
     };
     this.springArm.onRightButtonChange = (held) => {
-      const nextHeld = held && this.workspaceMode === 'playground';
+      const nextHeld = held && this.isPlayerControlActive();
       if (this.rmbTargetLockHeld === nextHeld) return;
       this.rmbTargetLockHeld = nextHeld;
       this.syncPointerLockScreenMessage();
@@ -701,16 +766,26 @@ export class DojoEngine {
     this.renderer.setSize(w, h, false);
     this.springArm.resize(w, h);
     this.previewScene.resize(w, h);
+    for (const session of this.sceneSessions.values()) {
+      session.editWorld.resize(w, h);
+      session.pieWorld?.resize(w, h);
+    }
     this.lfpPipeline.resize();
   }
 
   public async init(): Promise<void> {
+    if (!this.rafId) {
+      this.lastTimestamp = performance.now();
+      this.rafId = requestAnimationFrame(this.tick);
+    }
     this.physics = await PhysicsWorld.create();
     if (this.isDisposed) return;
+    this.legacyPhysics = this.physics;
 
     applyLFPStyleToHierarchy(this.physics.gymGroup, this.lfpUniforms);
     this.scene.add(this.physics.gymGroup);
     this.characterController = new CharacterController(this.physics);
+    this.legacyCharacterController = this.characterController;
 
     const showcase = createDojoLightningShowcase(this.lightning);
     this.lightningPylonGroup = showcase.pylonGroup;
@@ -772,8 +847,10 @@ export class DojoEngine {
     this.mountPlaygroundCharacter(initialCharacter);
 
     this.rebuildAndNotifySnapshot();
-    this.lastTimestamp = performance.now();
-    this.rafId = requestAnimationFrame(this.tick);
+    if (!this.rafId) {
+      this.lastTimestamp = performance.now();
+      this.rafId = requestAnimationFrame(this.tick);
+    }
   }
 
   private setupLighting(): void {
@@ -825,13 +902,49 @@ export class DojoEngine {
   }
 
   private isInPreviewMode(): boolean {
-    return this.workspaceMode !== 'playground';
+    return (
+      this.workspaceMode === 'model_editor' ||
+      this.workspaceMode === 'anim_editor' ||
+      this.workspaceMode === 'schema_editor' ||
+      this.workspaceMode === 'motion_db_editor' ||
+      this.workspaceMode === 'normalization_set_editor' ||
+      this.workspaceMode === 'chooser_editor' ||
+      this.workspaceMode === 'anim_blueprint_editor'
+    );
+  }
+
+  private isInSceneWorldMode(): boolean {
+    return (
+      this.workspaceMode === 'scene_editor' ||
+      this.workspaceMode === 'prefab_editor'
+    );
+  }
+
+  private isPlayerControlActive(): boolean {
+    if (this.workspaceMode === 'playground') return true;
+    if (this.isInSceneWorldMode()) {
+      const session = this.getActiveSceneSession();
+      return Boolean(
+        session &&
+          session.playState !== 'edit' &&
+          session.pieWorld &&
+          session.pieCharacterController,
+      );
+    }
+    return false;
   }
 
   private syncActiveLfpUniforms(): void {
-    const active = this.isInPreviewMode()
-      ? this.previewLfpSettings
-      : this.playgroundLfpSettings;
+    let active = this.playgroundLfpSettings;
+    if (this.isInPreviewMode()) {
+      active = this.previewLfpSettings;
+    } else if (this.isInSceneWorldMode()) {
+      const session = this.getActiveSceneSession();
+      const world = session?.pieWorld ?? session?.editWorld;
+      if (world) {
+        active = world.lfpSettings;
+      }
+    }
     syncLFPStyleSharedUniforms(this.lfpUniforms, active);
   }
 
@@ -943,7 +1056,11 @@ export class DojoEngine {
     }
     const code = e.code;
 
-    if (this.workspaceMode === 'playground') {
+    if (this.workspaceMode === 'script_editor') {
+      return;
+    }
+
+    if (this.isPlayerControlActive()) {
       const isCtrlKey = code === 'ControlLeft' || code === 'ControlRight';
       const isPlaygroundCtrlMoveKey =
         isCtrlKey ||
@@ -967,6 +1084,9 @@ export class DojoEngine {
           e.preventDefault();
         }
       }
+      if (!this.keysDown.has(code)) {
+        this.keysJustPressed.add(code);
+      }
       this.keysDown.add(code);
       if (code === 'Space') {
         e.preventDefault();
@@ -985,6 +1105,24 @@ export class DojoEngine {
         this.togglePause();
       } else if (code === 'BracketRight' && this.paused) {
         this.stepSingleFrame();
+      }
+    } else if (this.isInSceneWorldMode()) {
+      const session = this.getActiveSceneSession();
+      if (session && session.playState !== 'edit') {
+        if (!this.keysDown.has(code)) {
+          this.keysJustPressed.add(code);
+        }
+        this.keysDown.add(code);
+        return;
+      }
+      if (e.ctrlKey) return;
+      if (code === 'KeyF' && session) {
+        e.preventDefault();
+        if (session.selectedEntityId) {
+          this.focusSceneEntity(session.id, session.selectedEntityId);
+        } else {
+          session.editWorld.editorCamera.reset();
+        }
       }
     } else {
       if (e.ctrlKey) {
@@ -1032,7 +1170,7 @@ export class DojoEngine {
 
   private readonly onCanvasClick = (e: MouseEvent) => {
     if (
-      this.workspaceMode === 'playground' &&
+      this.isPlayerControlActive() &&
       this.springArm.isPointerLocked &&
       e.button === 0 &&
       !e.altKey &&
@@ -1066,6 +1204,11 @@ export class DojoEngine {
       'mousedown',
       this.onCanvasClick,
     );
+    for (const id of Array.from(this.sceneSessions.keys())) {
+      this.releaseSceneSession(id);
+    }
+    this.legacyPhysics?.dispose();
+    this.legacyPhysics = null;
     disposeCharacterAsset(this.currentAsset);
     this.previewScene.dispose();
     this.springArm.dispose();
@@ -1112,7 +1255,11 @@ export class DojoEngine {
       this.frameTimeAccumulator = 0;
     }
 
-    if (this.isInPreviewMode()) {
+    if (this.workspaceMode === 'script_editor') {
+      // No 3D rendering required while editing TypeScript source code
+    } else if (this.isInSceneWorldMode()) {
+      this.tickActiveSceneWorld(rawDt);
+    } else if (this.isInPreviewMode()) {
       // Isolated Preview Scene loop (Playground world is frozen & untouched)
       this.previewScene.update(rawDt, {
         showMesh: this.debugFlags.showMesh,
@@ -1127,7 +1274,7 @@ export class DojoEngine {
         this.previewScene.debugDraw.lineSegments,
       );
     } else {
-      // Playground Game World loop
+      // Legacy Playground Game World loop
       let simDt = 0;
       if (!this.paused) {
         simDt = rawDt * this.timeScale;
@@ -1157,6 +1304,8 @@ export class DojoEngine {
       );
     }
 
+    this.keysJustPressed.clear();
+
     this.lastFrameMs = performance.now() - frameStart;
     this.frameTimeAccumulator += this.lastFrameMs;
     this.uiNotifyTimer += rawDt;
@@ -1167,7 +1316,11 @@ export class DojoEngine {
     }
   };
 
-  private stepPlaygroundSimulation(simDt: number, rawDt: number): void {
+  private stepPlaygroundSimulation(
+    simDt: number,
+    rawDt: number,
+    outTriggerEvents?: TriggerOverlapEvent[],
+  ): void {
     const skeleton = this.currentAsset.skeleton;
 
     // 1) Gather planar movement intent relative to camera yaw.
@@ -1337,7 +1490,7 @@ export class DojoEngine {
         desiredFacingYaw,
       );
       this.rootMotionSteerer.syncWorldVelocity(this.characterController.velocity);
-      this.physics.step(simDt);
+      this.physics.step(simDt, outTriggerEvents);
     }
 
     // Track landing edge & air vertical velocity (require real airtime so 1-frame KCC micro-bounces never trigger Land)
@@ -1640,7 +1793,7 @@ export class DojoEngine {
         this.rootMotionSteerer.syncWorldVelocity(this.characterController.velocity);
       }
 
-      this.physics.step(simDt);
+      this.physics.step(simDt, outTriggerEvents);
     }
 
     this.characterRootGroup.position.copy(this.characterController.position);
@@ -1857,6 +2010,594 @@ export class DojoEngine {
     }
   }
 
+  // ==================== Scene & Prefab Multi-World Sessions (Edit + PIE) ====================
+
+  public getActiveSceneSession(): SceneSession | null {
+    if (!this.activeSceneSessionId) return null;
+    return this.sceneSessions.get(this.activeSceneSessionId) ?? null;
+  }
+
+  public getSceneSession(sessionId: string): SceneSession | null {
+    return this.sceneSessions.get(sessionId) ?? null;
+  }
+
+  public getActiveWorld(): DojoWorld | null {
+    const session = this.getActiveSceneSession();
+    if (!session) return null;
+    return session.pieWorld ?? session.editWorld;
+  }
+
+  public getCanvasElement(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  public async openSceneSession(
+    sessionId: string,
+    kind: 'scene' | 'prefab',
+    doc: SceneDocument,
+    gizmoCallbacks?: ViewportToolsCallbacks,
+  ): Promise<SceneSession> {
+    let session = this.sceneSessions.get(sessionId);
+    if (!session) {
+      const aspect =
+        Math.max(1, this.lastViewportW) / Math.max(1, this.lastViewportH);
+      const editWorld = new DojoWorld({
+        mode: 'edit',
+        aspect,
+        renderer: this.renderer,
+        lfpUniforms: this.lfpUniforms,
+        studioBackdrop: kind === 'prefab',
+        prefabLookup: dojoAssetManager.getCachedPrefabDoc,
+        scriptResolver: (p) => scriptRegistry.getCached(p),
+        modelLoader: (p) => dojoAssetManager.loadModel(p),
+        inputApi: this.scriptInputApi,
+      });
+      if (kind === 'prefab') {
+        editWorld.editorCamera.distance = 5.5;
+        editWorld.editorCamera.pitch = 0.32;
+        editWorld.editorCamera.yaw = 0.52;
+        editWorld.editorCamera.target.set(0, 0.9, 0);
+        editWorld.editorCamera.syncFromOrbit();
+      } else {
+        editWorld.editorCamera.distance = 13.5;
+        editWorld.editorCamera.pitch = 0.44;
+        editWorld.editorCamera.yaw = 0.58;
+        editWorld.editorCamera.target.set(0, 1.0, 1.5);
+        editWorld.editorCamera.syncFromOrbit();
+      }
+
+      const viewportTools = new ViewportTools(gizmoCallbacks);
+      viewportTools.setMode(this.gizmoMode);
+      viewportTools.setSpace(this.gizmoSpace);
+      viewportTools.setSnapEnabled(this.gizmoSnapEnabled);
+
+      session = {
+        id: sessionId,
+        kind,
+        editWorld,
+        pieWorld: null,
+        pieCharacterController: null,
+        piePlayerEntity: null,
+        viewportTools,
+        playState: 'edit',
+        selectedEntityId: null,
+      };
+      this.sceneSessions.set(sessionId, session);
+    }
+
+    await dojoAssetManager.preloadAllPrefabs();
+    const scriptPaths = new Set<string>(scriptRegistry.listKnownPaths());
+    for (const e of doc.entities) {
+      for (const c of e.components) {
+        if (c.type === 'script' && c.script) {
+          scriptPaths.add(c.script);
+        }
+      }
+    }
+    if (scriptPaths.size > 0) {
+      await scriptRegistry.preloadAll(Array.from(scriptPaths));
+    }
+
+    await session.editWorld.loadScene(doc);
+    if (session.selectedEntityId) {
+      session.editWorld.selectedEntityId = session.selectedEntityId;
+      session.viewportTools.attachEntity(session.selectedEntityId);
+    }
+    this.syncActiveLfpUniforms();
+    this.rebuildAndNotifySnapshot();
+    return session;
+  }
+
+  public activateSceneSession(
+    sessionId: string,
+    mode: 'scene_editor' | 'prefab_editor',
+  ): void {
+    // Disable edit camera/gizmo on outgoing session
+    const prev = this.getActiveSceneSession();
+    if (prev && prev.id !== sessionId) {
+      prev.editWorld.editorCamera.enabled = false;
+      prev.editWorld.editorCamera.unbind();
+      prev.viewportTools.unbind();
+      if (prev.pieWorld) {
+        prev.pieWorld.editorCamera.enabled = false;
+        prev.pieWorld.editorCamera.unbind();
+      }
+    }
+
+    this.activeSceneSessionId = sessionId;
+    this.workspaceMode = mode;
+    this.keysDown.clear();
+    this.previewScene.cameraEnabled = false;
+
+    const session = this.sceneSessions.get(sessionId);
+    if (session) {
+      this.syncSceneSessionInputRouting(session);
+    }
+    this.syncActiveLfpUniforms();
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public deactivateSceneSession(sessionId: string): void {
+    const session = this.sceneSessions.get(sessionId);
+    if (!session) return;
+    session.editWorld.editorCamera.enabled = false;
+    session.editWorld.editorCamera.unbind();
+    session.viewportTools.unbind();
+    if (session.pieWorld) {
+      session.pieWorld.editorCamera.enabled = false;
+      session.pieWorld.editorCamera.unbind();
+    }
+  }
+
+  public releaseSceneSession(sessionId: string): void {
+    const session = this.sceneSessions.get(sessionId);
+    if (!session) return;
+    if (session.playState !== 'edit') {
+      this.exitPlayMode(sessionId);
+    }
+    session.viewportTools.unbind();
+    session.editWorld.dispose();
+    this.sceneSessions.delete(sessionId);
+    if (this.activeSceneSessionId === sessionId) {
+      this.activeSceneSessionId = null;
+    }
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public async reloadSceneSession(
+    sessionId: string,
+    doc: SceneDocument,
+  ): Promise<void> {
+    const session = this.sceneSessions.get(sessionId);
+    if (!session) return;
+    const prevSelected = session.selectedEntityId;
+    session.viewportTools.attachEntity(null);
+    await session.editWorld.loadScene(doc);
+    if (prevSelected && session.editWorld.getEntity(prevSelected)) {
+      session.editWorld.selectedEntityId = prevSelected;
+      session.viewportTools.attachEntity(prevSelected);
+    } else {
+      session.selectedEntityId = null;
+      session.editWorld.selectedEntityId = null;
+    }
+    this.syncActiveLfpUniforms();
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setSelectedSceneEntity(
+    sessionId: string,
+    entityId: string | null,
+  ): void {
+    const session = this.sceneSessions.get(sessionId);
+    if (!session) return;
+    session.selectedEntityId = entityId;
+    session.editWorld.selectedEntityId = entityId;
+    if (session.playState === 'edit') {
+      session.viewportTools.attachEntity(entityId);
+    }
+  }
+
+  public focusSceneEntity(sessionId: string, entityId: string): void {
+    const session = this.sceneSessions.get(sessionId);
+    if (!session) return;
+    const world = session.pieWorld ?? session.editWorld;
+    const bounds = world.getEntityBounds(entityId);
+    if (!bounds) return;
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    bounds.getCenter(center);
+    bounds.getSize(size);
+    const radius = Math.max(0.8, size.length() * 0.6);
+    world.editorCamera.focusOn(center, Math.max(2.6, radius * 2.1));
+  }
+
+  public resetSceneCamera(sessionId?: string): void {
+    const session = sessionId
+      ? this.sceneSessions.get(sessionId)
+      : this.getActiveSceneSession();
+    if (!session) return;
+    if (session.playState !== 'edit' && session.pieCharacterController) {
+      this.springArm.yaw = Math.PI;
+      this.springArm.pitch = 0.34;
+      return;
+    }
+    const world = session.pieWorld ?? session.editWorld;
+    world.editorCamera.reset();
+  }
+
+  public setGizmoMode(mode: GizmoMode): void {
+    this.gizmoMode = mode;
+    for (const s of this.sceneSessions.values()) {
+      s.viewportTools.setMode(mode);
+    }
+  }
+
+  public getGizmoMode(): GizmoMode {
+    return this.gizmoMode;
+  }
+
+  public setGizmoSpace(space: GizmoSpace): void {
+    this.gizmoSpace = space;
+    for (const s of this.sceneSessions.values()) {
+      s.viewportTools.setSpace(space);
+    }
+  }
+
+  public getGizmoSpace(): GizmoSpace {
+    return this.gizmoSpace;
+  }
+
+  public setGizmoSnap(enabled: boolean): void {
+    this.gizmoSnapEnabled = enabled;
+    for (const s of this.sceneSessions.values()) {
+      s.viewportTools.setSnapEnabled(enabled);
+    }
+  }
+
+  public isGizmoSnapEnabled(): boolean {
+    return this.gizmoSnapEnabled;
+  }
+
+  public async enterPlayMode(sessionId?: string): Promise<void> {
+    const session = sessionId
+      ? this.sceneSessions.get(sessionId)
+      : this.getActiveSceneSession();
+    if (!session) return;
+    if (session.playState === 'paused') {
+      session.playState = 'playing';
+      this.paused = false;
+      this.syncSceneSessionInputRouting(session);
+      this.rebuildAndNotifySnapshot();
+      return;
+    }
+    if (session.playState === 'playing') return;
+
+    const sourceDoc = session.editWorld.getSourceDoc();
+    if (!sourceDoc) return;
+
+    // Ensure prefabs and scripts (including nested prefab scripts) are up to date before PIE
+    await dojoAssetManager.preloadAllPrefabs();
+    const scriptPaths = new Set<string>(scriptRegistry.listKnownPaths());
+    for (const e of sourceDoc.entities) {
+      for (const c of e.components) {
+        if (c.type === 'script' && c.script) {
+          scriptPaths.add(c.script);
+        }
+      }
+    }
+    await scriptRegistry.preloadAll(Array.from(scriptPaths));
+
+    session.editWorld.editorCamera.enabled = false;
+    session.editWorld.editorCamera.unbind();
+    session.viewportTools.unbind();
+
+    const aspect =
+      Math.max(1, this.lastViewportW) / Math.max(1, this.lastViewportH);
+    const pieWorld = new DojoWorld({
+      mode: 'play',
+      aspect,
+      renderer: this.renderer,
+      lfpUniforms: this.lfpUniforms,
+      studioBackdrop: session.kind === 'prefab',
+      prefabLookup: dojoAssetManager.getCachedPrefabDoc,
+      scriptResolver: (p) => scriptRegistry.getCached(p),
+      modelLoader: (p) => dojoAssetManager.loadModel(p),
+      inputApi: this.scriptInputApi,
+    });
+    // Copy editor camera framing so non-player scenes open at the exact same vantage point
+    pieWorld.editorCamera.target.copy(session.editWorld.editorCamera.target);
+    pieWorld.editorCamera.yaw = session.editWorld.editorCamera.yaw;
+    pieWorld.editorCamera.pitch = session.editWorld.editorCamera.pitch;
+    pieWorld.editorCamera.distance = session.editWorld.editorCamera.distance;
+    pieWorld.editorCamera.syncFromOrbit();
+
+    await pieWorld.loadScene(sourceDoc);
+
+    // Attach playable GASP character controller & AnimPipeline if scene contains a player entity
+    const playerEntity = pieWorld.findPrimaryPlayerEntity() ?? null;
+    let pieCC: CharacterController | null = null;
+    if (playerEntity && pieWorld.physics) {
+      const ccProps = playerEntity.getComponent('characterController')?.props ?? {};
+      pieCC = new CharacterController(pieWorld.physics, {
+        capsuleRadius: Number(ccProps.capsuleRadius ?? 0.32),
+        capsuleHalfHeight: Number(ccProps.capsuleHalfHeight ?? 0.58),
+        walkSpeed: Number(ccProps.walkSpeed ?? 2.0),
+        runSpeed: Number(ccProps.runSpeed ?? 5.0),
+        jumpSpeed: Number(ccProps.jumpSpeed ?? 6.8),
+      });
+      const startPos = playerEntity.transform.getWorldPosition();
+      const startQuat = playerEntity.transform.getWorldQuaternion();
+      pieCC.teleport(startPos.x, startPos.y, startPos.z);
+      pieCC.quaternion.copy(startQuat);
+      // Register player capsule collider with PhysicsWorld so TriggerZone sensors detect player!
+      pieWorld.physics.registerColliderEntity(
+        pieCC.collider,
+        playerEntity.id,
+        false,
+      );
+
+      // Apply animPipeline component settings if authored on the player entity
+      const animProps = playerEntity.getComponent('animPipeline')?.props;
+      if (animProps) {
+        if (typeof animProps.extractRootMotion === 'boolean' && this.animPlayer) {
+          this.animPlayer.extractRootMotion = animProps.extractRootMotion;
+        }
+        if (typeof animProps.enableFootIK === 'boolean') {
+          this.enableFootIK = animProps.enableFootIK;
+        }
+        if (typeof animProps.enableFootLock === 'boolean') {
+          this.enableFootLock = animProps.enableFootLock;
+        }
+        if (
+          animProps.rotationMode === 'orient_to_movement' ||
+          animProps.rotationMode === 'strafe'
+        ) {
+          this.rotationMode = animProps.rotationMode;
+        }
+      }
+
+      // Bind engine's live animated character onto PIE world while hiding static edit visual
+      playerEntity.visualGroup.visible = false;
+      this.physics = pieWorld.physics;
+      this.characterController = pieCC;
+      this.characterRootGroup.position.copy(startPos);
+      this.characterRootGroup.quaternion.copy(startQuat);
+      pieWorld.scene.add(this.characterRootGroup);
+      this.pendingPipelineTeleport = true;
+      this.trailPoints.length = 0;
+
+      // Sync directional light shadow follow target if scene has a directional light
+      const dirLightEntity = pieWorld
+        .getEntities()
+        .find((e) => e.lightObject instanceof THREE.DirectionalLight);
+      if (dirLightEntity?.lightObject instanceof THREE.DirectionalLight) {
+        pieWorld.scene.add(dirLightEntity.lightObject.target);
+      }
+
+      // Apply SpringArmCamera settings if present on player or camera entity
+      const armComp =
+        playerEntity.getComponent('springArmCamera') ??
+        pieWorld
+          .getEntities()
+          .map((e) => e.getComponent('springArmCamera'))
+          .find(Boolean);
+      if (armComp?.props) {
+        if (typeof armComp.props.distance === 'number') {
+          this.springArm.targetArmLength = armComp.props.distance;
+        }
+        if (typeof armComp.props.heightOffset === 'number') {
+          this.springArm.pivotOffset.y = armComp.props.heightOffset;
+        }
+      }
+      this.springArm.yaw = Math.PI;
+      this.springArm.pitch = 0.34;
+    }
+
+    session.pieWorld = pieWorld;
+    session.pieCharacterController = pieCC;
+    session.piePlayerEntity = playerEntity;
+    session.playState = 'playing';
+    this.paused = false;
+    this.keysDown.clear();
+    this.syncSceneSessionInputRouting(session);
+    this.syncActiveLfpUniforms();
+    dojoConsole.info('PIE', `Started Play In Editor for "${sourceDoc.name}"`);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public pausePlayMode(sessionId?: string): void {
+    const session = sessionId
+      ? this.sceneSessions.get(sessionId)
+      : this.getActiveSceneSession();
+    if (!session || session.playState !== 'playing') return;
+    session.playState = 'paused';
+    this.paused = true;
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public stepPlayFrame(sessionId?: string): void {
+    const session = sessionId
+      ? this.sceneSessions.get(sessionId)
+      : this.getActiveSceneSession();
+    if (!session) return;
+    if (session.playState === 'playing') {
+      session.playState = 'paused';
+      this.paused = true;
+    }
+    if (session.playState === 'paused') {
+      this.pendingStepFrames += 1;
+      this.rebuildAndNotifySnapshot();
+    }
+  }
+
+  public exitPlayMode(sessionId?: string): void {
+    const session = sessionId
+      ? this.sceneSessions.get(sessionId)
+      : this.getActiveSceneSession();
+    if (!session || session.playState === 'edit') return;
+
+    this.springArm.exitPointerLock();
+    this.springArm.enabled = false;
+    this.keysDown.clear();
+    this.rmbTargetLockHeld = false;
+
+    if (session.piePlayerEntity) {
+      if (this.characterRootGroup.parent === session.pieWorld?.scene) {
+        session.pieWorld.scene.remove(this.characterRootGroup);
+      }
+      this.scene.add(this.characterRootGroup);
+      if (this.legacyPhysics && this.legacyCharacterController) {
+        this.physics = this.legacyPhysics;
+        this.characterController = this.legacyCharacterController;
+      }
+    }
+
+    if (session.pieWorld) {
+      session.pieWorld.dispose();
+      session.pieWorld = null;
+    }
+    session.pieCharacterController = null;
+    session.piePlayerEntity = null;
+    session.playState = 'edit';
+    this.paused = false;
+
+    if (this.activeSceneSessionId === session.id) {
+      this.syncSceneSessionInputRouting(session);
+    }
+    this.syncActiveLfpUniforms();
+    dojoConsole.info('PIE', 'Stopped Play In Editor and restored Edit World');
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public captureViewportScreenshot(mimeType = 'image/png'): string {
+    // Render one fresh frame synchronously so toDataURL captures the exact current state
+    if (this.isInSceneWorldMode()) {
+      const session = this.getActiveSceneSession();
+      if (session) {
+        const world = session.pieWorld ?? session.editWorld;
+        const cam =
+          session.pieWorld && session.pieCharacterController
+            ? this.springArm.camera
+            : world.activeCamera;
+        const dbg =
+          session.pieWorld && session.pieCharacterController
+            ? this.debugDraw.lineSegments
+            : world.debugDraw?.lineSegments ?? this.debugDraw.lineSegments;
+        this.lfpPipeline.render(world.scene, cam, dbg);
+      }
+    } else if (this.isInPreviewMode()) {
+      this.lfpPipeline.render(
+        this.previewScene.scene,
+        this.previewScene.camera,
+        this.previewScene.debugDraw.lineSegments,
+      );
+    } else {
+      this.lfpPipeline.render(
+        this.scene,
+        this.springArm.camera,
+        this.debugDraw.lineSegments,
+      );
+    }
+    return this.renderer.domElement.toDataURL(mimeType);
+  }
+
+  private syncSceneSessionInputRouting(session: SceneSession): void {
+    const canvas = this.renderer.domElement;
+    if (session.playState === 'edit') {
+      this.springArm.enabled = false;
+      if (session.pieWorld) {
+        session.pieWorld.editorCamera.enabled = false;
+        session.pieWorld.editorCamera.unbind();
+      }
+      session.editWorld.editorCamera.bind(canvas);
+      session.editWorld.editorCamera.enabled = true;
+      session.viewportTools.bind(session.editWorld, canvas);
+      session.viewportTools.attachEntity(session.selectedEntityId);
+    } else if (session.pieWorld) {
+      session.editWorld.editorCamera.enabled = false;
+      session.editWorld.editorCamera.unbind();
+      session.viewportTools.unbind();
+      if (session.pieCharacterController) {
+        this.springArm.enabled = true;
+        session.pieWorld.editorCamera.enabled = false;
+        session.pieWorld.editorCamera.unbind();
+      } else {
+        this.springArm.enabled = false;
+        if (session.pieWorld.activeCamera === session.pieWorld.editorCamera.camera) {
+          session.pieWorld.editorCamera.bind(canvas);
+          session.pieWorld.editorCamera.enabled = true;
+        }
+      }
+    }
+  }
+
+  private tickActiveSceneWorld(rawDt: number): void {
+    const session = this.getActiveSceneSession();
+    if (!session) return;
+
+    if (session.playState === 'edit' || !session.pieWorld) {
+      session.editWorld.step(rawDt);
+      this.lfpPipeline.render(
+        session.editWorld.scene,
+        session.editWorld.activeCamera,
+        session.editWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
+      );
+      return;
+    }
+
+    const pieWorld = session.pieWorld;
+    let simDt = 0;
+    if (session.playState === 'playing') {
+      simDt = rawDt * this.timeScale;
+    } else if (this.pendingStepFrames > 0) {
+      simDt = (1 / 60) * this.timeScale;
+      this.pendingStepFrames -= 1;
+    }
+
+    if (
+      session.pieCharacterController &&
+      session.piePlayerEntity &&
+      this.currentAsset &&
+      pieWorld.physics
+    ) {
+      this.debugDraw.clear();
+      this.pieTriggerEventsScratch.length = 0;
+
+      if (simDt > 0) {
+        pieWorld.prePhysicsStep(simDt);
+      }
+
+      this.stepPlaygroundSimulation(simDt, rawDt, this.pieTriggerEventsScratch);
+
+      // Keep Player Entity transform synced with CharacterController for scripts & sensors
+      session.piePlayerEntity.object3d.position.copy(
+        session.pieCharacterController.position,
+      );
+      session.piePlayerEntity.object3d.quaternion.copy(
+        session.pieCharacterController.quaternion,
+      );
+
+      pieWorld.postPhysicsStep(simDt, this.pieTriggerEventsScratch);
+      this.debugDraw.flush();
+
+      this.lfpPipeline.render(
+        pieWorld.scene,
+        this.springArm.camera,
+        this.debugDraw.lineSegments,
+      );
+    } else {
+      if (pieWorld.activeCamera === pieWorld.editorCamera.camera) {
+        pieWorld.editorCamera.update(rawDt);
+      }
+      pieWorld.step(simDt);
+      this.lfpPipeline.render(
+        pieWorld.scene,
+        pieWorld.activeCamera,
+        pieWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
+      );
+    }
+  }
+
   // ==================== Workspace Switching & Isolated Preview API ====================
 
   public getPreviewOwnerId(): string | null {
@@ -1908,9 +2649,17 @@ export class DojoEngine {
       this.previewScene.resetTransform();
     }
 
-    const inPreview = mode !== 'playground';
-    this.springArm.enabled = !inPreview;
+    const inPreview = this.isInPreviewMode();
+    this.springArm.enabled = this.isPlayerControlActive();
     this.previewScene.cameraEnabled = inPreview;
+    if (inPreview) {
+      const activeScene = this.getActiveSceneSession();
+      if (activeScene) {
+        activeScene.editWorld.editorCamera.enabled = false;
+        activeScene.editWorld.editorCamera.unbind();
+        activeScene.viewportTools.unbind();
+      }
+    }
 
     if (inPreview && !sameOwner) {
       const prevMeta = this.previewScene.getCharacterAsset()?.meta;
@@ -1939,11 +2688,22 @@ export class DojoEngine {
 
   public setWorkspaceMode(mode: WorkspaceMode): void {
     if (this.workspaceMode === mode) return;
+    const prevScene = this.getActiveSceneSession();
+    if (
+      prevScene &&
+      mode !== 'scene_editor' &&
+      mode !== 'prefab_editor'
+    ) {
+      prevScene.editWorld.editorCamera.enabled = false;
+      prevScene.editWorld.editorCamera.unbind();
+      prevScene.viewportTools.unbind();
+    }
+
     this.workspaceMode = mode;
     this.keysDown.clear();
 
-    const inPreview = mode !== 'playground';
-    this.springArm.enabled = !inPreview;
+    const inPreview = this.isInPreviewMode();
+    this.springArm.enabled = this.isPlayerControlActive();
     this.previewScene.cameraEnabled = inPreview;
 
     if (inPreview) {
@@ -2744,6 +3504,22 @@ export class DojoEngine {
   public setLFPStyleSettings(partial: Partial<LFPStyleSettings>): void {
     if (this.isInPreviewMode()) {
       this.previewLfpSettings = { ...this.previewLfpSettings, ...partial };
+    } else if (this.isInSceneWorldMode()) {
+      const session = this.getActiveSceneSession();
+      if (session) {
+        session.editWorld.setWorldSettings({
+          lfpStyle: { ...session.editWorld.lfpSettings, ...partial },
+        });
+        if (session.pieWorld) {
+          session.pieWorld.setWorldSettings({
+            lfpStyle: { ...session.pieWorld.lfpSettings, ...partial },
+          });
+        }
+      }
+      this.playgroundLfpSettings = {
+        ...this.playgroundLfpSettings,
+        ...partial,
+      };
     } else {
       this.playgroundLfpSettings = {
         ...this.playgroundLfpSettings,
@@ -3072,6 +3848,14 @@ export class DojoEngine {
 
   private buildSnapshot(ready: boolean): EngineSnapshot {
     const prev = this.snapshotCache;
+    const activeSession = this.getActiveSceneSession();
+    const activeWorld = activeSession?.pieWorld ?? activeSession?.editWorld ?? null;
+    const snapPlayState: PlayState = activeSession?.playState ?? 'edit';
+    const snapEntityCount = activeWorld ? activeWorld.getEntities().length : 0;
+    const snapPieTime = activeSession?.pieWorld
+      ? Number(activeSession.pieWorld.elapsedTime.toFixed(2))
+      : 0;
+
     if (
       !ready ||
       !this.currentAsset ||
@@ -3081,6 +3865,10 @@ export class DojoEngine {
       return {
         ready: false,
         workspaceMode: this.workspaceMode,
+        playState: snapPlayState,
+        activeSceneSessionId: this.activeSceneSessionId,
+        activeWorldEntityCount: snapEntityCount,
+        pieElapsedTime: snapPieTime,
         fps: 0,
         frameTimeMs: 0,
         paused: this.paused,
@@ -3131,6 +3919,10 @@ export class DojoEngine {
       return {
         ready: true,
         workspaceMode: this.workspaceMode,
+        playState: snapPlayState,
+        activeSceneSessionId: this.activeSceneSessionId,
+        activeWorldEntityCount: snapEntityCount,
+        pieElapsedTime: snapPieTime,
         fps: this.currentFps,
         frameTimeMs: this.reportedFrameMs,
         paused: this.previewScene.paused,
@@ -3231,6 +4023,10 @@ export class DojoEngine {
     return {
       ready: true,
       workspaceMode: this.workspaceMode,
+      playState: snapPlayState,
+      activeSceneSessionId: this.activeSceneSessionId,
+      activeWorldEntityCount: snapEntityCount,
+      pieElapsedTime: snapPieTime,
       fps: this.currentFps,
       frameTimeMs: this.reportedFrameMs,
       paused: this.paused,
@@ -3287,7 +4083,7 @@ export class DojoEngine {
       curveValues: this.reuseCurveValues(prev?.curveValues, this.lastCurveValues),
 
       debugFlags: this.debugFlags,
-      lfpStyle: this.playgroundLfpSettings,
+      lfpStyle: activeWorld ? activeWorld.lfpSettings : this.playgroundLfpSettings,
       lightningEnabled: this.lightningEnabled,
       lightningIntensity: this.lightningIntensity,
       motionMatching: mmSnap,
