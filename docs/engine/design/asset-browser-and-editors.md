@@ -80,9 +80,10 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 原硬编码 `PlaygroundWorkspace` 已演进替换为统一数据驱动的世界与脚本编辑器体系（均接入 `useAssetEditorLifecycle` 保活与 `VirtualList` 虚拟化）：
 
 - **场景编辑器（`SceneEditorView` / `WorldEditorCore`，`*.dscene.json`）**：
-  - 左上主 `Viewport`（`Q/W/E/R` TransformControls Gizmo、World/Local、吸附、左键射线拾取、拖拽模型/预制体/脚本落地、Undo/Redo 与 PIE `Play / Pause / +1F / Stop`）；
-  - 左下 `Content Browser` + `Console` 同组页签（默认激活 `Content Browser`，`Console` 支持点击堆栈直达脚本对应行）；
-  - 右侧上下分栏：上方虚拟化 `Outliner`（父子拖拽重排、搜索、新建实体模板、Save as Prefab / Unpack、显隐切换），下方上下文 `Details`（Schema 自动渲染内置组件与脚本 Props、EntityPicker 支持从 Outliner 拖拽实体、`+ Add Component`、`+ New Script` 与脚本源码一键跳转）；
+  - 左上主 `Viewport`（`Q/W/E/R` TransformControls Gizmo、World/Local、吸附、左键选择最近的可见实体网格，右键单击 `Select at Cursor` 可选被遮挡的候选、拖拽模型/预制体/脚本落地、Undo/Redo 与 PIE `Play / Pause / +1F / Stop`）；
+  - 左下 `Content Browser` + `Console` 同组页签。默认激活 `Content Browser`；`Console` 有错误时在页签上显示计数，不抢焦点。打开后可独立按级别和分类筛选；日志悬浮查看诊断详情，点击脚本路径可跳到源码；
+  - 右侧上下分栏：上方虚拟化 `Outliner`（父子拖拽重排、搜索、新建实体模板、Save as Prefab / Unpack、显隐切换、视口点选 / 外部导航选中时自动展开祖级并滚动到对应行），下方上下文 `Details`（Schema 自动渲染内置组件与脚本 Props、EntityPicker 支持从 Outliner 拖拽实体、`+ Add Component`、`+ New Script` 与脚本源码一键跳转）；
+  - `Outliner` 每行在显隐按钮左侧右对齐显示 `Scene` / `Prefab` 类型链接，避免受实体名长度、层级缩进或脚本计数影响。预制体实例跳到源 Prefab，源资产缺失时禁用链接；其余实体跳到所属 Scene / Prefab 并聚焦该实体。两个编辑器共享这一行为。
   - 最右侧边栏收起 `World Settings` 与 `PIE & Motion`。
 - **预制体编辑器（`PrefabEditorView`，`*.dprefab.json`）**：共享 `WorldEditorCore`，运行在隔离的 Studio `DojoWorld` 中，支持独立 `Test` 试跑与保存后热同步引用实例。
 - **脚本编辑器（`ScriptEditorView`，`*.ts`）**：按需懒加载 **CodeMirror 6**，支持 View（只读锁）/ Edit 切换、TS 增量诊断波浪线、磁盘外部/AI 改动热同步、`Cmd/Ctrl+S` 保存触发 HMR；右侧专属 `Script Inspector` 实时展示导出的 `props / signals` 与全项目引用反查 `Used By`（点击直达对应场景实体）。

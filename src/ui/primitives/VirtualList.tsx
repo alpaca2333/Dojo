@@ -26,6 +26,11 @@ export interface VirtualListProps<T> {
   empty?: React.ReactNode;
   /** Row gap in pixels (added to stride: rowHeight + gap). */
   gap?: number;
+  /**
+   * Key of an item to reveal: when it first becomes present in `items`, the list
+   * scrolls it minimally into view (used to follow external selection).
+   */
+  revealKey?: React.Key | null;
   getKey?: (item: T, index: number) => React.Key;
   renderRow: (item: T, index: number) => React.ReactNode;
 }
@@ -41,6 +46,7 @@ function VirtualListInner<T>(
     headerHeight = 0,
     empty,
     gap = 0,
+    revealKey,
     getKey,
     renderRow,
   }: VirtualListProps<T>,
@@ -94,39 +100,42 @@ function VirtualListInner<T>(
     [stride],
   );
 
+  const scrollToIndexImpl = useCallback(
+    (index: number, align: 'auto' | 'center' | 'start' = 'auto') => {
+      const el = containerRef.current;
+      if (!el || totalCount === 0) return;
+      const clamped = Math.max(0, Math.min(totalCount - 1, index));
+      const itemTop = clamped * stride;
+      const itemBottom = itemTop + rowHeight;
+      const visibleH = Math.max(1, el.clientHeight - headerHeight);
+      const curTop = el.scrollTop;
+      let targetTop = curTop;
+
+      if (align === 'center') {
+        targetTop = itemTop - (visibleH - rowHeight) * 0.5;
+      } else if (align === 'start') {
+        targetTop = itemTop;
+      } else if (itemTop < curTop) {
+        targetTop = itemTop;
+      } else if (itemBottom > curTop + visibleH) {
+        targetTop = itemBottom - visibleH;
+      } else {
+        return;
+      }
+
+      const maxScroll = Math.max(0, totalHeight - visibleH);
+      const finalTop = Math.max(0, Math.min(maxScroll, targetTop));
+      el.scrollTop = finalTop;
+      lastRowBucketRef.current = Math.floor(finalTop / stride);
+      setScrollTop(finalTop);
+    },
+    [totalCount, stride, rowHeight, headerHeight, totalHeight],
+  );
+
   useImperativeHandle(
     ref,
     () => ({
-      scrollToIndex: (index: number, align: 'auto' | 'center' | 'start' = 'auto') => {
-        const el = containerRef.current;
-        if (!el || totalCount === 0) return;
-        const clamped = Math.max(0, Math.min(totalCount - 1, index));
-        const itemTop = clamped * stride;
-        const itemBottom = itemTop + rowHeight;
-        const visibleH = Math.max(1, el.clientHeight - headerHeight);
-        const curTop = el.scrollTop;
-        let targetTop = curTop;
-
-        if (align === 'center') {
-          targetTop = itemTop - (visibleH - rowHeight) * 0.5;
-        } else if (align === 'start') {
-          targetTop = itemTop;
-        } else {
-          if (itemTop < curTop) {
-            targetTop = itemTop;
-          } else if (itemBottom > curTop + visibleH) {
-            targetTop = itemBottom - visibleH;
-          } else {
-            return;
-          }
-        }
-
-        const maxScroll = Math.max(0, totalHeight - visibleH);
-        const finalTop = Math.max(0, Math.min(maxScroll, targetTop));
-        el.scrollTop = finalTop;
-        lastRowBucketRef.current = Math.floor(finalTop / stride);
-        setScrollTop(finalTop);
-      },
+      scrollToIndex: scrollToIndexImpl,
       scrollToTop: () => {
         const el = containerRef.current;
         if (!el) return;
@@ -135,8 +144,37 @@ function VirtualListInner<T>(
         setScrollTop(0);
       },
     }),
-    [totalCount, stride, rowHeight, headerHeight, totalHeight],
+    [scrollToIndexImpl],
   );
+
+  // Reveal a keyed item once it exists in `items` (the owner may need a render
+  // pass first, e.g. expanding collapsed ancestors). Skips repeats so user
+  // scrolling is not fought while the same item stays selected.
+  const revealedRef = useRef<{ key: React.Key; found: boolean }>({
+    key: '',
+    found: false,
+  });
+  useEffect(() => {
+    if (revealKey === undefined || revealKey === null) {
+      revealedRef.current = { key: '', found: false };
+      return;
+    }
+    let index = -1;
+    for (let i = 0; i < items.length; i++) {
+      if ((getKey ? getKey(items[i], i) : i) === revealKey) {
+        index = i;
+        break;
+      }
+    }
+    const prev = revealedRef.current;
+    if (index < 0) {
+      revealedRef.current = { key: revealKey, found: false };
+      return;
+    }
+    if (prev.key === revealKey && prev.found) return;
+    revealedRef.current = { key: revealKey, found: true };
+    scrollToIndexImpl(index, 'auto');
+  }, [revealKey, items, getKey, scrollToIndexImpl]);
 
   const visibleBodyHeight = Math.max(1, viewportHeight - headerHeight);
   const startIdx = Math.max(0, Math.floor(scrollTop / stride) - overscan);

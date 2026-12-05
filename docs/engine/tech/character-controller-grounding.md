@@ -29,10 +29,18 @@
      3. 仅当上升量落在 `(MIN_STEP_UP_RISE, MAX_STEP_HEIGHT]` 时，把胶囊底端**只沿 Y 抬到 `踏面 + TARGET_FLOOR_DIST`**；水平位置一毫米都不加。
    - **抬升后的“悬挑支撑”`resolveOverhangTreadSupport`**：抬升后胶囊球底位于踏面之上，此时常规胶囊 `findFloor` 只能看到脚下地面（`dist > MAX_FLOOR_DIST`），死区会把角色拉回地面，形成“抬升→拉回”的拉锯。因此在“胶囊底端仍悬挑在刚登上的那块踏面之上”的窗口内，用平底探针提供地面（`overhangTreadY` 记录踏面高度，探针结果需与之一致，容差 `OVERHANG_TREAD_TOLERANCE=0.03m`）。由于胶囊底已高于踏面顶面，随后几帧的常规水平扫掠不再被台阶立面阻挡，角色以**正常速度**走上踏面；一旦胶囊扫掠自身找到可行走面（`dist <= MAX_FLOOR_DIST`）或踏面不再匹配，悬挑状态立刻清除，回到常规接地路径。`teleport()` / 跳跃 / `stepFalling` 均会清除该状态。
 4. **独立垂直探地 `findFloor`（零 GC）**：
-   - 复用半径微缩 `FLOOR_SWEEP_SHRINK=0.015m`、总高不变的 `RAPIER.Capsule` 执行纯垂直向下 `world.castShape`（防止贴垂直墙时侧壁阻塞探地），并在起始穿透或台阶边缘退化时用复用 `RAPIER.Ray` 做中心向下射线兜底。
+   - 复用半径微缩 `FLOOR_SWEEP_SHRINK=0.015m`、总高不变的 `RAPIER.Capsule`，通过 `PhysicsWorld.castSolidShape` 执行纯垂直向下扫掠（防止贴垂直墙时侧壁阻塞探地）；起始穿透或台阶边缘退化时，用复用的 `RAPIER.Ray` 经 `castSolidRay` 做中心向下探测兜底。
 5. **物理世界 BVH 预热与即时同步**：
    - `PhysicsWorld.buildTestGym()` 末尾执行一次 `timestep = 0` 的 `world.step()` 预热静态几何 BVH。
    - `CharacterController` 构造与 `teleport()` 立即 `setTranslation(..., true)` + `propagateModifiedBodyPositionsToColliders()` 并调用 `snapInitialFloor()`，确保第 0 帧即处于稳定贴地状态。
+
+## 实体几何查询与触发区重叠
+
+Rapier 的 sensor 不施加接触响应，但默认仍会被 KCC 扫掠和场景查询命中；此外，默认碰撞类型不会检测运动学角色与固定触发区的重叠。仅设置 `isTrigger` 或只修扫掠都不足以让自动门工作。
+
+- **查询**：角色行走／腾空移动、探地和台阶检查，以及相机避障和 Foot IK 射线，都经 `PhysicsWorld` 的实体几何查询接口统一使用 `EXCLUDE_SENSORS`。触发区既不阻挡角色，也不提供地面或遮挡；普通碰撞体仍可被命中。新增用于阻挡、支撑或避障的查询应复用这些接口，而不是直接调用 Rapier 查询。
+- **事件**：在角色胶囊上启用与固定和运动学刚体的碰撞检测类型，让 `world.step()` 产生真实的 sensor enter/exit 事件。只在角色侧启用，而不是全局扩展检测范围，避免滑门的门板与自己的触发区重叠时误触发。`isTrigger` 与脚本信号契约保持不变。
+- **回归**：`npm run verify:scene` 使用真实角色胶囊进入触发区、原地跳跃落地并穿过门，验证门板抬升与回落、真实的 enter/exit、开关门信号，以及实体射线始终忽略触发区。
 
 ## 取舍与原因
 

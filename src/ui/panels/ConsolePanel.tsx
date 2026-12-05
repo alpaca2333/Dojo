@@ -1,8 +1,11 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import { ConsoleEntry, ConsoleLevel, dojoConsole } from '../../engine/ConsoleStore';
+import {
+  CONSOLE_CATEGORY_LABELS, dojoConsole,
+  type ConsoleCategory, type ConsoleEntry, type ConsoleLevel,
+} from '../../engine/ConsoleStore';
 import type { AssetCatalog, AssetEntry } from '../../engine/assets/DojoAssetManager';
 import type { AssetOpenTarget } from '../editors/types';
-import { IconSearch, IconTrash } from '../icons/DojoIcons';
+import { IconSearch, IconTerminal, IconTrash } from '../icons/DojoIcons';
 import { SegmentedControl } from '../inspector/controls/BasicControls';
 import { VirtualList } from '../primitives/VirtualList';
 
@@ -12,6 +15,22 @@ export interface ConsolePanelProps {
 }
 
 type LevelFilter = 'all' | ConsoleLevel;
+type CategoryFilter = 'all' | ConsoleCategory;
+const CATEGORY_OPTIONS = Object.entries(CONSOLE_CATEGORY_LABELS);
+
+export function ConsoleTabIcon() {
+  const errors = useSyncExternalStore(dojoConsole.subscribe, dojoConsole.getErrorCount);
+  return (
+    <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+      <IconTerminal size={12} />
+      {errors > 0 && (
+        <span title={`${errors} errors in Console`} style={{ color: '#f87171', fontSize: 10 }}>
+          {errors > 99 ? '99+' : errors}
+        </span>
+      )}
+    </span>
+  );
+}
 
 function formatTime(ts: number): string {
   const d = new Date(ts);
@@ -27,6 +46,7 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
     dojoConsole.getSnapshot,
   );
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [query, setQuery] = useState('');
 
   const entryByPath = useMemo(() => {
@@ -43,18 +63,19 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
     for (let i = entries.length - 1; i >= 0; i--) {
       const item = entries[i];
       if (levelFilter !== 'all' && item.level !== levelFilter) continue;
+      if (categoryFilter !== 'all' && item.category !== categoryFilter) continue;
       if (
-        q &&
-        !item.message.toLowerCase().includes(q) &&
-        !item.source.toLowerCase().includes(q) &&
-        !(item.scriptPath?.toLowerCase().includes(q) ?? false)
+        q && ![
+          item.message, item.source, item.category, CONSOLE_CATEGORY_LABELS[item.category], item.code,
+          item.scriptPath, item.assetPath, item.requestUrl, item.entityId,
+        ].some((value) => value?.toLowerCase().includes(q))
       ) {
         continue;
       }
       out.push(item);
     }
     return out;
-  }, [entries, levelFilter, query]);
+  }, [entries, levelFilter, categoryFilter, query]);
 
   const counts = useMemo(() => {
     let errors = 0;
@@ -77,17 +98,18 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
     >
       <div
         style={{
-          height: 28,
-          padding: '0 8px',
+          minHeight: 28,
+          padding: '2px 8px',
           background: 'var(--gray-panel)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 8,
+          flexWrap: 'wrap',
+          gap: 4,
           flexShrink: 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
           <div style={{ width: 210 }}>
             <SegmentedControl
               value={levelFilter}
@@ -100,6 +122,16 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
               onChange={setLevelFilter}
             />
           </div>
+          <select
+            className="dojo-field-select"
+            style={{ width: 'auto' }}
+            aria-label="Filter log category"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as CategoryFilter)}
+          >
+            <option value="all">All categories</option>
+            {CATEGORY_OPTIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
           <div
             style={{
               display: 'flex',
@@ -147,7 +179,7 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
           getKey={(e) => e.id}
           empty={
             <div className="dojo-browser-empty" style={{ padding: 14 }}>
-              No console output.
+              {entries.length ? 'No logs match these filters.' : 'No console output.'}
             </div>
           }
           renderRow={(entry) => {
@@ -160,6 +192,14 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
             const scriptAsset = entry.scriptPath
               ? entryByPath.get(entry.scriptPath)
               : undefined;
+            const details = [
+              entry.message,
+              entry.code,
+              entry.entityId && `Entity: ${entry.entityId}`,
+              entry.assetPath && `Asset: ${entry.assetPath}`,
+              entry.requestUrl && `Module: ${entry.requestUrl}`,
+              entry.stack,
+            ].filter(Boolean).join('\n');
             return (
               <div
                 style={{
@@ -180,7 +220,11 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
                 <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
                   {formatTime(entry.ts)}
                 </span>
+                <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
+                  {CONSOLE_CATEGORY_LABELS[entry.category]}
+                </span>
                 <span
+                  title={entry.source}
                   style={{
                     color: 'var(--text-secondary)',
                     minWidth: 90,
@@ -200,7 +244,7 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                   }}
-                  title={entry.stack || entry.message}
+                  title={details}
                 >
                   {entry.message}
                 </span>
@@ -215,6 +259,7 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
                       color: '#60a5fa',
                       flexShrink: 0,
                     }}
+                    disabled={!scriptAsset}
                     onClick={() => {
                       if (scriptAsset) {
                         onOpenAsset(scriptAsset, { line: entry.line ?? 1 });

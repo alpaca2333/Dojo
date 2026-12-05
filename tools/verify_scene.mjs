@@ -3,25 +3,29 @@
  *
  * Verifies:
  *  1. Structural validity & asset reference integrity for every `.dscene.json` & `.dprefab.json`.
- *  2. Every script referenced by scenes loads cleanly as `defineScript(...)`.
+ *  2. Scripts are served as ESM under a Vite base path and load via ScriptRegistry.
  *  3. Headless deterministic simulation of `assets/scenes/Playground.dscene.json`:
  *     - `Rotator.ts` rotates & bobs `demo_beacon` accurately over 60 fixed frames.
- *     - `SlidingDoor.ts` responds to `demo_sliding_gate/trigger_zone` `onTriggerEnter`,
- *       smoothly raises `demo_sliding_gate/door_panel` kinematic collider, and emits `onOpened`.
- *  4. Fault sandbox isolation: a throwing script faults only itself and never breaks sibling scripts.
+ *     - The real player capsule crosses the SlidingGate sensor and drives the door open/close
+ *       through Rapier overlap events, without the sensor blocking movement or solid raycasts.
+ *  4. Categorized diagnostics for script import/mount failures and isolated runtime faults.
  *  5. CommandBus + SceneCommandHistory Undo/Redo round-trip determinism.
  *  6. Consecutive Multi-PIE Motion Matching & AnimPipeline state-isolation determinism
  *     (Cold Run #1 -> Chaos Mid-Air Abort Run #2 -> Clean Run #3 === exact Run #1 match).
+ *  7. Edit viewport selects visible entity meshes only and lists overlap candidates in depth order.
  *
  * Usage: npm run verify:scene
  */
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import path from 'node:path';
 import { createServer } from 'vite';
 
 const PROJECT_ROOT = process.cwd();
 const ASSETS_DIR = path.resolve(PROJECT_ROOT, 'assets');
+const BASE = '/dojo-verify/';
 
 function toPosix(p) {
   return p.split(path.sep).join('/');
@@ -49,15 +53,47 @@ function assetExists(relPath) {
   return fs.existsSync(abs) && fs.statSync(abs).isFile();
 }
 
+async function verifyBrowserScriptRoutes(vite) {
+  const server = createHttpServer(vite.middlewares).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${server.address().port}${BASE}`;
+    const registryResponse = await fetch(`${url}src/engine/scripting/ScriptRegistry.ts`);
+    assert.equal(registryResponse.status, 200, 'Browser must be able to load ScriptRegistry');
+    const registrySource = await registryResponse.text();
+    assert.ok(registrySource.includes(`${BASE}assets/scripts/SlidingDoor.ts`));
+
+    const scriptPath = `${url}assets/scripts/SlidingDoor.ts`;
+    for (const request of [scriptPath, `${scriptPath}?t=${Date.now()}`]) {
+      const response = await fetch(request);
+      assert.equal(response.status, 200, `Gameplay script must load: ${request}`);
+      assert.match(response.headers.get('content-type') ?? '', /javascript/);
+      assert.ok((await response.text()).includes(`${BASE}src/engine/scripting/sdk.ts`));
+    }
+
+    const prefabPath = 'prefabs/SlidingGate.dprefab.json';
+    for (const route of [`assets/${prefabPath}`, `__dojo_assets/file?path=${encodeURIComponent(prefabPath)}`]) {
+      const response = await fetch(`${url}${route}`);
+      assert.equal(response.status, 200, `Prefab must still load under the base path: ${route}`);
+      assert.equal((await response.json()).kind, 'prefab');
+    }
+    console.log('PASS: Gameplay modules (including reload), static assets, and the asset API work under a Vite base path.');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 async function main() {
   const vite = await createServer({
     root: PROJECT_ROOT,
+    base: BASE,
     server: { middlewareMode: true },
     appType: 'custom',
     logLevel: 'silent',
   });
 
   try {
+    await verifyBrowserScriptRoutes(vite);
     const {
       normalizeSceneDoc,
       validateSceneDocStructure,
@@ -136,15 +172,17 @@ async function main() {
 
     const prefabLookup = (p) => docsByPath.get(p) ?? null;
 
-    // Load all scripts via Vite SSR
+    // Exercise the same registry and glob preload used by Play In Editor.
+    const { scriptRegistry } = await vite.ssrLoadModule('/src/engine/scripting/ScriptRegistry.ts');
+    await scriptRegistry.preloadAll();
     const scriptDefs = new Map();
     for (const rel of scriptFiles) {
-      const mod = await vite.ssrLoadModule(`/assets/${rel}`);
+      const definition = scriptRegistry.getCached(rel);
       assert.ok(
-        isScriptDefinition(mod.default),
-        `Script "${rel}" must default-export defineScript(...)`,
+        isScriptDefinition(definition),
+        `Script "${rel}" failed to load: ${scriptRegistry.getRecord(rel)?.error ?? 'not discovered'}`,
       );
-      scriptDefs.set(rel, mod.default);
+      scriptDefs.set(rel, definition);
     }
 
     console.log(
@@ -275,12 +313,18 @@ async function main() {
     );
 
     const initialDoorY = doorPanel.transform.position.y;
-    let openedSignalReceived = false;
-    doorPanel.on('onOpened', () => {
-      openedSignalReceived = true;
+    const doorSignals = [];
+    doorPanel.on('onOpened', () => doorSignals.push('opened'));
+    doorPanel.on('onClosed', () => doorSignals.push('closed'));
+    const overlaps = [];
+    triggerZone.on('onTriggerEnter', ({ otherEntityId }) => {
+      overlaps.push(['enter', otherEntityId]);
+    });
+    triggerZone.on('onTriggerExit', ({ otherEntityId }) => {
+      overlaps.push(['exit', otherEntityId]);
     });
 
-    // Step 60 frames (1.0s) before trigger: beacon rotates, door stays closed
+    // Step 60 frames (1.0s) with no overlapping actor: beacon rotates, door stays closed
     const dt = 1 / 60;
     for (let i = 0; i < 60; i++) {
       world.step(dt);
@@ -295,29 +339,141 @@ async function main() {
       'Door should stay closed before trigger fires',
     );
 
-    // Fire trigger enter signal (simulating player entering TriggerZone) and step 90 frames (1.5s)
-    triggerZone.emit('onTriggerEnter', { otherEntityId: 'player_spawn' });
-    for (let i = 0; i < 90; i++) {
-      world.step(dt);
-    }
+    const physics = world.physics;
+    const player = world.getEntity('player_spawn');
+    assert.ok(physics && player, 'Playground needs a physics world and player');
+    const cc = new CharacterController(physics);
+    const { x: gateX, z: gateZ } = triggerZone.transform.getWorldPosition();
+    cc.teleport(gateX, 0, gateZ + 4);
+    physics.registerColliderEntity(cc.collider, player.id);
 
+    const towardGate = new THREE.Vector3(0, 0, -1);
+    const rayOrigin = new THREE.Vector3(gateX, 1, gateZ + 4);
+    const castAcrossGate = () => physics.raycast(rayOrigin, towardGate, 8, cc.collider);
+    assert.equal(
+      castAcrossGate()?.entityId,
+      doorPanel.id,
+      'Ray must hit the closed door, not its sensor',
+    );
+    const floorHit = physics.raycast(
+      new THREE.Vector3(gateX, 4, gateZ + 1),
+      new THREE.Vector3(0, -1, 0),
+      5,
+      cc.collider,
+    );
+    assert.equal(
+      floorHit?.entityId,
+      'gym_floor',
+      'Floor ray must pass through the sensor roof and hit solid ground',
+    );
+
+    const idle = new THREE.Vector3();
+    const noRootMotion = { deltaPos: idle, deltaRot: new THREE.Quaternion() };
+    const triggerEvents = [];
+    const stepPlayer = (dir, jump = false) => {
+      world.prePhysicsStep(dt);
+      cc.update(dt, dir, false, jump, false, noRootMotion);
+      triggerEvents.length = 0;
+      physics.step(dt, triggerEvents);
+      world.postPhysicsStep(dt, triggerEvents);
+    };
+    const walkToZ = (z) => {
+      for (let i = 0; i < 240 && cc.position.z > z; i++) {
+        stepPlayer(towardGate);
+        assert.ok(
+          cc.isGrounded && Math.abs(cc.position.y) < 0.04,
+          'The sensor must not disrupt grounding',
+        );
+      }
+      assert.ok(cc.position.z <= z, 'The sensor must not block the player');
+    };
+
+    // Enter on foot, then jump inside the sensor while the door opens.
+    walkToZ(gateZ + 1.2);
+    assert.deepEqual(overlaps, [['enter', player.id]], 'Expected one real player enter event');
+    let peakY = 0;
+    for (let i = 0; i < 90; i++) {
+      stepPlayer(idle, i === 0);
+      peakY = Math.max(peakY, cc.position.y);
+    }
+    assert.ok(
+      peakY > 1 && cc.isGrounded,
+      'The player must be able to jump and land inside the sensor',
+    );
     const liftedDelta = doorPanel.transform.position.y - initialDoorY;
     assert.ok(
       liftedDelta > 2.75,
-      `Expected door to rise ~2.9m after trigger, got +${liftedDelta.toFixed(3)}m`,
+      `Expected door to rise ~2.9m, got +${liftedDelta.toFixed(3)}m`,
     );
+    assert.deepEqual(doorSignals, ['opened']);
+    assert.equal(castAcrossGate(), null, 'The open doorway must be clear to solid raycasts');
+
+    walkToZ(gateZ - 2.6);
+    assert.deepEqual(overlaps, [['enter', player.id], ['exit', player.id]]);
+    for (let i = 0; i < 90; i++) stepPlayer(idle);
+    assert.ok(Math.abs(doorPanel.transform.position.y - initialDoorY) < 0.02);
+    assert.deepEqual(doorSignals, ['opened', 'closed']);
     assert.equal(
-      openedSignalReceived,
-      true,
-      'Expected SlidingDoor script to emit onOpened signal',
+      castAcrossGate()?.entityId,
+      doorPanel.id,
+      'The door collider must block again after closing',
     );
     console.log(
-      `PASS: Beacon rotated ${beaconYawDeg.toFixed(1)} deg; SlidingDoor lifted +${liftedDelta.toFixed(2)}m and emitted onOpened.`,
+      `PASS: Beacon rotated ${beaconYawDeg.toFixed(1)} deg; player crossed and jumped inside the sensor; gate opened and closed on real overlap events.`,
     );
     world.dispose();
 
-    // --- 3. Script Fault Sandbox Isolation ---
-    console.log('--- 3. Script Fault Sandbox Isolation ---');
+    console.log('--- Edit Viewport Picking ---');
+    const pickDoc = createEmptySceneDoc('PickingTest');
+    const pickBox = (id, position, parentId = null, enabled = true) => ({
+      id, name: id, parentId, enabled,
+      transform: { position, rotation: [0, 0, 0], scale: [1, 1, 1] },
+      components: [{ type: 'primitiveMesh', props: { shape: 'box', size: [1, 1, 1], edgeLines: true } }],
+    });
+    pickDoc.entities = [
+      pickBox('back', [0, 0, 0]),
+      pickBox('front', [0, 0, 2]),
+      pickBox('hidden_parent', [0, 0, 4], null, false),
+      pickBox('child_of_hidden', [0, 0, 0], 'hidden_parent'),
+      pickBox('invisible_material', [0, 0, 5]),
+      pickBox('off_axis_outline', [1, 0, 6]),
+      pickBox('hidden_mesh', [0, 0, 7]),
+    ];
+    const pickWorld = new DojoWorld({ mode: 'edit' });
+    try {
+      await pickWorld.loadScene(pickDoc);
+      pickWorld.activeCamera.position.set(0, 0, 10);
+      pickWorld.activeCamera.lookAt(0, 0, 0);
+      pickWorld.getEntity('invisible_material').visualGroup.children[0].material.visible = false;
+      pickWorld.getEntity('hidden_mesh').visualGroup.children[0].visible = false;
+      assert.equal(pickWorld.pickEntityAtNdc(0, 0)?.id, 'front');
+      assert.deepEqual(pickWorld.pickEntitiesAtNdc(0, 0).map((e) => e.id), ['front', 'back']);
+      assert.deepEqual(pickWorld.raycastWorldDropPoint(0, 0).toArray(), [0, 0, 2.5]);
+
+      const edgeBox = pickWorld.getEntity('off_axis_outline');
+      const rawRay = new THREE.Raycaster();
+      rawRay.setFromCamera(new THREE.Vector2(), pickWorld.activeCamera);
+      assert.ok(rawRay.intersectObject(edgeBox.visualGroup, true)[0]?.object.isLine,
+        'Fixture must reproduce an off-axis line hit with Three.js default picking');
+      pickWorld.getEntity('front').setEnabled(false);
+      assert.equal(pickWorld.pickEntityAtNdc(0, 0)?.id, 'back');
+    } finally {
+      pickWorld.dispose();
+    }
+    console.log('PASS: Hidden meshes and outlines do not steal clicks or drop points; overlaps are ordered front to back.');
+
+    // --- 3. Script Diagnostics & Fault Sandbox Isolation ---
+    console.log('--- 3. Script Diagnostics & Fault Sandbox Isolation ---');
+    dojoConsole.clear();
+    const missingScript = 'scripts/__verify_missing__.ts';
+    const missingRecord = await scriptRegistry.load(missingScript);
+    assert.equal(missingRecord.definition, null);
+    assert.ok(missingRecord.error);
+    const importError = dojoConsole.getEntries().find((e) => e.code === 'SCRIPT_IMPORT_FAILED');
+    assert.equal(importError?.level, 'error');
+    assert.equal(importError.category, 'script-load');
+    assert.equal(importError.scriptPath, missingScript);
+    assert.ok(importError.requestUrl.startsWith(`${BASE}assets/${missingScript}?t=`));
     let healthyTicks = 0;
     const faultyScript = defineScript({
       displayName: 'Faulty',
@@ -327,6 +483,9 @@ async function main() {
     });
     const healthyScript = defineScript({
       displayName: 'Healthy',
+      onStart({ log }) {
+        log.info('Healthy script started');
+      },
       onUpdate() {
         healthyTicks++;
       },
@@ -341,9 +500,9 @@ async function main() {
       components: [
         { type: 'script', id: 's1', enabled: true, script: 'scripts/__faulty.ts', props: {} },
         { type: 'script', id: 's2', enabled: true, script: 'scripts/__healthy.ts', props: {} },
+        { type: 'script', id: 's3', enabled: true, script: missingScript, props: {} },
       ],
     });
-    dojoConsole.clear();
     const sandboxWorld = new DojoWorld({
       mode: 'headless',
       scriptResolver: (p) =>
@@ -366,8 +525,23 @@ async function main() {
       1,
       'Faulty script should log once and then stay fault-isolated',
     );
+    assert.equal(errorLogs[0].category, 'script-runtime');
+    assert.equal(errorLogs[0].code, 'SCRIPT_HOOK_FAILED');
+    assert.equal(errorLogs[0].entityId, 'sandbox_actor');
+    assert.match(errorLogs[0].stack, /Intentional test fault/);
+    const skipped = dojoConsole.getEntries().find((e) => e.code === 'SCRIPT_MOUNT_SKIPPED');
+    assert.equal(skipped?.category, 'script-load');
+    assert.equal(skipped.level, 'error');
+    assert.equal(skipped.scriptPath, missingScript);
+    assert.equal(skipped.entityId, 'sandbox_actor');
+    assert.ok(dojoConsole.getEntries().some((e) =>
+      e.category === 'script-runtime' && e.level === 'info' && e.message === 'Healthy script started'
+    ));
+    assert.equal(dojoConsole.getErrorCount(), 3, 'Console badge counts load, mount, and runtime errors');
     sandboxWorld.dispose();
-    console.log('PASS: Faulty script isolated cleanly without halting sibling scripts.');
+    dojoConsole.clear();
+    assert.equal(dojoConsole.getErrorCount(), 0);
+    console.log('PASS: Categorized script diagnostics recorded; sibling scripts remain isolated.');
 
     // --- 4. CommandBus & Undo/Redo Round-Trip ---
     console.log('--- 4. CommandBus & Undo/Redo Determinism ---');

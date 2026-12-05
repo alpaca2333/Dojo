@@ -94,6 +94,7 @@ const TOOLS = [
       properties: {
         limit: { type: 'number', description: 'Max entries to return (default 80).' },
         level: { enum: ['all', 'info', 'warn', 'error'] },
+        category: { enum: ['all', 'engine', 'assets', 'scene', 'pie', 'script-load', 'script-runtime'] },
       },
     },
   },

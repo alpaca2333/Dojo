@@ -15,7 +15,8 @@ Dojo 定位为类 UE5 的 Web 3D 引擎工作台（包含 Dockview 多面板布�
 
 ### 2. 3D 视口严格区分「编辑态 RMB 拖拽/单击」与「Playground 接管态」
 - **编辑模式视口**（`AssetPreviewScene`，如 `model_editor` / `anim_editor`）：通过 `pointerdown` 到 `pointerup` 的指针位移判定——位移超过 `4px` 视为相机 Orbit 拖拽，松手不弹菜单；位移不超过 `4px` 视为右键单击，松手后在指针处弹出视口上下文菜单。
-- **Playground 模式视口**（`SpringArmCamera`）：点击视口进入 FPS Pointer Lock 接管鼠标（自由移动旋转相机、`Shift+F1` 交还指针），右键按住用于即时进入靶向移动（Target Lock / Strafe），接管期间无条件拦截原生菜单（含 `Shift` 冲刺 + 右键组合），仅在未接管且开发环境按 `Shift + 右键` 时放行调试菜单。
+- **场景 / 预制体编辑视口**：沿用同一右键单击判定，并在有命中时追加 `Select at Cursor`。候选按视线距离从近到远排列，预制体子物体归并到可编辑实例，同一目标只显示一次。菜单显示最近 20 项，溢出时提示去 Outliner；右键拖拽只操作相机。
+- **Playground 模式视口**（`SpringArmCamera`）:点击视口进入 FPS Pointer Lock 接管鼠标（自由移动旋转相机、`Shift+F1` 交还指针），右键按住用于即时进入靶向移动（Target Lock / Strafe），接管期间无条件拦截原生菜单（含 `Shift` 冲刺 + 右键组合），仅在未接管且开发环境按 `Shift + 右键` 时放行调试菜单。
 
 ### 3. 两类明确豁免通道
 - **可编辑文本控件豁免**：`<textarea>`、文本类 `<input>`（`text` / `search` / `number` / `url` / `email` / `password` / `tel`）、`contenteditable` 元素以及显式声明 `data-native-context-menu="true"` 的节点，放行浏览器原生右键菜单（保留复制/粘贴/剪切/全选能力）。
@@ -40,7 +41,7 @@ Dojo 定位为类 UE5 的 Web 3D 引擎工作台（包含 Dockview 多面板布�
 | `AnimTimeline` | Notify / NotifyState / Section / SyncMarker | Seek Here、Duplicate（Notify / State）、Delete |
 | `AnimTimeline` | Float Curve 空白 / 关键帧 | Add Keyframe Here / 切换插值（Linear / Step）/ Delete Keyframe / Remove Curve |
 | `AnimTimeline` | 左侧轨道标签 | Add at Playhead、Remove Track |
-| `ViewportPanel` | 编辑模式视口右键单击（位移 `<= 4px`） | Focus Camera、View Mode 切换、Show Flags 开关 |
+| `ViewportPanel` | 编辑模式视口右键单击（位移 `<= 4px`） | Select at Cursor（场景 / 预制体）、Focus Camera、View Mode 切换、Show Flags 开关 |
 | `PropertyRow` | 属性行（非输入框区域） | Reset to Default、Copy Property Path |
 
 ## 取舍与影响范围

@@ -23,6 +23,10 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 - `/__dojo_mcp/*`（`tools/vite/dojoMcpBridgePlugin.ts`）：仅接受本机回环（`127.0.0.1` / `::1`）连接的开发态运行时桥接端点，连接 `tools/dojo-mcp-server.mjs` 与浏览器内 `DojoMcpBridgeClient`。
 - **构建产物同步**：在 Vite `closeBundle` 钩子中将 `assets/` 完整复制至 `dist/assets/`，保证生产静态部署也可读取只读资产。
 
+### 子路径部署与玩法脚本
+
+门户等部署可能使用非根路径的 Vite `base`（例如 `/a/dojo-dev/`）。资产插件只在**匹配自己的路由时**去掉此前缀，不改写原始请求 URL。`.ts` 是由 Vite 转换的 ESM，不是静态文件；如果代理中间件提前剥掉其前缀，Vite 会返回 404，PIE 里的玩法脚本也不会运行。注册表优先用 Vite glob 加载脚本，开发态热重载和动态加载的 URL 同样使用 `import.meta.env.BASE_URL`。`npm run verify:scene` 在非根路径下验证脚本 ESM、带时间戳的脚本请求及预制体静态路由。
+
 ### 安全约束
 - 所有相对路径必须经过 `resolveInsideRoot(rootDir, relPath)` 规范化与边界校验，严格禁止 `..` 路径穿越或修改 `assets/` 以外的任何文件。
 

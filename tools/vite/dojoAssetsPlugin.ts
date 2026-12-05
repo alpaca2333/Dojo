@@ -453,6 +453,7 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
     },
 
     configureServer(server) {
+      const base = server.config.base;
       const sseClients = new Set<ServerResponse>();
       const pendingPaths = new Set<string>();
       let revision = 0;
@@ -564,7 +565,11 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
       server.middlewares.use(async (req, res, next) => {
         const rawUrl = req.url ?? '';
         const parsed = new URL(rawUrl, 'http://localhost');
-        const pathname = parsed.pathname;
+        // Strip base only for our route matching. Vite must see the original
+        // URL when we pass through script modules and any other Vite requests.
+        const pathname = base !== '/' && parsed.pathname.startsWith(base)
+          ? `/${parsed.pathname.slice(base.length)}`
+          : parsed.pathname;
 
         // Serve /assets/* directly in dev mode, EXCEPT TypeScript modules (.ts)
         // which must fall through to Vite's transform pipeline for ESM/HMR execution.

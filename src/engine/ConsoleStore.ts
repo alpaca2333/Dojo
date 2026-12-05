@@ -1,16 +1,40 @@
 export type ConsoleLevel = 'info' | 'warn' | 'error';
 
-export interface ConsoleEntry {
-  id: number;
-  ts: number;
-  level: ConsoleLevel;
-  source: string;
-  message: string;
+export const CONSOLE_CATEGORY_LABELS = {
+  engine: 'Engine',
+  assets: 'Assets',
+  scene: 'Scene',
+  pie: 'PIE',
+  'script-load': 'Script Load',
+  'script-runtime': 'Script Runtime',
+} as const;
+
+export type ConsoleCategory = keyof typeof CONSOLE_CATEGORY_LABELS;
+
+type ConsoleContext = {
+  code?: string;
+  assetPath?: string;
+  requestUrl?: string;
   scriptPath?: string;
   line?: number;
   column?: number;
   entityId?: string;
   stack?: string;
+};
+
+export interface ConsoleEntry extends ConsoleContext {
+  id: number;
+  ts: number;
+  level: ConsoleLevel;
+  category: ConsoleCategory;
+  source: string;
+  message: string;
+}
+
+export function describeConsoleError(reason: unknown): { message: string; stack?: string } {
+  return reason instanceof Error
+    ? { message: reason.message, stack: reason.stack }
+    : { message: String(reason) };
 }
 
 const MAX_CONSOLE_ENTRIES = 2000;
@@ -18,69 +42,51 @@ const MAX_CONSOLE_ENTRIES = 2000;
 class DojoConsoleStore {
   private entries: ConsoleEntry[] = [];
   private nextId = 1;
+  private errorCount = 0;
   private listeners = new Set<() => void>();
   private snapshot: readonly ConsoleEntry[] = [];
 
   public log(
     level: ConsoleLevel,
+    category: ConsoleCategory,
     source: string,
     message: string,
-    meta?: {
-      scriptPath?: string;
-      line?: number;
-      column?: number;
-      entityId?: string;
-      stack?: string;
-    },
+    meta?: ConsoleContext,
   ): ConsoleEntry {
     const entry: ConsoleEntry = {
-      id: this.nextId++,
-      ts: Date.now(),
-      level,
-      source,
-      message,
-      scriptPath: meta?.scriptPath,
-      line: meta?.line,
-      column: meta?.column,
-      entityId: meta?.entityId,
-      stack: meta?.stack,
+      ...meta, id: this.nextId++, ts: Date.now(), level, category, source, message,
     };
     this.entries.push(entry);
+    if (level === 'error') this.errorCount++;
     if (this.entries.length > MAX_CONSOLE_ENTRIES) {
-      this.entries.splice(0, this.entries.length - MAX_CONSOLE_ENTRIES);
+      const [evicted] = this.entries.splice(0, 1);
+      if (evicted.level === 'error') this.errorCount--;
     }
     this.snapshot = this.entries.slice();
     this.notify();
+    // Also visible in DevTools when the editor Console is closed or not mounted.
+    if (typeof window !== 'undefined' && level !== 'info') {
+      console[level](`[Dojo][${category}][${source}] ${message}`, meta ?? {});
+    }
     return entry;
   }
 
-  public info(
-    source: string,
-    message: string,
-    meta?: Omit<ConsoleEntry, 'id' | 'ts' | 'level' | 'source' | 'message'>,
-  ): ConsoleEntry {
-    return this.log('info', source, message, meta);
+  public info(category: ConsoleCategory, source: string, message: string, meta?: ConsoleContext): ConsoleEntry {
+    return this.log('info', category, source, message, meta);
   }
 
-  public warn(
-    source: string,
-    message: string,
-    meta?: Omit<ConsoleEntry, 'id' | 'ts' | 'level' | 'source' | 'message'>,
-  ): ConsoleEntry {
-    return this.log('warn', source, message, meta);
+  public warn(category: ConsoleCategory, source: string, message: string, meta?: ConsoleContext): ConsoleEntry {
+    return this.log('warn', category, source, message, meta);
   }
 
-  public error(
-    source: string,
-    message: string,
-    meta?: Omit<ConsoleEntry, 'id' | 'ts' | 'level' | 'source' | 'message'>,
-  ): ConsoleEntry {
-    return this.log('error', source, message, meta);
+  public error(category: ConsoleCategory, source: string, message: string, meta?: ConsoleContext): ConsoleEntry {
+    return this.log('error', category, source, message, meta);
   }
 
   public clear(): void {
     if (this.entries.length === 0) return;
     this.entries = [];
+    this.errorCount = 0;
     this.snapshot = [];
     this.notify();
   }
@@ -104,6 +110,8 @@ class DojoConsoleStore {
   public getSnapshot = (): readonly ConsoleEntry[] => {
     return this.snapshot;
   };
+
+  public getErrorCount = (): number => this.errorCount;
 
   private notify(): void {
     for (const fn of this.listeners) {

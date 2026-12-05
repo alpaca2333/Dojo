@@ -3,7 +3,7 @@ import { PhysicsWorld, TriggerOverlapEvent } from './physics/PhysicsWorld';
 import { CharacterController } from './physics/CharacterController';
 import { SpringArmCamera } from './camera/SpringArmCamera';
 import { DebugDraw } from './debug/DebugDraw';
-import { dojoConsole } from './ConsoleStore';
+import { describeConsoleError, dojoConsole } from './ConsoleStore';
 import type { SceneDocument } from './scene/SceneTypes';
 import { scriptRegistry } from './scripting/ScriptRegistry';
 import type { ScriptInputAPI } from './scripting/sdk';
@@ -823,6 +823,10 @@ export class DojoEngine {
       return doc;
     } catch (err) {
       if (isAbortError(err) || signal.aborted) throw err;
+      const { message, stack } = describeConsoleError(err);
+      dojoConsole.warn('assets', 'DojoEngine', `Could not load Animation Blueprint "${norm}": ${message}`, {
+        code: 'ANIM_BLUEPRINT_LOAD_FAILED', assetPath: norm, stack,
+      });
       return undefined;
     }
   }
@@ -879,6 +883,10 @@ export class DojoEngine {
         );
       } catch (err) {
         if (this.isDisposed || isAbortError(err)) return;
+        const { message, stack } = describeConsoleError(err);
+        dojoConsole.warn('assets', 'DojoEngine', `Using a fallback mannequin: ${message}`, {
+          code: 'PLAYER_MODEL_FALLBACK', assetPath: DEFAULT_PLAYGROUND_MODEL_PATH, stack,
+        });
         loadedChar = createProceduralMannequin();
       }
       if (this.isDisposed) {
@@ -1002,6 +1010,10 @@ export class DojoEngine {
       if (this.isDisposed || runtime.isDisposed || isAbortError(reason)) {
         return;
       }
+      const { message, stack } = describeConsoleError(reason);
+      dojoConsole.error('assets', 'DojoEngine', `Could not load Motion Matching for "${wantedDbPath}": ${message}`, {
+        code: 'MOTION_MATCHING_LOAD_FAILED', assetPath: wantedDbPath, stack,
+      });
       if (
         runtime.animPlayer.mode === 'motion_matching' &&
         runtime.animPlayer.clips.size > 0
@@ -1887,6 +1899,10 @@ export class DojoEngine {
             pieWorld = null;
             return;
           }
+          const { message, stack } = describeConsoleError(err);
+          dojoConsole.warn('assets', 'DojoEngine', `Using a fallback mannequin in PIE: ${message}`, {
+            code: 'PLAYER_MODEL_FALLBACK', assetPath: modelPath, entityId: playerEntity.id, stack,
+          });
           loadedChar = createProceduralMannequin();
         }
         if (isCancelled()) {
@@ -2056,13 +2072,17 @@ export class DojoEngine {
       this.paused = false;
       this.syncSceneSessionInputRouting(session);
       this.syncActiveLfpUniforms();
-      dojoConsole.info('PIE', `Started Play In Editor for "${sourceDoc.name}"`);
+      dojoConsole.info('pie', 'DojoEngine', `Started Play In Editor for "${sourceDoc.name}"`);
       this.rebuildAndNotifySnapshot();
     } catch (err) {
       if (loadedChar) disposeCharacterAsset(loadedChar);
       if (piePlayer) piePlayer.dispose();
       if (pieWorld) pieWorld.dispose();
       if (!isAbortError(err) && !isCancelled()) {
+        const { message, stack } = describeConsoleError(err);
+        dojoConsole.error('pie', 'DojoEngine', `Could not start PIE for "${sourceDoc.name}": ${message}`, {
+          code: 'PIE_START_FAILED', assetPath: session.id, stack,
+        });
         throw err;
       }
     } finally {
@@ -2150,7 +2170,7 @@ export class DojoEngine {
       this.syncSceneSessionInputRouting(session);
     }
     this.syncActiveLfpUniforms();
-    dojoConsole.info('PIE', 'Stopped Play In Editor and restored Edit World');
+    dojoConsole.info('pie', 'DojoEngine', 'Stopped Play In Editor and restored Edit World');
     this.rebuildAndNotifySnapshot();
   }
 

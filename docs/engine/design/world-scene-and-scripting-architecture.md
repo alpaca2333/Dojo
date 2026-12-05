@@ -34,7 +34,7 @@
 
 ### 选定方案
 - `DojoEngine` 保持单 `WebGLRenderer` + 单 `LFPStylePipeline`，按 `SceneSession` 管理每个打开的场景/预制体页签：
-  - **Edit World**：加载 `SceneDocument`，支持自由飞行/Orbit 相机、左键射线拾取、`TransformControls` Gizmo（`Q/W/E/R` + 吸附）与资产拖拽落地，不推进物理和普通脚本；**Edit 预览态零预加载 Motion Matching 资产**（仅加载场景实体实际引用的模型）。
+  - **Edit World**：加载 `SceneDocument`，支持自由飞行/Orbit 相机、可见实体网格拾取、`TransformControls` Gizmo（`Q/W/E/R` + 吸附）与资产拖拽落地，不推进物理和普通脚本；**Edit 预览态零预加载 Motion Matching 资产**（仅加载场景实体实际引用的模型）。
   - **PIE World**：点击 Play 时深拷贝当前 `SceneDocument` 实例化独立 `DojoWorld(mode = 'play')` 运行 Rapier 物理、触发器信号（`onTriggerEnter/Exit`）与脚本；仅当场景存在带 `characterController` / `animPipeline` 的主角实体时，按组件配置的模型、动画蓝图与 Motion Matching 资产**懒加载并缓存复用**；Stop 时完整释放 PIE 世界（含 Rapier WASM 与 GPU 资源），零污染恢复 Edit 态；
   - **Headless Mode**：`DojoWorld(mode = 'headless')` 跳过渲染与模型 GPU 加载，直接运行真实 Rapier 物理与 TS 脚本，供自动化确定性测试使用。
 
@@ -76,6 +76,12 @@
 
 ---
 
+## 2.2 编辑视口拾取边界
+
+- **问题**：Three.js 递归射线会命中装饰线及隐藏网格；物理碰撞形状也不等同于用户在编辑视口看到的表面。
+- **方案**：`DojoWorld` 在点击或资产放置时对当前相机层内、可见层级中的实体网格做一次射线查询。忽略装饰线、网格辅助线、未标记为实体的调试几何，以及不可见或不写颜色的材质。左键选择最近的实体；[视口右键菜单](context-menu.md) 使用同一查询列出按深度排序的候选。物理碰撞与 PIE 输入不受影响。
+- **取舍**：保留射线以获取同一方向上的多层候选，不新增每帧渲染负担。射线仍按三角形命中，不判断纹理镂空或透明像素的最终覆盖；若需要像素级一致性，再考虑按需 Hit Proxy。
+
 ## 3. 脚本挂载、HMR 热重载与异常沙盒
 
 ### 选定方案
@@ -83,6 +89,8 @@
 - **SDK 契约（`dojo/script`）**：导出 `defineScript`、`prop`（含 `prop.entity()` 稳定实体引用与 `prop.asset()` 资产引用）与 `signal`（Godot 风格强类型实体信号），在 `vite.config.ts` 与 `tsconfig.json` 中配置路径别名。
 - **发现与热更新**：`ScriptRegistry` 通过 Vite `import.meta.glob('/assets/scripts/**/*.ts')` 兼顾生产静态打包与开发态动态 `import()` 热载（含新建 `.ts` 即时生效与 SSE 联动刷新）。
 - **容错隔离**：`ScriptRunner` 按实现的钩子预分组（零帧循环分配），全部生命周期调用包裹 `try/catch`，单脚本报错写入 `ConsoleStore`（带脚本路径与行号）并仅熔断该脚本实例，不崩溃编辑器。
+- **运行诊断**：模块导入失败、无效默认导出、脚本未能挂载与运行时故障是不同诊断。导入／导出错误记为 `script-load` Error，附脚本路径、可用的请求 URL 和原始异常；PIE 跳过脚本时追加受影响的实体。生命周期错误和脚本 `log` API 属于 `script-runtime`。其余引擎诊断按 `engine`、`assets`、`scene` 或 `pie` 分类。级别和分类独立；Console 使用同一份有界日志，MCP `get_console_logs` 可按两者查询。Warning / Error 镜像到浏览器 DevTools，不接管第三方 `console`，正常取消不记失败。
+- **触发器**：`isTrigger` 是非实体重叠区，不阻挡玩家或相机，也不提供探地支撑。`onTriggerEnter` / `onTriggerExit` 来自物理步进，玩家胶囊可触发固定或运动学触发区。查询过滤、重叠检测范围与回归测试见 [CharacterController 接地与双模态运动设计](../tech/character-controller-grounding.md#实体几何查询与触发区重叠)。
 
 ### 影响范围
 - `src/engine/scripting/`（`sdk.ts`、`SignalBus.ts`、`ScriptRegistry.ts`、`ScriptRunner.ts`）

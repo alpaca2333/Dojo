@@ -154,10 +154,11 @@ export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
         case 'get_console_logs': {
           const limit = Math.max(1, Math.min(500, Number(params.limit ?? 80)));
           const level = typeof params.level === 'string' ? params.level : null;
-          let logs = dojoConsole.getRecent(limit);
-          if (level && level !== 'all') {
-            logs = logs.filter((l) => l.level === level);
-          }
+          const category = typeof params.category === 'string' ? params.category : null;
+          const logs = dojoConsole.getEntries().filter((entry) =>
+            (!level || level === 'all' || entry.level === level) &&
+            (!category || category === 'all' || entry.category === category),
+          ).slice(-limit);
           result = { count: logs.length, entries: logs };
           break;
         }

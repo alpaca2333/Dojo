@@ -73,14 +73,16 @@ export class ScriptRunner {
       const scriptPath =
         comp.script ||
         (typeof comp.props?.script === 'string' ? comp.props.script : '');
-      if (!scriptPath) continue;
-
-      const def = resolveScript(scriptPath);
+      const def = scriptPath ? resolveScript(scriptPath) : null;
       if (!def) {
-        dojoConsole.warn(
+        dojoConsole.log(
+          isEditMode ? 'warn' : 'error',
+          'script-load',
           'ScriptRunner',
-          `Script "${scriptPath}" not loaded for entity "${entity.id}"`,
-          { scriptPath, entityId: entity.id },
+          scriptPath
+            ? `Skipped script "${scriptPath}" on entity "${entity.id}": definition unavailable.`
+            : `Skipped an unassigned script component on entity "${entity.id}".`,
+          { code: 'SCRIPT_MOUNT_SKIPPED', scriptPath: scriptPath || undefined, entityId: entity.id },
         );
         continue;
       }
@@ -102,17 +104,17 @@ export class ScriptRunner {
 
       const logApi = {
         info: (message: string) =>
-          dojoConsole.info(scriptPath, message, {
+          dojoConsole.info('script-runtime', scriptPath, message, {
             scriptPath,
             entityId: entity.id,
           }),
         warn: (message: string) =>
-          dojoConsole.warn(scriptPath, message, {
+          dojoConsole.warn('script-runtime', scriptPath, message, {
             scriptPath,
             entityId: entity.id,
           }),
         error: (message: string) =>
-          dojoConsole.error(scriptPath, message, {
+          dojoConsole.error('script-runtime', scriptPath, message, {
             scriptPath,
             entityId: entity.id,
           }),
@@ -266,9 +268,11 @@ export class ScriptRunner {
   ): void {
     const msg = err instanceof Error ? err.message : String(err);
     dojoConsole.error(
+      'script-runtime',
       'ScriptRunner',
       `[${entityId}] ${scriptPath} (${hook}) faulted: ${msg}`,
       {
+        code: 'SCRIPT_HOOK_FAILED',
         scriptPath,
         entityId,
         line: extractLineFromError(err),

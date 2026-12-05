@@ -13,6 +13,7 @@ import {
   EMPTY_MM_SNAPSHOT,
   EngineSnapshot,
 } from './engine/DojoEngine';
+import { describeConsoleError, dojoConsole } from './engine/ConsoleStore';
 import { EMPTY_ANIM_BLUEPRINT_SNAPSHOT } from './engine/anim/pipeline';
 import { EMPTY_SCREEN_MESSAGES } from './engine/ScreenMessageManager';
 import { DEFAULT_LFP_STYLE_SETTINGS } from './engine/render/LFPStyleSettings';
@@ -415,12 +416,20 @@ export function App() {
 
   useEffect(() => {
     const instance = new DojoEngine();
+    let active = true;
     setEngine(instance);
-    void instance.init();
+    void instance.init().catch((err: unknown) => {
+      if (!active) return;
+      const { message, stack } = describeConsoleError(err);
+      dojoConsole.error('engine', 'App', `Engine initialization failed: ${message}`, {
+        code: 'ENGINE_INIT_FAILED', stack,
+      });
+    });
     void refreshCatalog();
     const detachMcp = attachDojoMcpBridgeClient(instance);
 
     return () => {
+      active = false;
       detachMcp();
       instance.dispose();
       setEngine(null);

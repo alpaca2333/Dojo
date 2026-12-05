@@ -146,6 +146,13 @@ export class CharacterController {
       this.capsuleHalfHeight,
       this.capsuleRadius,
     ).setFriction(0.0);
+    // Rapier defaults require a dynamic body. Opt the player into overlaps
+    // with fixed/kinematic sensors without enabling unrelated scene pairs.
+    colDesc.setActiveCollisionTypes(
+      RAPIER.ActiveCollisionTypes.DEFAULT |
+        RAPIER.ActiveCollisionTypes.KINEMATIC_FIXED |
+        RAPIER.ActiveCollisionTypes.KINEMATIC_KINEMATIC,
+    );
     this.collider = this.physics.world.createCollider(colDesc, this.rigidBody);
 
     this.kcc = this.physics.world.createCharacterController(KCC_OFFSET);
@@ -400,7 +407,7 @@ export class CharacterController {
       this.moveVec.x = dx;
       this.moveVec.y = rampY;
       this.moveVec.z = dz;
-      this.kcc.computeColliderMovement(this.collider, this.moveVec);
+      this.physics.computeCharacterMovement(this.kcc, this.collider, this.moveVec);
       const resolved = this.kcc.computedMovement();
       this.position.x += resolved.x;
       this.capsuleBottomY += resolved.y;
@@ -526,16 +533,12 @@ export class CharacterController {
     this.castPos.x = this.position.x;
     this.castPos.y = originY;
     this.castPos.z = this.position.z;
-    const hit = this.physics.world.castShape(
+    const hit = this.physics.castSolidShape(
       this.castPos,
       this.castRot,
       this.castDown,
       this.stepTreadShape,
-      0.0,
       MAX_STEP_HEIGHT + MAX_FLOOR_DIST + TARGET_FLOOR_DIST,
-      true,
-      undefined,
-      undefined,
       this.collider,
     );
     if (!hit || hit.normal1.y < MIN_WALKABLE_NORMAL_Y) return Number.NaN;
@@ -550,16 +553,12 @@ export class CharacterController {
     this.castPos.x = this.position.x;
     this.castPos.y = this.capsuleBottomY + this.capsuleCenterOffsetY;
     this.castPos.z = this.position.z;
-    const hit = this.physics.world.castShape(
+    const hit = this.physics.castSolidShape(
       this.castPos,
       this.castRot,
       this.castUp,
       this.floorSweepShape,
-      0.0,
       MAX_STEP_HEIGHT,
-      true,
-      undefined,
-      undefined,
       this.collider,
     );
     return !!hit && hit.time_of_impact < MAX_STEP_HEIGHT;
@@ -579,7 +578,7 @@ export class CharacterController {
     this.moveVec.x = dx;
     this.moveVec.y = desiredY;
     this.moveVec.z = dz;
-    this.kcc.computeColliderMovement(this.collider, this.moveVec);
+    this.physics.computeCharacterMovement(this.kcc, this.collider, this.moveVec);
 
     const resolved = this.kcc.computedMovement();
     this.position.x += resolved.x;
@@ -636,16 +635,12 @@ export class CharacterController {
     this.castPos.y = centerY;
     this.castPos.z = z;
 
-    const hit = this.physics.world.castShape(
+    const hit = this.physics.castSolidShape(
       this.castPos,
       this.castRot,
       this.castDown,
       this.floorSweepShape,
-      0.0,
       maxDist,
-      true,
-      undefined,
-      undefined,
       this.collider,
     );
 
@@ -660,12 +655,9 @@ export class CharacterController {
 
     // Fallback: center vertical raycast handles start-penetration or unwalkable step-edge grazing
     this.floorRay.origin = this.castPos;
-    const rayHit = this.physics.world.castRayAndGetNormal(
+    const rayHit = this.physics.castSolidRay(
       this.floorRay,
       this.capsuleCenterOffsetY + maxDist,
-      true,
-      undefined,
-      undefined,
       this.collider,
     );
     if (rayHit && rayHit.normal.y >= MIN_WALKABLE_NORMAL_Y) {

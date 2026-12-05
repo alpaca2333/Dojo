@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { DOJO_PALETTE } from '../../theme/palette';
 
+// Sensors are visible to Rapier queries unless excluded explicitly. Blocking
+// geometry queries use this filter; overlap events still come from world.step().
+const SOLID_QUERY_FILTER = RAPIER.QueryFilterFlags.EXCLUDE_SENSORS;
+
 export interface RaycastHit {
   toi: number;
   point: THREE.Vector3;
@@ -297,6 +301,39 @@ export class PhysicsWorld {
     }
   }
 
+  public computeCharacterMovement(
+    controller: RAPIER.KinematicCharacterController,
+    collider: RAPIER.Collider,
+    delta: RAPIER.Vector,
+  ): void {
+    controller.computeColliderMovement(collider, delta, SOLID_QUERY_FILTER);
+  }
+
+  public castSolidShape(
+    position: RAPIER.Vector,
+    rotation: RAPIER.Rotation,
+    direction: RAPIER.Vector,
+    shape: RAPIER.Shape,
+    maxDist: number,
+    excludeCollider?: RAPIER.Collider,
+  ): RAPIER.ColliderShapeCastHit | null {
+    return this.world.castShape(
+      position, rotation, direction, shape, 0, maxDist, true,
+      SOLID_QUERY_FILTER, undefined, excludeCollider,
+    );
+  }
+
+  public castSolidRay(
+    ray: RAPIER.Ray,
+    maxDist: number,
+    excludeCollider?: RAPIER.Collider,
+  ): RAPIER.RayColliderIntersection | null {
+    return this.world.castRayAndGetNormal(
+      ray, maxDist, true, SOLID_QUERY_FILTER, undefined, excludeCollider,
+    );
+  }
+
+  /** Raycast against solid geometry (e.g. camera obstruction and Foot IK). */
   public raycast(
     origin: THREE.Vector3,
     direction: THREE.Vector3,
@@ -311,14 +348,7 @@ export class PhysicsWorld {
       z: direction.z,
     };
 
-    const hit = this.world.castRayAndGetNormal(
-      this.reusableRay,
-      maxDist,
-      true,
-      undefined,
-      undefined,
-      excludeCollider,
-    );
+    const hit = this.castSolidRay(this.reusableRay, maxDist, excludeCollider);
     if (!hit) return null;
 
     const pt = this.reusableRay.pointAt(hit.timeOfImpact);

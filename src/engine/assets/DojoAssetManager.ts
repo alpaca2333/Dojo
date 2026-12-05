@@ -1,4 +1,5 @@
 import { DojoAssetLoader, DojoCharacterAsset } from './DojoAssetLoader';
+import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import { DojoModelMeta } from './ModelMeta';
 import {
   DanimAsset,
@@ -1478,14 +1479,12 @@ export class DojoAssetManager {
       failedSchemaPaths.length > 0 ||
       failedAnimPaths.length > 0
     ) {
-      console.warn(
-        `[DojoAssetManager] Partial Motion Matching load for "${assetPath}": ` +
-          `failedDbs=${failedDbPaths.length}, failedSchemas=${failedSchemaPaths.length}, failedAnims=${failedAnimPaths.length}/${expectedAnimCount}`,
-        {
-          failedDbPaths: failedDbPaths.slice(0, 8),
-          failedSchemaPaths: failedSchemaPaths.slice(0, 8),
-          failedAnimPaths: failedAnimPaths.slice(0, 8),
-        },
+      dojoConsole.warn('assets', 'DojoAssetManager',
+        `Partial Motion Matching load for "${assetPath}": ` +
+          `${failedDbPaths.length} databases, ${failedSchemaPaths.length} schemas, ` +
+          `${failedAnimPaths.length}/${expectedAnimCount} animations failed. ` +
+          [failedDbPaths, failedSchemaPaths, failedAnimPaths].flatMap((paths) => paths.slice(0, 8)).join(', '),
+        { code: 'MOTION_MATCHING_LOAD_PARTIAL', assetPath },
       );
     }
 
@@ -1662,8 +1661,12 @@ export class DojoAssetManager {
         try {
           const doc = await this.loadSceneDoc(entry.path, signal);
           this.prefabCache.set(entry.path, doc);
-        } catch {
-          // ignore broken prefab during background preload
+        } catch (err) {
+          if (signal?.aborted || isAbortError(err)) return;
+          const { message, stack } = describeConsoleError(err);
+          dojoConsole.warn('assets', 'DojoAssetManager', `Could not preload prefab "${entry.path}": ${message}`, {
+            code: 'PREFAB_PRELOAD_FAILED', assetPath: entry.path, stack,
+          });
         }
       },
       signal,

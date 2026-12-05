@@ -62,7 +62,6 @@ import {
   IconSliders,
   IconStepForward,
   IconStop,
-  IconTerminal,
   IconTrash,
   IconUndo,
   IconWorld,
@@ -83,7 +82,7 @@ import {
   TextField,
   Vec3Input,
 } from '../../inspector';
-import { ConsolePanel } from '../../panels/ConsolePanel';
+import { ConsolePanel, ConsoleTabIcon } from '../../panels/ConsolePanel';
 import { useContextMenu } from '../../primitives/ContextMenu';
 import { PopoverMenu, PopoverMenuSection } from '../../primitives/PopoverMenu';
 import { RichTooltip } from '../../primitives/RichTooltip';
@@ -101,6 +100,17 @@ interface OutlinerRow {
   depth: number;
   hasChildren: boolean;
   expanded: boolean;
+}
+
+const MAX_VIEWPORT_PICK_ITEMS = 20;
+
+function getViewportNdc(point: { clientX: number; clientY: number }, host: HTMLElement) {
+  const rect = host.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const x = ((point.clientX - rect.left) / rect.width) * 2 - 1;
+  const y = 1 - ((point.clientY - rect.top) / rect.height) * 2;
+  if (Math.abs(x) > 1 || Math.abs(y) > 1) return null;
+  return { x, y };
 }
 
 const ENTITY_TEMPLATES: Array<{
@@ -584,6 +594,26 @@ export function WorldEditorCore({
     return rows;
   }, [doc, entityById, outlinerQuery, collapsedIds]);
 
+  // Reveal the selected entity (viewport pick, nav request, ...) in the Outliner:
+  // expand collapsed ancestors here; scrolling is delegated to VirtualList via
+  // `revealKey` so it runs once the row list has actually been updated.
+  useEffect(() => {
+    if (!selectedEntityId) return;
+    const collapsedAncestors: string[] = [];
+    let cursor = entityById.get(selectedEntityId);
+    while (cursor?.parentId) {
+      const parentId = cursor.parentId;
+      if (collapsedIds.has(parentId)) collapsedAncestors.push(parentId);
+      cursor = entityById.get(parentId);
+    }
+    if (collapsedAncestors.length === 0) return;
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of collapsedAncestors) next.delete(id);
+      return next;
+    });
+  }, [selectedEntityId, entityById, collapsedIds]);
+
   const handleSaveAsPrefab = useCallback(
     async (entityId: string) => {
       const current = docRef.current;
@@ -684,6 +714,15 @@ export function WorldEditorCore({
     [entityById, executeCommand, onCatalogRefresh, onOpenAsset, onToast],
   );
 
+  // Prefab children are editable at the scene-level instance root, not individually.
+  const getViewportSelectionId = useCallback(
+    (hit: { id: string; prefabInstanceRootId?: string }) =>
+      hit.prefabInstanceRootId && entityById.has(hit.prefabInstanceRootId)
+        ? hit.prefabInstanceRootId
+        : hit.id,
+    [entityById],
+  );
+
   // Viewport Picking & Drag-and-Drop Asset Placement
   const handleViewportPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -704,24 +743,46 @@ export function WorldEditorCore({
       const session = engine.getSceneSession(asset.path);
       if (!session || session.viewportTools.isDragging()) return;
 
-      const rect = hostEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-      const hit = session.editWorld.pickEntityAtNdc(ndcX, ndcY);
-      if (!hit) {
-        selectEntity(null);
-        return;
-      }
-      // If clicking a child inside a prefab instance, select the scene-level prefab instance root
-      const targetId =
-        hit.prefabInstanceRootId && entityById.has(hit.prefabInstanceRootId)
-          ? hit.prefabInstanceRootId
-          : hit.id;
-      selectEntity(targetId);
+      const ndc = getViewportNdc(e, hostEl);
+      if (!ndc) return;
+      const hit = session.editWorld.pickEntityAtNdc(ndc.x, ndc.y);
+      selectEntity(hit ? getViewportSelectionId(hit) : null);
     },
-    [isPlaying, asset.path, engine, entityById, selectEntity],
+    [isPlaying, asset.path, engine, getViewportSelectionId, selectEntity],
+  );
+
+  const getViewportSelectionMenu = useCallback(
+    (e: PointerEvent, hostEl: HTMLDivElement): PopoverMenuSection | null => {
+      if (isPlaying) return null;
+      const session = engine.getSceneSession(asset.path);
+      if (!session || session.viewportTools.isDragging()) return null;
+      const ndc = getViewportNdc(e, hostEl);
+      if (!ndc) return null;
+
+      const seen = new Set<string>();
+      const items: PopoverMenuSection['items'] = [];
+      for (const hit of session.editWorld.pickEntitiesAtNdc(ndc.x, ndc.y)) {
+        const id = getViewportSelectionId(hit);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (items.length >= MAX_VIEWPORT_PICK_ITEMS) continue;
+        items.push({
+          id,
+          label: entityById.get(id)?.name ?? hit.name,
+          checked: id === selectedIdRef.current,
+          onSelect: () => selectEntity(id),
+        });
+      }
+      const remaining = seen.size - items.length;
+      if (remaining > 0) {
+        items.push({
+          id: 'more-results', label: `${remaining} more · use Outliner`, disabled: true,
+          onSelect: () => {},
+        });
+      }
+      return items.length ? { title: 'Select at Cursor', items } : null;
+    },
+    [isPlaying, engine, asset.path, entityById, getViewportSelectionId, selectEntity],
   );
 
   const handleViewportDragOver = useCallback(
@@ -755,13 +816,11 @@ export function WorldEditorCore({
 
       const session = engine.getSceneSession(asset.path);
       if (!session) return;
-      const rect = hostEl.getBoundingClientRect();
-      const ndcX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-      const ndcY =
-        -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+      const ndc = getViewportNdc(e, hostEl);
+      if (!ndc) return;
 
       if (payload.kind === 'model') {
-        const pt = session.editWorld.raycastWorldDropPoint(ndcX, ndcY);
+        const pt = session.editWorld.raycastWorldDropPoint(ndc.x, ndc.y);
         executeCommand({
           type: 'scene.createEntity',
           name: payload.name,
@@ -778,7 +837,7 @@ export function WorldEditorCore({
           onToast('Cannot drop a prefab inside itself', 'error');
           return;
         }
-        const pt = session.editWorld.raycastWorldDropPoint(ndcX, ndcY);
+        const pt = session.editWorld.raycastWorldDropPoint(ndc.x, ndc.y);
         executeCommand({
           type: 'scene.createEntity',
           name: payload.name,
@@ -791,11 +850,8 @@ export function WorldEditorCore({
         });
         onToast(`Instantiated prefab ${payload.name}`, 'success');
       } else if (payload.kind === 'script') {
-        const hit = session.editWorld.pickEntityAtNdc(ndcX, ndcY);
-        const targetId =
-          (hit?.prefabInstanceRootId && entityById.has(hit.prefabInstanceRootId)
-            ? hit.prefabInstanceRootId
-            : hit?.id) ?? selectedIdRef.current;
+        const hit = session.editWorld.pickEntityAtNdc(ndc.x, ndc.y);
+        const targetId = hit ? getViewportSelectionId(hit) : selectedIdRef.current;
         if (!targetId) {
           onToast('Drop a script onto an entity in the viewport or select an entity first', 'info');
           return;
@@ -810,7 +866,7 @@ export function WorldEditorCore({
         });
       }
     },
-    [isPlaying, asset.path, kind, engine, entityById, executeCommand, onToast],
+    [isPlaying, asset.path, kind, engine, getViewportSelectionId, executeCommand, onToast],
   );
 
   // Add Component menu sections
@@ -986,6 +1042,7 @@ export function WorldEditorCore({
           <VirtualList
             items={outlinerRows}
             rowHeight={26}
+            revealKey={selectedEntityId}
             style={{ height: '100%', overflowY: 'auto' }}
             getKey={(r) => r.entity.id}
             empty={
@@ -995,7 +1052,12 @@ export function WorldEditorCore({
             }
             renderRow={({ entity, depth, hasChildren, expanded }) => {
               const isSel = selectedEntityId === entity.id;
-              const isPrefabInst = Boolean(entity.prefab);
+              const prefabPath = entity.prefab;
+              const isPrefabInst = Boolean(prefabPath);
+              const sourceKind = isPrefabInst ? 'prefab' : kind;
+              const sourceEntry = prefabPath ? catalogByPath.get(prefabPath) : asset;
+              const sourceAsset = sourceEntry?.kind === sourceKind ? sourceEntry : undefined;
+              const sourceLabel = sourceKind === 'prefab' ? 'Prefab' : 'Scene';
               const enabled = entity.enabled !== false;
               const scriptCount = entity.components.filter(
                 (c) => c.type === 'script',
@@ -1137,11 +1199,9 @@ export function WorldEditorCore({
                                   id: 'open_prefab',
                                   label: 'Open Source Prefab',
                                   icon: <IconExternal size={11} />,
+                                  disabled: !sourceAsset,
                                   onSelect: () => {
-                                    const entry = entity.prefab
-                                      ? catalogByPath.get(entity.prefab)
-                                      : undefined;
-                                    if (entry) onOpenAsset(entry);
+                                    if (sourceAsset) onOpenAsset(sourceAsset);
                                   },
                                 },
                                 {
@@ -1239,6 +1299,7 @@ export function WorldEditorCore({
                   <span
                     style={{
                       flex: 1,
+                      minWidth: 0,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -1264,8 +1325,25 @@ export function WorldEditorCore({
 
                   <button
                     type="button"
+                    className="dojo-outliner-source-link"
+                    title={sourceAsset ? `Open ${sourceAsset.path}` : `Missing prefab: ${prefabPath}`}
+                    aria-label={`Open ${sourceLabel} editor for ${entity.name}`}
+                    disabled={!sourceAsset}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (sourceAsset) {
+                        onOpenAsset(sourceAsset, isPrefabInst ? undefined : { entityId: entity.id });
+                      }
+                    }}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  >
+                    {sourceLabel}
+                  </button>
+
+                  <button
+                    type="button"
                     className="dojo-icon-btn sm"
-                    style={{ width: 18, height: 18, opacity: enabled ? 0.6 : 1 }}
+                    style={{ width: 18, height: 18, flexShrink: 0, opacity: enabled ? 0.6 : 1 }}
                     title={enabled ? 'Hide / Disable Entity' : 'Show / Enable Entity'}
                     disabled={isPlaying}
                     onClick={(e) => {
@@ -1292,7 +1370,7 @@ export function WorldEditorCore({
     loading,
     selectedEntityId,
     isPlaying,
-    asset.path,
+    asset,
     kind,
     engine,
     catalogByPath,
@@ -1318,6 +1396,7 @@ export function WorldEditorCore({
         isActive={isActive}
         onCanvasPointerDown={handleViewportPointerDown}
         onCanvasPointerUp={handleViewportPointerUp}
+        getCanvasContextMenuSection={getViewportSelectionMenu}
         onCanvasDragOver={handleViewportDragOver}
         onCanvasDrop={handleViewportDrop}
         extraLeftControls={
@@ -1515,6 +1594,7 @@ export function WorldEditorCore({
     handleSave,
     handleViewportPointerDown,
     handleViewportPointerUp,
+    getViewportSelectionMenu,
     handleViewportDragOver,
     handleViewportDrop,
   ]);
@@ -2180,7 +2260,7 @@ export function WorldEditorCore({
       {
         id: 'console',
         title: 'Console',
-        icon: <IconTerminal size={12} />,
+        icon: <ConsoleTabIcon />,
         render: renderConsolePanel,
       },
       {

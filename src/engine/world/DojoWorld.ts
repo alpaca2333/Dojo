@@ -4,7 +4,7 @@ import {
   DojoCharacterAsset,
   disposeCharacterAsset,
 } from '../assets/DojoAssetLoader';
-import { dojoConsole } from '../ConsoleStore';
+import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import { DebugDraw } from '../debug/DebugDraw';
 import { PhysicsWorld, TriggerOverlapEvent } from '../physics/PhysicsWorld';
 import {
@@ -229,6 +229,7 @@ export class DojoWorld {
     for (const issue of issues) {
       dojoConsole.log(
         issue.severity === 'error' ? 'error' : 'warn',
+        'scene',
         'PrefabResolver',
         issue.message,
         { entityId: issue.entityId },
@@ -390,8 +391,8 @@ export class DojoWorld {
     const prefabDoc = this.prefabLookup(prefabPath);
     if (!prefabDoc) {
       dojoConsole.warn(
-        'DojoWorld',
-        `spawn() failed: prefab "${prefabPath}" not found`,
+        'scene', 'DojoWorld', `spawn() failed: prefab "${prefabPath}" not found`,
+        { code: 'PREFAB_NOT_FOUND', assetPath: prefabPath },
       );
       return null;
     }
@@ -596,47 +597,56 @@ export class DojoWorld {
     }
   }
 
-  public pickEntityAtNdc(ndcX: number, ndcY: number): Entity | null {
+  private raycastVisibleEntityMeshes(ndcX: number, ndcY: number): THREE.Intersection<THREE.Mesh>[] {
+    this.scene.updateMatrixWorld();
+    this.activeCamera.updateWorldMatrix(true, false);
     this.ndcVec.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.ndcVec, this.activeCamera);
-    const targets: THREE.Object3D[] = [];
-    for (const e of this.entityOrder) {
-      if (e.enabled && e.object3d.visible) {
-        targets.push(e.visualGroup);
+    this.raycaster.layers.mask = this.activeCamera.layers.mask;
+
+    const meshes: THREE.Mesh[] = [];
+    // Prune hidden subtrees, including children of a hidden/disabled entity.
+    // Raycaster recursion does not check visibility and also hits decorative Lines.
+    this.scene.traverseVisible((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh && this.entityMap.has(mesh.userData.dojoEntityId)) {
+        meshes.push(mesh);
       }
+    });
+    return this.raycaster.intersectObjects<THREE.Mesh>(meshes, false).filter((hit) => {
+      const materials = hit.object.material;
+      const material = Array.isArray(materials)
+        ? materials[hit.face?.materialIndex ?? 0]
+        : materials;
+      return material?.visible && material.colorWrite &&
+        !(material.transparent && material.opacity <= 0);
+    });
+  }
+
+  public pickEntityAtNdc(ndcX: number, ndcY: number): Entity | null {
+    const [hit] = this.raycastVisibleEntityMeshes(ndcX, ndcY);
+    return hit ? this.entityMap.get(hit.object.userData.dojoEntityId) ?? null : null;
+  }
+
+  /** Near-to-far, once per entity (for editor selection through overlapping meshes). */
+  public pickEntitiesAtNdc(ndcX: number, ndcY: number): Entity[] {
+    const seen = new Set<string>();
+    const entities: Entity[] = [];
+    for (const hit of this.raycastVisibleEntityMeshes(ndcX, ndcY)) {
+      const entity = this.entityMap.get(hit.object.userData.dojoEntityId);
+      if (!entity || seen.has(entity.id)) continue;
+      seen.add(entity.id);
+      entities.push(entity);
     }
-    const hits = this.raycaster.intersectObjects(targets, true);
-    for (const hit of hits) {
-      let cur: THREE.Object3D | null = hit.object;
-      while (cur) {
-        const eid = cur.userData?.dojoEntityId;
-        if (typeof eid === 'string' && this.entityMap.has(eid)) {
-          return this.entityMap.get(eid) ?? null;
-        }
-        cur = cur.parent;
-      }
-    }
-    return null;
+    return entities;
   }
 
   public raycastWorldDropPoint(ndcX: number, ndcY: number): THREE.Vector3 {
-    this.ndcVec.set(ndcX, ndcY);
-    this.raycaster.setFromCamera(this.ndcVec, this.activeCamera);
-    const targets: THREE.Object3D[] = [];
-    for (const e of this.entityOrder) {
-      if (e.enabled && e.object3d.visible) {
-        targets.push(e.visualGroup);
-      }
-    }
-    const hits = this.raycaster.intersectObjects(targets, true);
-    if (hits.length > 0) {
-      return hits[0].point.clone();
-    }
+    const [hit] = this.raycastVisibleEntityMeshes(ndcX, ndcY);
+    if (hit) return hit.point;
     const out = new THREE.Vector3();
-    if (this.raycaster.ray.intersectPlane(_floorPlane, out)) {
-      return out;
-    }
-    return new THREE.Vector3(0, 0, 0);
+    this.raycaster.ray.intersectPlane(_floorPlane, out);
+    return out;
   }
 
   public getEntityBounds(entityId: string): THREE.Box3 | null {
@@ -770,10 +780,11 @@ export class DojoWorld {
           })
           .catch((err) => {
             if (!this.disposed && gen === this.loadGeneration) {
+              const { message, stack } = describeConsoleError(err);
               dojoConsole.error(
-                'DojoWorld',
-                `Failed to load model "${assetPath}" on entity "${entity.id}": ${err instanceof Error ? err.message : String(err)}`,
-                { entityId: entity.id },
+                'assets', 'DojoWorld',
+                `Failed to load model "${assetPath}" on entity "${entity.id}": ${message}`,
+                { code: 'MODEL_LOAD_FAILED', assetPath, entityId: entity.id, stack },
               );
             }
           });

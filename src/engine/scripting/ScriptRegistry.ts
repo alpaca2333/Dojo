@@ -1,4 +1,4 @@
-import { dojoConsole } from '../ConsoleStore';
+import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import { PropSchemaMap } from '../scene/PropSchema';
 import {
   isScriptDefinition,
@@ -179,69 +179,49 @@ class DojoScriptRegistry {
     forceReload: boolean,
   ): Promise<LoadedScriptRecord> {
     const prevVersion = this.records.get(norm)?.version ?? 0;
-    const isDev = Boolean(
-      (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV,
-    );
-    const globKey = toGlobKey(norm);
+    const globLoader = staticScriptGlobs[toGlobKey(norm)];
+    const isDev = import.meta.env.DEV;
+    const useGlob = Boolean(globLoader) && !(isDev && forceReload);
+    const assetUrl = `${import.meta.env.BASE_URL}assets/${norm}`;
+    const url = !useGlob && isDev ? `${assetUrl}?t=${Date.now()}` : assetUrl;
+    // A production glob is compiled to a chunk; its actual URL isn't known here.
+    const requestUrl = useGlob && !isDev ? undefined : url;
 
+    let definition: AnyScriptDefinition | null = null;
+    let error: string | null = null;
+    let code: string | undefined;
+    let stack: string | undefined;
     try {
-      let mod: Record<string, unknown>;
-      if (isDev && (forceReload || !(globKey in staticScriptGlobs))) {
-        const url = `/assets/${norm}?t=${Date.now()}`;
-        mod = (await import(/* @vite-ignore */ url)) as Record<string, unknown>;
-      } else if (globKey in staticScriptGlobs) {
-        mod = await staticScriptGlobs[globKey]();
+      const mod = useGlob ? await globLoader() : await import(/* @vite-ignore */ url);
+      if (isScriptDefinition(mod.default)) {
+        definition = mod.default;
       } else {
-        const url = `/assets/${norm}`;
-        mod = (await import(/* @vite-ignore */ url)) as Record<string, unknown>;
+        code = 'SCRIPT_EXPORT_INVALID';
+        error = 'The module must default-export defineScript({...}).';
       }
-
-      const exported = mod.default;
-      if (!isScriptDefinition(exported)) {
-        const errMsg = `Script "${norm}" must default-export defineScript({...}).`;
-        const rec: LoadedScriptRecord = {
-          path: norm,
-          definition: null,
-          error: errMsg,
-          version: prevVersion + 1,
-          updatedAt: Date.now(),
-        };
-        this.records.set(norm, rec);
-        dojoConsole.warn('ScriptRegistry', errMsg, { scriptPath: norm });
-        this.revision++;
-        this.notify();
-        return rec;
-      }
-
-      const rec: LoadedScriptRecord = {
-        path: norm,
-        definition: exported,
-        error: null,
-        version: prevVersion + 1,
-        updatedAt: Date.now(),
-      };
-      this.records.set(norm, rec);
-      this.revision++;
-      this.notify();
-      return rec;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const rec: LoadedScriptRecord = {
-        path: norm,
-        definition: null,
-        error: msg,
-        version: prevVersion + 1,
-        updatedAt: Date.now(),
-      };
-      this.records.set(norm, rec);
-      dojoConsole.error('ScriptRegistry', `Failed to load "${norm}": ${msg}`, {
-        scriptPath: norm,
-        stack: err instanceof Error ? err.stack : undefined,
-      });
-      this.revision++;
-      this.notify();
-      return rec;
+      code = 'SCRIPT_IMPORT_FAILED';
+      ({ message: error, stack } = describeConsoleError(err));
     }
+
+    const rec: LoadedScriptRecord = {
+      path: norm,
+      definition,
+      error,
+      version: prevVersion + 1,
+      updatedAt: Date.now(),
+    };
+    this.records.set(norm, rec);
+    if (code) {
+      dojoConsole.error('script-load', 'ScriptRegistry',
+        `Failed to ${forceReload ? 'reload' : 'load'} "${norm}": ${error}`, {
+          code, scriptPath: norm, requestUrl, stack,
+        },
+      );
+    }
+    this.revision++;
+    this.notify();
+    return rec;
   }
 
   private notify(): void {

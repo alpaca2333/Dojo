@@ -38,6 +38,10 @@ export interface ViewportPanelProps {
     e: React.PointerEvent<HTMLDivElement>,
     hostEl: HTMLDivElement,
   ) => void;
+  getCanvasContextMenuSection?: (
+    e: PointerEvent,
+    hostEl: HTMLDivElement,
+  ) => PopoverMenuSection | null;
   onCanvasDragOver?: (e: React.DragEvent<HTMLDivElement>) => void;
   onCanvasDrop?: (
     e: React.DragEvent<HTMLDivElement>,
@@ -55,6 +59,7 @@ export function ViewportPanel({
   chromeless,
   onCanvasPointerDown,
   onCanvasPointerUp,
+  getCanvasContextMenuSection,
   onCanvasDragOver,
   onCanvasDrop,
 }: ViewportPanelProps) {
@@ -281,9 +286,11 @@ export function ViewportPanel({
       const onUp = (ev: PointerEvent) => {
         if (ev.pointerId !== pointerId) return;
         cleanup();
-        if (dragged) return;
+        if (dragged || Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) return;
+        const sceneSection = hostRef.current && getCanvasContextMenuSection?.(ev, hostRef.current);
         openContextMenuAt(ev.clientX, ev.clientY, {
           sections: [
+            ...(sceneSection ? [sceneSection] : []),
             {
               title: 'Viewport',
               items: [
@@ -316,6 +323,7 @@ export function ViewportPanel({
       mode,
       snap.playState,
       onCanvasPointerDown,
+      getCanvasContextMenuSection,
       openContextMenuAt,
       handleResetCamera,
       viewModeSections,
