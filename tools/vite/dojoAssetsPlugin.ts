@@ -413,26 +413,93 @@ function runTsDiagnosticsForScript(
   return items;
 }
 
-function launchExternalIde(absPath: string, line?: number): boolean {
-  const target = line && line > 0 ? `${absPath}:${line}` : absPath;
-  const candidates: Array<{ cmd: string; args: string[] }> = [
-    { cmd: 'cursor', args: ['-g', target] },
-    { cmd: 'code', args: ['-g', target] },
-  ];
-  for (const c of candidates) {
+interface ExternalIdeLaunch {
+  ok: boolean;
+  editor?: string;
+  error?: string;
+}
+
+let externalIdeMissingLogged = false;
+
+/** 在 PATH 中查找可执行命令；找不到返回 null（不 spawn，避免 ENOENT 异步 error 事件）。 */
+function resolveExternalIdeCommand(cmd: string): string | null {
+  // Windows 交给 shell 解析，且 spawn 的 error 事件已有监听兜底。
+  if (process.platform === 'win32') return cmd;
+  const hasSeparator = cmd.includes('/');
+  const dirs = hasSeparator ? [''] : (process.env.PATH ?? '').split(path.delimiter);
+  for (const dir of dirs) {
+    if (!dir && !hasSeparator) continue;
+    const candidate = dir ? path.join(dir, cmd) : cmd;
     try {
-      const child = spawn(c.cmd, c.args, {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // 继续尝试下一个目录
+    }
+  }
+  return null;
+}
+
+/**
+ * 用外部 IDE 打开资产文件。
+ *
+ * 注意：`spawn` 对不存在的命令**不会同步抛错**，而是异步 emit `error`（ENOENT）。
+ * 早期实现只包了 try/catch，导致未监听的 `error` 事件抛成未捕获异常，
+ * 直接杀掉整个 Vite dev server。因此这里两层兜底：
+ *   1. spawn 前在 PATH 中预检命令是否存在；
+ *   2. spawn 后立刻挂 `error` 监听，仅告警，绝不让进程崩溃。
+ * 可用 `DOJO_EXTERNAL_EDITOR` 覆盖默认候选（cursor / code）。
+ */
+function launchExternalIde(absPath: string, line?: number): ExternalIdeLaunch {
+  const target = line && line > 0 ? `${absPath}:${line}` : absPath;
+  const override = (process.env.DOJO_EXTERNAL_EDITOR ?? '').trim();
+  const candidates: Array<{ cmd: string; args: string[] }> = override
+    ? [{ cmd: override, args: ['-g', target] }]
+    : [
+        { cmd: 'cursor', args: ['-g', target] },
+        { cmd: 'code', args: ['-g', target] },
+      ];
+  const tried: string[] = [];
+  for (const c of candidates) {
+    const resolved = resolveExternalIdeCommand(c.cmd);
+    if (!resolved) {
+      tried.push(`${c.cmd} (not found)`);
+      continue;
+    }
+    tried.push(c.cmd);
+    try {
+      const child = spawn(resolved, c.args, {
         detached: true,
         stdio: 'ignore',
         shell: process.platform === 'win32',
       });
+      child.on('error', (err) => {
+        console.warn(
+          `[dojo-assets] external IDE "${c.cmd}" failed to launch: ${err.message}`,
+        );
+      });
       child.unref();
-      return true;
-    } catch {
-      // try next candidate
+      return { ok: true, editor: c.cmd };
+    } catch (err) {
+      console.warn(
+        `[dojo-assets] external IDE "${c.cmd}" could not be spawned: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
     }
   }
-  return false;
+  if (!externalIdeMissingLogged) {
+    externalIdeMissingLogged = true;
+    console.warn(
+      `[dojo-assets] no external IDE CLI available (tried: ${tried.join(
+        ', ',
+      )}). Set DOJO_EXTERNAL_EDITOR to override; external open will be disabled.`,
+    );
+  }
+  return {
+    ok: false,
+    error: `No external IDE CLI available (tried: ${tried.join(', ')})`,
+  };
 }
 
 function formatGameplaySyntaxError(err: unknown, relPath: string): string {
@@ -880,8 +947,13 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
               sendJson(res, 400, { error: 'Asset not found' });
               return;
             }
-            const ok = launchExternalIde(abs, body.line);
-            sendJson(res, 200, { ok, path: abs });
+            const result = launchExternalIde(abs, body.line);
+            sendJson(res, 200, {
+              ok: result.ok,
+              editor: result.editor,
+              error: result.error,
+              path: abs,
+            });
             return;
           }
 

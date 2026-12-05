@@ -18,7 +18,7 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 - `POST /__dojo_assets/mkdir`：Body `{ path }` 创建子目录。
 - `POST /__dojo_assets/rename`：Body `{ from, to }` 重命名资产；重命名模型时同步重命名同级 `.dmesh.json`，重命名 `.ts` 脚本或 `.dprefab.json` 时自动扫描并修补全部 `.dscene.json` / `.dprefab.json` 中的路径引用。
 - `POST /__dojo_assets/ts-diagnostics`：Body `{ path, content }`，调用 TypeScript Compiler API 对目标脚本执行增量语法与类型校验，返回行/列诊断供 `ScriptEditorView` 展示。
-- `POST /__dojo_assets/open-external`：Body `{ path, line? }`，在外部 IDE（Cursor / VSCode）打开指定资产文件。
+- `POST /__dojo_assets/open-external`：Body `{ path, line? }`，在外部 IDE 打开指定资产文件，返回 `{ ok, editor?, error?, path }`。候选命令默认 `cursor` → `code`（可用 `DOJO_EXTERNAL_EDITOR` 覆盖），spawn 前先做 PATH 预检、spawn 后监听 `error` 事件：本机无对应 CLI 时仅返回 `ok: false` 并告警，**不会**因未捕获的 `ENOENT` 杀掉 dev server（历史崩溃点）。
 - `GET /__dojo_assets/events`：基于 Node 递归 `fs.watch(assets/, { recursive: true })` 的 Server-Sent Events（SSE）实时变更推送流（200ms 防抖合并批量写入，25s 心跳保活，且在 Vite `middlewareMode` 下自动跳过以保证无头脚本快速退出）；前端 `DojoAssetManager.subscribeAssetChanges()` 订阅后自动触发目录热刷新与脚本 HMR。
 - `/__dojo_mcp/*`（`tools/vite/dojoMcpBridgePlugin.ts`）：仅接受本机回环（`127.0.0.1` / `::1`）连接的开发态运行时桥接端点，连接 `tools/dojo-mcp-server.mjs` 与浏览器内 `DojoMcpBridgeClient`。
 - **构建产物同步**：在 Vite `closeBundle` 钩子中将 `assets/` 完整复制至 `dist/assets/`，保证生产静态部署也可读取只读资产。
@@ -34,6 +34,12 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
   1. `handleHotUpdate` 仅 invalidate 模块图节点并返回 `[]`，将热重载交由 Dojo 的 `ScriptRegistry` + SSE 管线；
   2. `transform` 用 `transformWithEsbuild` 预检语法，出错时降级返回合法 ESM 模块 `throw new SyntaxError(...)`，由 `ScriptRegistry.doLoad` 捕获进 `ScriptRecord.error` 与 Dojo `Console`；
   3. 包装 `server.ws.send` / `server.hot.send` 兜底过滤指向 `assets/` 的 `type: 'error'` overlay 推送，同时完整保留 `src/` 引擎本体代码的 Vite 报错体验与 `vite build` 生产严格构建校验。
+
+### 外部 IDE 启动的健壮性
+
+- **背景 / 问题**：`/__dojo_assets/open-external` 早期直接 `try { spawn('cursor', ...) } catch {}`。Node 对不存在的命令不会同步抛错，而是异步 emit `error`（`ENOENT`）；未监听该事件会抛未捕获异常，整个 Vite dev server 进程退出，表现为「点一下外部打开，应用就挂了」。
+- **选定方案**：改用 `launchExternalIde()`：先在 `PATH` 中预检候选命令（`DOJO_EXTERNAL_EDITOR` 可覆盖，默认 `cursor` → `code`），命中才 spawn；spawn 后立即挂 `error` 监听降级为告警。找不到可用 CLI 时返回 `ok: false`，由 `ScriptEditorView` 提示「无法启动 Cursor/VSCode CLI」并保留文件路径。
+- **取舍**：预检依赖 `PATH`，GUI 启动的 dev server 可能与终端 PATH 不一致；因此仍保留 `error` 监听兕底，并且不阻塞请求（无法确认编辑器是否成功聚焦，只确认进程启动）。
 
 ### 安全约束
 - 所有相对路径必须经过 `resolveInsideRoot(rootDir, relPath)` 规范化与边界校验，严格禁止 `..` 路径穿越或修改 `assets/` 以外的任何文件。
