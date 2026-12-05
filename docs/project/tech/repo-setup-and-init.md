@@ -60,3 +60,5 @@ npm run init
 - `scripts/init.sh`
 - `package.json`
 - `docs/engine/tech/local-asset-pipeline.md`
+
+作为反向代理下的子应用运行时，使用仓库内的 `scripts/portal/`；参见 [门户子路径部署](portal-subpath-deployment.md)。
