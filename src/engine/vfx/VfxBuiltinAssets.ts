@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import {
+  FIRE_MAGIC_FLAME_MASK_B64,
+  FIRE_MAGIC_FLAME_MASK_SIZE,
+} from './fireMagicFlameMask';
 
 /**
  * Built-in procedural VFX asset library (`builtin://mask/*`, `builtin://noise/*`, `builtin://mesh/*`).
@@ -133,6 +137,30 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 // ==================== Procedural Texture Generators ====================
 
+function buildSampledMask(size: number, b64: string): THREE.DataTexture {
+  const bin = atob(b64);
+  const data = new Uint8Array(size * size * 4);
+  const count = size * size;
+  for (let i = 0; i < count; i++) {
+    const v = bin.charCodeAt(i);
+    const o = i * 4;
+    data[o] = v;
+    data[o + 1] = v;
+    data[o + 2] = v;
+    data[o + 3] = v;
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.flipY = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function buildDataTexture(
   size: number,
   wrapRepeat: boolean,
@@ -199,22 +227,9 @@ export function getBuiltinVfxTexture(uri: string): THREE.DataTexture | null {
       break;
 
     case 'builtin://mask/fireBlob':
-      // Soft irregular flame silhouette approximating T_VFX_FireMagic_FlameP's R channel:
-      // a bright tongue with two side lobes, not a perfect disc.
-      tex = buildDataTexture(SIZE, false, (u, v) => {
-        const x = (u - 0.5) * 2;
-        const y = (v - 0.42) * 2;
-        const tongue = Math.exp(-(x * x * 3.4 + Math.pow(y - 0.35, 2) * 1.15));
-        const lobeL = Math.exp(-(Math.pow(x + 0.42, 2) * 6.5 + Math.pow(y + 0.15, 2) * 4.2));
-        const lobeR = Math.exp(-(Math.pow(x - 0.38, 2) * 7.2 + Math.pow(y - 0.05, 2) * 3.4));
-        const n = periodicValueNoise(u, v, 5, 2.7);
-        let m = tongue * 1.15 + lobeL * 0.55 + lobeR * 0.42;
-        m *= 0.8 + 0.2 * n;
-        const r = Math.hypot(x, y * 0.85);
-        m *= 1 - smoothstep(0.78, 1.15, r);
-        m = Math.max(0, Math.min(1, m));
-        return [m, m, m, m];
-      });
+      // Sampled R channel of UE T_VFX_FireMagic_FlameP. The flame material is
+      // ParticleColor * max(0, tex.R * 2 - dissolve), so this channel is the mask.
+      tex = buildSampledMask(FIRE_MAGIC_FLAME_MASK_SIZE, FIRE_MAGIC_FLAME_MASK_B64);
       break;
 
     case 'builtin://mask/axialRamp':

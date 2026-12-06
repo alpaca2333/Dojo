@@ -117,9 +117,9 @@ Dojo 的 `.dvfx.json` 格式在设计阶段即对标 UE Niagara Stack 语义（�
   2. `shapeSphere` 增加 `hemisphere` 与 `nonUniformScale`，对应 Sparkles 的 `Hemisphere X` 再乘 `(-1, 1, 1)` 以及 Flames 的 `(1, 0.5, 0.5)` 椭球。偏移与半径一样乘实例缩放。
   3. `velocityBox` 对应 `RandomRangeVector`（端点可以无序）。UE 速度 `(x, y, z)` 换成 Dojo `(x, z, -y)` 后再 `/100`。
   4. `spawn.spacing`（米）对应 `SpawnPerUnit`。源间距是 5 cm，并且开了 Interpolated Spawn。Dojo 把同一帧补出的粒子沿这一步位移铺开；程序化火焰遮罩比 UE 贴图更收，实拍对成连续白热火带后间距收到 `0.028 m`。静止时位移为 0，只看得到 `SpawnRate` 的一团火头。资产预览额外走一段编辑器专用的踢击弧（约 8 m/s、半径 1.9 m、0.52 s，约 125°），场景实例不会自己绕圈。火焰初速度收到 `0.7 m/s`，避免 4 m/s 的反向初速把出生点拉成直线，实拍里的钩形是路程上的粒子而不是弹道。
-  5. 材质 `subtractMask` 在片元里做 `max(0, mainTex.r * gain - custom1.x)`，再交给已有的 `stylizedOpacity`（火焰 `AlphaSteps = 10`，火花 `20`，对比度 2.5，柔化 0）。自发光仍只用 `colorOverLife`，不叠 `colorRamp`。
+  5. 材质 `subtractMask` 在片元里做 `max(0, mainTex.r * gain - custom1.x)`，再交给已有的 `stylizedOpacity`（火焰 `AlphaSteps = 10`，火花 `20`，对比度 2.5，柔化 0）。`mainTex` 用 `T_VFX_FireMagic_FlameP` 的 R 通道 128² 采样（`builtin://mask/fireBlob`），不再用高斯团近似。自发光仍只用 `colorOverLife`，不叠 `colorRamp`。
   6. 弹头网格按 `SM_VFX_Projectile_01` 包围盒（UE `X[-200,0] YZ ±100 cm`）乘渲染器缩放 `(0.8, 0.35, 0.35)` 程序化生成，沿 `-X` 长 1.6 m、半径 0.35 m，用轴向渐变近似 `T_VFX_ProjectileMesh`。
-- **取舍与原因**：火焰与径向遮罩继续用程序化贴图，避免把 UE 私有纹理打进仓库；形状按缩略图标定，颜色与曲线按线性值 gamma 编码后写入 HDR 渐变。禁用的拖尾 Ribbon 不补画。对照运动实拍后，火焰寿命收到 `0.55–0.85 s`，让整段踢击弧在落地前还连在一起；火花尺寸收到 `0.05–0.12 m`，对应实拍里沿线的小火星，而不是大团光斑。层高度放在 `0.4 m`，拖尾贴着地面。
+- **取舍与原因**：火花继续用程序化径向遮罩。火焰遮罩改为 `T_VFX_FireMagic_FlameP` 的 R 通道采样，因为高斯团叠出来是一串圆斑，对不上 UE 那张有缺口的火焰形。采样进 builtin，不把 uasset 打进仓库。禁用的拖尾 Ribbon 不补画。对照运动实拍后，火焰寿命收到 `0.55–0.85 s`，让整段踢击弧在落地前还连在一起；火花尺寸收到 `0.05–0.12 m`，对应实拍里沿线的小火星，而不是大团光斑。层高度放在 `0.4 m`，拖尾贴着地面。
 - **影响范围**：`assets/vfx/VFX_DragonKick_Trail.dvfx.json`，以及 `ParticleEmitterRuntime`、`VfxUberMaterial`、`VfxBuiltinAssets`、`VfxModuleRegistry`、`VfxTypes`。
 
 ## 6. 后续 UE 翻译完成前必查 Checklist
