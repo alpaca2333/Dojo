@@ -212,6 +212,18 @@ export function ensureBuiltInVfxModulesRegistered(): void {
   });
 
   registerVfxModule({
+    type: 'uvFlip',
+    stage: 'init',
+    label: 'Random UV Flip',
+    description: 'Randomly mirrors sprite U and/or V per particle (stored in CustomData2.zw).',
+    niagaraEquivalent: 'InitializeParticle (Sprite UV Mode: Random X / Y)',
+    params: {
+      randomU: { type: 'boolean', label: 'Random Flip U', default: true },
+      randomV: { type: 'boolean', label: 'Random Flip V', default: true },
+    },
+  });
+
+  registerVfxModule({
     type: 'orientation3D',
     stage: 'init',
     label: 'Initialize 3D Orientation',

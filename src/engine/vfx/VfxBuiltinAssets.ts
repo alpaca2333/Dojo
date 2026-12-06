@@ -14,6 +14,7 @@ import {
 export const BUILTIN_TEXTURE_URIS = [
   'builtin://mask/radialHard',
   'builtin://mask/radialSoft',
+  'builtin://mask/radialGlowStepped',
   'builtin://mask/ring',
   'builtin://mask/slashStreak',
   'builtin://mask/windRibbon',
@@ -226,16 +227,41 @@ export function getBuiltinVfxTexture(uri: string): THREE.DataTexture | null {
       });
       break;
 
+    case 'builtin://mask/radialGlowStepped':
+      // Calibrated to UE T_VFX_RadialGradient_03 + M_VFX_RadialGradient:
+      // Pure white RGB (emissive = ParticleColor * 1.0) with a tight bright core (r <= 0.11)
+      // and a flat stylized outer skirt (r ~ 0.22..0.50) that MF_StylizedOpacity (20 steps, contrast 2.5)
+      // quantizes into a crisp translucent anime halo ring around a bright HDR core.
+      tex = buildDataTexture(SIZE, false, (u, v) => {
+        const dx = u * 2 - 1;
+        const dy = v * 2 - 1;
+        const r = Math.sqrt(dx * dx + dy * dy);
+        const ang = Math.atan2(dy, dx);
+        const ripple =
+          0.015 * Math.sin(ang * 7.0 + 0.5) +
+          0.01 * Math.cos(ang * 13.0 - 0.9) +
+          0.007 * Math.sin(ang * 19.0 + 1.7);
+        const rEff = Math.max(0, r + ripple);
+        const core = Math.exp(-Math.pow(rEff / 0.11, 2.2));
+        const haloOuter = 1 - smoothstep(0.45, 0.51, rEff);
+        const a = Math.min(1, Math.max(core, haloOuter * 0.036));
+        return [1, 1, 1, a];
+      });
+      break;
+
     case 'builtin://mask/fireBlob':
-      // Sampled R channel of UE T_VFX_FireMagic_FlameP. The flame material is
-      // ParticleColor * max(0, tex.R * 2 - dissolve), so this channel is the mask.
+      // Sampled linear 0.5 * (R + G) from UE T_VFX_FireMagic_FlameP. The flame material is
+      // ParticleColor * max(0, (tex.R + tex.G) - dissolve), paired with subtractMask gain=2.
       tex = buildSampledMask(FIRE_MAGIC_FLAME_MASK_SIZE, FIRE_MAGIC_FLAME_MASK_B64);
       break;
 
     case 'builtin://mask/axialRamp':
-      // White at U=0 (nose) fading to black at U=1 (tail). Used by the projectile mesh.
-      tex = buildDataTexture(SIZE, false, (u) => {
-        const g = 1 - smoothstep(0.05, 0.92, u);
+      // Matches UE T_VFX_ProjectileMesh (sRGB=false linear axial fade): brightest right at
+      // the leading nose (U=0) with rapid power falloff + subtle longitudinal wisps toward tail (U=1).
+      tex = buildDataTexture(SIZE, false, (u, v) => {
+        const base = Math.pow(Math.max(0, 1 - u), 2.35);
+        const wisp = 0.82 + 0.18 * periodicValueNoise(u * 0.5, v * 3.0, 6, 4.7);
+        const g = Math.min(1, base * wisp);
         return [g, g, g, g];
       });
       break;
@@ -547,23 +573,18 @@ function buildWindCrescentGeometry(): THREE.BufferGeometry {
 function buildProjectileBulletGeometry(): THREE.BufferGeometry {
   const radius = 0.35;
   const length = 1.6;
-  const nose = radius;
-  const taperStart = 1.25;
   const around = 24;
-  const along = 18;
+  const along = 20;
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
+  // Smooth streamlined paraboloid/ogive shell matching UE SM_VFX_Projectile_01
+  // (pointed nose at x=0, widening smoothly along -X to radius 0.35 m at the open tail).
   const radiusAt = (d: number): number => {
-    if (d <= nose) {
-      const dx = nose - d;
-      return Math.sqrt(Math.max(0, radius * radius - dx * dx));
-    }
-    if (d <= taperStart) return radius;
-    const t = (d - taperStart) / Math.max(1e-4, length - taperStart);
-    return radius * (1 - t) + 0.16 * t;
+    const t = Math.max(0, Math.min(1, d / length));
+    return radius * Math.pow(Math.sin(t * Math.PI * 0.56), 0.62);
   };
 
   for (let i = 0; i <= along; i++) {

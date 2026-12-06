@@ -291,6 +291,8 @@ float linearizeDepth(float depthSample) {
 
 void main() {
   vec2 baseUv = vUv;
+  if (vCustom2.z < -0.5) baseUv.x = 1.0 - baseUv.x;
+  if (vCustom2.w < -0.5) baseUv.y = 1.0 - baseUv.y;
 #ifdef USE_POLAR_UV
   baseUv = toPolarUv(baseUv);
 #endif

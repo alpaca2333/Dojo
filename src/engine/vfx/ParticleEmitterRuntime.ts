@@ -167,6 +167,7 @@ export class ParticleEmitterRuntime {
   private readonly initColorHdrExpr: CompiledScalarExpr;
   private readonly initCustom1Exprs: [CompiledScalarExpr, CompiledScalarExpr, CompiledScalarExpr, CompiledScalarExpr] | null;
   private readonly initCustom2Exprs: [CompiledScalarExpr, CompiledScalarExpr, CompiledScalarExpr, CompiledScalarExpr] | null;
+  private readonly uvFlipConfig: { randomU: boolean; randomV: boolean } | null;
 
   private readonly gravityVec: [number, number, number] | null;
   private readonly dragCoeff: number;
@@ -300,6 +301,14 @@ export class ParticleEmitterRuntime {
           compileScalarExpr(c2Mod.z as VfxScalarExpr | undefined, 0),
           compileScalarExpr(c2Mod.w as VfxScalarExpr | undefined, 0),
         ]
+      : null;
+
+    const uvFlipMod = this.initModules.find((m) => m.type === 'uvFlip');
+    this.uvFlipConfig = uvFlipMod
+      ? {
+          randomU: uvFlipMod.randomU !== false,
+          randomV: uvFlipMod.randomV !== false,
+        }
       : null;
 
     // Pre-compile update modules
@@ -482,6 +491,8 @@ export class ParticleEmitterRuntime {
   }
 
   public resetLoopCycle(): void {
+    this.hasOwnerSample = false;
+    this.spacingCarry = 0;
     for (let i = 0; i < this.bursts.length; i++) {
       this.bursts[i].triggeredCycles = 0;
     }
@@ -1130,6 +1141,14 @@ export class ParticleEmitterRuntime {
       this.c2[o4 + 1] = 0;
       this.c2[o4 + 2] = 0;
       this.c2[o4 + 3] = 0;
+    }
+    if (this.uvFlipConfig) {
+      if (this.uvFlipConfig.randomU) {
+        this.c2[o4 + 2] = this.prng.next() < 0.5 ? -1 : 1;
+      }
+      if (this.uvFlipConfig.randomV) {
+        this.c2[o4 + 3] = this.prng.next() < 0.5 ? -1 : 1;
+      }
     }
 
     this.flip[idx] = 0;

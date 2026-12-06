@@ -229,10 +229,14 @@ export class VfxInstance {
   private applyPreviewKickArc(): void {
     const arc = this.previewArc;
     if (!arc) return;
-    const travel = Math.min(this.elapsed, arc.swing);
+    const sysDuration = Math.max(0.05, this.doc.duration);
+    const cycleTime =
+      this.loop && !this.stopping ? this.elapsed % sysDuration : this.elapsed;
+    const travel = Math.min(cycleTime, arc.swing);
     const ang = (travel * arc.speed) / arc.radius;
     this.group.position.set(Math.sin(ang) * arc.radius, 0, (1 - Math.cos(ang)) * arc.radius);
-    this.group.rotation.set(0, ang, 0);
+    // In Three.js right-handed Y-up, Euler(0, -ang, 0) aligns local +X with arc tangent (cos(ang), 0, sin(ang)).
+    this.group.rotation.set(0, -ang, 0);
   }
 
   public setParam(name: string, value: unknown): void {
@@ -280,6 +284,9 @@ export class VfxInstance {
     this.stopping = false;
     this.alive = true;
     this.group.visible = true;
+    if (this.previewArc) {
+      this.applyPreviewKickArc();
+    }
     const s = seedOverride !== undefined ? Math.floor(seedOverride) : this.baseSeed;
     for (let i = 0; i < this.layers.length; i++) {
       const slot = this.layers[i];

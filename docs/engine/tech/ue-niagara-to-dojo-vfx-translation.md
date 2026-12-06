@@ -15,22 +15,31 @@ Dojo 的 `.dvfx.json` 格式在设计阶段即对标 UE Niagara Stack 语义（�
 借助 Unreal MCP（`NiagaraToolsets.NiagaraToolset_System`）通过 `ProgrammaticToolset` 一次性拉取，避免逐项查询带来的高 RTT：
 1. `GetSystemSummary` + `GetSystemData`：列出所有 Emitter、渲染器类型（Sprite / Mesh / Ribbon）与系统级确定性配置。
 2. `GetEmitterTopology` + `GetEmitterInputValues` + `GetEmitterData` + `GetRendererData`：
-   - **必须交叉比对 `topology` 中的 `enabled` 字段**，跳过已禁用（`[OFF]`）的历史残留模块（例如 `Particles_Burst` 中同时存在旧版禁用的 `InitializeParticle` 与启用的 `InitializeParticle001`）。
+   - **拓扑字段速查（避坑）**：`GetEmitterTopology` 的 4 个脚本栈字段是 `emitterSpawnScript` / `emitterUpdateScript` / `particleSpawnScript` / `particleUpdateScript`（不是 `scripts` 数组）；Emitter 启用字段为 `bEnabled`，而**模块启用字段为 `enabled`**（不是 `bEnabled`）；模块输入项用 `bIsVisible`、`bIsDynamic`、`bIsStaticSwitch` 过滤即可直接筛出有效参数与需展开的动态输入。
+   - **必须交叉比对 `enabled` 字段**，跳过已禁用（`[OFF]`）的 Emitter 与历史残留模块（例如 `Particles_Burst` 中同时存在旧版禁用的 `InitializeParticle` 与启用的 `InitializeParticle001`）。
    - 检查渲染器的 `Material` / `Meshes` / `OverrideMaterials` / `FacingMode` / `Alignment`。
-3. `GetDynamicInputChain`：递归展开所有 `DynamicInput`（`FloatFromCurve`、`ColorFromCurve`、`UniformRangedFloat`、`UniformRangedVector`、`Vector2DFromFloat`、`MakeVector`），拿到精确的曲线关键帧（time/value）与随机区间。
+3. `GetDynamicInputChain`：递归展开所有 `bIsVisible && bIsDynamic` 的输入（`FloatFromCurve`、`ColorFromCurve`、`VectorFromCurve`、`RandomRangeVector`、`RandomRangeFloat`、`UniformRangedFloat`、`Vector2DFromFloat`、`MakeVector`），拿到精确的曲线关键帧（time/value）与随机区间。
+   - **`ProgrammaticToolset` 沙箱避坑**：工具返回的 dict 是 `_StrictDict`，**不支持 `d.get(k, default)` 双参数**，须写 `d[k] if k in d else default`；且 `run()` 返回字典的所有 key 必须为 `str`。
 
 ### Step 2：穿透 MaterialInstance 剖析父材质图与几何依赖
 1. 对每个 `MaterialInstanceConstant` 调用 `MaterialInstanceTools.list_parameters` 与 `get_*_parameter`，读取标量、向量、贴图与 StaticSwitch 覆盖。
 2. 追踪其 `Parent` 父材质，通过 `MaterialTools.get_expressions` + `get_property_input` + `get_expression_inputs` 还原驱动 `MP_EmissiveColor`、`MP_Opacity`、`MP_Refraction` 的完整表达式树；遇到 `MaterialExpressionCustom` 或自定义 `MaterialFunction`（如 `MF_StylizedOpacity`）时，直接读取 `code` 属性获取真实 HLSL 公式。
-3. 对引用的 `StaticMesh` 调用 `StaticMeshTools.get_bounds` 确认本地空间包围盒与朝向轴，并用 `EditorAppToolset.CaptureAssetImage` 抓取贴图/网格缩略图确认形态。
-   - **注意**：UE `ObjectTools.get_properties` 的属性名为 **camelCase**（如 `texture`、`constA`、`r`、`uTiling`、`code`），且 `StaticComponentMaskParameter` 不会出现在 `list_parameters` 返回中，需结合纹理缩略图与实拍画面确认采样通道。
+   - **避坑（未连线引脚与打包贴图误报）**：`get_expression_inputs` 中未连接引脚的 `expression` 字段是字符串 `"None"` 而非 `None`/`null`，遍历必须先判 `isinstance(expr, dict)`；此外该函数对通道打包贴图（如 `*P` 后缀）可能将 `R`/`G` 输出均误报为 `"R"`，不能盲信。
+3. 对引用的 `StaticMesh` 调用 `StaticMeshTools.get_bounds` 确认本地空间包围盒与朝向轴，并用 `EditorAppToolset.CaptureAssetImage` **同时抓取 `Texture2D` 与 `Material` / `MaterialInstance` 的缩略图**：
+   - `CaptureAssetImage(Texture2D)` 仅显 RGB（纯白 RGB + 径向 Alpha 贴图会拍成全白，且对 `sRGB = false` 贴图需结合材质图判断线性编码）；只有同时看 `Material` / `MaterialInstance` 渲染缩略图与实拍画面才能确认真实通道与溶解形态。
+   - **注意**：UE `ObjectTools.get_properties` 的属性名为 **camelCase**（如 `texture`、`constA`、`r`、`uTiling`、`code`），且 `StaticComponentMaskParameter` 不会出现在 `list_parameters` 返回中。
 
 ### Step 3：获取 UE 实拍关键帧作为视觉真值（Ground Truth）
-只看参数容易漏掉模块叠乘行为或色偏，**必须在 UE 中实拍多时刻参考图**：
-1. 用 `EditorAppToolset.OpenEditorForAsset` 打开 Niagara 编辑器，通过 `SlateInspectorToolset` 选中该窗口并观察（`Observe`）Preview 与 Timeline 子树。
-2. 点击 Pause 暂停时间轴；由于 Timeline 的时间显示控件为 `SSpinBox`，**需先点击时间按钮激活内部 `SEditableText`（`textbox`），再 `Ctrl+A` 全选并输入精确秒数提交**（如 `0.04`、`0.08`、`0.15`、`0.28`、`0.55`），逐帧截取 Preview 视口并裁剪拼成对比联图。
-   - **避坑**：不要在 `ProgrammaticToolset` 脚本内用 `time.sleep` 等待动画播放——该脚本在 UE 主线程同步执行，`sleep` 会阻塞引擎 Tick，导致时间轴停滞。
-   - **避坑**：不要修改 Preview Scene Settings 的 `Shared Profile`（如关闭环境光），以免污染用户全局编辑器配置。
+只看参数容易漏掉模块叠乘行为、通道打包或色偏，**必须在 UE 中实拍多时刻参考图**：
+1. **视口截屏防 8 MB 截断（高频避坑）**：在 2K/4K 屏下，直接调用 `EditorAppToolset.CaptureViewport`（要求完整传入 `captureTransform` 与 `annotations` 字段）或对整窗调用 `SlateInspectorToolset.Screenshot(ref="")` 极易超过 MCP 8 MB 响应上限被截断。**捷径**：先用 `SlateInspectorToolset.Observe` + `Snapshot` 定位 **Level Viewport 或 Asset Editor 预览子控件 ref**（如关卡视口 `sp16`、动画编辑器中心区 `sp21`），只截该子控件（体积通常 1~6 MB，稳定不截断），用完记得 `Unobserve`。
+2. **定点爆发/循环特效**：用 `EditorAppToolset.OpenEditorForAsset` 打开 Niagara 编辑器，通过 `SlateInspectorToolset` 观察 Preview 与 Timeline 子树。点击 Pause 暂停时间轴；由于 Timeline 的时间显示控件为 `SSpinBox`，**需先点击时间按钮激活内部 `SEditableText`（`textbox`），再 `Ctrl+A` 全选并输入精确秒数提交**（如 `0.04`、`0.08`、`0.15`、`0.28`、`0.55`），逐帧截取 Preview 视口。
+3. **拖尾 / `SpawnPerUnit` 运动类特效（重点）**：
+   - **禁止仅在静态预览下截屏**：Niagara 编辑器 Preview 视口与关卡内静止 `NiagaraActor` 的 `Engine.Owner.Velocity` 为 0，`SpawnPerUnit` 不会触发，画面只会残留 `SpawnRate` 的静止团块，完全看不出真实拖尾宽度、溶解尾丝与火星散射。
+   - **避坑（`play_to` 后隔次截屏会导致拖尾消亡）**：不要在一次 MCP 调用中执行 `SequencerTools.play_to(frame)`，再用下一次 MCP 调用截屏——两次工具调用间 1~3 秒的网络与推理耗时内，UE 关卡视口仍在实时 Tick，而发射器已停在终点帧，短寿命拖尾粒子（通常 `0.3~0.6 s`）会在截屏前全部死光。
+   - **推荐双轨取景方案**：
+     1. **真实玩法上下文**：用 `AssetTools.get_referencers` 查找绑定了 `AnimNotifyState_TimedNiagaraEffect` 的动画（如 `SchoolGirl_Skill_DragonKick`），在动画编辑器中跳到 Notify 起始前一帧，通过点击 `StepForward` 逐帧推进并截屏，确认真实挂点尺度、挥动速率与角色叠加效果。
+     2. **孤立定量运动参考（用于 1:1 视觉对齐）**：在关卡中生成临时 `NiagaraActor`（隐藏其编辑器 `Sprite` / `Arrow` 组件并调用 `SelectActors([])` 去掉 gizmo），在 Sequencer 中为其关键帧一段**无缝循环的定速圆弧轨道**（与 Dojo 预览弧匹配半径与线速度，如 `R = 190 cm`、`v ≈ 800 cm/s`，且 `Rotation.Z` 严格对齐运动切线方向），调用 `set_loop_mode(True)` + `play()`，**在实时循环播放期间直接调用 `SlateInspectorToolset.Screenshot` 截取 Level Viewport 子控件**，零时延衰减地捕获稳态全长拖尾；采样完成后暂停 Sequencer、删除临时 Actor 并恢复视口相机。
+   - **通用避坑**：不要在 `ProgrammaticToolset` 脚本内用 `time.sleep` 等待动画播放（同步脚本阻塞游戏线程）；不要修改 Preview Scene Settings 的 `Shared Profile`。
 
 ### Step 4：Dojo 翻译、同帧对比迭代与验证门禁
 1. 编写 `.dvfx.json`（及必要的内置网格/贴图或 Uber Shader 特性扩展）。
@@ -62,22 +71,27 @@ Dojo 的 `.dvfx.json` 格式在设计阶段即对标 UE Niagara Stack 语义（�
 | :--- | :--- | :--- |
 | `EmitterState` (`Loop Behavior: Once`, `Duration: 1.0`) | `doc.duration: 1.0`, `layer.timing: { delay: 0, duration: 1.0 }` | 编辑器中可开启 `doc.loop: true` 方便循环预览 |
 | `SpawnBurst_Instantaneous` | `spawn.bursts: [{ time, count }]` | 1:1 映射 |
-| `InitializeParticle` (Lifetime / Size / Color) | `init`: `lifetime` / `size` / `color` | 随机范围用 `{ "range": [min, max] }` |
+| `SpawnPerUnit` (+ `Interpolated Spawn`) | `spawn.spacing`（米） | `cm ÷ 100`；Dojo 按帧位移沿轨迹插值铺开，并由编辑器自动启用踢击预览弧 |
+| `InitializeParticle` (Lifetime / Size / Color / UV Flip) | `init`: `lifetime` / `size` / `color` / `uvFlip` | 随机范围用 `{ "range": [min, max] }`；`Sprite UV Mode: Random X/Y` → `{ "type": "uvFlip", "randomU": true, "randomV": true }` |
+| `SphereLocation` (Hemisphere / NonUniformScale) | `init`: `{ "type": "shapeSphere", "radius", "hemisphere", "nonUniformScale", "offset" }` | UE `Hemisphere X` + `NonUniformScale (-1, 1, 1)` 等价于 `hemisphere: "-x"` |
 | `OrientMeshToVector` (随机球面方向) | `init`: `{ "type": "orientation3D", "mode": "randomSphere" }` | 使用 Shoemake 均匀 SO(3) 四元数采样，支持 `Prng` 确定性回放 |
 | `UpdateMeshOrientation` (本地轴 + 曲线转速) | `update`: `{ "type": "rotationOverLife", "axis": [0, 1, 0], "angularVelDeg": { "curve": [...] } }` | UE V3 `Rotation Rate` 单位为圈/秒或弧度，按实拍角位移换算为 `deg/s` 曲线 |
-| `AddVelocity` (全方向随机) | `init`: `{ "type": "velocityRadial", "speed": { "range": [...] }, "upwardBias": 0.0 }` | 粒子原点与发射器重合时已按均匀 3D 球面采样 |
+| `AddVelocity` (全方向随机 / 随机盒) | `init`: `velocityRadial` / `velocityBox` / `velocityDirectional` | `RandomRangeVector` → `velocityBox`（端点可无序，UE `(x,y,z)` → Dojo `(x,z,-y) ÷ 100`） |
+| `ScaleVelocity` (`VectorFromCurve`) | `update`: `{ "type": "scaleVelocity", "curve": [...] }` | **语义避坑**：每步重置为 `出生初速 × 曲线`（而非每帧连乘），再叠加 Curl 等力场 |
 | `Drag` + `CurlNoiseForce` | `update`: `drag` + `curlNoise` | 注意 `Drag` 与 `ScaleVelocity` 叠加后的实际扩散半径需对照 UE 实拍末帧校准 |
 | `ScaleSpriteSize` / `ScaleMeshSize` | `update`: `sizeOverLife` | 曲线关键帧直接拷贝归一化年龄 `[0..1]` |
 | `Color` / `ScaleColor` (`ColorFromCurve`) | `update`: `colorOverLife` (`gradient: [[t, hex, alpha, hdr], ...]`) | 支持 4 元组同时驱动 RGB、Alpha 与线性 HDR 倍率 |
-| `DynamicMaterialParameters` (Index 0) | `init`: `customData1` / `customData2` + `update`: `customDataOverLife` | **通道分工**：`custom1.x` 驱动溶解/中心挖空进度；`custom1.yz` 偏移 `mainUv`；`custom2.xy` 独立偏移 `dissUv` |
+| `DynamicMaterialParameters` (Index 0) | `init`: `customData1` / `customData2` + `update`: `customDataOverLife` | **通道分工**：`custom1.x` 驱动溶解/中心挖空/相减遮罩；`custom1.yz` 偏移 `mainUv`；`custom2.xy` 偏移 `dissUv`；`custom2.zw` 承载 `uvFlip` 标志 |
 
 ### 3.4 UE 材质模式 → Dojo Anime Uber Shader 映射
 | UE 材质特性 | Dojo `VfxMaterialDoc` 配置 | 说明 |
 | :--- | :--- | :--- |
-| `BLEND_Translucent` + `MSM_Unlit` Emissive | `blend: "alpha"`, `depthWrite: false` | Dojo Uber Shader 关闭 `toneMapped` 直出线性 HDR，与 UE 半透明自发光 + Bloom 链路一致 |
+| `BLEND_Translucent` / `BLEND_Additive` + `MSM_Unlit` | `blend: "alpha"` / `"additive"`, `depthWrite: false` | UE `BLEND_Additive` 最终贡献为 `Emissive * Opacity`，与 Dojo `BLEND_ADDITIVE`（`rgb * alpha`）完全一致；Uber Shader 关闭 `toneMapped` 直出线性 HDR |
+| `M_VFX_FireMagic_Flame`（`Add(R,G) - dissolve` 相减遮罩） | `subtractMask: { gain: 2.0, useCustomData1X: true }` | 与硬切 `dissolve` 不同；打包贴图存 `0.5*(R+G)` 后即可 1:1 还原 `(R+G) - custom1.x`，同时驱动 RGB 与 Alpha |
 | `M_Wind_AlphaTexture` (`Dissolve_by_center` + `ScaleUVsByCenter`) | `centerErode: { scale: 0, useCustomData1X: true }` | 着色器在极坐标半径上做硬切空心：`erodeRadius = scale + custom1.x`，`alpha *= smoothstep(r - aa, r + aa, 2·|uv-0.5|)`。`0` 保持实心、`1` 完全消失；`custom1.x` 的生命曲线直接驱动由内向外的空心化 |
-| `MF_StylizedOpacity` (Custom HLSL 阶梯透明度) | `stylizedOpacity: { steps: 10, contrast: 2.5, softness: 0.05 }` | 在片段着色器对最终 `alpha` 执行对比度拉伸与阶梯量化，还原二次元硬切色阶感 |
+| `MF_StylizedOpacity` (Custom HLSL 阶梯透明度) | `stylizedOpacity: { steps: 10, contrast: 2.5, softness: 0.0 }` | 对最终 `alpha` 执行对比度拉伸与阶梯量化；**8-bit 精度避坑**：20 阶 + 对比度 2.5 时第 1 阶阈值为 `a ≈ 0.021..0.042`（8-bit 字节 `6..10`），程序化低阶光晕须设在区间中段（如字节 `8~9`）防止双线性采样掉档消失 |
 | `M_Wind_Panner1` (主遮罩固定 + 噪波每粒子随机 UV 偏移) | `mainTex` 用无偏移 `baseUv`，`dissolveTex` 由 `custom2.xy` 独立随机偏移 | **关键避坑**：若把随机偏移放进 `custom1.yz`，会把 `ClampToEdge` 的 `mainTex` 整个移出纹理边界导致模型只剩细条 |
+| `DepthFade` 节点（如 `FadeDistance = 25`） | 暂不配置 `depthFade`（待深度解析 Pass 接线） | **高危避坑**：`LFPStylePipeline` 当前仅渲染 Layer 0，设 `depthFade > 0` 会把图层分配至 `VFX_DEPTH_LAYER (1)` 导致整层不可见 |
 | `M_Wind_Refraction` (`Opacity = 0` 纯折射) | 保留图层但设 `enabled: false`（待 Phase 3 折射 Pass） | 严禁在无折射 Pass 时用有色高亮环替代，否则会产生 UE 中不存在的着色光圈 |
 
 ---
@@ -109,26 +123,30 @@ Dojo 的 `.dvfx.json` 格式在设计阶段即对标 UE Niagara Stack 语义（�
 
 ---
 
-## 5. `NS_DragonKick_Trail`：初速度缩放、半球体与遮罩相减
+## 5. `NS_DragonKick_Trail`：拖尾运动实拍、通道打包溶解与阶梯光晕火星
 
-- **背景 / 问题**：该系统只启用了三个发射器（`Projectile_Mesh`、`Flames`、`Sparkles`）。Ribbon、`Fake_Glow` 与旧 `Projectile` 在源资产里是关闭的，不能翻译进来。火焰材质不是溶解阈值，而是 `ParticleColor * max(0, tex.R * 2 - DynamicParameter.dissolve)`；`ScaleVelocity` 的模块说明是「缩放粒子生成时的初速度」，曲线落到 0.1 时不能按每帧连乘理解，否则火花会在几帧内停死。
+- **背景 / 问题**：该系统仅启用 3 个发射器（`Projectile_Mesh`、`Flames`、`Sparkles`），`Trail`（Ribbon）、`Fake_Glow` 与旧 `Projectile` 为关闭状态，严禁翻译。迁移过程中暴露出 4 类典型拖尾/材质差异：
+  1. `Flames` 依赖 `SpawnPerUnit`（`5 cm`）+ `Interpolated Spawn` + 局部反向初速 `-4 m/s`；此前预览弧 `VfxInstance.applyPreviewKickArc()` 在右手 Y-up 下将 `rotation.y` 设为了 `+ang`（与切线方向符号相反），导致弹头偏斜、反向喷射把火焰拉成错位直线，且循环播放时 `elapsed` 未取模导致第二轮起静止不动。
+  2. `M_VFX_FireMagic_Flame` 使用通道打包贴图 `T_VFX_FireMagic_FlameP`（`sRGB = false`，R 为外轮廓火团、G 为内层 S 形卷曲火舌），`Add(R, G) - dissolve` 才会在 `dissolve ∈ [0..2]` 下呈现头端初生碎丝与尾端镂空卷曲红焰；仅采样 R 通道（`2*R`）会退化成整条圆筒香肠。
+  3. `Sparkles` 使用 `MI_VFX_RadialGradient_03`（RGB 纯白、Alpha 为强尖峰核心 + 低平外裙），配合 `MF_StylizedOpacity`（20 阶、`AlphaContrast = 2.5`）在 `30~40 cm` Sprite 上量化出「亮黄白核心 + 半透明硬边珊瑚红外环」；若改用普通 `radialSoft` 或缩小尺寸会丢失标志性二次元光环。
+  4. `LFPStylePipeline` 当前仅渲染 Layer 0（`VFX_DEPTH_LAYER` 深度解析 Pass 尚未接线），开启 `depthFade > 0` 会把图层分到 Layer 1 导致整层不可见。
 - **选定方案**：
-  1. `scaleVelocity` 在每步开始时把速度设回 `初速度 × 归一化年龄曲线`，再叠加 Curl。Curl 的加速度按 `cm/s² ÷ 100` 换成 `m/s²`（Sparkles 的 3000 → 30）。源频率是 10/cm，换算后是极高频抖动，且初速度每帧被重置后位移只有 `O(dt²)`，因此 Dojo 用 `frequency: 8` 保留可见的轻微扰动。
-  2. `shapeSphere` 增加 `hemisphere` 与 `nonUniformScale`，对应 Sparkles 的 `Hemisphere X` 再乘 `(-1, 1, 1)` 以及 Flames 的 `(1, 0.5, 0.5)` 椭球。偏移与半径一样乘实例缩放。
-  3. `velocityBox` 对应 `RandomRangeVector`（端点可以无序）。UE 速度 `(x, y, z)` 换成 Dojo `(x, z, -y)` 后再 `/100`。
-  4. `spawn.spacing`（米）对应 `SpawnPerUnit`。源间距是 5 cm，并且开了 Interpolated Spawn。Dojo 把同一帧补出的粒子沿这一步位移铺开；程序化火焰遮罩比 UE 贴图更收，实拍对成连续白热火带后间距收到 `0.028 m`。静止时位移为 0，只看得到 `SpawnRate` 的一团火头。资产预览额外走一段编辑器专用的踢击弧（约 8 m/s、半径 1.9 m、0.52 s，约 125°），场景实例不会自己绕圈。火焰初速度收到 `0.7 m/s`，避免 4 m/s 的反向初速把出生点拉成直线，实拍里的钩形是路程上的粒子而不是弹道。
-  5. 材质 `subtractMask` 在片元里做 `max(0, mainTex.r * gain - custom1.x)`，再交给已有的 `stylizedOpacity`（火焰 `AlphaSteps = 10`，火花 `20`，对比度 2.5，柔化 0）。`mainTex` 用 `T_VFX_FireMagic_FlameP` 的 R 通道 128² 采样（`builtin://mask/fireBlob`），不再用高斯团近似。自发光仍只用 `colorOverLife`，不叠 `colorRamp`。
-  6. 弹头网格按 `SM_VFX_Projectile_01` 包围盒（UE `X[-200,0] YZ ±100 cm`）乘渲染器缩放 `(0.8, 0.35, 0.35)` 程序化生成，沿 `-X` 长 1.6 m、半径 0.35 m，用轴向渐变近似 `T_VFX_ProjectileMesh`。
-- **取舍与原因**：火花继续用程序化径向遮罩。火焰遮罩改为 `T_VFX_FireMagic_FlameP` 的 R 通道采样，因为高斯团叠出来是一串圆斑，对不上 UE 那张有缺口的火焰形。采样进 builtin，不把 uasset 打进仓库。禁用的拖尾 Ribbon 不补画。对照运动实拍后，火焰寿命收到 `0.55–0.85 s`，让整段踢击弧在落地前还连在一起；火花尺寸收到 `0.05–0.12 m`，对应实拍里沿线的小火星，而不是大团光斑。层高度放在 `0.4 m`，拖尾贴着地面。
-- **影响范围**：`assets/vfx/VFX_DragonKick_Trail.dvfx.json`，以及 `ParticleEmitterRuntime`、`VfxUberMaterial`、`VfxBuiltinAssets`、`VfxModuleRegistry`、`VfxTypes`。
+  1. **运动预览与 `SpawnPerUnit` 修正**：`VfxInstance.applyPreviewKickArc()` 改用 `rotation.set(0, -ang, 0)` 使局部 `+X` 严格对齐右手系圆弧切线，并按 `doc.duration` 循环取模；`ParticleEmitterRuntime.resetLoopCycle()` 重置 `hasOwnerSample = false` 与 `spacingCarry = 0`，避免循环回原点时拉出跨屏粒子桥。`Flames` 恢复 UE 原始参数（`spacing: 0.05 m`、`rate: 80`、`lifetime: [0.3, 0.6] s`、`velocity: -4 m/s`、`size: [0.2, 0.5] m`、`sizeOverLife: 0.5 → 1.0`），并新增 `uvFlip` 初始化模块（经 `custom2.zw` 实现每粒子随机 X/Y 翻转，还原 `Sprite UV Mode: Random X / Y`）。
+  2. **`scaleVelocity` 与 `shapeSphere` / `velocityBox`**：`scaleVelocity` 每步从出生初速乘归一化年龄曲线再叠 Curl（不逐帧连乘）；`shapeSphere` 支持 `hemisphere` 与 `nonUniformScale`；`velocityBox` 支持无序端点随机向量。
+  3. **火焰与火星材质标定**：`builtin://mask/fireBlob` 改为采样 `T_VFX_FireMagic_FlameP` 的 `0.5 * (R + G)`（配 `subtractMask.gain = 2.0` 与 `stylizedOpacity(10 steps, contrast 2.5)`），颜色曲线严格按 UE `LinearColor → sRGB Hex + HDR` 换算（`#ff5200 @ 20.0 → #ff0052 @ 1.0`）；新增 `builtin://mask/radialGlowStepped`（纯白 RGB + 标定自 `MI_VFX_RadialGradient_03` 实拍剖面的双区径向 Alpha），配 `stylizedOpacity(20 steps, contrast 2.5)` 与 UE 原尺寸 `[0.30, 0.40] m`。
+  4. **弹头网格与衰减**：`builtin://mesh/projectileBullet` 调整为流线抛物面弹壳（对齐 `SM_VFX_Projectile_01` 实拍形态，沿 `-X` 长 `1.6 m`、半径 `0.35 m`），`builtin://mask/axialRamp` 改为幂次衰减 + 细微纵向丝纹，还原半透明橘红弹头光晕（`#ff5200`、`opacity: 0.5`）。
+- **取舍与原因**：全部纹理与网格仍收敛在 `builtin://` 零外部文件依赖方案内，保障 `verify:scene` 无头确定性验证与秒级热重载；未在 `LFPStylePipeline` 未启用 Layer 1 前强开 `depthFade`，避免粒子被裁掉；拖尾预览弧严格限定于编辑器/Contact Sheet 预览，不污染场景实体自身变换。
+- **影响范围**：`assets/vfx/VFX_DragonKick_Trail.dvfx.json`、`src/engine/vfx/{VfxBuiltinAssets,fireMagicFlameMask,VfxInstance,ParticleEmitterRuntime,VfxModuleRegistry,VfxUberMaterial}.ts`。
 
 ## 6. 后续 UE 翻译完成前必查 Checklist
 
-1. **已禁用模块过滤**：是否仅翻译了 `GetEmitterTopology` 中 `enabled === true` 的模块？
+1. **已禁用模块过滤**：是否仅翻译了 `GetEmitterTopology` 中 `enabled === true` 的模块与启用的 Emitter？
 2. **颜色空间核对**：UE `LinearColor` 是否已转换到 sRGB Hex，并在 ACES 色调映射下核对过是否偏粉/偏蓝？
 3. **颜色乘链核对**：材质自发光是否为 `ParticleColor` 直出？若是，**不要**再叠加 `colorRamp`，避免二次乘色导致整体压暗与色相偏移（用色相角量化验证，偏差应 < 5°）。
-4. **发射器相对坐标**：所有粒子的 `transform.position` 抬高后，`velocityRadial` / 局部旋转轴方向是否正确？
-5. **UV 偏移隔离**：逐粒子随机噪波偏移是否使用了 `customData2.xy` 而未污染 `ClampToEdge` 的 `mainTex`？
-6. **中心挖空方向**：`centerErode` 的 `scale` / `custom1.x` 取值范围是否落在 `[0, 1]`？超出会在 `> 1` 时把 sprite 完全抹掉。
-7. **同帧实拍比对**：是否至少抓取了 4 个关键时间戳的 Dojo `capture_vfx_contact_sheet`，与 UE Niagara Preview 实拍帧在 Silhouette、节奏、色彩、消散速度上逐帧对齐？标定颜色时须关闭 `showGround` 以免地面盘污染掩码。
-8. **工程门禁**：`npm run manifest`、`npm run typecheck`、`npm run verify:scene` 全部绿色通过？
+4. **通道打包与材质预览核对**：遇到 `*P` 打包贴图或纯白 RGB 贴图时，是否已同时截取 `Material` / `MaterialInstance` 渲染缩略图核实真实 R/G/B/A 通道，避免被 `get_expression_inputs` 误导？
+5. **发射器相对坐标**：所有粒子的 `transform.position` 抬高后，`velocityRadial` / 局部旋转轴方向是否正确？
+6. **UV 偏移隔离**：逐粒子随机噪波偏移是否使用了 `customData2.xy` 而未污染 `ClampToEdge` 的 `mainTex`？
+7. **中心挖空方向**：`centerErode` 的 `scale` / `custom1.x` 取值范围是否落在 `[0, 1]`？超出会在 `> 1` 时把 sprite 完全抹掉。
+8. **深度通道兼容**：在 `LFPStylePipeline` 接入 Layer 1 深度解析前，确认粒子/网格图层未误设 `depthFade > 0` 导致整层不渲染。
+9. **运动拖尾与同帧实拍比对**：若包含 `SpawnPerUnit` / Ribbon 等运动依赖模块，是否在 UE 中以**连续运动回放**（Sequencer 循环圆弧或动画 Notify 逐帧步进）抓取了真实全长拖尾，并与 Dojo `capture_vfx_contact_sheet`（多视角、多时间戳）逐项比对形态、色彩、火星与消散节奏？标定颜色时须关闭 `showGround` 以免地面盘污染掩码。
+10. **工程门禁**：`npm run manifest`、`npm run typecheck`、`npm run verify:scene` 全部绿色通过？
