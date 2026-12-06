@@ -38,6 +38,7 @@ import {
   createDojoLightningShowcase,
   LightningSystem,
 } from '../vfx/LightningEffect';
+import { VfxWorldRuntime } from '../vfx/VfxWorldRuntime';
 import { EditorCameraController } from './EditorCameraController';
 import { Entity } from './Entity';
 
@@ -114,6 +115,7 @@ export class DojoWorld {
   public readonly mode: DojoWorldMode;
   public readonly scene = new THREE.Scene();
   public readonly signals = new SignalBus();
+  public readonly vfx: VfxWorldRuntime;
   public readonly debugDraw: DebugDraw | null;
   public readonly editorCamera: EditorCameraController;
   public activeCamera: THREE.PerspectiveCamera;
@@ -170,6 +172,7 @@ export class DojoWorld {
     this.skipPlayerModelLoad = Boolean(options.skipPlayerModelLoad);
 
     this.debugDraw = options.mode === 'headless' ? null : new DebugDraw();
+    this.vfx = new VfxWorldRuntime(this.scene, options.mode === 'headless');
     this.editorCamera = new EditorCameraController(options.aspect ?? 16 / 9);
     this.activeCamera = this.editorCamera.camera;
     this.scriptRunner = new ScriptRunner(
@@ -544,6 +547,8 @@ export class DojoWorld {
       for (const sys of this.lightningSystems.values()) {
         sys.update(dt);
       }
+
+      this.vfx.update(dt, this.activeCamera);
     }
 
     this.updateSkyFollowCamera();
@@ -559,6 +564,7 @@ export class DojoWorld {
 
     if (this.mode === 'edit') {
       this.editorCamera.update(dt);
+      this.vfx.update(dt, this.activeCamera);
       this.renderEditOverlays();
       this.updateSkyFollowCamera();
       return;
@@ -688,6 +694,7 @@ export class DojoWorld {
     if (this.debugDraw) {
       this.debugDraw.dispose();
     }
+    this.vfx.dispose();
     this.signals.clear();
   }
 
@@ -695,6 +702,7 @@ export class DojoWorld {
 
   private clearEntities(): void {
     this.scriptRunner.dispose();
+    this.vfx.clear();
     for (const sys of this.lightningSystems.values()) {
       sys.dispose();
     }
@@ -814,6 +822,32 @@ export class DojoWorld {
     const vfxComp = entity.getComponent('lightningVfx');
     if (vfxComp && this.mode !== 'headless') {
       this.buildLightningVfxComponent(entity, vfxComp.props ?? {});
+    }
+
+    for (const comp of entity.components) {
+      if (comp.type !== 'vfxPlayer' || comp.enabled === false) continue;
+      const p = comp.props ?? {};
+      const vfxPath = typeof p.vfx === 'string' ? p.vfx.trim() : '';
+      if (!vfxPath) continue;
+      const autoPlay = p.autoPlay !== false;
+      const previewInEdit = p.previewInEdit !== false;
+      if (!autoPlay) continue;
+      if (this.mode === 'edit' && !previewInEdit) continue;
+
+      const paramOverrides: Record<string, unknown> = {};
+      if (typeof p.accentColor === 'string' && p.accentColor.trim()) {
+        paramOverrides.accentColor = p.accentColor.trim();
+      }
+      this.vfx.spawn(vfxPath, {
+        parent: entity.object3d,
+        loop: typeof p.loop === 'boolean' ? p.loop : undefined,
+        playbackSpeed: Number(p.playbackSpeed ?? 1.0),
+        scale: Number(p.scale ?? 1.0),
+        intensity: Number(p.intensity ?? 1.0),
+        seed: Number(p.seed ?? 1337),
+        autoDestroy: false,
+        params: paramOverrides,
+      });
     }
 
     // Physics body / collider

@@ -480,6 +480,49 @@ export function ensureBuiltInComponentsRegistered(): void {
   });
 
   defineComponent({
+    type: 'vfxPlayer',
+    label: 'VFX Player',
+    category: 'VFX',
+    description:
+      'Plays a declarative anime-stylized VFX system asset (*.dvfx.json) attached to this entity.',
+    allowMultiple: true,
+    props: {
+      vfx: prop.asset('vfx', { label: 'VFX Asset' }),
+      autoPlay: prop.boolean(true, { label: 'Auto Play' }),
+      previewInEdit: prop.boolean(true, { label: 'Preview in Edit Mode' }),
+      loop: prop.boolean(true, { label: 'Loop Override' }),
+      playbackSpeed: prop.number(1.0, {
+        label: 'Playback Speed',
+        min: 0,
+        max: 5,
+        step: 0.05,
+      }),
+      scale: prop.number(1.0, {
+        label: 'Scale',
+        min: 0.05,
+        max: 20,
+        step: 0.05,
+      }),
+      intensity: prop.number(1.0, {
+        label: 'HDR Intensity',
+        min: 0,
+        max: 5,
+        step: 0.05,
+      }),
+      seed: prop.number(1337, {
+        label: 'Random Seed',
+        min: 0,
+        max: 999999,
+        step: 1,
+      }),
+      accentColor: prop.string('', {
+        label: 'Accent Color Override',
+        placeholder: '#ff5a1f (leave empty for asset default)',
+      }),
+    },
+  });
+
+  defineComponent({
     type: 'script',
     label: 'Script',
     category: 'Scripting',

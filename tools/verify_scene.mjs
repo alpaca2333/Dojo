@@ -885,7 +885,94 @@ async function main() {
       `PASS: Consecutive PIE runs (Run #1 -> Chaos Mid-Air Abort -> Run #2) matched bit-for-bit across all ${run1.trace.length} frames (moved ${distMoved.toFixed(2)}m, final clip "${last1.clip}" #${last1.poseIdx}, ${last1.jumps} MM transitions).`,
     );
 
-    console.log('\nALL SCENE / PREFAB / SCRIPT VERIFICATION CHECKS PASSED!');
+    // ==================== 6. VFX Asset Validation, Headless Determinism & PIE Isolation ====================
+    const {
+      normalizeVfxDoc,
+      validateVfxDoc,
+      getKnownVfxModuleSets,
+      getKnownProceduralVfxLayerTypes,
+      listBuiltinVfxUris,
+      VfxWorldRuntime,
+    } = await vite.ssrLoadModule('/src/engine/vfx/index.ts');
+
+    const vfxFiles = collectFiles(ASSETS_DIR, (n) =>
+      n.toLowerCase().endsWith('.dvfx.json'),
+    );
+    console.log(`--- 6. VFX Validation & Headless Determinism (${vfxFiles.length} vfx assets) ---`);
+    assert.ok(vfxFiles.length >= 4, `Expected at least 4 sample .dvfx.json assets, found ${vfxFiles.length}`);
+
+    const knownMods = getKnownVfxModuleSets();
+    const knownProc = getKnownProceduralVfxLayerTypes();
+    const builtinUris = listBuiltinVfxUris().all;
+    const loadedVfxDocs = new Map();
+
+    for (const relVfx of vfxFiles) {
+      const rawText = fs.readFileSync(path.join(ASSETS_DIR, relVfx), 'utf8');
+      const parsed = JSON.parse(rawText);
+      const issues = validateVfxDoc(parsed, {
+        initTypes: knownMods.initTypes,
+        updateTypes: knownMods.updateTypes,
+        proceduralTypes: knownProc,
+        builtinUris,
+      });
+      const errors = issues.filter((it) => it.severity === 'error');
+      assert.equal(
+        errors.length,
+        0,
+        `VFX validation failed for "${relVfx}":\n${errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}`,
+      );
+
+      // Verify any non-builtin external asset references exist on disk
+      const checkRef = (uri, label) => {
+        if (typeof uri === 'string' && uri.trim() && !uri.startsWith('builtin://')) {
+          assert.ok(assetExists(uri), `VFX "${relVfx}" references missing file ${label}="${uri}"`);
+        }
+      };
+      for (const layer of parsed.layers ?? []) {
+        if (layer.kind === 'mesh') checkRef(layer.mesh, 'mesh');
+        const mat = layer.kind === 'particles' ? layer.render?.material : layer.material;
+        if (mat) {
+          checkRef(mat.mainTex, 'mainTex');
+          checkRef(mat.maskTex, 'maskTex');
+          checkRef(mat.dissolveTex, 'dissolveTex');
+          checkRef(mat.distortionTex, 'distortionTex');
+        }
+      }
+      loadedVfxDocs.set(relVfx, normalizeVfxDoc(parsed));
+    }
+
+    // Deterministic headless simulation & clean disposal check across consecutive runs
+    const runVfxDeterminism = (vfxPath) => {
+      const doc = loadedVfxDocs.get(vfxPath);
+      assert.ok(doc, `Missing expected sample VFX "${vfxPath}"`);
+      const rt = new VfxWorldRuntime(null, true);
+      const handle = rt.spawnFromDoc(doc, vfxPath, { seed: 4242, loop: false, autoDestroy: false });
+      const inst = rt.getInstance(handle.id);
+      assert.ok(inst, 'VfxWorldRuntime must expose spawned VfxInstance');
+      inst.seek(0.24, null);
+      const midState = inst.getDeterministicState();
+      for (let f = 0; f < 30; f++) {
+        rt.update(1 / 60, null);
+      }
+      const endState = inst.getDeterministicState();
+      rt.dispose();
+      assert.equal(rt.activeCount, 0, 'VfxWorldRuntime.dispose() must clear all active instances');
+      return { midState, endState };
+    };
+
+    const vfxRunA = runVfxDeterminism('vfx/VFX_FireSlash.dvfx.json');
+    const vfxRunB = runVfxDeterminism('vfx/VFX_FireSlash.dvfx.json');
+    assert.ok(vfxRunA.midState.activeParticles > 0, 'VFX_FireSlash must spawn active sparks at t=0.24s');
+    assert.deepEqual(vfxRunB, vfxRunA, 'Headless VFX simulation must be bit-for-bit deterministic');
+
+    const ribbonRunA = runVfxDeterminism('vfx/VFX_SwordTrail.dvfx.json');
+    const ribbonRunB = runVfxDeterminism('vfx/VFX_SwordTrail.dvfx.json');
+    assert.deepEqual(ribbonRunB, ribbonRunA, 'Headless Ribbon VFX simulation must be bit-for-bit deterministic');
+    console.log(
+      `PASS: All ${vfxFiles.length} VFX assets valid; headless particle & ribbon simulation matched bit-for-bit (mid sparks=${vfxRunA.midState.activeParticles}, digest=${vfxRunA.midState.particleDigest}).`,
+    );
+
+    console.log('\nALL SCENE / PREFAB / SCRIPT / VFX VERIFICATION CHECKS PASSED!');
   } finally {
     await vite.close();
   }

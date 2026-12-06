@@ -36,6 +36,8 @@ export type SceneCommand =
         | 'triggerZone';
       prefab?: string;
       modelAsset?: string;
+      /** `.dvfx.json` path. Creates an entity with a `vfxPlayer` at the drop point. */
+      vfxAsset?: string;
       scriptPath?: string;
       entity?: Partial<EntityDoc>;
     }
@@ -192,6 +194,32 @@ function buildTemplateEntity(
           enabled: true,
           props: getDefaultComponentProps('modelMesh', {
             asset: cmd.modelAsset,
+          }),
+        },
+      ],
+    };
+  }
+
+  if (cmd.vfxAsset) {
+    const baseName =
+      cmd.name ||
+      cmd.vfxAsset
+        .split('/')
+        .pop()
+        ?.replace(/\.dvfx\.json$/i, '') ||
+      'VFX';
+    return {
+      id: generateUniqueEntityId(entities, baseName),
+      name: baseName,
+      parentId: cmd.parentId ?? null,
+      enabled: true,
+      transform: baseTransform,
+      components: [
+        {
+          type: 'vfxPlayer',
+          enabled: true,
+          props: getDefaultComponentProps('vfxPlayer', {
+            vfx: cmd.vfxAsset,
           }),
         },
       ],

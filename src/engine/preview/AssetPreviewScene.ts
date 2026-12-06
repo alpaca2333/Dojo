@@ -28,6 +28,13 @@ import {
   LFPStyleSharedUniforms,
 } from '../render/LFPStyleMaterial';
 import {
+  AnimNotifyVfxBridge,
+  VfxDocument,
+  VfxInstance,
+  VfxWorldRuntime,
+  dojoVfxAssetCache,
+} from '../vfx';
+import {
   createProceduralSkyRig,
   ProceduralSkyRig,
 } from '../render/ProceduralSky';
@@ -213,11 +220,22 @@ export class AssetPreviewScene {
   private lastPointerY = 0;
 
   private readonly onNotifyChanged: () => void;
-  private readonly notifyCallbacks: AnimNotifyCallbacks = {
-    onNotify: () => this.onNotifyChanged(),
-    onStateBegin: () => this.onNotifyChanged(),
-    onStateEnd: () => this.onNotifyChanged(),
-  };
+  public readonly vfxRuntime: VfxWorldRuntime;
+  private readonly notifyVfxBridge: AnimNotifyVfxBridge;
+  private readonly notifyCallbacks: AnimNotifyCallbacks;
+
+  // Standalone VFX Editor preview mode state
+  private previewVfxInstance: VfxInstance | null = null;
+  private previewVfxDoc: VfxDocument | null = null;
+  private vfxShowGround = true;
+  private vfxShowSilhouette = false;
+  private vfxLoop = true;
+  private vfxSeed = 1337;
+  private vfxSpeed = 1.0;
+  private vfxPaused = false;
+  private vfxStageGroup: THREE.Group | null = null;
+  private vfxGrid: THREE.GridHelper | null = null;
+  private vfxFloorMat: THREE.MeshStandardMaterial | null = null;
 
   constructor(
     aspect: number,
@@ -229,6 +247,18 @@ export class AssetPreviewScene {
     this.domElement = domElement;
     this.lfpUniforms = lfpUniforms;
     this.onNotifyChanged = onNotifyChanged;
+
+    this.vfxRuntime = new VfxWorldRuntime(this.scene, false);
+    this.notifyVfxBridge = new AnimNotifyVfxBridge({
+      getVfxRuntime: () => this.vfxRuntime,
+      getCharacterAsset: () => this.characterAsset,
+      getRootObject: () => this.characterRoot,
+    });
+    this.notifyCallbacks = this.notifyVfxBridge.wrapCallbacks({
+      onNotify: () => this.onNotifyChanged(),
+      onStateBegin: () => this.onNotifyChanged(),
+      onStateEnd: () => this.onNotifyChanged(),
+    });
 
     this.camera = new THREE.PerspectiveCamera(42, aspect, 0.05, 100);
     if (renderer) {
@@ -307,6 +337,8 @@ export class AssetPreviewScene {
     floor.position.y = -0.03;
     floor.receiveShadow = true;
     stageGroup.add(floor);
+    this.vfxFloorMat = floorMat;
+    this.vfxStageGroup = stageGroup;
 
     // Subtle central turntable plinth ring
     const ringGeom = new THREE.RingGeometry(1.02, 1.055, 64);
@@ -327,8 +359,184 @@ export class AssetPreviewScene {
     const grid = new THREE.GridHelper(24, 48, 0x343846, 0x22242c);
     grid.position.y = 0.001;
     this.scene.add(grid);
+    this.vfxGrid = grid;
 
     return dir;
+  }
+
+  // ==================== Standalone VFX Editor Preview ====================
+
+  public isInVfxPreviewMode(): boolean {
+    return this.previewVfxInstance !== null;
+  }
+
+  public hasDepthVfx(): boolean {
+    return (
+      this.vfxRuntime.hasDepthVfx() ||
+      Boolean(this.previewVfxInstance?.hasDepthLayers)
+    );
+  }
+
+  public setPreviewVfxDoc(
+    doc: VfxDocument | null,
+    options?: {
+      seed?: number;
+      loop?: boolean;
+      speed?: number;
+      paused?: boolean;
+      showGround?: boolean;
+      showSilhouette?: boolean;
+      preserveTime?: boolean;
+    },
+  ): void {
+    const prevTime =
+      options?.preserveTime && this.previewVfxInstance
+        ? this.previewVfxInstance.getElapsedTime()
+        : 0;
+
+    if (this.previewVfxInstance) {
+      this.scene.remove(this.previewVfxInstance.group);
+      this.previewVfxInstance.dispose();
+      this.previewVfxInstance = null;
+    }
+    this.previewVfxDoc = doc;
+
+    if (!doc) {
+      // Restore standard bright studio backdrop for Model/Anim editors
+      if (this.skyRig) this.skyRig.dome.visible = true;
+      this.scene.background = new THREE.Color(0x6c7d94);
+      this.scene.fog = new THREE.Fog(0x7c8fa8, 22, 68);
+      if (this.vfxFloorMat) this.vfxFloorMat.color.setHex(0x666f7d);
+      if (this.vfxStageGroup) this.vfxStageGroup.visible = true;
+      if (this.vfxGrid) this.vfxGrid.visible = true;
+      this.characterRoot.visible = true;
+      return;
+    }
+
+    if (options?.seed !== undefined) this.vfxSeed = options.seed;
+    if (options?.loop !== undefined) this.vfxLoop = options.loop;
+    else this.vfxLoop = doc.loop;
+    if (options?.speed !== undefined) this.vfxSpeed = options.speed;
+    if (options?.paused !== undefined) this.vfxPaused = options.paused;
+    if (options?.showGround !== undefined) this.vfxShowGround = options.showGround;
+    if (options?.showSilhouette !== undefined)
+      this.vfxShowSilhouette = options.showSilhouette;
+
+    // Dark anime studio backdrop so HDR bloom & premultiplied dark edges both read cleanly
+    if (this.skyRig) this.skyRig.dome.visible = false;
+    this.scene.background = new THREE.Color(0x131620);
+    this.scene.fog = new THREE.Fog(0x131620, 20, 62);
+    if (this.vfxFloorMat) this.vfxFloorMat.color.setHex(0x232734);
+    if (this.vfxStageGroup) this.vfxStageGroup.visible = this.vfxShowGround;
+    if (this.vfxGrid) this.vfxGrid.visible = this.vfxShowGround;
+    this.characterRoot.visible = this.vfxShowSilhouette;
+
+    const inst = new VfxInstance(doc, {
+      headless: false,
+      seed: this.vfxSeed,
+      loop: this.vfxLoop,
+      playbackSpeed: this.vfxSpeed,
+      autoDestroy: false,
+      textureResolver: (uri) => dojoVfxAssetCache.resolveExternalTexture(uri),
+    });
+    this.previewVfxInstance = inst;
+    this.scene.add(inst.group);
+
+    if (prevTime > 0) {
+      inst.seek(prevTime, this.camera);
+    } else {
+      inst.update(0, this.camera);
+    }
+  }
+
+  public setVfxPreviewOptions(options: {
+    showGround?: boolean;
+    showSilhouette?: boolean;
+    loop?: boolean;
+    speed?: number;
+    seed?: number;
+    paused?: boolean;
+  }): void {
+    if (options.showGround !== undefined) {
+      this.vfxShowGround = options.showGround;
+      if (this.previewVfxInstance) {
+        if (this.vfxStageGroup) this.vfxStageGroup.visible = this.vfxShowGround;
+        if (this.vfxGrid) this.vfxGrid.visible = this.vfxShowGround;
+      }
+    }
+    if (options.showSilhouette !== undefined) {
+      this.vfxShowSilhouette = options.showSilhouette;
+      if (this.previewVfxInstance) {
+        this.characterRoot.visible = this.vfxShowSilhouette;
+      }
+    }
+    if (options.loop !== undefined) {
+      this.vfxLoop = options.loop;
+      this.previewVfxInstance?.setLoop(this.vfxLoop);
+    }
+    if (options.speed !== undefined) {
+      this.vfxSpeed = Math.max(0, options.speed);
+      this.previewVfxInstance?.setPlaybackSpeed(this.vfxSpeed);
+    }
+    if (options.paused !== undefined) {
+      this.vfxPaused = options.paused;
+    }
+    if (options.seed !== undefined && options.seed !== this.vfxSeed) {
+      this.vfxSeed = options.seed;
+      this.previewVfxInstance?.restart(this.vfxSeed);
+    }
+  }
+
+  public seekVfxPreview(time: number, pausePlayback = true): void {
+    if (!this.previewVfxInstance) return;
+    if (pausePlayback) this.vfxPaused = true;
+    this.previewVfxInstance.seek(time, this.camera);
+  }
+
+  public restartVfxPreview(): void {
+    if (!this.previewVfxInstance) return;
+    this.previewVfxInstance.restart(this.vfxSeed);
+    this.previewVfxInstance.update(0, this.camera);
+  }
+
+  public stepVfxPreview(dt = 1 / 60): void {
+    if (!this.previewVfxInstance) return;
+    this.vfxPaused = true;
+    this.previewVfxInstance.update(dt, this.camera);
+  }
+
+  public setVfxPreviewParam(name: string, value: unknown): void {
+    this.previewVfxInstance?.setParam(name, value);
+  }
+
+  public getVfxPreviewState(): {
+    active: boolean;
+    elapsed: number;
+    duration: number;
+    paused: boolean;
+    loop: boolean;
+    speed: number;
+    seed: number;
+    showGround: boolean;
+    showSilhouette: boolean;
+    activeParticles: number;
+    alive: boolean;
+  } {
+    const inst = this.previewVfxInstance;
+    const det = inst?.getDeterministicState();
+    return {
+      active: Boolean(inst),
+      elapsed: det?.elapsed ?? 0,
+      duration: this.previewVfxDoc?.duration ?? 1.0,
+      paused: this.vfxPaused,
+      loop: this.vfxLoop,
+      speed: this.vfxSpeed,
+      seed: this.vfxSeed,
+      showGround: this.vfxShowGround,
+      showSilhouette: this.vfxShowSilhouette,
+      activeParticles: det?.activeParticles ?? 0,
+      alive: det?.alive ?? false,
+    };
   }
 
   // ==================== Studio Orbit / Pan / Zoom Camera ====================
@@ -972,6 +1180,19 @@ export class AssetPreviewScene {
 
   public update(rawDt: number, debugFlags: PreviewDebugFlags): void {
     this.debugDraw.clear();
+
+    // Standalone VFX Editor preview mode
+    if (this.previewVfxInstance) {
+      this.characterRoot.visible = this.vfxShowSilhouette;
+      if (!this.vfxPaused && rawDt > 0) {
+        this.previewVfxInstance.update(rawDt, this.camera);
+      } else {
+        this.previewVfxInstance.update(0, this.camera);
+      }
+      this.debugDraw.flush();
+      return;
+    }
+
     if (!this.characterAsset || !this.animPlayer || !this.pose) {
       this.debugDraw.flush();
       return;
@@ -1155,6 +1376,7 @@ export class AssetPreviewScene {
     }
 
     this.emitDebugVisuals(debugFlags);
+    this.vfxRuntime.update(simDt, this.camera);
     this.debugDraw.flush();
   }
 
@@ -1293,6 +1515,13 @@ export class AssetPreviewScene {
     this.domElement.removeEventListener('wheel', this.onWheel);
     this.domElement.removeEventListener('contextmenu', this.onContextMenu);
     this.disposeMultiActorPool();
+    if (this.previewVfxInstance) {
+      this.scene.remove(this.previewVfxInstance.group);
+      this.previewVfxInstance.dispose();
+      this.previewVfxInstance = null;
+    }
+    this.notifyVfxBridge.dispose();
+    this.vfxRuntime.dispose();
     this.skyRig?.dispose();
     this.skyRig = null;
     disposeCharacterAsset(this.characterAsset);

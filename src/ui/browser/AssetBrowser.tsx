@@ -27,6 +27,7 @@ import {
   IconScene,
   IconSchema,
   IconSearch,
+  IconSparkles,
   IconTrash,
   IconUeFolder,
   IconUpload,
@@ -126,7 +127,8 @@ type AssetBrowserKindFilter =
   | 'script'
   | 'model'
   | 'animation'
-  | 'motion';
+  | 'motion'
+  | 'vfx';
 
 function matchesKindFilter(
   entry: AssetEntry,
@@ -214,6 +216,12 @@ function getAssetTypeMeta(kind: AssetEntry['kind']): {
         badgeLabel: 'ABP',
         fullTypeLabel: 'Anim Blueprint',
       };
+    case 'vfx':
+      return {
+        accentClass: 'ue-vfx',
+        badgeLabel: 'VFX',
+        fullTypeLabel: 'VFX System',
+      };
   }
 }
 
@@ -239,6 +247,8 @@ function renderAssetTypeIcon(kind: AssetEntry['kind'], size: number) {
       return <IconBlueprint size={size} />;
     case 'motion_db':
       return <IconDatabase size={size} />;
+    case 'vfx':
+      return <IconSparkles size={size} />;
   }
 }
 
@@ -932,6 +942,29 @@ export const AssetBrowser = memo(function AssetBrowser({
     }
   };
 
+  const handleCreateVfx = async (baseDir: string = selectedDir) => {
+    const raw = window.prompt('New VFX System Name:', 'VFX_NewEffect');
+    if (!raw) return;
+    const clean = raw.trim().replace(/[\\/]+/g, '');
+    if (!clean) return;
+    try {
+      const createdPath = await dojoAssetManager.createVfxAsset(
+        baseDir || 'vfx',
+        clean,
+      );
+      await onRefresh();
+      onToast(`Created assets/${createdPath}`, 'success');
+      const refreshed = await dojoAssetManager.listAssets();
+      const createdEntry = refreshed.entries.find((e) => e.path === createdPath);
+      if (createdEntry) onOpenAsset(createdEntry);
+    } catch (err) {
+      onToast(
+        `Create VFX failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  };
+
   const handleRename = async (entry: AssetEntry) => {
     const raw = window.prompt('Rename Asset:', entry.name);
     if (!raw) return;
@@ -1104,6 +1137,12 @@ export const AssetBrowser = memo(function AssetBrowser({
                     icon: <IconBlueprint size={11} />,
                     onSelect: () => void handleCreateAnimBlueprint(),
                   },
+                  {
+                    id: 'new_vfx',
+                    label: 'VFX System...',
+                    icon: <IconSparkles size={11} />,
+                    onSelect: () => void handleCreateVfx(),
+                  },
                 ],
               },
             ]}
@@ -1175,6 +1214,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                 { value: 'model', label: 'Models' },
                 { value: 'animation', label: 'Anims' },
                 { value: 'motion', label: 'Motion' },
+                { value: 'vfx', label: 'VFX' },
               ]}
               onChange={setKindFilter}
             />
@@ -1450,6 +1490,12 @@ export const AssetBrowser = memo(function AssetBrowser({
                       icon: <IconBlueprint size={11} />,
                       onSelect: () =>
                         void handleCreateAnimBlueprint(selectedDir),
+                    },
+                    {
+                      id: 'new_vfx_ctx',
+                      label: 'New VFX System...',
+                      icon: <IconSparkles size={11} />,
+                      onSelect: () => void handleCreateVfx(selectedDir),
                     },
                   ],
                 },

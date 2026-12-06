@@ -37,6 +37,7 @@ docs/
 - **UI 视觉语言与 Docking 控件规范**：`docs/engine/design/ui-design-language.md`、`docs/engine/design/context-menu.md`
 - **本地资产读写管线、Vite 插件、TS 诊断与 MCP 桥接**：`docs/engine/tech/local-asset-pipeline.md`
 - **动画系统与 Motion Matching**：`docs/engine/design/programmable-anim-pipeline.md`、`docs/engine/design/motion-matching-architecture.md`、`docs/engine/tech/danim-format.md`、`docs/engine/tech/character-controller-grounding.md`
+- **特效系统（二次元风格化 VFX 与 UE Niagara 迁移）**：`docs/engine/design/vfx-system.md`、`docs/engine/tech/ue-niagara-to-dojo-vfx-translation.md`
 - **在 Dojo 中搭建场景与编写玩法脚本（AI 工作流）**：先运行 `npm run manifest` 查阅 `.dojo/manifest.json`（组件 Schema、脚本 Props/Signals、资产与 Command 列表）及 `.dojo/scene.schema.json`，改动后执行 `npm run verify:scene` 与 `npm run typecheck` 验证。
 
 ### 命名与示例

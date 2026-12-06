@@ -33,6 +33,7 @@ export interface ObjectPickerProps {
     | 'scene'
     | 'prefab'
     | 'script'
+    | 'vfx'
     | 'entity';
   placeholder?: string;
   allowClear?: boolean;

@@ -1,0 +1,233 @@
+{
+  "version": 1,
+  "name": "VFX_FireSlash",
+  "description": "Anime-stylized fiery katana slash arc with dark crimson premultiplied edge, HDR golden dissolve erosion, stretched sparks, and flash light.",
+  "duration": 1.0,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": {
+      "type": "color",
+      "default": "#ff4d1a",
+      "label": "Flame Color"
+    },
+    "scale": {
+      "type": "number",
+      "default": 1.0,
+      "min": 0.2,
+      "max": 8.0,
+      "step": 0.05,
+      "label": "Scale"
+    },
+    "intensity": {
+      "type": "number",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 4.0,
+      "step": 0.05,
+      "label": "HDR Intensity"
+    }
+  },
+  "layers": [
+    {
+      "id": "slash_arc_main",
+      "name": "Flame Slash Arc",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {
+        "delay": 0.0,
+        "duration": 0.42
+      },
+      "mesh": "builtin://mesh/slashArc",
+      "transform": {
+        "position": [0, 1.05, 0],
+        "rotationDeg": {
+          "curve": [
+            [0.0, [14, -75, -18]],
+            [0.16, [14, 28, -18]],
+            [1.0, [14, 62, -18]]
+          ],
+          "interp": "smooth"
+        },
+        "scale": {
+          "curve": [
+            [0.0, 0.72],
+            [0.12, 1.15],
+            [1.0, 1.28]
+          ],
+          "interp": "smooth"
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "premultiplied",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/slashStreak",
+        "dissolveTex": "builtin://noise/fbm",
+        "distortionTex": "builtin://noise/perlin",
+        "uvTiling": [1.0, 1.0],
+        "uvScroll": [0.0, 0.0],
+        "dissolveTiling": [2.2, 1.4],
+        "dissolveScroll": [1.8, -0.3],
+        "distortionTiling": [2.0, 2.0],
+        "distortionScroll": [2.4, 0.4],
+        "distortionStrength": 0.035,
+        "dissolve": {
+          "progress": {
+            "curve": [
+              [0.0, 0.0],
+              [0.28, 0.08],
+              [0.72, 0.52],
+              [1.0, 1.05]
+            ],
+            "interp": "smooth"
+          },
+          "sharpness": 0.94,
+          "edgeWidth": 0.13,
+          "edgeColor": "#fff0b3",
+          "edgeHdr": 3.8
+        },
+        "colorRamp": {
+          "outer": "#1c030a",
+          "mid": "$param.accentColor",
+          "core": "#fff8e0",
+          "hdrBoost": 2.4,
+          "posterizeSteps": 0
+        },
+        "opacity": {
+          "curve": [
+            [0.0, 0.0],
+            [0.06, 1.0],
+            [0.75, 1.0],
+            [1.0, 0.0]
+          ]
+        },
+        "cameraOffset": 0.06
+      }
+    },
+    {
+      "id": "slash_arc_core",
+      "name": "White-Hot Inner Blade",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {
+        "delay": 0.0,
+        "duration": 0.24
+      },
+      "mesh": "builtin://mesh/slashArc",
+      "transform": {
+        "position": [0, 1.05, 0],
+        "rotationDeg": {
+          "curve": [
+            [0.0, [14, -75, -18]],
+            [0.25, [14, 34, -18]],
+            [1.0, [14, 58, -18]]
+          ],
+          "interp": "smooth"
+        },
+        "scale": [1.02, 1.02, 1.02]
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/slashStreak",
+        "uvScroll": [0.0, 0.0],
+        "distortionTex": "builtin://noise/perlin",
+        "distortionTiling": [2.5, 1.5],
+        "distortionScroll": [2.2, 0.2],
+        "distortionStrength": 0.025,
+        "colorRamp": {
+          "outer": "#ff5500",
+          "mid": "#ffb833",
+          "core": "#ffffff",
+          "hdrBoost": 3.2
+        },
+        "opacity": {
+          "curve": [
+            [0.0, 0.0],
+            [0.12, 1.0],
+            [1.0, 0.0]
+          ]
+        },
+        "cameraOffset": 0.08
+      }
+    },
+    {
+      "id": "ember_sparks",
+      "name": "Stretched Flame Sparks",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 96,
+      "space": "local",
+      "timing": {
+        "delay": 0.02,
+        "duration": 0.92
+      },
+      "transform": {
+        "position": [0, 1.05, 0]
+      },
+      "spawn": {
+        "bursts": [
+          {
+            "time": 0.0,
+            "count": { "range": [26, 36] }
+          }
+        ]
+      },
+      "init": [
+        { "type": "shapeArc", "radius": 1.15, "angleDeg": 150, "startAngleDeg": -75, "thickness": 0.16 },
+        { "type": "velocityRadial", "speed": { "range": [2.8, 7.2] }, "upwardBias": 0.35 },
+        { "type": "lifetime", "value": { "range": [0.24, 0.65] } },
+        { "type": "size", "value": { "range": [0.05, 0.13] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, -7.8, 0] },
+        { "type": "drag", "coefficient": 2.4 },
+        { "type": "curlNoise", "strength": 1.6, "frequency": 2.6, "scrollSpeed": 1.2 },
+        { "type": "sizeOverLife", "curve": [[0.0, 1.0], [0.65, 0.85], [1.0, 0.0]] }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "velocityScale": 0.065,
+        "lengthScale": 1.2,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/sparkDiamond",
+          "colorRamp": {
+            "outer": "#ff2200",
+            "mid": "$param.accentColor",
+            "core": "#fffce8",
+            "hdrBoost": 3.0
+          }
+        }
+      }
+    },
+    {
+      "id": "flash_light",
+      "name": "Slash Flash PointLight",
+      "kind": "light",
+      "enabled": true,
+      "timing": {
+        "delay": 0.0,
+        "duration": 0.36
+      },
+      "transform": {
+        "position": [0, 1.15, 0.4]
+      },
+      "color": "$param.accentColor",
+      "intensity": {
+        "curve": [
+          [0.0, 0.5],
+          [0.14, 5.0],
+          [1.0, 0.0]
+        ],
+        "interp": "smooth"
+      },
+      "distance": 8.0,
+      "decay": 1.6
+    }
+  ]
+}

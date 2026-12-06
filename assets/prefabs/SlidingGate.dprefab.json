@@ -8,13 +8,27 @@
       "name": "Sliding Gate",
       "parentId": null,
       "enabled": true,
-      "tags": ["interactable"],
       "transform": {
-        "position": [0, 0, 0],
-        "rotation": [0, 0, 0],
-        "scale": [1, 1, 1]
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
       },
-      "components": []
+      "components": [],
+      "tags": [
+        "interactable"
+      ]
     },
     {
       "id": "door_panel",
@@ -22,9 +36,21 @@
       "parentId": "gate_root",
       "enabled": true,
       "transform": {
-        "position": [0, 1.4, 0],
-        "rotation": [0, 0, 0],
-        "scale": [1, 1, 1]
+        "position": [
+          0,
+          1.4,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
       },
       "components": [
         {
@@ -32,7 +58,11 @@
           "enabled": true,
           "props": {
             "shape": "box",
-            "size": [2.8, 2.8, 0.28],
+            "size": [
+              2.8,
+              2.8,
+              0.28
+            ],
             "color": "#3d6cb9",
             "roughness": 0.45,
             "metalness": 0.2,
@@ -53,15 +83,19 @@
           "enabled": true,
           "props": {
             "shape": "box",
-            "size": [2.8, 2.8, 0.28],
+            "size": [
+              2.8,
+              2.8,
+              0.28
+            ],
             "friction": 0.6,
             "isTrigger": false
           }
         },
         {
           "type": "script",
-          "id": "sliding_door_script",
           "enabled": true,
+          "id": "sliding_door_script",
           "script": "scripts/SlidingDoor.ts",
           "props": {
             "openHeight": 2.9,
@@ -79,9 +113,21 @@
       "parentId": "gate_root",
       "enabled": true,
       "transform": {
-        "position": [0, 1.0, 0],
-        "rotation": [0, 0, 0],
-        "scale": [1, 1, 1]
+        "position": [
+          0,
+          1,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
       },
       "components": [
         {
@@ -96,18 +142,12 @@
           "enabled": true,
           "props": {
             "shape": "box",
-            "size": [3.2, 2.0, 3.6],
+            "size": [
+              3.2,
+              2,
+              3.6
+            ],
             "isTrigger": true
-          }
-        },
-        {
-          "type": "script",
-          "id": "trigger_zone_script",
-          "enabled": true,
-          "script": "scripts/TriggerZone.ts",
-          "props": {
-            "requiredTag": "",
-            "logEvents": true
           }
         }
       ]

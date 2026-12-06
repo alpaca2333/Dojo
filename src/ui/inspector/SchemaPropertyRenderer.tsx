@@ -43,7 +43,8 @@ function mapAssetKindToPickerKind(
   | 'anim_blueprint'
   | 'scene'
   | 'prefab'
-  | 'script' {
+  | 'script'
+  | 'vfx' {
   if (kinds.length > 1) return 'motion_source';
   const k = kinds[0];
   switch (k) {
@@ -58,6 +59,7 @@ function mapAssetKindToPickerKind(
     case 'scene':
     case 'prefab':
     case 'script':
+    case 'vfx':
       return k;
     default:
       return 'model';

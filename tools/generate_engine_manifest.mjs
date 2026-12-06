@@ -29,6 +29,7 @@ function classifyAssetKind(fileName) {
   if (lower.endsWith('.dnorm.json')) return 'normalization_set';
   if (lower.endsWith('.dchooser.json')) return 'motion_chooser';
   if (lower.endsWith('.dabp.json')) return 'anim_blueprint';
+  if (lower.endsWith('.dvfx.json')) return 'vfx';
   return null;
 }
 
@@ -44,6 +45,7 @@ function scanAssets(dir, relBase = '') {
     motion_db: [],
     normalization_set: [],
     motion_chooser: [],
+    vfx: [],
   };
   if (!fs.existsSync(dir)) return grouped;
 
@@ -146,6 +148,124 @@ function buildSceneJsonSchema(componentSchemas) {
   };
 }
 
+function buildVfxJsonSchema(vfxModules, builtinUris, proceduralDefs) {
+  const initTypes = vfxModules.init.map((m) => m.type);
+  const updateTypes = vfxModules.update.map((m) => m.type);
+  const proceduralTypes = proceduralDefs.map((p) => p.type);
+
+  return {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $id: 'https://dojo.local/schemas/vfx.schema.json',
+    title: 'Dojo Stylized Anime VFX Document (*.dvfx.json)',
+    type: 'object',
+    required: ['version', 'name', 'duration', 'loop', 'layers'],
+    properties: {
+      version: { const: 1 },
+      name: { type: 'string', minLength: 1 },
+      description: { type: 'string' },
+      duration: { type: 'number', exclusiveMinimum: 0 },
+      loop: { type: 'boolean' },
+      playbackSpeed: { type: 'number', minimum: 0 },
+      steppedFps: { type: 'number', minimum: 0, maximum: 60 },
+      params: {
+        type: 'object',
+        additionalProperties: {
+          type: 'object',
+          required: ['type', 'default'],
+          properties: {
+            type: { enum: ['number', 'color', 'boolean', 'vec3', 'string'] },
+            default: {},
+            label: { type: 'string' },
+            min: { type: 'number' },
+            max: { type: 'number' },
+            step: { type: 'number' },
+          },
+        },
+      },
+      layers: {
+        type: 'array',
+        items: {
+          type: 'object',
+          required: ['id', 'kind'],
+          properties: {
+            id: { type: 'string', minLength: 1 },
+            name: { type: 'string' },
+            enabled: { type: 'boolean' },
+            kind: { enum: ['mesh', 'particles', 'ribbon', 'light', 'procedural'] },
+            steppedFps: { type: 'number', minimum: 0, maximum: 60 },
+            timing: {
+              type: 'object',
+              properties: {
+                delay: { type: 'number', minimum: 0 },
+                duration: { type: 'number', exclusiveMinimum: 0 },
+                loop: { type: 'boolean' },
+              },
+            },
+            transform: { type: 'object' },
+            mesh: { type: 'string' },
+            maxParticles: { type: 'integer', minimum: 1, maximum: 2048 },
+            space: { enum: ['local', 'world'] },
+            spawn: { type: 'object' },
+            init: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['type'],
+                properties: {
+                  type: { enum: initTypes },
+                  enabled: { type: 'boolean' },
+                },
+              },
+            },
+            update: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['type'],
+                properties: {
+                  type: { enum: updateTypes },
+                  enabled: { type: 'boolean' },
+                },
+              },
+            },
+            render: { type: 'object' },
+            mode: { enum: ['trail', 'weaponArc'] },
+            proceduralType: { enum: proceduralTypes },
+            props: { type: 'object' },
+            material: {
+              type: 'object',
+              properties: {
+                preset: { enum: ['anime_uber'] },
+                blend: { enum: ['premultiplied', 'additive', 'alpha', 'multiply'] },
+                doubleSided: { type: 'boolean' },
+                depthWrite: { type: 'boolean' },
+                depthTest: { type: 'boolean' },
+                mainTex: { type: 'string' },
+                maskTex: { type: 'string' },
+                dissolveTex: { type: 'string' },
+                distortionTex: { type: 'string' },
+                polarUv: { type: 'boolean' },
+                cameraOffset: { type: 'number' },
+                depthFade: { type: 'number', minimum: 0 },
+                dissolve: { type: 'object' },
+                colorRamp: { type: 'object' },
+                fresnel: { type: 'object' },
+                vertexNoise: { type: 'object' },
+                intersection: { type: 'object' },
+              },
+            },
+          },
+        },
+      },
+    },
+    'x-dojo-builtins': {
+      textures: [...builtinUris.textures],
+      meshes: [...builtinUris.meshes],
+      proceduralLayers: proceduralTypes,
+    },
+  };
+}
+
 export async function generateEngineManifest({ quiet = false } = {}) {
   const vite = await createServer({
     root: PROJECT_ROOT,
@@ -160,8 +280,21 @@ export async function generateEngineManifest({ quiet = false } = {}) {
     );
     const { isScriptDefinition, serializeScriptDefinition } =
       await vite.ssrLoadModule('/src/engine/scripting/sdk.ts');
+    const {
+      serializeVfxModuleRegistry,
+      listBuiltinVfxUris,
+      listProceduralVfxLayerDefs,
+    } = await vite.ssrLoadModule('/src/engine/vfx/index.ts');
 
     const components = serializeComponentRegistry();
+    const vfxModules = serializeVfxModuleRegistry();
+    const vfxBuiltinUris = listBuiltinVfxUris();
+    const vfxProceduralDefs = listProceduralVfxLayerDefs().map((d) => ({
+      type: d.type,
+      label: d.label,
+      description: d.description,
+      defaultProps: d.defaultProps,
+    }));
     const assets = scanAssets(ASSETS_DIR);
 
     const scripts = [];
@@ -187,8 +320,10 @@ export async function generateEngineManifest({ quiet = false } = {}) {
         sceneFiles: 'assets/scenes/*.dscene.json',
         prefabFiles: 'assets/prefabs/*.dprefab.json',
         scriptFiles: 'assets/scripts/*.ts',
+        vfxFiles: 'assets/vfx/*.dvfx.json',
         scriptSdkImport: "import { defineScript, prop, signal } from 'dojo/script';",
         builtInSignals: ['onTriggerEnter', 'onTriggerExit'],
+        builtInAnimNotifies: ['vfx_spawn', 'vfx_state'],
       },
       commands: [
         'scene.createEntity',
@@ -212,22 +347,39 @@ export async function generateEngineManifest({ quiet = false } = {}) {
       ],
       components,
       scripts,
+      vfx: {
+        schemaFile: '.dojo/vfx.schema.json',
+        blendModes: ['premultiplied', 'additive', 'alpha', 'multiply'],
+        layerKinds: ['mesh', 'particles', 'ribbon', 'light', 'procedural'],
+        builtinTextures: [...vfxBuiltinUris.textures],
+        builtinMeshes: [...vfxBuiltinUris.meshes],
+        proceduralLayers: vfxProceduralDefs,
+        modules: vfxModules,
+      },
       assets,
     };
 
     const sceneSchema = buildSceneJsonSchema(components);
+    const vfxSchema = buildVfxJsonSchema(
+      vfxModules,
+      vfxBuiltinUris,
+      vfxProceduralDefs,
+    );
 
     fs.mkdirSync(OUT_DIR, { recursive: true });
     const manifestPath = path.join(OUT_DIR, 'manifest.json');
     const schemaPath = path.join(OUT_DIR, 'scene.schema.json');
+    const vfxSchemaPath = path.join(OUT_DIR, 'vfx.schema.json');
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
     fs.writeFileSync(schemaPath, JSON.stringify(sceneSchema, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(vfxSchemaPath, JSON.stringify(vfxSchema, null, 2) + '\n', 'utf8');
 
     if (!quiet) {
       console.log(
-        `Generated .dojo/manifest.json (${components.length} components, ${scripts.length} scripts, ${assets.scene.length} scenes, ${assets.prefab.length} prefabs)`,
+        `Generated .dojo/manifest.json (${components.length} components, ${scripts.length} scripts, ${assets.scene.length} scenes, ${assets.prefab.length} prefabs, ${assets.vfx.length} vfx)`,
       );
       console.log('Generated .dojo/scene.schema.json');
+      console.log('Generated .dojo/vfx.schema.json');
     }
     return manifest;
   } finally {

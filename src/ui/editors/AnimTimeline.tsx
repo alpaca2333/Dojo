@@ -274,23 +274,45 @@ export function AnimTimeline({
   };
 
   // Creation & edit helpers
-  const addNotifyAtTime = (rawTime: number, trackId?: string) => {
+  const addNotifyAtTime = (
+    rawTime: number,
+    trackId?: string,
+    preset: 'PlaySound' | 'vfx_spawn' = 'PlaySound',
+  ) => {
     const targetTrack =
       trackId ??
       doc.editor.tracks.find((t) => t.kind === 'notify')?.id ??
       doc.editor.tracks[0]?.id ??
       'trk_vfx';
     const id = generateDanimId('ntf');
-    const item: DanimNotify = {
-      id,
-      trackId: targetTrack,
-      time: clampAndSnap(rawTime),
-      type: 'PlaySound',
-      label: 'NewNotify',
-      triggerMode: 'queued',
-      minWeight: 0.1,
-      payload: { sound: 'sfx_event' },
-    };
+    const item: DanimNotify =
+      preset === 'vfx_spawn'
+        ? {
+            id,
+            trackId: targetTrack,
+            time: clampAndSnap(rawTime),
+            type: 'vfx_spawn',
+            label: 'VFX Spawn',
+            triggerMode: 'queued',
+            minWeight: 0.1,
+            payload: {
+              vfxPath: 'vfx/VFX_FireSlash.dvfx.json',
+              boneOrSocket: 'hand_r',
+              offset: [0, 0, 0],
+              scale: 1.0,
+              attach: false,
+            },
+          }
+        : {
+            id,
+            trackId: targetTrack,
+            time: clampAndSnap(rawTime),
+            type: 'PlaySound',
+            label: 'NewNotify',
+            triggerMode: 'queued',
+            minWeight: 0.1,
+            payload: { sound: 'sfx_event' },
+          };
     onMutateDoc((prev) => ({ ...prev, notifies: [...prev.notifies, item] }));
     onSelect({ kind: 'notify', id });
   };
@@ -299,7 +321,11 @@ export function AnimTimeline({
     addNotifyAtTime(currentTime, trackId);
   };
 
-  const addNotifyStateAtTime = (rawTime: number, trackId?: string) => {
+  const addNotifyStateAtTime = (
+    rawTime: number,
+    trackId?: string,
+    preset: 'HitboxWindow' | 'vfx_state' = 'HitboxWindow',
+  ) => {
     const targetTrack =
       trackId ??
       doc.editor.tracks.find((t) => t.kind === 'notifyState')?.id ??
@@ -313,16 +339,34 @@ export function AnimTimeline({
         Math.max(0.04, duration - startTime),
       ).toFixed(4),
     );
-    const item: DanimNotifyState = {
-      id,
-      trackId: targetTrack,
-      startTime,
-      duration: dur,
-      type: 'HitboxWindow',
-      label: 'Hitbox',
-      minWeight: 0.1,
-      payload: { socket: 'weapon_r', radius: 0.24 },
-    };
+    const item: DanimNotifyState =
+      preset === 'vfx_state'
+        ? {
+            id,
+            trackId: targetTrack,
+            startTime,
+            duration: dur,
+            type: 'vfx_state',
+            label: 'VFX Trail',
+            minWeight: 0.1,
+            payload: {
+              vfxPath: 'vfx/VFX_SwordTrail.dvfx.json',
+              boneOrSocket: 'hand_r',
+              secondaryBoneOrSocket: '',
+              offset: [0, 0, 0],
+              scale: 1.0,
+            },
+          }
+        : {
+            id,
+            trackId: targetTrack,
+            startTime,
+            duration: dur,
+            type: 'HitboxWindow',
+            label: 'Hitbox',
+            minWeight: 0.1,
+            payload: { socket: 'weapon_r', radius: 0.24 },
+          };
     onMutateDoc((prev) => ({
       ...prev,
       notifyStates: [...prev.notifyStates, item],
@@ -1116,11 +1160,33 @@ export function AnimTimeline({
                                   addNotifyAtTime(clickedTime, trk.id),
                               },
                               {
+                                id: 'add_vfx_spawn_here',
+                                label: 'Add VFX Spawn (vfx_spawn)',
+                                icon: <IconPlus size={11} />,
+                                onSelect: () =>
+                                  addNotifyAtTime(
+                                    clickedTime,
+                                    trk.id,
+                                    'vfx_spawn',
+                                  ),
+                              },
+                              {
                                 id: 'add_state_here',
                                 label: 'Add Notify State Here',
                                 icon: <IconPlus size={11} />,
                                 onSelect: () =>
                                   addNotifyStateAtTime(clickedTime, trk.id),
+                              },
+                              {
+                                id: 'add_vfx_state_here',
+                                label: 'Add VFX State Trail (vfx_state)',
+                                icon: <IconPlus size={11} />,
+                                onSelect: () =>
+                                  addNotifyStateAtTime(
+                                    clickedTime,
+                                    trk.id,
+                                    'vfx_state',
+                                  ),
                               },
                               {
                                 id: 'seek_track_here',

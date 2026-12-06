@@ -2,20 +2,6 @@
   "version": 1,
   "kind": "scene",
   "name": "Playground",
-  "worldSettings": {
-    "gravity": [0, -16, 0],
-    "skyPreset": "daylight",
-    "backgroundColor": "#b8d0ea",
-    "fogEnabled": true,
-    "fogColor": "#c0d6ee",
-    "fogNear": 28,
-    "fogFar": 105,
-    "environmentIntensity": 0.85,
-    "defaultCameraEntity": "",
-    "lfpStyle": {
-      "enabled": true
-    }
-  },
   "entities": [
     {
       "id": "sun_light",
@@ -23,9 +9,21 @@
       "parentId": null,
       "enabled": true,
       "transform": {
-        "position": [12, 20, -10],
-        "rotation": [-52, 34, 0],
-        "scale": [1, 1, 1]
+        "position": [
+          12,
+          20,
+          -10
+        ],
+        "rotation": [
+          -52,
+          34,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
       },
       "components": [
         {
@@ -33,10 +31,11 @@
           "enabled": true,
           "props": {
             "lightType": "directional",
-            "color": "#fff6e8",
+            "color": "#c8923c",
             "intensity": 2.3,
             "castShadow": true,
-            "shadowRange": 24
+            "shadowRange": 24,
+            "groundColor": "#455b82"
           }
         }
       ]
@@ -47,9 +46,21 @@
       "parentId": null,
       "enabled": true,
       "transform": {
-        "position": [0, 12, 0],
-        "rotation": [0, 0, 0],
-        "scale": [1, 1, 1]
+        "position": [
+          0,
+          12,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
       },
       "components": [
         {
@@ -70,11 +81,22 @@
       "name": "Metric Grid Floor",
       "parentId": null,
       "enabled": true,
-      "tags": ["ground"],
       "transform": {
-        "position": [0, -0.25, 0],
-        "rotation": [0, 0, 0],
-        "scale": [1, 1, 1]
+        "position": [
+          0,
+          -0.25,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
       },
       "components": [
         {
@@ -82,7 +104,11 @@
           "enabled": true,
           "props": {
             "shape": "metricGrid",
-            "size": [60, 0.5, 60],
+            "size": [
+              60,
+              0.5,
+              60
+            ],
             "color": "#8b939e",
             "roughness": 0.72,
             "metalness": 0.04,
@@ -95,17 +121,26 @@
         {
           "type": "rigidBody",
           "enabled": true,
-          "props": { "bodyType": "fixed" }
+          "props": {
+            "bodyType": "fixed"
+          }
         },
         {
           "type": "collider",
           "enabled": true,
           "props": {
             "shape": "box",
-            "size": [60, 0.5, 60],
+            "size": [
+              60,
+              0.5,
+              60
+            ],
             "friction": 0.9
           }
         }
+      ],
+      "tags": [
+        "ground"
       ]
     },
     {
@@ -113,13 +148,25 @@
       "name": "Player",
       "parentId": null,
       "enabled": true,
-      "prefab": "prefabs/Player_Mannequin.dprefab.json",
       "transform": {
-        "position": [0, 0, 0],
-        "rotation": [0, 0, 0],
-        "scale": [1, 1, 1]
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
       },
-      "components": []
+      "components": [],
+      "prefab": "prefabs/Player_Mannequin.dprefab.json"
     },
     {
       "id": "gym_obstacles",
@@ -127,9 +174,21 @@
       "parentId": null,
       "enabled": true,
       "transform": {
-        "position": [0, 0, 0],
-        "rotation": [0, 0, 0],
-        "scale": [1, 1, 1]
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
       },
       "components": []
     },
@@ -138,11 +197,57 @@
       "name": "Stair Step 01",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [4.5, 0.09, 1.2], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          4.5,
+          0.09,
+          1.2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.8, 0.18, 0.44], "color": "#a3acb8" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.8, 0.18, 0.44], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.18,
+              0.44
+            ],
+            "color": "#a3acb8"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.18,
+              0.44
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -150,11 +255,57 @@
       "name": "Stair Step 02",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [4.5, 0.18, 1.64], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          4.5,
+          0.18,
+          1.64
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.8, 0.36, 0.44], "color": "#919aa8" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.8, 0.36, 0.44], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.36,
+              0.44
+            ],
+            "color": "#919aa8"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.36,
+              0.44
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -162,11 +313,57 @@
       "name": "Stair Step 03",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [4.5, 0.27, 2.08], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          4.5,
+          0.27,
+          2.08
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.8, 0.54, 0.44], "color": "#a3acb8" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.8, 0.54, 0.44], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.54,
+              0.44
+            ],
+            "color": "#a3acb8"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.54,
+              0.44
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -174,11 +371,57 @@
       "name": "Stair Step 04",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [4.5, 0.36, 2.52], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          4.5,
+          0.36,
+          2.52
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.8, 0.72, 0.44], "color": "#919aa8" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.8, 0.72, 0.44], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.72,
+              0.44
+            ],
+            "color": "#919aa8"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.72,
+              0.44
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -186,11 +429,57 @@
       "name": "Stair Step 05",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [4.5, 0.45, 2.96], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          4.5,
+          0.45,
+          2.96
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.8, 0.9, 0.44], "color": "#a3acb8" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.8, 0.9, 0.44], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.9,
+              0.44
+            ],
+            "color": "#a3acb8"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.9,
+              0.44
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -198,11 +487,57 @@
       "name": "Stair Step 06",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [4.5, 0.54, 3.4], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          4.5,
+          0.54,
+          3.4
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.8, 1.08, 0.44], "color": "#919aa8" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.8, 1.08, 0.44], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              1.08,
+              0.44
+            ],
+            "color": "#919aa8"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              1.08,
+              0.44
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -210,11 +545,57 @@
       "name": "Stair Step 07",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [4.5, 0.63, 3.84], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          4.5,
+          0.63,
+          3.84
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.8, 1.26, 0.44], "color": "#a3acb8" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.8, 1.26, 0.44], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              1.26,
+              0.44
+            ],
+            "color": "#a3acb8"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              1.26,
+              0.44
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -222,11 +603,57 @@
       "name": "Stair Step 08",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [4.5, 0.72, 4.28], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          4.5,
+          0.72,
+          4.28
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.8, 1.44, 0.44], "color": "#919aa8" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.8, 1.44, 0.44], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              1.44,
+              0.44
+            ],
+            "color": "#919aa8"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              1.44,
+              0.44
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -234,11 +661,57 @@
       "name": "Elevated Deck",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [1.4, 0.72, 6.4], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          1.4,
+          0.72,
+          6.4
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [9.0, 1.44, 3.6], "color": "#99a2af" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [9.0, 1.44, 3.6], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              9,
+              1.44,
+              3.6
+            ],
+            "color": "#99a2af"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              9,
+              1.44,
+              3.6
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -246,11 +719,57 @@
       "name": "18 deg Slope",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [-1.6, 0.66, 2.48], "rotation": [18, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          -1.6,
+          0.66,
+          2.48
+        ],
+        "rotation": [
+          18,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.8, 0.24, 4.66], "color": "#a9b2bf" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.8, 0.24, 4.66], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.24,
+              4.66
+            ],
+            "color": "#a9b2bf"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              0.24,
+              4.66
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -258,11 +777,57 @@
       "name": "28 deg Wedge",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [-5.5, 0.55, 2.5], "rotation": [28, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          -5.5,
+          0.55,
+          2.5
+        ],
+        "rotation": [
+          28,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.6, 0.24, 2.56], "color": "#b2bac6" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.6, 0.24, 2.56], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.6,
+              0.24,
+              2.56
+            ],
+            "color": "#b2bac6"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.6,
+              0.24,
+              2.56
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -270,11 +835,57 @@
       "name": "Wedge Platform",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [-5.5, 0.6, 4.78], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          -5.5,
+          0.6,
+          4.78
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [2.6, 1.2, 2.4], "color": "#9aa3b0" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [2.6, 1.2, 2.4], "friction": 0.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.6,
+              1.2,
+              2.4
+            ],
+            "color": "#9aa3b0"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.6,
+              1.2,
+              2.4
+            ],
+            "friction": 0.8
+          }
+        }
       ]
     },
     {
@@ -282,11 +893,57 @@
       "name": "IK Step Stone 01",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [2.0, 0.09, -2.0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          2,
+          0.09,
+          -2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [1.1, 0.18, 1.1], "color": "#a4adb9" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [1.1, 0.18, 1.1], "friction": 0.85 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              1.1,
+              0.18,
+              1.1
+            ],
+            "color": "#a4adb9"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              1.1,
+              0.18,
+              1.1
+            ],
+            "friction": 0.85
+          }
+        }
       ]
     },
     {
@@ -294,11 +951,57 @@
       "name": "IK Step Stone 02",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [2.7, 0.19, -2.5], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          2.7,
+          0.19,
+          -2.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [1.1, 0.38, 1.1], "color": "#b3bbc7" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [1.1, 0.38, 1.1], "friction": 0.85 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              1.1,
+              0.38,
+              1.1
+            ],
+            "color": "#b3bbc7"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              1.1,
+              0.38,
+              1.1
+            ],
+            "friction": 0.85
+          }
+        }
       ]
     },
     {
@@ -306,11 +1009,57 @@
       "name": "IK Slanted Stone 03",
       "parentId": "gym_obstacles",
       "enabled": true,
-      "transform": { "position": [1.8, 0.12, -3.1], "rotation": [6.9, 11.5, -4.6], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          1.8,
+          0.12,
+          -3.1
+        ],
+        "rotation": [
+          6.9,
+          11.5,
+          -4.6
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "box", "size": [1.3, 0.24, 1.3], "color": "#99a2af" } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "box", "size": [1.3, 0.24, 1.3], "friction": 0.85 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              1.3,
+              0.24,
+              1.3
+            ],
+            "color": "#99a2af"
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              1.3,
+              0.24,
+              1.3
+            ],
+            "friction": 0.85
+          }
+        }
       ]
     },
     {
@@ -318,12 +1067,54 @@
       "name": "Combat Target Dummy",
       "parentId": null,
       "enabled": true,
-      "tags": ["target"],
-      "transform": { "position": [0, 0.9, -4.5], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          0,
+          0.9,
+          -4.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
-        { "type": "primitiveMesh", "props": { "shape": "cylinder", "radius": 0.26, "height": 1.8, "color": "#383c46", "edgeLines": false } },
-        { "type": "rigidBody", "props": { "bodyType": "fixed" } },
-        { "type": "collider", "props": { "shape": "cylinder", "radius": 0.28, "height": 1.8 } }
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "cylinder",
+            "radius": 0.26,
+            "height": 1.8,
+            "color": "#383c46",
+            "edgeLines": false
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "cylinder",
+            "radius": 0.28,
+            "height": 1.8
+          }
+        }
+      ],
+      "tags": [
+        "target"
       ]
     },
     {
@@ -331,32 +1122,84 @@
       "name": "Lightning Showcase",
       "parentId": null,
       "enabled": true,
-      "prefab": "prefabs/LightningShowcase.dprefab.json",
-      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
-      "components": []
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": "prefabs/LightningShowcase.dprefab.json"
     },
     {
       "id": "demo_sliding_gate",
       "name": "Demo Sliding Gate",
       "parentId": null,
       "enabled": true,
-      "prefab": "prefabs/SlidingGate.dprefab.json",
-      "transform": { "position": [7.5, 0, -4.0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
-      "components": []
+      "transform": {
+        "position": [
+          7.5,
+          0,
+          -4
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": "prefabs/SlidingGate.dprefab.json"
     },
     {
       "id": "demo_beacon",
       "name": "Rotating Beacon",
       "parentId": null,
       "enabled": true,
-      "transform": { "position": [-4.5, 1.4, -3.5], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          -4.5,
+          1.4,
+          -3.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [
         {
           "type": "primitiveMesh",
           "enabled": true,
           "props": {
             "shape": "box",
-            "size": [0.55, 0.55, 0.55],
+            "size": [
+              0.55,
+              0.55,
+              0.55
+            ],
             "color": "#ff7a1a",
             "roughness": 0.3,
             "metalness": 0.25,
@@ -367,8 +1210,8 @@
         },
         {
           "type": "script",
-          "id": "beacon_rotator",
           "enabled": true,
+          "id": "beacon_rotator",
           "script": "scripts/Rotator.ts",
           "props": {
             "speedDegPerSec": 75,
@@ -377,6 +1220,110 @@
           }
         }
       ]
+    },
+    {
+      "id": "vfx_qi_aaaaa",
+      "name": "VFX_Qi_AAAAA",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          -0.06,
+          0,
+          1.13
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "vfxPlayer",
+          "enabled": true,
+          "props": {
+            "vfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+            "autoPlay": true,
+            "previewInEdit": true,
+            "loop": true,
+            "playbackSpeed": 1,
+            "scale": 1,
+            "intensity": 1,
+            "seed": 1337,
+            "accentColor": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "vfx_qi_aaaaa_01",
+      "name": "VFX_Qi_AAAAA",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          6.9,
+          0,
+          -0.59
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "vfxPlayer",
+          "enabled": true,
+          "props": {
+            "vfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+            "autoPlay": true,
+            "previewInEdit": true,
+            "loop": true,
+            "playbackSpeed": 1,
+            "scale": 1,
+            "intensity": 1,
+            "seed": 1337,
+            "accentColor": ""
+          }
+        }
+      ]
     }
-  ]
+  ],
+  "worldSettings": {
+    "gravity": [
+      0,
+      -16,
+      0
+    ],
+    "skyPreset": "daylight",
+    "backgroundColor": "#b8d0ea",
+    "fogEnabled": true,
+    "fogColor": "#c0d6ee",
+    "fogNear": 28,
+    "fogFar": 105,
+    "environmentIntensity": 0.85,
+    "defaultCameraEntity": "",
+    "lfpStyle": {
+      "enabled": true,
+      "customData0": 0.5,
+      "roughnessOverride": -1,
+      "shadowFeather": 0.025,
+      "specular": 0.5,
+      "subsurfaceTintHex": "#2f81f7",
+      "subsurfaceTintStrength": 0.05
+    }
+  }
 }

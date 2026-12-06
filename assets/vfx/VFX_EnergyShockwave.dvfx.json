@@ -1,0 +1,234 @@
+{
+  "version": 1,
+  "name": "VFX_EnergyShockwave",
+  "description": "Stylized anime cyan energy shockwave with polar UV expanding ring, Fresnel barrier dome with ground depth-intersection glow, and vortex diamond motes.",
+  "duration": 1.6,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": {
+      "type": "color",
+      "default": "#2de2ff",
+      "label": "Energy Color"
+    },
+    "scale": {
+      "type": "number",
+      "default": 1.0,
+      "min": 0.2,
+      "max": 10.0,
+      "step": 0.05,
+      "label": "Scale"
+    },
+    "intensity": {
+      "type": "number",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 4.0,
+      "step": 0.05,
+      "label": "HDR Intensity"
+    }
+  },
+  "layers": [
+    {
+      "id": "shockwave_ring",
+      "name": "Ground Shockwave Ring",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {
+        "delay": 0.0,
+        "duration": 1.1
+      },
+      "mesh": "builtin://mesh/ringFlat",
+      "transform": {
+        "position": [0, 0.04, 0],
+        "scale": {
+          "curve": [
+            [0.0, 0.25],
+            [0.2, 1.55],
+            [1.0, 2.6]
+          ],
+          "interp": "smooth"
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "premultiplied",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/ring",
+        "dissolveTex": "builtin://noise/voronoi",
+        "uvTiling": [1.0, 1.0],
+        "dissolveTiling": [3.0, 3.0],
+        "dissolveScroll": [0.4, 0.4],
+        "dissolve": {
+          "progress": {
+            "curve": [
+              [0.0, 0.0],
+              [0.35, 0.06],
+              [1.0, 1.08]
+            ],
+            "interp": "smooth"
+          },
+          "sharpness": 0.92,
+          "edgeWidth": 0.14,
+          "edgeColor": "#c9fbff",
+          "edgeHdr": 3.5
+        },
+        "colorRamp": {
+          "outer": "#06142e",
+          "mid": "$param.accentColor",
+          "core": "#ecfeff",
+          "hdrBoost": 2.3
+        },
+        "opacity": {
+          "curve": [
+            [0.0, 0.0],
+            [0.08, 1.0],
+            [0.7, 0.95],
+            [1.0, 0.0]
+          ]
+        }
+      }
+    },
+    {
+      "id": "energy_dome",
+      "name": "Fresnel Barrier Dome",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {
+        "delay": 0.0,
+        "duration": 1.35
+      },
+      "mesh": "builtin://mesh/hemisphere",
+      "transform": {
+        "position": [0, -0.04, 0],
+        "scale": {
+          "curve": [
+            [0.0, 0.2],
+            [0.18, 1.35],
+            [0.85, 1.65],
+            [1.0, 1.72]
+          ],
+          "interp": "smooth"
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://noise/cellular",
+        "dissolveTex": "builtin://noise/fbm",
+        "uvTiling": [3.5, 1.8],
+        "uvScroll": [0.25, -0.45],
+        "dissolve": {
+          "progress": {
+            "curve": [
+              [0.0, 0.0],
+              [0.5, 0.1],
+              [1.0, 1.1]
+            ],
+            "interp": "smooth"
+          },
+          "sharpness": 0.9,
+          "edgeWidth": 0.1,
+          "edgeColor": "#d9fdff",
+          "edgeHdr": 3.4
+        },
+        "colorRamp": {
+          "outer": "#09265e",
+          "mid": "$param.accentColor",
+          "core": "#e8fdff",
+          "hdrBoost": 1.9
+        },
+        "fresnel": {
+          "power": 2.4,
+          "intensity": 2.2,
+          "color": "$param.accentColor",
+          "invert": false
+        },
+        "intersection": {
+          "width": 0.35,
+          "color": "#a8f7ff",
+          "hdr": 3.6,
+          "sharpness": 0.88
+        },
+        "opacity": {
+          "curve": [
+            [0.0, 0.0],
+            [0.1, 0.65],
+            [0.75, 0.55],
+            [1.0, 0.0]
+          ]
+        }
+      }
+    },
+    {
+      "id": "rising_motes",
+      "name": "Vortex Energy Motes",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 80,
+      "space": "local",
+      "timing": {
+        "delay": 0.02,
+        "duration": 1.45
+      },
+      "spawn": {
+        "rate": 32,
+        "bursts": [
+          { "time": 0.0, "count": 24 }
+        ]
+      },
+      "init": [
+        { "type": "shapeRing", "radius": 1.1, "thickness": 0.25, "offset": [0, 0.1, 0] },
+        { "type": "velocityDirectional", "direction": [0, 1, 0], "speed": { "range": [0.9, 2.2] }, "spreadDeg": 20 },
+        { "type": "lifetime", "value": { "range": [0.45, 0.95] } },
+        { "type": "size", "value": { "range": [0.06, 0.16] } }
+      ],
+      "update": [
+        { "type": "vortex", "strength": 3.2, "pull": 0.6 },
+        { "type": "drag", "coefficient": 1.4 },
+        { "type": "sizeOverLife", "curve": [[0.0, 0.0], [0.15, 1.0], [0.75, 0.7], [1.0, 0.0]] }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/star4",
+          "colorRamp": {
+            "outer": "#1448ff",
+            "mid": "$param.accentColor",
+            "core": "#ffffff",
+            "hdrBoost": 2.8
+          }
+        }
+      }
+    },
+    {
+      "id": "pulse_light",
+      "name": "Shockwave Light",
+      "kind": "light",
+      "enabled": true,
+      "timing": {
+        "delay": 0.0,
+        "duration": 1.2
+      },
+      "transform": {
+        "position": [0, 0.85, 0]
+      },
+      "color": "$param.accentColor",
+      "intensity": {
+        "curve": [
+          [0.0, 0.2],
+          [0.12, 4.5],
+          [0.65, 1.6],
+          [1.0, 0.0]
+        ],
+        "interp": "smooth"
+      },
+      "distance": 9.0,
+      "decay": 1.6
+    }
+  ]
+}

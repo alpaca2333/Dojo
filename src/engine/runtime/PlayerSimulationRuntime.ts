@@ -17,6 +17,8 @@ import {
   AnimNotifyRunner,
   AnimNotifyCallbacks,
 } from '../anim/AnimNotifyRunner';
+import { AnimNotifyVfxBridge } from '../vfx/AnimNotifyVfxBridge';
+import type { VfxWorldRuntime } from '../vfx/VfxWorldRuntime';
 import { Pose } from '../anim/Pose';
 import {
   AnimBlueprintDoc,
@@ -105,6 +107,7 @@ export interface PlayerSimulationRuntimeOptions {
   showMesh?: boolean;
   lfpUniforms?: LFPStyleSharedUniforms;
   notifyCallbacks?: AnimNotifyCallbacks;
+  vfxRuntime?: VfxWorldRuntime;
   initialMmOverrides?: Partial<MotionMatchingRuntimeOverrides>;
 }
 
@@ -200,7 +203,8 @@ export class PlayerSimulationRuntime {
   private readonly maxTrailPoints = 140;
   private trailSampleTimer = 0;
 
-  private readonly notifyCallbacks?: AnimNotifyCallbacks;
+  private readonly notifyVfxBridge: AnimNotifyVfxBridge;
+  private readonly notifyCallbacks: AnimNotifyCallbacks;
 
   constructor(options: PlayerSimulationRuntimeOptions) {
     this.physics = options.physics;
@@ -209,7 +213,14 @@ export class PlayerSimulationRuntime {
     this.characterAsset = options.characterAsset ?? null;
     this.ownsCharacterAsset = options.ownsCharacterAsset ?? true;
     this.playerEntity = options.playerEntity ?? null;
-    this.notifyCallbacks = options.notifyCallbacks;
+    this.notifyVfxBridge = new AnimNotifyVfxBridge({
+      getVfxRuntime: () => options.vfxRuntime ?? null,
+      getCharacterAsset: () => this.characterAsset,
+      getRootObject: () => this.characterRootGroup,
+    });
+    this.notifyCallbacks = this.notifyVfxBridge.wrapCallbacks(
+      options.notifyCallbacks,
+    );
 
     this.spawnPosition = this.characterController.position.clone();
     this.spawnQuaternion = this.characterController.quaternion.clone().normalize();
@@ -1065,6 +1076,7 @@ export class PlayerSimulationRuntime {
     this.abortController.abort();
     this.motionDbLoading = false;
     this.notifyRunner.reset(undefined, true);
+    this.notifyVfxBridge.dispose();
     this.animEvalCtx.physics = null;
     this.animEvalCtx.characterCollider = undefined;
     this.animEvalCtx.animPlayer = null;

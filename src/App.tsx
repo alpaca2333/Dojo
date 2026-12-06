@@ -43,6 +43,7 @@ import {
   IconReset,
   IconScene,
   IconSchema,
+  IconSparkles,
 } from './ui/icons/DojoIcons';
 import { PopoverMenu, PopoverMenuSection } from './ui/primitives/PopoverMenu';
 import { useContextMenu } from './ui/primitives/ContextMenu';
@@ -244,6 +245,8 @@ function renderTabIcon(kind: AssetEntry['kind']) {
       return <IconBlueprint size={12} />;
     case 'motion_db':
       return <IconDatabase size={12} />;
+    case 'vfx':
+      return <IconSparkles size={12} />;
   }
 }
 

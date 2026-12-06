@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "name": "VFX_SwordTrail",
+  "description": "Dynamic anime weapon-arc ribbon trail with Catmull-Rom smoothing, dark premultiplied contour, glowing cyan-violet edge, and trailing sparks. Works both standalone in VfxEditorView and bound to weapon sockets via AnimNotify vfx_state.",
+  "duration": 0.9,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": {
+      "type": "color",
+      "default": "#3ce8ff",
+      "label": "Blade Trail Color"
+    },
+    "scale": {
+      "type": "number",
+      "default": 1.0,
+      "min": 0.2,
+      "max": 6.0,
+      "step": 0.05,
+      "label": "Scale"
+    },
+    "intensity": {
+      "type": "number",
+      "default": 1.1,
+      "min": 0.0,
+      "max": 4.0,
+      "step": 0.05,
+      "label": "HDR Intensity"
+    }
+  },
+  "layers": [
+    {
+      "id": "blade_ribbon",
+      "name": "Katana Arc Ribbon",
+      "kind": "ribbon",
+      "enabled": true,
+      "timing": {
+        "delay": 0.0,
+        "duration": 0.72
+      },
+      "mode": "weaponArc",
+      "maxSegments": 56,
+      "lifetime": 0.28,
+      "minVertexDistance": 0.02,
+      "bladeStartOffset": 0.45,
+      "bladeLength": 1.05,
+      "bladeAxis": [0, 0, 1],
+      "subdivisions": 2,
+      "uvMode": "stretch",
+      "transform": {
+        "position": [0, 1.05, 0],
+        "rotationDeg": {
+          "curve": [
+            [0.0, [-15, -110, 12]],
+            [0.35, [10, 65, -8]],
+            [0.75, [18, 120, -14]],
+            [1.0, [18, 130, -14]]
+          ],
+          "interp": "smooth"
+        }
+      },
+      "colorOverTrail": {
+        "gradient": [
+          [0.0, "#ffffff", 1.0, 1.4],
+          [0.35, "#5ceeff", 0.92, 1.2],
+          [0.8, "#5c24ff", 0.45, 0.9],
+          [1.0, "#120624", 0.0, 0.4]
+        ]
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "premultiplied",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/slashStreak",
+        "dissolveTex": "builtin://noise/fbm",
+        "uvTiling": [1.0, 1.0],
+        "uvScroll": [0.0, 0.0],
+        "dissolveTiling": [2.4, 1.2],
+        "dissolveScroll": [-1.8, 0.0],
+        "dissolve": {
+          "progress": {
+            "curve": [
+              [0.0, 0.05],
+              [0.55, 0.14],
+              [1.0, 0.92]
+            ],
+            "interp": "smooth"
+          },
+          "sharpness": 0.92,
+          "edgeWidth": 0.08,
+          "edgeColor": "#8cf5ff",
+          "edgeHdr": 2.4
+        },
+        "colorRamp": {
+          "outer": "#0d0626",
+          "mid": "$param.accentColor",
+          "core": "#ecfeff",
+          "hdrBoost": 2.1
+        },
+        "cameraOffset": 0.05
+      }
+    },
+    {
+      "id": "trail_sparks",
+      "name": "Trail Micro Sparks",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 64,
+      "space": "local",
+      "timing": {
+        "delay": 0.04,
+        "duration": 0.78
+      },
+      "transform": {
+        "position": [0, 1.05, 0]
+      },
+      "spawn": {
+        "rate": 42
+      },
+      "init": [
+        { "type": "shapeArc", "radius": 1.05, "angleDeg": 160, "startAngleDeg": -95, "thickness": 0.18 },
+        { "type": "velocityRadial", "speed": { "range": [0.8, 2.6] }, "upwardBias": 0.4 },
+        { "type": "lifetime", "value": { "range": [0.22, 0.5] } },
+        { "type": "size", "value": { "range": [0.04, 0.1] } }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 2.6 },
+        { "type": "sizeOverLife", "curve": [[0.0, 1.0], [1.0, 0.0]] }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "velocityScale": 0.055,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/sparkDiamond",
+          "colorRamp": {
+            "outer": "#3d24ff",
+            "mid": "$param.accentColor",
+            "core": "#ffffff",
+            "hdrBoost": 2.8
+          }
+        }
+      }
+    }
+  ]
+}

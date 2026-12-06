@@ -46,6 +46,11 @@ import {
   normalizeAnimBlueprintDoc,
 } from '../anim/pipeline/AnimBlueprintTypes';
 import {
+  VfxDocument,
+  createDefaultVfxDoc,
+  normalizeVfxDoc,
+} from '../vfx/VfxTypes';
+import {
   SceneDocument,
   createEmptyPrefabDoc,
   createEmptySceneDoc,
@@ -63,7 +68,8 @@ export type AssetKind =
   | 'motion_db'
   | 'normalization_set'
   | 'motion_chooser'
-  | 'anim_blueprint';
+  | 'anim_blueprint'
+  | 'vfx';
 
 export interface ScriptDiagnostic {
   line: number;
@@ -765,6 +771,46 @@ export class DojoAssetManager {
     const relPath = joinAssetPath(destDir, `${cleanName}.dabp.json`);
     const doc = createDefaultAnimBlueprintDoc(cleanName, motionSourcePath);
     await this.saveAnimBlueprint(relPath, doc);
+    return relPath;
+  }
+
+  public getAssetFileUrl(relPath: string): string {
+    const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const base =
+      (import.meta as ImportMeta & { env?: { BASE_URL?: string } }).env
+        ?.BASE_URL ?? '/';
+    const normBase = base.endsWith('/') ? base : `${base}/`;
+    return `${normBase}__dojo_assets/file?path=${encodeURIComponent(clean)}`;
+  }
+
+  public async loadVfxDoc(
+    relPath: string,
+    signal?: AbortSignal,
+  ): Promise<VfxDocument> {
+    const text = await this.readFileText(relPath, signal);
+    if (!text) {
+      throw new Error(`VFX asset not found: "${relPath}"`);
+    }
+    const parsed = JSON.parse(text) as Partial<VfxDocument>;
+    const fallbackName =
+      relPath
+        .split('/')
+        .pop()
+        ?.replace(/\.dvfx\.json$/i, '') ?? 'VFX_Untitled';
+    return normalizeVfxDoc(parsed, fallbackName);
+  }
+
+  public async saveVfxDoc(relPath: string, doc: VfxDocument): Promise<void> {
+    await this.writeFileJson(relPath, doc);
+  }
+
+  public async createVfxAsset(dir: string, name: string): Promise<string> {
+    const cleanName =
+      sanitizeBaseName(name.replace(/\.dvfx\.json$/i, '')) || 'VFX_NewEffect';
+    const destDir = dir || 'vfx';
+    const relPath = joinAssetPath(destDir, `${cleanName}.dvfx.json`);
+    const doc = createDefaultVfxDoc(cleanName);
+    await this.saveVfxDoc(relPath, doc);
     return relPath;
   }
 

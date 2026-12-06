@@ -103,6 +103,35 @@ const TOOLS = [
     description: 'Captures a PNG screenshot of the live Dojo 3D WebGL viewport for visual verification.',
     inputSchema: { type: 'object', properties: {} },
   },
+  {
+    name: 'capture_vfx_contact_sheet',
+    description:
+      'Loads a Dojo VFX asset (*.dvfx.json) in the isolated preview stage, deterministically seeks to 4 timestamps, renders through LFPStylePipeline (HDR + Bloom + Depth Resolve), and returns a labeled 2x2 PNG contact sheet for AI visual self-inspection.',
+    inputSchema: {
+      type: 'object',
+      required: ['assetPath'],
+      properties: {
+        assetPath: {
+          type: 'string',
+          description: 'Relative asset path under assets/ (e.g. "vfx/VFX_FireSlash.dvfx.json").',
+        },
+        times: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 4,
+          maxItems: 4,
+          description: 'Optional 4 timestamps in seconds (defaults to 8%, 28%, 55%, 85% of duration).',
+        },
+        cameraDistance: { type: 'number', description: 'Preview orbit camera distance in meters (default 3.6).' },
+        pitchDeg: { type: 'number', description: 'Camera pitch angle in degrees (default 20).' },
+        yawDeg: { type: 'number', description: 'Camera yaw angle in degrees (default 32).' },
+        showGround: { type: 'boolean', description: 'Show ground reference disc for depth-intersection inspection (default true).' },
+        showSilhouette: { type: 'boolean', description: 'Show reference character silhouette (default false).' },
+        seed: { type: 'number', description: 'Deterministic PRNG seed (default 1337).' },
+        params: { type: 'object', description: 'Optional exposed user parameter overrides.' },
+      },
+    },
+  },
 ];
 
 async function callDevBridge(method, params = {}) {
@@ -139,6 +168,27 @@ async function handleToolCall(name, args = {}) {
           type: 'image',
           data: res.base64,
           mimeType: res.mimeType || 'image/png',
+        },
+      ],
+    };
+  }
+
+  if (name === 'capture_vfx_contact_sheet') {
+    const res = await callDevBridge('capture_vfx_contact_sheet', args);
+    return {
+      content: [
+        {
+          type: 'image',
+          data: res.base64,
+          mimeType: res.mimeType || 'image/png',
+        },
+        {
+          type: 'text',
+          text: JSON.stringify({
+            assetPath: args.assetPath,
+            duration: res.duration,
+            timestamps: res.timestamps,
+          }),
         },
       ],
     };

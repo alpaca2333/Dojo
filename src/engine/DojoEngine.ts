@@ -8,6 +8,8 @@ import type { SceneDocument } from './scene/SceneTypes';
 import { scriptRegistry } from './scripting/ScriptRegistry';
 import type { ScriptInputAPI } from './scripting/sdk';
 import { DojoWorld } from './world/DojoWorld';
+import { dojoVfxAssetCache } from './vfx/VfxAssetCache';
+import type { VfxDocument } from './vfx/VfxTypes';
 import {
   GizmoMode,
   GizmoSpace,
@@ -127,7 +129,8 @@ export type WorkspaceMode =
   | 'motion_db_editor'
   | 'normalization_set_editor'
   | 'chooser_editor'
-  | 'anim_blueprint_editor';
+  | 'anim_blueprint_editor'
+  | 'vfx_editor';
 
 export type PlayState = 'edit' | 'playing' | 'paused';
 
@@ -639,11 +642,21 @@ export class DojoEngine {
         dojoMotionAssetCache.invalidateByAssetPaths(paths);
         if (paths.length === 0) {
           this.blueprintDocCache.clear();
+          dojoVfxAssetCache.invalidate();
         } else {
           for (const p of paths) {
             const norm = p.replace(/\\/g, '/').replace(/^\/+/, '');
-            if (norm.toLowerCase().endsWith('.dabp.json')) {
+            const lower = norm.toLowerCase();
+            if (lower.endsWith('.dabp.json')) {
               this.blueprintDocCache.delete(norm);
+            } else if (
+              lower.endsWith('.dvfx.json') ||
+              lower.endsWith('.png') ||
+              lower.endsWith('.jpg') ||
+              lower.endsWith('.jpeg') ||
+              lower.endsWith('.webp')
+            ) {
+              dojoVfxAssetCache.invalidate(norm);
             }
           }
         }
@@ -962,7 +975,8 @@ export class DojoEngine {
       this.workspaceMode === 'motion_db_editor' ||
       this.workspaceMode === 'normalization_set_editor' ||
       this.workspaceMode === 'chooser_editor' ||
-      this.workspaceMode === 'anim_blueprint_editor'
+      this.workspaceMode === 'anim_blueprint_editor' ||
+      this.workspaceMode === 'vfx_editor'
     );
   }
 
@@ -1369,6 +1383,7 @@ export class DojoEngine {
         this.previewScene.scene,
         this.previewScene.camera,
         this.previewScene.debugDraw.lineSegments,
+        this.previewScene.hasDepthVfx(),
       );
     } else {
       // Legacy Playground Game World loop
@@ -2017,6 +2032,7 @@ export class DojoEngine {
           sprintSpeed,
           showMesh: this.debugFlags.showMesh,
           lfpUniforms: this.lfpUniforms,
+          vfxRuntime: pieWorldRef.vfx,
           notifyCallbacks: this.createNotifyCallbacks(() =>
             pieWorldRef.findPrimaryLightningSystem(),
           ),
@@ -2188,13 +2204,14 @@ export class DojoEngine {
           session.pieWorld && session.piePlayer
             ? this.debugDraw.lineSegments
             : world.debugDraw?.lineSegments ?? this.debugDraw.lineSegments;
-        this.lfpPipeline.render(world.scene, cam, dbg);
+        this.lfpPipeline.render(world.scene, cam, dbg, world.vfx.hasDepthVfx());
       }
     } else if (this.isInPreviewMode()) {
       this.lfpPipeline.render(
         this.previewScene.scene,
         this.previewScene.camera,
         this.previewScene.debugDraw.lineSegments,
+        this.previewScene.hasDepthVfx(),
       );
     } else {
       this.lfpPipeline.render(
@@ -2246,6 +2263,7 @@ export class DojoEngine {
         session.editWorld.scene,
         session.editWorld.activeCamera,
         session.editWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
+        session.editWorld.vfx.hasDepthVfx(),
       );
       return;
     }
@@ -2282,6 +2300,7 @@ export class DojoEngine {
         pieWorld.scene,
         this.springArm.camera,
         this.debugDraw.lineSegments,
+        pieWorld.vfx.hasDepthVfx(),
       );
     } else {
       if (pieWorld.activeCamera === pieWorld.editorCamera.camera) {
@@ -2292,6 +2311,7 @@ export class DojoEngine {
         pieWorld.scene,
         pieWorld.activeCamera,
         pieWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
+        pieWorld.vfx.hasDepthVfx(),
       );
     }
   }
@@ -2328,6 +2348,7 @@ export class DojoEngine {
       this.previewScene.setCustomDebugOverlay(null);
       this.previewScene.setMultiDebugOverlay(null);
       this.previewScene.setPreviewAnimBlueprint(null);
+      this.previewScene.setPreviewVfxDoc(null);
       this.previewScene.clearMultiPreview();
       this.previewOwnerId = ownerId;
 
@@ -2380,8 +2401,172 @@ export class DojoEngine {
       this.previewScene.setCustomDebugOverlay(null);
       this.previewScene.setMultiDebugOverlay(null);
       this.previewScene.setPreviewAnimBlueprint(null);
+      this.previewScene.setPreviewVfxDoc(null);
       this.previewScene.clearMultiPreview();
     }
+  }
+
+  public setPreviewVfxDoc(
+    doc: VfxDocument | null,
+    options?: {
+      seed?: number;
+      loop?: boolean;
+      speed?: number;
+      paused?: boolean;
+      showGround?: boolean;
+      showSilhouette?: boolean;
+      preserveTime?: boolean;
+    },
+  ): void {
+    this.previewScene.setPreviewVfxDoc(doc, options);
+  }
+
+  public setVfxPreviewOptions(options: {
+    showGround?: boolean;
+    showSilhouette?: boolean;
+    loop?: boolean;
+    speed?: number;
+    seed?: number;
+    paused?: boolean;
+  }): void {
+    this.previewScene.setVfxPreviewOptions(options);
+  }
+
+  public seekVfxPreview(time: number, pausePlayback = true): void {
+    this.previewScene.seekVfxPreview(time, pausePlayback);
+  }
+
+  public restartVfxPreview(): void {
+    this.previewScene.restartVfxPreview();
+  }
+
+  public stepVfxPreview(dt = 1 / 60): void {
+    this.previewScene.stepVfxPreview(dt);
+  }
+
+  public setVfxPreviewParam(name: string, value: unknown): void {
+    this.previewScene.setVfxPreviewParam(name, value);
+  }
+
+  public getVfxPreviewState() {
+    return this.previewScene.getVfxPreviewState();
+  }
+
+  /**
+   * Renders a deterministic 2x2 contact sheet of a `.dvfx.json` asset at 4 timestamps
+   * through `LFPStylePipeline` (HDR + Karis Bloom + Depth Resolve) for AI visual self-inspection.
+   */
+  public async captureVfxContactSheet(options: {
+    assetPath: string;
+    times?: number[];
+    cameraDistance?: number;
+    pitchDeg?: number;
+    yawDeg?: number;
+    showGround?: boolean;
+    showSilhouette?: boolean;
+    seed?: number;
+    params?: Record<string, unknown>;
+  }): Promise<{ mimeType: string; base64: string; timestamps: number[]; duration: number }> {
+    const cached = await dojoVfxAssetCache.get(options.assetPath);
+    const doc = cached.doc;
+    const duration = Math.max(0.05, doc.duration);
+    const normTimes =
+      Array.isArray(options.times) && options.times.length === 4
+        ? options.times
+        : [0.08, 0.28, 0.55, 0.85].map((f) => Number((f * duration).toFixed(3)));
+
+    const prevCam = this.previewScene.getCameraState();
+    const prevWasVfx = this.previewScene.isInVfxPreviewMode();
+
+    const cellW = 512;
+    const cellH = 384;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = cellW * 2;
+    outCanvas.height = cellH * 2;
+    const ctx2d = outCanvas.getContext('2d');
+    if (!ctx2d) {
+      throw new Error('Could not create 2D canvas context for VFX contact sheet');
+    }
+    ctx2d.fillStyle = '#0e1118';
+    ctx2d.fillRect(0, 0, outCanvas.width, outCanvas.height);
+
+    try {
+      this.previewScene.setPreviewVfxDoc(doc, {
+        seed: options.seed ?? 1337,
+        loop: false,
+        paused: true,
+        showGround: options.showGround ?? true,
+        showSilhouette: options.showSilhouette ?? false,
+      });
+      if (options.params) {
+        for (const [k, v] of Object.entries(options.params)) {
+          this.previewScene.setVfxPreviewParam(k, v);
+        }
+      }
+      this.previewScene.setCameraState({
+        yaw: ((options.yawDeg ?? 32) * Math.PI) / 180,
+        pitch: ((options.pitchDeg ?? 20) * Math.PI) / 180,
+        distance: options.cameraDistance ?? 3.6,
+        target: [0, 0.9, 0],
+      });
+
+      const positions: Array<[number, number]> = [
+        [0, 0],
+        [cellW, 0],
+        [0, cellH],
+        [cellW, cellH],
+      ];
+
+      for (let i = 0; i < 4; i++) {
+        const t = Math.max(0, normTimes[i]);
+        this.previewScene.seekVfxPreview(t, true);
+        this.lfpPipeline.render(
+          this.previewScene.scene,
+          this.previewScene.camera,
+          this.previewScene.debugDraw.lineSegments,
+          this.previewScene.hasDepthVfx(),
+        );
+        const [ox, oy] = positions[i];
+        ctx2d.drawImage(this.renderer.domElement, ox, oy, cellW, cellH);
+
+        // Timestamp pill overlay
+        ctx2d.fillStyle = 'rgba(10, 13, 20, 0.78)';
+        ctx2d.fillRect(ox + 10, oy + 10, 146, 26);
+        ctx2d.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx2d.strokeRect(ox + 10, oy + 10, 146, 26);
+        ctx2d.fillStyle = '#f3f6fc';
+        ctx2d.font = '600 13px monospace';
+        ctx2d.fillText(
+          `#${i + 1}  t = ${t.toFixed(3)}s`,
+          ox + 18,
+          oy + 27,
+        );
+      }
+
+      // Grid divider lines
+      ctx2d.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx2d.lineWidth = 2;
+      ctx2d.beginPath();
+      ctx2d.moveTo(cellW, 0);
+      ctx2d.lineTo(cellW, cellH * 2);
+      ctx2d.moveTo(0, cellH);
+      ctx2d.lineTo(cellW * 2, cellH);
+      ctx2d.stroke();
+    } finally {
+      if (!prevWasVfx) {
+        this.previewScene.setPreviewVfxDoc(null);
+      }
+      this.previewScene.setCameraState(prevCam);
+    }
+
+    const dataUrl = outCanvas.toDataURL('image/png');
+    const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
+    return {
+      mimeType: 'image/png',
+      base64,
+      timestamps: normTimes,
+      duration,
+    };
   }
 
   public setWorkspaceMode(mode: WorkspaceMode): void {

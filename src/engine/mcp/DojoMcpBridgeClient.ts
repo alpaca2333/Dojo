@@ -170,6 +170,41 @@ export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
           break;
         }
 
+        case 'capture_vfx_contact_sheet': {
+          const assetPath = String(params.assetPath ?? '').trim();
+          if (!assetPath) {
+            throw new Error('Missing required parameter "assetPath"');
+          }
+          result = await engine.captureVfxContactSheet({
+            assetPath,
+            times: Array.isArray(params.times)
+              ? (params.times as number[]).map(Number)
+              : undefined,
+            cameraDistance:
+              typeof params.cameraDistance === 'number'
+                ? params.cameraDistance
+                : undefined,
+            pitchDeg:
+              typeof params.pitchDeg === 'number' ? params.pitchDeg : undefined,
+            yawDeg:
+              typeof params.yawDeg === 'number' ? params.yawDeg : undefined,
+            showGround:
+              typeof params.showGround === 'boolean'
+                ? params.showGround
+                : undefined,
+            showSilhouette:
+              typeof params.showSilhouette === 'boolean'
+                ? params.showSilhouette
+                : undefined,
+            seed: typeof params.seed === 'number' ? params.seed : undefined,
+            params:
+              params.params && typeof params.params === 'object'
+                ? (params.params as Record<string, unknown>)
+                : undefined,
+          });
+          break;
+        }
+
         default:
           throw new Error(`Unknown MCP RPC method "${msg.method}"`);
       }

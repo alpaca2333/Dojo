@@ -10,6 +10,7 @@ import type { DojoWorld } from '../world/DojoWorld';
 
 export { prop };
 export type { PropDef, PropSchemaMap, InferProps } from '../scene/PropSchema';
+export type { VfxHandle, VfxSpawnOptions } from '../vfx/VfxWorldRuntime';
 
 export interface SignalDef<TPayload = void> {
   readonly __dojoSignal: true;

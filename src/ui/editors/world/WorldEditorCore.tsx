@@ -855,6 +855,19 @@ export function WorldEditorCore({
           ],
         });
         onToast(`Instantiated prefab ${payload.name}`, 'success');
+      } else if (payload.kind === 'vfx') {
+        const pt = session.editWorld.raycastWorldDropPoint(ndc.x, ndc.y);
+        executeCommand({
+          type: 'scene.createEntity',
+          name: payload.name,
+          vfxAsset: payload.path,
+          position: [
+            Number(pt.x.toFixed(2)),
+            Number(pt.y.toFixed(2)),
+            Number(pt.z.toFixed(2)),
+          ],
+        });
+        onToast(`Placed VFX ${payload.name}`, 'success');
       } else if (payload.kind === 'script') {
         const hit = session.editWorld.pickEntityAtNdc(ndc.x, ndc.y);
         const targetId = hit ? getViewportSelectionId(hit) : selectedIdRef.current;
@@ -1127,6 +1140,14 @@ export function WorldEditorCore({
                             });
                             onToast(`Attached ${parsed.path}`, 'success');
                           });
+                        } else if (parsed.kind === 'vfx' && parsed.path) {
+                          executeCommand({
+                            type: 'entity.addComponent',
+                            entityId: entity.id,
+                            componentType: 'vfxPlayer',
+                            props: { vfx: parsed.path },
+                          });
+                          onToast(`Added VFX ${parsed.path} to ${entity.name}`, 'success');
                         }
                       } catch {
                         // ignore

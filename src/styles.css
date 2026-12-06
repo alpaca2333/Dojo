@@ -4087,6 +4087,25 @@ body,
   color: #fbbf24;
 }
 
+.dojo-asset-card-bar.ue-vfx,
+.dojo-asset-card-accent-left.ue-vfx {
+  background: #f43f5e;
+}
+
+.dojo-pill-badge.ue-vfx {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+}
+
+.dojo-asset-card-thumb.ue-vfx,
+.dojo-asset-compact-thumb.ue-vfx {
+  color: #fb7185;
+}
+
+.dojo-picker-dot.vfx {
+  background: #f43f5e;
+}
+
 /* ==================== Scene / Prefab / Script Asset Accents ==================== */
 
 .dojo-asset-card-bar.ue-scene,

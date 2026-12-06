@@ -10,6 +10,7 @@ import { MotionDbEditorView } from './MotionDbEditorView';
 import { NormalizationSetEditorView } from './NormalizationSetEditorView';
 import { ChooserEditorView } from './ChooserEditorView';
 import { AnimBlueprintEditorView } from './AnimBlueprintEditorView';
+import { VfxEditorView } from './VfxEditorView';
 
 const editorRegistry = new Map<AssetKind, RegisteredAssetEditor>();
 
@@ -94,4 +95,11 @@ registerAssetEditor({
   title: '动画蓝图编辑器',
   badge: 'ABP',
   component: AnimBlueprintEditorView,
+});
+
+registerAssetEditor({
+  kind: 'vfx',
+  title: '特效编辑器',
+  badge: 'VFX',
+  component: VfxEditorView,
 });
