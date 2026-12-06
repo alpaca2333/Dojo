@@ -1383,7 +1383,6 @@ export class DojoEngine {
         this.previewScene.scene,
         this.previewScene.camera,
         this.previewScene.debugDraw.lineSegments,
-        this.previewScene.hasDepthVfx(),
       );
     } else {
       // Legacy Playground Game World loop
@@ -2204,14 +2203,13 @@ export class DojoEngine {
           session.pieWorld && session.piePlayer
             ? this.debugDraw.lineSegments
             : world.debugDraw?.lineSegments ?? this.debugDraw.lineSegments;
-        this.lfpPipeline.render(world.scene, cam, dbg, world.vfx.hasDepthVfx());
+        this.lfpPipeline.render(world.scene, cam, dbg);
       }
     } else if (this.isInPreviewMode()) {
       this.lfpPipeline.render(
         this.previewScene.scene,
         this.previewScene.camera,
         this.previewScene.debugDraw.lineSegments,
-        this.previewScene.hasDepthVfx(),
       );
     } else {
       this.lfpPipeline.render(
@@ -2263,7 +2261,6 @@ export class DojoEngine {
         session.editWorld.scene,
         session.editWorld.activeCamera,
         session.editWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
-        session.editWorld.vfx.hasDepthVfx(),
       );
       return;
     }
@@ -2300,7 +2297,6 @@ export class DojoEngine {
         pieWorld.scene,
         this.springArm.camera,
         this.debugDraw.lineSegments,
-        pieWorld.vfx.hasDepthVfx(),
       );
     } else {
       if (pieWorld.activeCamera === pieWorld.editorCamera.camera) {
@@ -2311,7 +2307,6 @@ export class DojoEngine {
         pieWorld.scene,
         pieWorld.activeCamera,
         pieWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
-        pieWorld.vfx.hasDepthVfx(),
       );
     }
   }
@@ -2470,10 +2465,15 @@ export class DojoEngine {
     const cached = await dojoVfxAssetCache.get(options.assetPath);
     const doc = cached.doc;
     const duration = Math.max(0.05, doc.duration);
+    const leavesTrail = doc.layers.some(
+      (layer) => layer.kind === 'particles' && Number(layer.spawn?.spacing ?? 0) > 0,
+    );
     const normTimes =
       Array.isArray(options.times) && options.times.length === 4
         ? options.times
-        : [0.08, 0.28, 0.55, 0.85].map((f) => Number((f * duration).toFixed(3)));
+        : leavesTrail
+          ? [0.12, 0.26, 0.4, 0.52]
+          : [0.08, 0.28, 0.55, 0.85].map((f) => Number((f * duration).toFixed(3)));
 
     const prevCam = this.previewScene.getCameraState();
     const prevWasVfx = this.previewScene.isInVfxPreviewMode();
@@ -2504,10 +2504,10 @@ export class DojoEngine {
         }
       }
       this.previewScene.setCameraState({
-        yaw: ((options.yawDeg ?? 32) * Math.PI) / 180,
-        pitch: ((options.pitchDeg ?? 20) * Math.PI) / 180,
-        distance: options.cameraDistance ?? 3.6,
-        target: [0, 0.9, 0],
+        yaw: ((options.yawDeg ?? (leavesTrail ? 40 : 32)) * Math.PI) / 180,
+        pitch: ((options.pitchDeg ?? (leavesTrail ? 82 : 20)) * Math.PI) / 180,
+        distance: options.cameraDistance ?? (leavesTrail ? 5.2 : 3.6),
+        target: leavesTrail ? [0.95, 0.35, 1.35] : [0, 0.9, 0],
       });
 
       const positions: Array<[number, number]> = [
@@ -2524,7 +2524,6 @@ export class DojoEngine {
           this.previewScene.scene,
           this.previewScene.camera,
           this.previewScene.debugDraw.lineSegments,
-          this.previewScene.hasDepthVfx(),
         );
         const [ox, oy] = positions[i];
         ctx2d.drawImage(this.renderer.domElement, ox, oy, cellW, cellH);

@@ -439,6 +439,10 @@ export class AssetPreviewScene {
       autoDestroy: false,
       textureResolver: (uri) => dojoVfxAssetCache.resolveExternalTexture(uri),
     });
+    const leavesTrail = doc.layers.some(
+      (layer) => layer.kind === 'particles' && Number(layer.spawn?.spacing ?? 0) > 0,
+    );
+    inst.enablePreviewKickArc(leavesTrail);
     this.previewVfxInstance = inst;
     this.scene.add(inst.group);
 

@@ -216,7 +216,7 @@ export interface VfxSpawnDoc {
   bursts?: VfxBurstDoc[];
   /**
    * Niagara SpawnPerUnit spacing in meters. Emits one particle each time the
-   * owner moves this far, in addition to `rate`. 0 disables.
+   * owner moves this far, spread along that step, in addition to `rate`. 0 disables.
    */
   spacing?: number;
 }

@@ -33,8 +33,8 @@
       "timing": { "delay": 0.0, "duration": 10.0 },
       "mesh": "builtin://mesh/projectileBullet",
       "transform": {
-        "position": [0, 1.15, 0],
-        "scale": "$param.scale"
+        "position": [0, 0.4, 0],
+        "scale": 0.35
       },
       "material": {
         "preset": "anime_uber",
@@ -52,12 +52,12 @@
       "kind": "particles",
       "enabled": true,
       "space": "world",
-      "maxParticles": 192,
+      "maxParticles": 420,
       "timing": { "delay": 0.0, "duration": 10.0 },
-      "transform": { "position": [0, 1.15, 0] },
+      "transform": { "position": [0, 0.4, 0] },
       "spawn": {
         "rate": 80,
-        "spacing": 0.05
+        "spacing": 0.028
       },
       "init": [
         {
@@ -68,11 +68,11 @@
         {
           "type": "velocityDirectional",
           "direction": [-1, 0, 0],
-          "speed": 4,
+          "speed": 0.7,
           "spreadDeg": 0
         },
-        { "type": "lifetime", "value": { "range": [0.3, 0.6] } },
-        { "type": "size", "value": { "range": [0.2, 0.5] } },
+        { "type": "lifetime", "value": { "range": [0.55, 0.85] } },
+        { "type": "size", "value": { "range": [0.22, 0.4] } },
         {
           "type": "rotation",
           "angleDeg": { "range": [0, 360] },
@@ -82,7 +82,7 @@
       "update": [
         {
           "type": "scaleVelocity",
-          "curve": [[0, 1], [0.5, 0.3], [1, 0.2]]
+          "curve": [[0, 1], [0.2, 0.2], [1, 0.05]]
         },
         {
           "type": "sizeOverLife",
@@ -91,16 +91,16 @@
         {
           "type": "colorOverLife",
           "gradient": [
-            [0, "#FF5200", 1, 20],
-            [0.246, "#FF5200", 1, 20],
-            [0.668, "#FF0052", 1, 1],
-            [1, "#FF0052", 1, 1]
+            [0, "#FFF1C2", 1, 22],
+            [0.18, "#FFB03A", 1, 14],
+            [0.62, "#FF5C12", 1, 5],
+            [1, "#FF3A08", 0, 1]
           ]
         },
         {
           "type": "customDataOverLife",
           "slot": "custom1.x",
-          "curve": [[0, 2], [0.15, 0], [1, 2]]
+          "curve": [[0, 0.8], [0.12, 0.05], [0.7, 0.25], [1, 1.5]]
         }
       ],
       "render": {
@@ -123,7 +123,7 @@
       "space": "world",
       "maxParticles": 96,
       "timing": { "delay": 0.0, "duration": 10.0 },
-      "transform": { "position": [0, 1.15, 0] },
+      "transform": { "position": [0, 0.4, 0] },
       "spawn": { "rate": 30 },
       "init": [
         {
@@ -139,7 +139,7 @@
           "max": [-8, -3, 3]
         },
         { "type": "lifetime", "value": { "range": [0.6, 0.8] } },
-        { "type": "size", "value": { "range": [0.3, 0.4] } }
+        { "type": "size", "value": { "range": [0.05, 0.12] } }
       ],
       "update": [
         {

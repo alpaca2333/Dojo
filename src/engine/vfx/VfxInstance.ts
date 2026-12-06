@@ -215,6 +215,26 @@ export class VfxInstance {
     return this.elapsed;
   }
 
+  /**
+   * Editor-only kick arc. World-space SpawnPerUnit trails stay empty until the
+   * owner moves; the asset preview uses this so the streak is visible without
+   * a gameplay parent. Scene instances leave it off.
+   */
+  private previewArc: { speed: number; radius: number; swing: number } | null = null;
+
+  public enablePreviewKickArc(enable: boolean): void {
+    this.previewArc = enable ? { speed: 8, radius: 1.9, swing: 0.52 } : null;
+  }
+
+  private applyPreviewKickArc(): void {
+    const arc = this.previewArc;
+    if (!arc) return;
+    const travel = Math.min(this.elapsed, arc.swing);
+    const ang = (travel * arc.speed) / arc.radius;
+    this.group.position.set(Math.sin(ang) * arc.radius, 0, (1 - Math.cos(ang)) * arc.radius);
+    this.group.rotation.set(0, ang, 0);
+  }
+
   public setParam(name: string, value: unknown): void {
     this.params[name] = value;
   }
@@ -295,6 +315,7 @@ export class VfxInstance {
 
     const dt = Math.max(0, rawDt) * this.playbackSpeed;
     this.elapsed += dt;
+    this.applyPreviewKickArc();
 
     const paramIntensity =
       typeof this.params.intensity === 'number' && Number.isFinite(this.params.intensity)

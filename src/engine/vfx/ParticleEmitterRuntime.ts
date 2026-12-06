@@ -191,6 +191,10 @@ export class ParticleEmitterRuntime {
   private lastOwnerX = 0;
   private lastOwnerY = 0;
   private lastOwnerZ = 0;
+  /** World-space shift back along this frame's travel, so per-unit spawns fill the segment. */
+  private slideX = 0;
+  private slideY = 0;
+  private slideZ = 0;
 
   constructor(
     doc: VfxParticleLayerDoc,
@@ -465,6 +469,9 @@ export class ParticleEmitterRuntime {
     this.spawnAccumulator = 0;
     this.spacingCarry = 0;
     this.hasOwnerSample = false;
+    this.slideX = 0;
+    this.slideY = 0;
+    this.slideZ = 0;
     this.prng.reset(seedOverride ?? this.baseSeed);
     for (let i = 0; i < this.bursts.length; i++) {
       this.bursts[i].triggeredCycles = 0;
@@ -521,9 +528,20 @@ export class ParticleEmitterRuntime {
             this.spacingCarry += dist / this.spawnSpacing;
             const along = Math.min(24, Math.floor(this.spacingCarry));
             this.spacingCarry -= along;
+            // UE Flames uses Interpolated Spawn: spread this frame's births
+            // along the segment instead of stacking them on the new position.
+            const covered = Math.min(dist, along * this.spawnSpacing);
+            const invDist = 1 / dist;
             for (let s = 0; s < along; s++) {
+              const back = covered * (1 - (s + 0.5) / along);
+              this.slideX = dx * invDist * back;
+              this.slideY = dy * invDist * back;
+              this.slideZ = dz * invDist * back;
               this.spawnOne(normalizedLayerAge, ownerGroup, params, scaleMultiplier);
             }
+            this.slideX = 0;
+            this.slideY = 0;
+            this.slideZ = 0;
           }
         }
         this.lastOwnerX = ox;
@@ -1025,6 +1043,9 @@ export class ParticleEmitterRuntime {
       vx = _tmpVec.x;
       vy = _tmpVec.y;
       vz = _tmpVec.z;
+      x -= this.slideX;
+      y -= this.slideY;
+      z -= this.slideZ;
     }
 
     this.px[idx] = x;
