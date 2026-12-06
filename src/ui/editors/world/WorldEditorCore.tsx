@@ -19,7 +19,6 @@ import {
 } from '../../../engine/commands/CommandBus';
 import {
   ComponentCategory,
-  getComponentDef,
   listComponentDefs,
 } from '../../../engine/scene/ComponentRegistry';
 import {
@@ -69,11 +68,9 @@ import {
   BoolToggle,
   DOJO_ENTITY_DRAG_MIME,
   EntityPickerItem,
-  ObjectPicker,
   PropertyCategory,
   PropertyInspector,
   PropertyRow,
-  SchemaPropertyRenderer,
   SegmentedControl,
   SelectField,
   SpinBox,
@@ -94,6 +91,9 @@ import {
 } from '../EditorToolbar';
 import type { AssetEditorProps } from '../types';
 import { useAssetEditorLifecycle } from '../useAssetEditorLifecycle';
+import { OutlinerComponents } from './OutlinerComponents';
+import { WorldComponentDetails } from './WorldComponentDetails';
+import { buildWorldComponentItems, NO_WORLD_COMPONENTS } from './worldComponentItems';
 
 const PIE_TIME_SCALES = [0.1, 0.25, 0.5, 1.0, 1.5];
 
@@ -156,6 +156,7 @@ export function WorldEditorCore({
   const [savedJson, setSavedJson] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
+  const [focusedComponentKey, setFocusedComponentKey] = useState<string | null>(null);
   const [outlinerQuery, setOutlinerQuery] = useState('');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>(() => engine.getGizmoMode());
@@ -163,6 +164,7 @@ export function WorldEditorCore({
   const [gizmoSnap, setGizmoSnap] = useState<boolean>(() => engine.isGizmoSnapEnabled());
   const [historyVersion, setHistoryVersion] = useState(0);
   const [scriptRev, setScriptRev] = useState(() => scriptRegistry.getRevision());
+  const [prefabRev, setPrefabRev] = useState(0);
 
   const historyRef = useRef<SceneCommandHistory>(new SceneCommandHistory());
   const docRef = useRef<SceneDocument | null>(null);
@@ -191,6 +193,7 @@ export function WorldEditorCore({
   // Honor external entity selection navigation (e.g. from ScriptEditorView Used By)
   useEffect(() => {
     if (navRequest?.entityId) {
+      setFocusedComponentKey(null);
       setSelectedEntityId(navRequest.entityId);
       engine.setSelectedSceneEntity(asset.path, navRequest.entityId);
       engine.focusSceneEntity(asset.path, navRequest.entityId);
@@ -199,11 +202,17 @@ export function WorldEditorCore({
 
   const selectEntity = useCallback(
     (entityId: string | null) => {
+      setFocusedComponentKey(null);
       setSelectedEntityId(entityId);
       engine.setSelectedSceneEntity(asset.path, entityId);
     },
     [asset.path, engine],
   );
+
+  const focusComponent = useCallback((key: string | null) => {
+    setFocusedComponentKey(key);
+    dockRef.current?.dockPanel('details');
+  }, [dockRef]);
 
   const executeCommand = useCallback(
     (cmd: SceneCommand): CommandExecutionResult => {
@@ -232,7 +241,7 @@ export function WorldEditorCore({
       docRef.current = res.doc;
       setDoc(res.doc);
 
-      if (res.selectedEntityId !== undefined) {
+      if (res.selectedEntityId !== undefined && res.selectedEntityId !== selectedIdRef.current) {
         selectEntity(res.selectedEntityId);
       }
 
@@ -364,6 +373,7 @@ export function WorldEditorCore({
         },
       });
       if (signal.cancelled) return;
+      setPrefabRev((revision) => revision + 1);
       const firstId = loaded.entities[0]?.id ?? null;
       if (navRequest?.entityId) {
         selectEntity(navRequest.entityId);
@@ -402,6 +412,7 @@ export function WorldEditorCore({
       if (changedPrefab) {
         void dojoAssetManager.preloadAllPrefabs().then(() => {
           if (docRef.current) {
+            setPrefabRev((revision) => revision + 1);
             void engine.reloadSceneSession(asset.path, docRef.current);
           }
         });
@@ -529,6 +540,11 @@ export function WorldEditorCore({
     [catalog.entries],
   );
 
+  const scriptOptions = useMemo(
+    () => scriptEntries.map((s) => ({ value: s.path, label: s.name, sublabel: s.dir || 'scripts' })),
+    [scriptEntries],
+  );
+
   const entityById = useMemo(() => {
     const map = new Map<string, EntityDoc>();
     for (const e of doc?.entities ?? []) {
@@ -546,6 +562,20 @@ export function WorldEditorCore({
     () => (selectedEntityId ? entityById.get(selectedEntityId) ?? null : null),
     [selectedEntityId, entityById],
   );
+
+  const componentItems = useMemo(
+    () => selectedEntity ? buildWorldComponentItems(selectedEntity, kind) : NO_WORLD_COMPONENTS,
+    [selectedEntity, kind, prefabRev, scriptRev],
+  );
+  const focusedComponent = useMemo(
+    () => focusedComponentKey === null
+      ? null
+      : componentItems.find((item) => item.key === focusedComponentKey) ?? null,
+    [componentItems, focusedComponentKey],
+  );
+  useEffect(() => {
+    if (focusedComponentKey !== null && focusedComponent === null) setFocusedComponentKey(null);
+  }, [focusedComponentKey, focusedComponent]);
 
   // Build virtualized flattened hierarchy rows for Outliner
   const outlinerRows = useMemo<OutlinerRow[]>(() => {
@@ -730,9 +760,23 @@ export function WorldEditorCore({
   );
 
   // Viewport Picking & Drag-and-Drop Asset Placement
+  const pickViewportEntity = useCallback(
+    (point: { clientX: number; clientY: number }, hostEl: HTMLDivElement) => {
+      if (isPlaying) return;
+      const session = engine.getSceneSession(asset.path);
+      if (!session || session.viewportTools.isDragging()) return;
+
+      const ndc = getViewportNdc(point, hostEl);
+      if (!ndc) return;
+      const hit = session.editWorld.pickEntityAtNdc(ndc.x, ndc.y);
+      selectEntity(hit ? getViewportSelectionId(hit) : null);
+    },
+    [isPlaying, asset.path, engine, getViewportSelectionId, selectEntity],
+  );
+
   const handleViewportPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (isPlaying || e.button !== 0 || e.altKey) return;
+      if (isPlaying || e.pointerType === 'touch' || e.button !== 0 || e.altKey) return;
       pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
     },
     [isPlaying],
@@ -740,21 +784,14 @@ export function WorldEditorCore({
 
   const handleViewportPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>, hostEl: HTMLDivElement) => {
-      if (isPlaying || e.button !== 0 || e.altKey) return;
+      if (isPlaying || e.pointerType === 'touch' || e.button !== 0 || e.altKey) return;
       const start = pointerDownPosRef.current;
       pointerDownPosRef.current = null;
       if (!start) return;
       if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) return;
-
-      const session = engine.getSceneSession(asset.path);
-      if (!session || session.viewportTools.isDragging()) return;
-
-      const ndc = getViewportNdc(e, hostEl);
-      if (!ndc) return;
-      const hit = session.editWorld.pickEntityAtNdc(ndc.x, ndc.y);
-      selectEntity(hit ? getViewportSelectionId(hit) : null);
+      pickViewportEntity(e, hostEl);
     },
-    [isPlaying, asset.path, engine, getViewportSelectionId, selectEntity],
+    [isPlaying, pickViewportEntity],
   );
 
   const getViewportSelectionMenu = useCallback(
@@ -1389,6 +1426,12 @@ export function WorldEditorCore({
             }}
           />
         </div>
+        <OutlinerComponents
+          entity={selectedEntity}
+          items={componentItems}
+          focusedKey={focusedComponent?.key ?? null}
+          onFocus={focusComponent}
+        />
       </div>
     );
   }, [
@@ -1396,6 +1439,10 @@ export function WorldEditorCore({
     outlinerRows,
     loading,
     selectedEntityId,
+    selectedEntity,
+    componentItems,
+    focusedComponent,
+    focusComponent,
     isPlaying,
     asset,
     kind,
@@ -1419,6 +1466,7 @@ export function WorldEditorCore({
         isActive={isActive}
         onCanvasPointerDown={handleViewportPointerDown}
         onCanvasPointerUp={handleViewportPointerUp}
+        onCanvasTap={pickViewportEntity}
         getCanvasContextMenuSection={getViewportSelectionMenu}
         onCanvasDragOver={handleViewportDragOver}
         onCanvasDrop={handleViewportDrop}
@@ -1507,7 +1555,6 @@ export function WorldEditorCore({
   ]);
 
   const renderDetailsPanel = useCallback(() => {
-    void scriptRev;
     if (!selectedEntity) {
       return (
         <PropertyInspector emptyText="Select an entity in Outliner or Viewport to inspect its components and scripts." />
@@ -1520,7 +1567,15 @@ export function WorldEditorCore({
 
     return (
       <PropertyInspector
-        header={
+        key={JSON.stringify([selectedEntity.id, focusedComponent?.key ?? null])}
+        header={focusedComponent ? (
+          <div className="dojo-world-component-context">
+            <span title={selectedEntity.name}>{selectedEntity.name}</span>
+            <button type="button" className="dojo-btn compact" onClick={() => focusComponent(null)}>
+              Show All
+            </button>
+          </div>
+        ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <BoolToggle
@@ -1651,9 +1706,9 @@ export function WorldEditorCore({
               </div>
             )}
           </div>
-        }
+        )}
       >
-        <PropertyCategory title="Transform" defaultOpen>
+        {!focusedComponent && <PropertyCategory title="Transform" defaultOpen>
           <PropertyRow label="Position">
             <Vec3Input
               value={selectedEntity.transform.position}
@@ -1726,206 +1781,50 @@ export function WorldEditorCore({
               }
             />
           </PropertyRow>
-        </PropertyCategory>
+        </PropertyCategory>}
 
-        {selectedEntity.components.map((comp, compIdx) => {
-          if (comp.type === 'script') {
-            const scriptPath = comp.script ?? '';
-            const rec = scriptPath ? scriptRegistry.getRecord(scriptPath) : undefined;
-            const def = rec?.definition ?? null;
-            const scriptEntry = scriptPath
-              ? catalogByPath.get(scriptPath)
-              : undefined;
-            const title =
-              def?.displayName ||
-              scriptPath.split('/').pop()?.replace(/\.ts$/i, '') ||
-              'Script';
-
-            return (
-              <PropertyCategory
-                key={comp.id ?? `script_${compIdx}`}
-                title={`Script · ${title}`}
-                defaultOpen
-                actions={
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <BoolToggle
-                      checked={comp.enabled !== false}
-                      disabled={isPlaying}
-                      onChange={(enabled) =>
-                        executeCommand({
-                          type: 'entity.setComponentEnabled',
-                          entityId: selectedEntity.id,
-                          componentIndex: compIdx,
-                          enabled,
-                        })
-                      }
-                    />
-                    {scriptEntry && (
-                      <RichTooltip simpleText="View / Edit Script Source in Dojo">
-                        <button
-                          type="button"
-                          className="dojo-icon-btn sm"
-                          onClick={() => onOpenAsset(scriptEntry)}
-                        >
-                          <IconCode size={11} />
-                        </button>
-                      </RichTooltip>
-                    )}
-                    <RichTooltip simpleText="Remove Script">
-                      <button
-                        type="button"
-                        className="dojo-icon-btn sm"
-                        disabled={isPlaying}
-                        onClick={() =>
-                          executeCommand({
-                            type: 'entity.removeComponent',
-                            entityId: selectedEntity.id,
-                            componentIndex: compIdx,
-                          })
-                        }
-                      >
-                        <IconTrash size={10} />
-                      </button>
-                    </RichTooltip>
-                  </div>
-                }
-              >
-                <PropertyRow label="Script File">
-                  <ObjectPicker
-                    value={scriptPath}
-                    options={scriptEntries.map((s) => ({
-                      value: s.path,
-                      label: s.name,
-                      sublabel: s.dir || 'scripts',
-                    }))}
-                    kind="script"
-                    placeholder="Select .ts Script"
-                    onChange={(nextPath) => {
-                      void scriptRegistry.load(nextPath, false);
-                      executeCommand({
-                        type: 'entity.setComponentProp',
-                        entityId: selectedEntity.id,
-                        componentIndex: compIdx,
-                        propKey: 'script',
-                        value: nextPath,
-                      });
-                    }}
-                    onLocate={
-                      scriptEntry ? () => onOpenAsset(scriptEntry) : undefined
-                    }
-                  />
-                </PropertyRow>
-
-                {rec?.error && (
-                  <div
-                    style={{
-                      padding: '6px 10px',
-                      fontSize: 11,
-                      color: '#f87171',
-                      background: 'rgba(239, 68, 68, 0.1)',
-                    }}
-                  >
-                    Load error: {rec.error}
-                  </div>
-                )}
-
-                {def && Object.keys(def.props).length > 0 && (
-                  <SchemaPropertyRenderer
-                    schema={def.props}
-                    values={comp.props ?? {}}
-                    catalog={catalog}
-                    entities={entityPickerItems}
-                    fieldPrefix={`${selectedEntity.id}.${scriptPath}`}
-                    onChange={(propKey, value, txId) =>
-                      executeCommand({
-                        type: 'entity.setComponentProp',
-                        entityId: selectedEntity.id,
-                        componentIndex: compIdx,
-                        propKey,
-                        value,
-                        transactionId: txId,
-                      })
-                    }
-                    onOpenAsset={onOpenAsset}
-                    onSelectEntity={selectEntity}
-                  />
-                )}
-              </PropertyCategory>
-            );
-          }
-
-          const compDef = getComponentDef(comp.type);
-          if (!compDef) return null;
-
-          return (
-            <PropertyCategory
-              key={comp.id ?? `${comp.type}_${compIdx}`}
-              title={compDef.label}
-              defaultOpen
-              actions={
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <BoolToggle
-                    checked={comp.enabled !== false}
-                    disabled={isPlaying}
-                    onChange={(enabled) =>
-                      executeCommand({
-                        type: 'entity.setComponentEnabled',
-                        entityId: selectedEntity.id,
-                        componentIndex: compIdx,
-                        enabled,
-                      })
-                    }
-                  />
-                  <RichTooltip simpleText={`Remove ${compDef.label}`}>
-                    <button
-                      type="button"
-                      className="dojo-icon-btn sm"
-                      disabled={isPlaying}
-                      onClick={() =>
-                        executeCommand({
-                          type: 'entity.removeComponent',
-                          entityId: selectedEntity.id,
-                          componentIndex: compIdx,
-                        })
-                      }
-                    >
-                      <IconTrash size={10} />
-                    </button>
-                  </RichTooltip>
-                </div>
-              }
-            >
-              <SchemaPropertyRenderer
-                schema={compDef.props}
-                values={comp.props ?? {}}
-                catalog={catalog}
-                entities={entityPickerItems}
-                fieldPrefix={`${selectedEntity.id}.${comp.type}`}
-                onChange={(propKey, value, txId) =>
-                  executeCommand({
-                    type: 'entity.setComponentProp',
-                    entityId: selectedEntity.id,
-                    componentIndex: compIdx,
-                    propKey,
-                    value,
-                    transactionId: txId,
-                  })
-                }
-                onOpenAsset={onOpenAsset}
-                onSelectEntity={selectEntity}
-              />
-            </PropertyCategory>
-          );
-        })}
+        {!focusedComponent && componentItems.length > 50 ? (
+          <PropertyCategory title={`Components (${componentItems.length})`} defaultOpen>
+            <VirtualList
+              items={componentItems}
+              getKey={(item) => item.key}
+              rowHeight={26}
+              className="dojo-world-component-overview-list"
+              renderRow={(item) => (
+                <button type="button" className="dojo-outliner-component-row" onClick={() => focusComponent(item.key)}>
+                  <span className="dojo-outliner-component-label">{item.label}</span>
+                </button>
+              )}
+            />
+          </PropertyCategory>
+        ) : (focusedComponent ? [focusedComponent] : componentItems).map((item) => (
+          <WorldComponentDetails
+            key={item.key}
+            item={item}
+            entityId={selectedEntity.id}
+            localComponent={item.localIndex === null ? undefined : selectedEntity.components[item.localIndex]}
+            prefabEntry={prefabEntry}
+            isPlaying={isPlaying}
+            catalog={catalog}
+            catalogByPath={catalogByPath}
+            scriptOptions={scriptOptions}
+            entityPickerItems={entityPickerItems}
+            executeCommand={executeCommand}
+            onOpenAsset={onOpenAsset}
+            onSelectEntity={selectEntity}
+          />
+        ))}
       </PropertyInspector>
     );
   }, [
     selectedEntity,
-    scriptRev,
+    focusedComponent,
+    focusComponent,
+    componentItems,
     catalogByPath,
     isPlaying,
     addComponentSections,
-    scriptEntries,
+    scriptOptions,
     catalog,
     entityPickerItems,
     executeCommand,

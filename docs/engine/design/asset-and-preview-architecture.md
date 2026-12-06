@@ -56,6 +56,7 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
 ```
 
 - 切入编辑器模式时，Playground 主循环冻结，输入路由至 `AssetPreviewScene`；切回 Playground 时，游戏世界角色、世界坐标、相机和渲染参数原封不动恢复。
+- 模型、动画、VFX 等资产预览复用[编辑视口触屏手势](world-scene-and-scripting-architecture.md#触屏编辑视口)：单指环绕，双指拖动后将支点投影到视线命中的最近表面、捏合控制距离，操作时显示支点。预览仅查询可见模型和工作室地面，忽略网格线、天空和特效。动画蓝图预览仍跟随角色的水平位移，但不覆盖手动放置的支点偏移。
 - 切换角色资产时通过 `disposeCharacterAsset()` 显式释放旧 `BufferGeometry`、`Material` 与 `Texture`，防止 WebGL 显存泄漏。
 
 ### 取舍与原因

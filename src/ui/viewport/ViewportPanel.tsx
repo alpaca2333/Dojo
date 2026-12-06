@@ -18,8 +18,10 @@ import {
 import { PopoverMenu, PopoverMenuSection } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
 import { useTabActivity } from '../editors/useAssetEditorLifecycle';
+import { PieTouchControls } from '../mobile/PieTouchControls';
 import { CharacterChooserDebugOverlay } from './CharacterChooserDebugOverlay';
 import { ScreenMessageOverlay } from './ScreenMessageOverlay';
+import { useEditorViewportTouch } from './useEditorViewportTouch';
 
 export interface ViewportPanelProps {
   engine: DojoEngine;
@@ -36,6 +38,10 @@ export interface ViewportPanelProps {
   ) => void;
   onCanvasPointerUp?: (
     e: React.PointerEvent<HTMLDivElement>,
+    hostEl: HTMLDivElement,
+  ) => void;
+  onCanvasTap?: (
+    point: { clientX: number; clientY: number },
     hostEl: HTMLDivElement,
   ) => void;
   getCanvasContextMenuSection?: (
@@ -59,6 +65,7 @@ export function ViewportPanel({
   chromeless,
   onCanvasPointerDown,
   onCanvasPointerUp,
+  onCanvasTap,
   getCanvasContextMenuSection,
   onCanvasDragOver,
   onCanvasDrop,
@@ -68,6 +75,10 @@ export function ViewportPanel({
   const { openContextMenuAt } = useContextMenu();
   const tabIsActive = useTabActivity();
   const effectiveActive = (isActive ?? true) && tabIsActive;
+  const isWorldEditor = mode === 'scene_editor' || mode === 'prefab_editor';
+  const isPieViewport = effectiveActive && isWorldEditor && snap.playState !== 'edit';
+  const touchEnabled = effectiveActive && mode !== 'playground' && !isPieViewport;
+  const touchHandlers = useEditorViewportTouch(engine, touchEnabled, hostRef, isWorldEditor, onCanvasTap);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -391,7 +402,8 @@ export function ViewportPanel({
 
       <div
         ref={hostRef}
-        className="dojo-viewport-canvas-host"
+        className={`dojo-viewport-canvas-host${touchEnabled ? ' editor-touch' : isPieViewport ? ' pie-touch' : ''}`}
+        {...touchHandlers}
         onPointerDown={handleCanvasPointerDown}
         onPointerUp={(e) => {
           if (hostRef.current) {
@@ -406,6 +418,14 @@ export function ViewportPanel({
         }}
       >
         <ScreenMessageOverlay engine={engine} />
+        {isPieViewport && (
+          <PieTouchControls
+            key={snap.activeSceneSessionId}
+            engine={engine}
+            hostRef={hostRef}
+            targetLock={snap.rotationMode === 'strafe'}
+          />
+        )}
         {!chromeless &&
           (mode === 'playground' ||
             (mode === 'scene_editor' && snap.playState !== 'edit')) &&

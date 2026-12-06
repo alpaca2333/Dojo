@@ -1,14 +1,7 @@
-import { memo, useCallback, useEffect, useState } from 'react';
-import type {
-  DojoEngine,
-  EngineSnapshot,
-  MotionGait,
-} from '../../engine/DojoEngine';
+import { memo, useEffect } from 'react';
+import type { DojoEngine, EngineSnapshot } from '../../engine/DojoEngine';
 import { ViewportPanel } from '../viewport/ViewportPanel';
-import { MobileGaitSelector } from './MobileGaitSelector';
-import { MobileJoystick } from './MobileJoystick';
-import { MobileJumpButton } from './MobileJumpButton';
-import { MobileTargetLockButton } from './MobileTargetLockButton';
+import { MobilePlayerControls } from './MobilePlayerControls';
 
 export interface MobileViewportShellProps {
   engine: DojoEngine;
@@ -23,27 +16,9 @@ export const MobileViewportShell = memo(function MobileViewportShell({
   engine,
   snap,
 }: MobileViewportShellProps) {
-  const [gait, setGait] = useState<MotionGait>('run');
-
   useEffect(() => {
     engine.setWorkspaceMode('playground');
     void engine.ensureLegacyPlaygroundReady();
-  }, [engine]);
-
-  useEffect(() => {
-    engine.setVirtualMoveGait(gait);
-  }, [engine, gait]);
-
-  const handleGaitChange = useCallback((next: MotionGait) => {
-    setGait(next);
-  }, []);
-
-  const handleToggleTargetLock = useCallback(() => {
-    engine.toggleRotationMode();
-  }, [engine]);
-
-  const handleJump = useCallback(() => {
-    engine.requestJump();
   }, [engine]);
 
   return (
@@ -56,15 +31,7 @@ export const MobileViewportShell = memo(function MobileViewportShell({
           chromeless
         />
       </div>
-      <MobileJoystick engine={engine} />
-      <div className="dojo-mobile-right-controls">
-        <MobileTargetLockButton
-          active={snap.rotationMode === 'strafe'}
-          onToggle={handleToggleTargetLock}
-        />
-        <MobileGaitSelector value={gait} onChange={handleGaitChange} />
-        <MobileJumpButton onJump={handleJump} />
-      </div>
+      <MobilePlayerControls engine={engine} targetLock={snap.rotationMode === 'strafe'} />
     </div>
   );
 });

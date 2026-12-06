@@ -75,6 +75,14 @@ if (isMobile) {
 
 移动端相机视角后续通过独立的触屏拖拽 / 右摇杆实现，不复用鼠标 Pointer Lock。
 
+### 3.2 编辑器 PIE：按实际输入切换触屏 HUD
+
+平板和二合一设备常在同一次试玩中交替用手指与鼠标／触控板，设备检测无法描述当前操作方式。因此 **Scene / Prefab 的活动 PIE 视口**（包括暂停态）初始不显示触屏 HUD；首次在画布区域触摸后，显示与移动试玩共用的摇杆、Target Lock、步态和跳跃控件，并释放该画布的鼠标指针锁定。编辑器布局和工具栏不切换。
+
+- 鼠标或触控板的指针移动、按下或滚轮隐藏 HUD，立刻清掉摇杆方向；用 `PointerEvent.pointerType` 区分输入，触摸后合成的传统鼠标事件不会把 HUD 隐藏。再触摸视口可重新显示，当前 PIE 内保留步态选择。
+- 停止 PIE 或离开活动视口时卸载监听及 HUD；重新进入从隐藏状态开始。切换状态归属视口 UI，不写入引擎运行态。
+- 控件在画布容器内布局，矮视口使用紧凑尺寸。仅控件本身接收点击，其他区域仍可与画布交互；移动端独立试玩外壳继续常驻显示控件。
+
 ## 4. 触屏移动输入
 
 ### 4.1 引擎输入契约（`DojoEngine`）
@@ -157,8 +165,10 @@ src/ui/mobile/MobileJoystick.tsx       # 方向摇杆（零 React 高频重渲�
 src/ui/mobile/MobileGaitSelector.tsx   # Walk / Run / Sprint 步态切换控件
 src/ui/mobile/MobileTargetLockButton.tsx # Target Lock / Free Look 切换
 src/ui/mobile/MobileJumpButton.tsx     # 跳跃按钮（边沿触发）
-src/ui/mobile/MobileViewportShell.tsx  # 仅 Viewport 的移动端外壳 + Gait 状态
-src/ui/viewport/ViewportPanel.tsx      # 新增 chromeless：隐藏工具栏 / 调试 HUD
+src/ui/mobile/MobileViewportShell.tsx  # 仅 Viewport 的移动端外壳
+src/ui/mobile/MobilePlayerControls.tsx # 共用触屏 HUD 和步态状态
+src/ui/mobile/PieTouchControls.tsx     # 活动 PIE 视口的输入切换
+src/ui/viewport/ViewportPanel.tsx      # 挂载 PIE 触屏 HUD / 移动端 chromeless
 src/ui/icons/DojoIcons.tsx             # 新增 IconJump
 src/engine/DojoEngine.ts               # setVirtualMoveInput / setVirtualMoveGait / requestJump
 src/engine/camera/SpringArmCamera.ts   # 触摸 / coarse pointer 禁用指针锁定

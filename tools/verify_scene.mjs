@@ -457,10 +457,34 @@ async function main() {
         'Fixture must reproduce an off-axis line hit with Three.js default picking');
       pickWorld.getEntity('front').setEnabled(false);
       assert.equal(pickWorld.pickEntityAtNdc(0, 0)?.id, 'back');
+      // A pan ray projects to the nearest visible front face along the camera's forward axis.
+      const orbit = pickWorld.editorCamera;
+      orbit.yaw = orbit.pitch = 0;
+      orbit.focusOn(new THREE.Vector3(), 10);
+      const eye = orbit.camera.position.toArray();
+      const orientation = orbit.camera.quaternion.toArray();
+      pickWorld.getEntity('front').setEnabled(true);
+      pickWorld.projectOrbitPivotToSurface();
+      assert.deepEqual(orbit.target.toArray(), [0, 0, 2.5]);
+      assert.equal(orbit.distance, 7.5);
+      assert.deepEqual(orbit.camera.position.toArray(), eye);
+      assert.deepEqual(orbit.camera.quaternion.toArray(), orientation);
+      orbit.orbitByPixels(12, 10);
+      assert.deepEqual(orbit.target.toArray(), [0, 0, 2.5]);
+      assert.ok(Math.abs(orbit.camera.position.distanceTo(orbit.target) - 7.5) < 1e-9);
+
+      orbit.yaw = orbit.pitch = 0;
+      orbit.focusOn(new THREE.Vector3(2, 0, 0), 10);
+      pickWorld.projectOrbitPivotToSurface();
+      assert.deepEqual(orbit.target.toArray(), [2, 0, 0], 'A miss must keep the existing pivot');
+      await pickWorld.loadScene(createEmptySceneDoc('NoSurfaces'));
+      orbit.focusOn(new THREE.Vector3(), 10);
+      pickWorld.projectOrbitPivotToSurface();
+      assert.deepEqual(orbit.target.toArray(), [0, 0, 0], 'Scene reload must remove old surfaces');
     } finally {
       pickWorld.dispose();
     }
-    console.log('PASS: Hidden meshes and outlines do not steal clicks or drop points; overlaps are ordered front to back.');
+    console.log('PASS: Picking and forward pivot projection use visible surfaces; projection preserves the eye and handles misses and reloads.');
 
     // --- 3. Script Diagnostics & Fault Sandbox Isolation ---
     console.log('--- 3. Script Diagnostics & Fault Sandbox Isolation ---');

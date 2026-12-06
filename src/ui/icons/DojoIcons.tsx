@@ -273,6 +273,28 @@ export function IconMaximize({ size = 12, className }: IconProps) {
   );
 }
 
+export function IconFullscreen({ size = 13, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M2.4 6V3.2C2.4 2.8 2.8 2.4 3.2 2.4H6" />
+      <path d="M10 2.4H12.8C13.2 2.4 13.6 2.8 13.6 3.2V6" />
+      <path d="M13.6 10V12.8C13.6 13.2 13.2 13.6 12.8 13.6H10" />
+      <path d="M6 13.6H3.2C2.8 13.6 2.4 13.2 2.4 12.8V10" />
+    </svg>
+  );
+}
+
+export function IconFullscreenExit({ size = 13, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M6 2.4V5.2C6 5.6 5.6 6 5.2 6H2.4" />
+      <path d="M13.6 6H10.8C10.4 6 10 5.6 10 5.2V2.4" />
+      <path d="M10 13.6V10.8C10 10.4 10.4 10 10.8 10H13.6" />
+      <path d="M2.4 10H5.2C5.6 10 6 10.4 6 10.8V13.6" />
+    </svg>
+  );
+}
+
 export function IconRestore({ size = 12, className }: IconProps) {
   return (
     <svg {...baseProps(size, className)}>

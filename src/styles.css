@@ -1030,12 +1030,34 @@ body,
   background: var(--gray-sunken);
 }
 
+.dojo-viewport-canvas-host.editor-touch,
+.dojo-viewport-canvas-host.pie-touch {
+  touch-action: none;
+}
+
 .dojo-viewport-canvas-host canvas {
   position: absolute;
   inset: 0;
   display: block;
   width: 100%;
   height: 100%;
+}
+
+/* Orbit cameras look at the pivot, so it projects to the center of the viewport. */
+.dojo-viewport-canvas-host.editor-touch[data-orbit-pivot]::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  border: 1px solid var(--blue-300);
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff 0 2px, rgba(0, 0, 0, 0.8) 2px 3px, transparent 3px);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
 }
 
 /* ==================== Viewport On-Screen Messages ==================== */
@@ -1862,6 +1884,161 @@ body,
   color: var(--text-secondary);
   text-decoration: none;
   cursor: default;
+}
+
+.dojo-outliner-components {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  max-height: 42%;
+  min-height: 0;
+  overflow: hidden;
+  border-top: 1px solid var(--gray-gutter);
+}
+
+.dojo-outliner-components-toggle {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-height: 28px;
+  gap: 6px;
+  padding: 0 8px;
+  border: 0;
+  background: var(--gray-tabwell);
+  color: var(--text-primary);
+  text-align: left;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dojo-outliner-components-toggle:focus-visible {
+  outline: 1px solid var(--blue-400);
+  outline-offset: -1px;
+}
+
+.dojo-outliner-components-count {
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.dojo-outliner-components-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.dojo-outliner-components-empty {
+  flex: 0 0 auto;
+  overflow: hidden;
+  padding: 5px 10px;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-outliner-components-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+.dojo-outliner-components-entity,
+.dojo-outliner-component-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dojo-outliner-components-entity {
+  flex: 0 0 26px;
+}
+
+.dojo-outliner-component-row {
+  height: 100%;
+  padding-left: 24px;
+}
+
+.dojo-outliner-components-entity:hover,
+.dojo-outliner-component-row:hover {
+  background: var(--gray-elevated-1);
+}
+
+.dojo-outliner-components-entity[aria-pressed='true'],
+.dojo-outliner-component-row[aria-pressed='true'] {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+}
+
+.dojo-outliner-components-entity:focus-visible,
+.dojo-outliner-component-row:focus-visible {
+  outline: 1px solid var(--blue-400);
+  outline-offset: -1px;
+}
+
+.dojo-outliner-components-entity svg,
+.dojo-outliner-component-row svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.dojo-outliner-component-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-outliner-component-state {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.dojo-world-component-context,
+.dojo-world-component-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dojo-world-component-context {
+  justify-content: space-between;
+  padding: 6px 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.dojo-world-component-context > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-world-component-overview-list {
+  height: 234px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dojo-world-component-properties {
+  overflow: auto;
+  margin: 0;
+  padding: 6px 8px;
+  font-family: var(--font-mono);
 }
 
 .dojo-panel-surface {

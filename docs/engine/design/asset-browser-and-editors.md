@@ -85,6 +85,8 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
   - 左下 `Content Browser` + `Console` 同组页签。默认激活 `Content Browser`；`Console` 有错误时在页签上显示计数，不抢焦点。打开后可独立按级别和分类筛选；日志悬浮查看诊断详情，点击脚本路径可跳到源码；
   - 右侧上下分栏：上方虚拟化 `Outliner`（父子拖拽重排、搜索、新建实体模板、Save as Prefab / Unpack、显隐切换、视口点选 / 外部导航选中时自动展开祖级并滚动到对应行），下方上下文 `Details`（Schema 自动渲染内置组件与脚本 Props、EntityPicker 支持从 Outliner 拖拽实体、`+ Add Component`、`+ New Script` 与脚本源码一键跳转）；
   - `Outliner` 每行在显隐按钮左侧右对齐显示 `Scene` / `Prefab` 类型链接，避免受实体名长度、层级缩进或脚本计数影响。预制体实例跳到源 Prefab，源资产缺失时禁用链接；其余实体跳到所属 Scene / Prefab 并聚焦该实体。两个编辑器共享这一行为。
+  - `Outliner` 底部的 `Components` 区域列出选中实体的组件和脚本（含 Prefab 实例根上的继承／覆盖项及禁用状态，不含子实体）。点组件后，`Details` 只显示该组件；点组件列表的实体父节点、Outliner 实体行或 `Show All` 恢复实体总览。属性修改保留组件焦点，切换实体或删除焦点组件时回到总览。继承组件在当前实例中只读，可跳转源 Prefab 编辑。
+  - `Components` 可折叠、限高并虚拟滚动。实体总览显示 Transform、Tags 和所有组件；组件超过 50 项时，总览改用可点选的虚拟列表，详细属性按选中的组件加载，避免同时渲染大量控件。
   - 最右侧边栏收起 `World Settings` 与 `PIE & Motion`。
 - **预制体编辑器（`PrefabEditorView`，`*.dprefab.json`）**：共享 `WorldEditorCore`，运行在隔离的 Studio `DojoWorld` 中，支持独立 `Test` 试跑与保存后热同步引用实例。
 - **脚本工作区编辑器（`ScriptEditorView`，`*.ts`）**：所有已打开的 `.ts` 脚本统一归并至单个顶层 **`Code`** 页签，彻底消除顶层页签与内部面板标题的重复并防止多脚本撑爆顶栏。工作区内部采用 IDE 风格布局：顶部上下文工具栏除 `Save / Save All`、`View/Edit`、`Reload`、`IDE` 与 TS 诊断状态外，内置「挂载目标快捷跳转」入口（单挂载目标一键直达对应 Prefab / Scene 并聚焦实体，多挂载目标弹出按 Prefabs / Scenes 分组的二级选择菜单）；左侧虚拟化 `Scripts` 脚本列表（搜索、一键新建 `+`、已打开/脏态指示），中央 `Editor` 面板内置多文件 Tab 条（右键关闭/关闭其他/全部、中键关闭）并按需懒加载 **CodeMirror 6**（按 `fileKey` 缓存独立 `EditorState`，切换文件 0ms 保活各自 Undo 历史、光标与折叠态），支持多文件外部/AI 改动热同步与 `Cmd/Ctrl+S` 保存触发 HMR；右侧专属 `Script Inspector` 与底部 `Diagnostics` 自动跟随当前激活脚本实时刷新。

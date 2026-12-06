@@ -46,6 +46,8 @@ import {
   IconSparkles,
 } from './ui/icons/DojoIcons';
 import { PopoverMenu, PopoverMenuSection } from './ui/primitives/PopoverMenu';
+import { FullscreenToggle } from './ui/primitives/FullscreenToggle';
+import { ReloadButton } from './ui/primitives/ReloadButton';
 import { useContextMenu } from './ui/primitives/ContextMenu';
 import { RichTooltip } from './ui/primitives/RichTooltip';
 import { mouseNavInterceptor } from './ui/navigation/mouseNavInterceptor';
@@ -887,6 +889,11 @@ export function App() {
               );
             })}
           </div>
+        </div>
+
+        <div className="dojo-studio-right">
+          <ReloadButton />
+          <FullscreenToggle />
         </div>
       </div>
 

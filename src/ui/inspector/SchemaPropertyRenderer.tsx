@@ -12,7 +12,7 @@ import {
   PropSchemaMap,
 } from '../../engine/scene/PropSchema';
 import { PropertyRow } from './PropertyRow';
-import { BoolToggle, SelectField, TextField } from './controls/BasicControls';
+import { BoolToggle, SelectField, TelemetryValue, TextField } from './controls/BasicControls';
 import { EntityPicker, EntityPickerItem } from './controls/EntityPicker';
 import { ObjectPicker, PickerOption } from './controls/ObjectPicker';
 import { SpinBox } from './controls/SpinBox';
@@ -25,6 +25,7 @@ export interface SchemaPropertyRendererProps {
   entities: readonly EntityPickerItem[];
   fieldPrefix?: string;
   overriddenKeys?: ReadonlySet<string>;
+  readOnly?: boolean;
   onChange: (propKey: string, nextValue: unknown, transactionId?: string) => void;
   onOpenAsset?: (entry: AssetEntry) => void;
   onSelectEntity?: (entityId: string) => void;
@@ -86,6 +87,7 @@ export function SchemaPropertyRenderer({
   entities,
   fieldPrefix = '',
   overriddenKeys,
+  readOnly = false,
   onChange,
   onOpenAsset,
   onSelectEntity,
@@ -123,6 +125,15 @@ export function SchemaPropertyRenderer({
         const isModified = isOverride || !arePropValuesEqual(val, defaultVal);
         const label = formatPropLabel(key, def);
         const fieldPath = fieldPrefix ? `${fieldPrefix}.${key}` : key;
+        if (readOnly) {
+          const text = Array.isArray(val) ? val.join(', ') : String(val);
+          return (
+            <PropertyRow key={key} label={label} fieldPath={fieldPath}
+              description={def.description} isModified={isModified} readonly>
+              <TelemetryValue value={text || '—'} />
+            </PropertyRow>
+          );
+        }
         const reset = () => onChange(key, clonePropDefault(def));
 
         let control: React.ReactNode = null;

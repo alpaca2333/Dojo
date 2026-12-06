@@ -6,6 +6,11 @@ import type { DojoWorld } from './DojoWorld';
 export type GizmoMode = 'select' | 'translate' | 'rotate' | 'scale';
 export type GizmoSpace = 'world' | 'local';
 
+export interface TouchGizmoDrag {
+  move(clientX: number, clientY: number): void;
+  finish(cancelled: boolean): void;
+}
+
 export interface ViewportToolsCallbacks {
   onTransformPreview?: (
     entityId: string,
@@ -29,6 +34,8 @@ export class ViewportTools {
   private world: DojoWorld | null = null;
   private attachedEntityId: string | null = null;
   private dragStartTransform: EntityTransformDoc | null = null;
+  private touchDrag: TouchGizmoDrag | null = null;
+  private readonly touchPointer = { x: 0, y: 0, button: 0 };
 
   private mode: GizmoMode = 'translate';
   private space: GizmoSpace = 'world';
@@ -80,6 +87,7 @@ export class ViewportTools {
   }
 
   public unbind(): void {
+    this.touchDrag?.finish(true);
     if (this.controls) {
       this.controls.detach();
       this.controls.dispose();
@@ -98,6 +106,7 @@ export class ViewportTools {
   }
 
   public setMode(mode: GizmoMode): void {
+    if (mode !== this.mode) this.touchDrag?.finish(true);
     this.mode = mode;
     this.applyMode();
   }
@@ -107,6 +116,7 @@ export class ViewportTools {
   }
 
   public setSpace(space: GizmoSpace): void {
+    if (space !== this.space) this.touchDrag?.finish(true);
     this.space = space;
     this.controls?.setSpace(space);
   }
@@ -127,6 +137,7 @@ export class ViewportTools {
   }
 
   public attachEntity(entityId: string | null): void {
+    if (entityId !== this.attachedEntityId) this.touchDrag?.finish(true);
     this.attachedEntityId = entityId;
     if (!this.controls || !this.world || !this.helperObject) return;
     if (!entityId || this.mode === 'select') {
@@ -146,6 +157,47 @@ export class ViewportTools {
 
   public isDragging(): boolean {
     return Boolean(this.controls?.dragging);
+  }
+
+  /** Touch is routed by the host; use the same picker and drag lifecycle as the mouse. */
+  public beginTouchTransform(clientX: number, clientY: number): TouchGizmoDrag | null {
+    const controls = this.controls;
+    const helper = this.helperObject;
+    const canvas = controls?.domElement;
+    if (!controls?.enabled || !canvas || !helper?.visible || controls.dragging) return null;
+
+    const pointerAt = (x: number, y: number, button: number) => {
+      const rect = canvas.getBoundingClientRect();
+      this.touchPointer.x = 2 * (x - rect.left) / rect.width - 1;
+      this.touchPointer.y = 1 - 2 * (y - rect.top) / rect.height;
+      this.touchPointer.button = button;
+      // Three's pointer helpers take NDC x/y and button, not a native PointerEvent.
+      return this.touchPointer as PointerEvent;
+    };
+    helper.updateMatrixWorld(true);
+    const pointer = pointerAt(clientX, clientY, 0);
+    controls.pointerHover(pointer);
+    if (controls.axis === null) return null;
+    helper.updateMatrixWorld(true); // Orient the drag plane for the newly picked axis.
+    controls.pointerDown(pointer);
+    if (!controls.dragging) return null;
+
+    const drag: TouchGizmoDrag = {
+      move: (x, y) => {
+        if (this.touchDrag === drag) controls.pointerMove(pointerAt(x, y, -1));
+      },
+      finish: (cancelled) => {
+        if (this.touchDrag !== drag) return;
+        this.touchDrag = null;
+        if (cancelled) {
+          this.dragStartTransform = null;
+          controls.reset();
+        }
+        controls.pointerUp(null);
+      },
+    };
+    this.touchDrag = drag;
+    return drag;
   }
 
   private applyMode(): void {

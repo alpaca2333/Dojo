@@ -4,6 +4,7 @@ import {
   DojoCharacterAsset,
   disposeCharacterAsset,
 } from '../assets/DojoAssetLoader';
+import { OrbitSurfaceIndex } from '../camera/OrbitSurfaceIndex';
 import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import { DebugDraw } from '../debug/DebugDraw';
 import { PhysicsWorld, TriggerOverlapEvent } from '../physics/PhysicsWorld';
@@ -139,6 +140,7 @@ export class DojoWorld {
   private readonly triggerEventsScratch: TriggerOverlapEvent[] = [];
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndcVec = new THREE.Vector2();
+  private readonly orbitSurfaces: OrbitSurfaceIndex | null;
 
   private skyRig: ProceduralSkyRig | null = null;
   private studioGroup: THREE.Group | null = null;
@@ -163,6 +165,7 @@ export class DojoWorld {
 
   constructor(options: DojoWorldOptions) {
     this.mode = options.mode;
+    this.orbitSurfaces = this.mode === 'edit' ? new OrbitSurfaceIndex() : null;
     this.renderer = options.renderer;
     this.lfpUniforms = options.lfpUniforms;
     this.studioBackdrop = Boolean(options.studioBackdrop);
@@ -655,6 +658,11 @@ export class DojoWorld {
     return out;
   }
 
+  public projectOrbitPivotToSurface(): void {
+    const distance = this.orbitSurfaces?.forwardHitDistance(this.editorCamera.camera);
+    if (distance != null) this.editorCamera.setPivotDistance(distance);
+  }
+
   public getEntityBounds(entityId: string): THREE.Box3 | null {
     const entity = this.entityMap.get(entityId);
     if (!entity) return null;
@@ -707,6 +715,8 @@ export class DojoWorld {
       sys.dispose();
     }
     this.lightningSystems.clear();
+    this.orbitSurfaces?.clear();
+    if (this.studioGroup && !this.disposed) this.orbitSurfaces?.add(this.studioGroup);
 
     for (const entity of this.entityOrder) {
       if (entity.loadedModelAsset) {
@@ -740,6 +750,7 @@ export class DojoWorld {
     const primComp = entity.getComponent('primitiveMesh');
     if (primComp && this.mode !== 'headless') {
       this.buildPrimitiveMesh(entity, primComp.props ?? {});
+      this.orbitSurfaces?.add(entity.visualGroup);
     }
 
     const modelComp = entity.getComponent('modelMesh');
@@ -762,6 +773,7 @@ export class DojoWorld {
               return;
             }
             if (entity.loadedModelAsset) {
+              this.orbitSurfaces?.remove(entity.loadedModelAsset.rootObject);
               disposeCharacterAsset(entity.loadedModelAsset);
             }
             entity.loadedModelAsset = asset;
@@ -784,6 +796,7 @@ export class DojoWorld {
             }
             tagEntityHierarchy(asset.rootObject, entity.id);
             entity.visualGroup.add(asset.rootObject);
+            this.orbitSurfaces?.add(asset.rootObject);
             this.onEntityModelLoaded?.(entity, asset);
           })
           .catch((err) => {
@@ -1071,6 +1084,7 @@ export class DojoWorld {
       }
       tagEntityHierarchy(showcase.pylonGroup, entity.id);
       entity.visualGroup.add(showcase.pylonGroup);
+      this.orbitSurfaces?.add(showcase.pylonGroup);
     }
     entity.visualGroup.add(sys.group);
     this.lightningSystems.set(entity.id, sys);
@@ -1211,6 +1225,7 @@ export class DojoWorld {
 
     this.studioGroup = group;
     this.scene.add(group);
+    this.orbitSurfaces?.add(floorDisc);
   }
 
   private updateSkyFollowCamera(): void {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { panOrbitTarget } from '../camera/panOrbitTarget';
 
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
@@ -111,6 +112,31 @@ export class EditorCameraController {
     this.camera.lookAt(this.target);
   }
 
+  public orbitByPixels(dx: number, dy: number): void {
+    this.yaw -= dx * 0.0065;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.0065, -1.45, 1.45);
+    this.syncFromOrbit();
+  }
+
+  public setPivotDistance(distance: number): void {
+    // The surface hit is on the view ray. Move the pivot only, not the eye or orientation.
+    this.distance = distance;
+    this.camera.getWorldDirection(this.target).multiplyScalar(distance).add(this.camera.position);
+  }
+
+  public dollyByFactor(factor: number): void {
+    // A projected pivot can start outside the usual range; don't jump it back on first zoom.
+    this.distance = THREE.MathUtils.clamp(
+      this.distance * factor, Math.min(0.8, this.distance), Math.max(120, this.distance),
+    );
+    this.syncFromOrbit();
+  }
+
+  public panByPixels(dx: number, dy: number, viewportHeight?: number): void {
+    panOrbitTarget(this.camera, this.target, this.distance, dx, dy, viewportHeight);
+    this.syncFromOrbit();
+  }
+
   public update(dt: number): void {
     if (!this._enabled || dt <= 0) return;
     if (this.dragMode !== 'fly') return;
@@ -182,13 +208,7 @@ export class EditorCameraController {
     this.lastY = e.clientY;
 
     if (this.dragMode === 'orbit') {
-      this.yaw -= dx * 0.0065;
-      this.pitch = THREE.MathUtils.clamp(
-        this.pitch + dy * 0.0065,
-        -1.45,
-        1.45,
-      );
-      this.syncFromOrbit();
+      this.orbitByPixels(dx, dy);
     } else if (this.dragMode === 'fly') {
       // Rotate camera in place around eye position
       const eye = this.camera.position.clone();
@@ -208,13 +228,7 @@ export class EditorCameraController {
       this.camera.position.copy(eye);
       this.camera.lookAt(this.target);
     } else if (this.dragMode === 'pan') {
-      const panScale = this.distance * 0.0016;
-      this.camera.getWorldDirection(_forward);
-      _right.crossVectors(_forward, _up).normalize();
-      const camUp = new THREE.Vector3().crossVectors(_right, _forward).normalize();
-      this.target.addScaledVector(_right, -dx * panScale);
-      this.target.addScaledVector(camUp, dy * panScale);
-      this.syncFromOrbit();
+      this.panByPixels(dx, dy);
     }
   };
 
@@ -233,9 +247,7 @@ export class EditorCameraController {
       );
       return;
     }
-    const factor = 1 + Math.sign(e.deltaY) * 0.12;
-    this.distance = THREE.MathUtils.clamp(this.distance * factor, 0.8, 120);
-    this.syncFromOrbit();
+    this.dollyByFactor(1 + Math.sign(e.deltaY) * 0.12);
   };
 
   private readonly onKeyDown = (e: KeyboardEvent) => {

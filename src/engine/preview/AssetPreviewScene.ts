@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { OrbitSurfaceIndex } from '../camera/OrbitSurfaceIndex';
+import { panOrbitTarget } from '../camera/panOrbitTarget';
 import { DebugDraw } from '../debug/DebugDraw';
 import {
   DojoCharacterAsset,
@@ -113,8 +115,6 @@ interface MultiActorPoolSlot {
 }
 
 const _offset = new THREE.Vector3();
-const _camRight = new THREE.Vector3();
-const _camUp = new THREE.Vector3();
 const _charWorldMat = new THREE.Matrix4();
 const _sockBoneCompMat = new THREE.Matrix4();
 const _sockLocalMat = new THREE.Matrix4();
@@ -215,6 +215,8 @@ export class AssetPreviewScene {
   private pitch = 0.22;
   private distance = 3.1;
   private readonly target = new THREE.Vector3(0, 0.96, 0);
+  private readonly followedPreviewPos = new THREE.Vector3();
+  private readonly orbitSurfaces = new OrbitSurfaceIndex();
   private dragMode: 'none' | 'orbit' | 'pan' = 'none';
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -337,6 +339,7 @@ export class AssetPreviewScene {
     floor.position.y = -0.03;
     floor.receiveShadow = true;
     stageGroup.add(floor);
+    this.orbitSurfaces.add(floor);
     this.vfxFloorMat = floorMat;
     this.vfxStageGroup = stageGroup;
 
@@ -545,6 +548,32 @@ export class AssetPreviewScene {
 
   // ==================== Studio Orbit / Pan / Zoom Camera ====================
 
+  public orbitByPixels(dx: number, dy: number): void {
+    this.yaw -= dx * 0.0065;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.0055, -0.55, 1.42);
+    this.updateCameraTransform();
+  }
+
+  public dollyByFactor(factor: number): void {
+    this.distance = THREE.MathUtils.clamp(
+      this.distance * factor, Math.min(0.65, this.distance), Math.max(24, this.distance),
+    );
+    this.updateCameraTransform();
+  }
+
+  public panByPixels(dx: number, dy: number, viewportHeight?: number): void {
+    panOrbitTarget(this.camera, this.target, this.distance, dx, dy, viewportHeight);
+    if (viewportHeight === undefined) this.target.y = THREE.MathUtils.clamp(this.target.y, 0.1, 3.0);
+    this.updateCameraTransform();
+  }
+
+  public projectOrbitPivotToSurface(): void {
+    const distance = this.orbitSurfaces.forwardHitDistance(this.camera);
+    if (distance === null) return;
+    this.distance = distance;
+    this.camera.getWorldDirection(this.target).multiplyScalar(distance).add(this.camera.position);
+  }
+
   private readonly onPointerDown = (e: PointerEvent) => {
     if (!this.cameraEnabled) return;
     // Allow Shift + RMB in dev mode to open browser DevTools context menu
@@ -569,22 +598,10 @@ export class AssetPreviewScene {
     this.lastPointerY = e.clientY;
 
     if (this.dragMode === 'orbit') {
-      this.yaw -= dx * 0.0065;
-      this.pitch = THREE.MathUtils.clamp(
-        this.pitch + dy * 0.0055,
-        -0.55,
-        1.42,
-      );
-    } else if (this.dragMode === 'pan') {
-      const panScale = this.distance * 0.0016;
-      this.camera.updateMatrixWorld();
-      _camRight.setFromMatrixColumn(this.camera.matrixWorld, 0);
-      _camUp.setFromMatrixColumn(this.camera.matrixWorld, 1);
-      this.target.addScaledVector(_camRight, -dx * panScale);
-      this.target.addScaledVector(_camUp, dy * panScale);
-      this.target.y = THREE.MathUtils.clamp(this.target.y, 0.1, 3.0);
+      this.orbitByPixels(dx, dy);
+    } else {
+      this.panByPixels(dx, dy);
     }
-    this.updateCameraTransform();
   };
 
   private readonly onPointerUp = (e: PointerEvent) => {
@@ -599,12 +616,7 @@ export class AssetPreviewScene {
   private readonly onWheel = (e: WheelEvent) => {
     if (!this.cameraEnabled) return;
     e.preventDefault();
-    this.distance = THREE.MathUtils.clamp(
-      this.distance * Math.exp(e.deltaY * 0.0012),
-      0.65,
-      24.0,
-    );
-    this.updateCameraTransform();
+    this.dollyByFactor(Math.exp(e.deltaY * 0.0012));
   };
 
   private readonly onContextMenu = (e: MouseEvent) => {
@@ -625,6 +637,7 @@ export class AssetPreviewScene {
     this.pitch = pitch;
     this.distance = distance;
     this.target.set(this.previewCharPos.x, 0.96, this.previewCharPos.z);
+    this.followedPreviewPos.copy(this.previewCharPos);
     this.updateCameraTransform();
   }
 
@@ -642,6 +655,7 @@ export class AssetPreviewScene {
     this.pitch = state.pitch;
     this.distance = state.distance;
     this.target.set(state.target[0], state.target[1], state.target[2]);
+    this.followedPreviewPos.copy(this.previewCharPos);
     this.updateCameraTransform();
   }
 
@@ -680,6 +694,7 @@ export class AssetPreviewScene {
     const prevPaused = this.paused;
 
     const prev = this.characterAsset;
+    if (prev) this.orbitSurfaces.remove(prev.rootObject);
     this.characterRoot.clear();
     if (prev && prev !== asset) {
       disposeCharacterAsset(prev);
@@ -690,6 +705,7 @@ export class AssetPreviewScene {
       normalizeRoughnessToLFP: true,
     });
     this.characterRoot.add(asset.rootObject);
+    this.orbitSurfaces.add(asset.rootObject);
 
     this.notifyRunner.reset(this.notifyCallbacks, true);
     this.animPlayer = new AnimPlayer(asset.skeleton, asset.clips);
@@ -755,6 +771,7 @@ export class AssetPreviewScene {
       slotRoot.add(clonedModel);
       slotRoot.visible = false;
       this.multiPreviewGroup.add(slotRoot);
+      this.orbitSurfaces.add(clonedModel);
 
       const dummySpec = this.multiPreviewSpecs[0];
       const slot: MultiActorPoolSlot = {
@@ -783,6 +800,7 @@ export class AssetPreviewScene {
       for (const sm of slot.skinnedMeshes) {
         sm.skeleton?.dispose();
       }
+      this.orbitSurfaces.remove(slot.root);
       this.multiPreviewGroup.remove(slot.root);
     }
     this.multiActorPool.length = 0;
@@ -1069,6 +1087,7 @@ export class AssetPreviewScene {
     }
     if (!this.previewPipeline) {
       this.previewPipeline = new AnimPipeline(doc);
+      this.followedPreviewPos.copy(this.previewCharPos);
     } else {
       this.previewPipeline.loadBlueprint(doc);
     }
@@ -1326,9 +1345,15 @@ export class AssetPreviewScene {
           this.characterAsset.meta,
         );
       }
-      this.target.x = this.previewCharPos.x;
-      this.target.z = this.previewCharPos.z;
-      this.updateCameraTransform();
+      // Follow root motion without overwriting the orbit target placed by panning.
+      const dx = this.previewCharPos.x - this.followedPreviewPos.x;
+      const dz = this.previewCharPos.z - this.followedPreviewPos.z;
+      if (dx || dz) {
+        this.target.x += dx;
+        this.target.z += dz;
+        this.followedPreviewPos.copy(this.previewCharPos);
+        this.updateCameraTransform();
+      }
       this.previewEvalCtx.dt = simDt;
       this.previewEvalCtx.physics = null;
       this.previewEvalCtx.characterCollider = undefined;
@@ -1528,6 +1553,7 @@ export class AssetPreviewScene {
     this.vfxRuntime.dispose();
     this.skyRig?.dispose();
     this.skyRig = null;
+    this.orbitSurfaces.clear();
     disposeCharacterAsset(this.characterAsset);
     this.characterAsset = null;
   }

@@ -2600,6 +2600,32 @@ export class DojoEngine {
     this.rebuildAndNotifySnapshot();
   }
 
+  private getNavigableEditorWorld(): DojoWorld | null {
+    if (!this.isInSceneWorldMode()) return null;
+    const session = this.getActiveSceneSession();
+    if (session?.playState === 'edit' && !session.viewportTools.isDragging()) {
+      return session.editWorld;
+    }
+    return null;
+  }
+
+  public orbitEditorCamera(dx: number, dy: number): void {
+    const camera = this.isInPreviewMode() ? this.previewScene : this.getNavigableEditorWorld()?.editorCamera;
+    camera?.orbitByPixels(dx, dy);
+  }
+
+  public panDollyEditorCamera(dx: number, dy: number, factor: number, viewportHeight: number): void {
+    const world = this.getNavigableEditorWorld();
+    const preview = this.isInPreviewMode() ? this.previewScene : null;
+    const camera = world?.editorCamera ?? preview;
+    if (!camera) return;
+    if (factor !== 1) camera.dollyByFactor(factor);
+    if (dx || dy) {
+      camera.panByPixels(dx, dy, viewportHeight);
+      (world ?? preview)?.projectOrbitPivotToSurface();
+    }
+  }
+
   public mountPreviewCharacter(
     asset: DojoCharacterAsset,
     preserveClip = false,
