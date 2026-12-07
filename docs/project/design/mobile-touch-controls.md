@@ -31,7 +31,7 @@ const isMobile =
 - `pointer: coarse` + `hover: none` 表示主输入设备是触摸而非鼠标；带触摸屏但主指针为鼠标的二合一笔电仍进入桌面编辑器。
 - 同时要求视口 `max-width: 1024px`：即使某台触屏 PC 的输入设备报告 coarse / 无 hover，桌面大屏也不会进入移动外壳（手机横竖屏与常见平板仍覆盖）。
 - 监听指针与尺寸媒体查询的 `change` 以及 `orientationchange`，Chrome DevTools 设备模拟切换、窗口缩放时无需刷新。
-- 调试覆盖参数（仅影响前端外壳，不改变引擎行为）：
+- 调试覆盖参数（切换桌面编辑与移动试玩入口，不改变场景运行规则）：
   - `?mobile=1`：设备模拟时强制移动端外壳（仍受 `max-width: 1024px` 尺寸守卫约束）；
   - `?mobile=0`：强制桌面外壳。
 - **普通桌面（鼠标 / 触控板）不会渲染移动外壳或摇杆**。若在电脑上看到摇杆，检查地址栏是否残留 `?mobile=1`，或关闭 DevTools 的设备模拟。
@@ -52,10 +52,9 @@ if (isMobile) {
 ```
 
 - **不挂载** `DojoDockWorkspace`、资产浏览器、Inspector 与任何资产编辑器页签，因此移动端没有 Dock 布局开销，也没有 20Hz 快照驱动的无关面板重绘。
-- `MobileViewportShell` 仅渲染一个 `ViewportPanel mode="playground" chromeless`：
-  - `chromeless` 隐藏视口工具栏、调试 Show 菜单与 Motion Matching 选择器 HUD；
-  - 保留 `ScreenMessageOverlay`，加载失败 / 指针锁定等引擎提示仍可见。
-- WebGL canvas 仍由 `DojoEngine.attachViewport()` 挂载，与桌面共用同一引擎与预览生命周期。
+- `MobileViewportShell` 加载 `DEFAULT_SCENE_PATH`（`scenes/Playground.dscene.json`），通过 `openSceneSession` → `activateSceneSession` → `enterPlayMode` 自动进入试玩，不再初始化硬编码的旧 Playground。手机因此与桌面点击 Play 一样使用场景里的实体、预制体、脚本和角色动画配置，无需维护第二份关卡。
+- 试玩会话使用独立 ID，不与同一资产的桌面编辑页签共用。外壳卸载时中止启动并释放会话和 PIE 世界；加载失败显示错误，不回退到旧 Playground。
+- `ViewportPanel mode="scene_editor" chromeless` 继续通过 `DojoEngine.attachViewport()` 挂载共享画布。`chromeless` 保留 `ScreenMessageOverlay`，但不挂载视口工具栏、编辑手势和桌面的 PIE 触屏 HUD；移动外壳在场景运行且存在可控角色后自行显示触控控件。
 - 移动端 CSS（`src/styles/mobile-controls.css`）：
   - 全屏 `100%` + `#000` 背景，`overscroll-behavior: none`；
   - canvas、摇杆与步态控件 `touch-action: none/manipulation`，禁止滚动、双指缩放与下拉刷新；
@@ -81,7 +80,7 @@ if (isMobile) {
 
 - 鼠标或触控板的指针移动、按下或滚轮隐藏 HUD，立刻清掉摇杆方向；用 `PointerEvent.pointerType` 区分输入，触摸后合成的传统鼠标事件不会把 HUD 隐藏。再触摸视口可重新显示，当前 PIE 内保留步态选择。
 - 停止 PIE 或离开活动视口时卸载监听及 HUD；重新进入从隐藏状态开始。切换状态归属视口 UI，不写入引擎运行态。
-- 控件在画布容器内布局，矮视口使用紧凑尺寸。仅控件本身接收点击，其他区域仍可与画布交互；移动端独立试玩外壳继续常驻显示控件。
+- 控件在画布容器内布局，矮视口使用紧凑尺寸。仅控件本身接收点击，其他区域仍可与画布交互；移动端独立试玩外壳有可控角色时直接显示控件，不等待首次触摸。
 
 ## 4. 触屏移动输入
 

@@ -30,7 +30,7 @@ export interface ViewportPanelProps {
   isActive?: boolean;
   extraLeftControls?: React.ReactNode;
   extraRightControls?: React.ReactNode;
-  /** Touch/mobile shell: keep only the 3D canvas, hide toolbar and debug HUDs. */
+  /** Standalone view: the shell owns the controls; keep only the canvas and screen messages. */
   chromeless?: boolean;
   onCanvasPointerDown?: (
     e: React.PointerEvent<HTMLDivElement>,
@@ -77,7 +77,8 @@ export function ViewportPanel({
   const effectiveActive = (isActive ?? true) && tabIsActive;
   const isWorldEditor = mode === 'scene_editor' || mode === 'prefab_editor';
   const isPieViewport = effectiveActive && isWorldEditor && snap.playState !== 'edit';
-  const touchEnabled = effectiveActive && mode !== 'playground' && !isPieViewport;
+  const touchEnabled =
+    effectiveActive && !chromeless && mode !== 'playground' && !isPieViewport;
   const touchHandlers = useEditorViewportTouch(engine, touchEnabled, hostRef, isWorldEditor, onCanvasTap);
 
   useEffect(() => {
@@ -263,7 +264,7 @@ export function ViewportPanel({
       if (hostRef.current) {
         onCanvasPointerDown?.(e, hostRef.current);
       }
-      if (mode === 'playground') return;
+      if (chromeless || mode === 'playground') return;
       if (
         (mode === 'scene_editor' || mode === 'prefab_editor') &&
         snap.playState !== 'edit'
@@ -331,6 +332,7 @@ export function ViewportPanel({
       window.addEventListener('pointercancel', onCancel, true);
     },
     [
+      chromeless,
       mode,
       snap.playState,
       onCanvasPointerDown,
@@ -418,7 +420,7 @@ export function ViewportPanel({
         }}
       >
         <ScreenMessageOverlay engine={engine} />
-        {isPieViewport && (
+        {!chromeless && isPieViewport && (
           <PieTouchControls
             key={snap.activeSceneSessionId}
             engine={engine}

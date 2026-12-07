@@ -406,7 +406,7 @@ export class DojoEngine {
   private lastPixelRatio = 0;
   private readonly renderer: THREE.WebGLRenderer;
 
-  // World 1: Legacy Standalone Playground Game World (Mobile / standalone shell)
+  // World 1: Legacy Standalone Playground Game World (explicit eagerPlayground callers)
   private readonly scene = new THREE.Scene();
   private readonly springArm: SpringArmCamera;
   private readonly debugDraw = new DebugDraw(14000);
@@ -861,7 +861,7 @@ export class DojoEngine {
   }
 
   /**
-   * Initializes the legacy standalone Playground world (used by MobileViewportShell).
+   * Initializes the legacy standalone Playground world. The mobile shell uses scene PIE instead.
    * On desktop Scene Editor, physics / character / Motion Matching are loaded lazily
    * on-demand ONLY when entering PIE on a scene that contains a playable character.
    */
