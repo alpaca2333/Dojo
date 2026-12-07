@@ -1,6 +1,5 @@
 #![allow(dead_code)]
 use bevy::{
-    asset::embedded_asset,
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
     render::{
@@ -179,8 +178,16 @@ pub struct LightningMaterialPlugin;
 
 impl Plugin for LightningMaterialPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "shaders/lightning_arc.wgsl");
-        embedded_asset!(app, "shaders/lightning_flare.wgsl");
+        crate::register_embedded_shader(
+            app,
+            "shaders/lightning_arc.wgsl",
+            include_bytes!("shaders/lightning_arc.wgsl"),
+        );
+        crate::register_embedded_shader(
+            app,
+            "shaders/lightning_flare.wgsl",
+            include_bytes!("shaders/lightning_flare.wgsl"),
+        );
         app.add_plugins((
             MaterialPlugin::<LightningArcMaterial>::default(),
             MaterialPlugin::<LightningFlareMaterial>::default(),

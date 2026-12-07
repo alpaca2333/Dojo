@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 use crate::camera::DOJO_ACES_PRE_EXPOSURE;
 use bevy::{
-    asset::embedded_asset,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderRef, ShaderType},
@@ -173,7 +172,11 @@ pub struct LfpStylePlugin;
 
 impl Plugin for LfpStylePlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "shaders/lfp_style.wgsl");
+        crate::register_embedded_shader(
+            app,
+            "shaders/lfp_style.wgsl",
+            include_bytes!("shaders/lfp_style.wgsl"),
+        );
         app.init_resource::<LfpStyleGlobalSettings>()
             .add_plugins(MaterialPlugin::<LfpStyleMaterial>::default())
             .add_systems(

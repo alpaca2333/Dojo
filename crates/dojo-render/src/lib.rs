@@ -20,6 +20,20 @@ pub mod vfx_particle_batch;
 
 use bevy::prelude::*;
 
+/// Registers a WGSL shader into Bevy's `embedded://` asset registry using explicit forward-slash
+/// paths instead of `bevy::asset::embedded_asset!`.
+///
+/// On Windows hosts targeting `wasm32-unknown-unknown`, `file!()` expands with backslashes
+/// (`crates\\dojo-render\\src\\...`), which `std::path::Path` on wasm32 treats as a single filename
+/// component and causes `_embedded_asset_path` to panic at startup.
+pub(crate) fn register_embedded_shader(app: &mut App, rel_path: &str, bytes: &'static [u8]) {
+    let embedded = app
+        .world_mut()
+        .resource_mut::<bevy::asset::io::embedded::EmbeddedAssetRegistry>();
+    let asset_path = std::path::PathBuf::from(format!("dojo_render/{rel_path}"));
+    embedded.insert_asset(std::path::PathBuf::new(), &asset_path, bytes);
+}
+
 pub use camera::{
     apply_world_fog_to_camera, spawn_dojo_camera, srgb_to_aces_pre_exposed_color,
     DojoCameraPlugin, DojoOrbitCamera, DOJO_ACES_PRE_EXPOSURE,

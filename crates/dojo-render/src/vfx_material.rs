@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 use bevy::{
-    asset::{embedded_asset, load_internal_asset},
+    asset::load_internal_asset,
     ecs::system::{lifetimeless::SRes, SystemParamItem},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
@@ -306,7 +306,11 @@ pub struct VfxUberPlugin;
 
 impl Plugin for VfxUberPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "shaders/vfx_uber.wgsl");
+        crate::register_embedded_shader(
+            app,
+            "shaders/vfx_uber.wgsl",
+            include_bytes!("shaders/vfx_uber.wgsl"),
+        );
         load_internal_asset!(
             app,
             BILLBOARD_VERTEX,

@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 use crate::camera::DOJO_ACES_PRE_EXPOSURE;
 use bevy::{
-    asset::embedded_asset,
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
     render::{
@@ -101,7 +100,11 @@ pub struct ProceduralSkyPlugin;
 
 impl Plugin for ProceduralSkyPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "shaders/procedural_sky.wgsl");
+        crate::register_embedded_shader(
+            app,
+            "shaders/procedural_sky.wgsl",
+            include_bytes!("shaders/procedural_sky.wgsl"),
+        );
         app.add_plugins(MaterialPlugin::<ProceduralSkyMaterial>::default());
     }
 }
