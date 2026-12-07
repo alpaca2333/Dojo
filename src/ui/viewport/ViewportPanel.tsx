@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type {
   DebugFlags,
   DojoEngine,
@@ -23,6 +23,15 @@ import { CharacterChooserDebugOverlay } from './CharacterChooserDebugOverlay';
 import { ScreenMessageOverlay } from './ScreenMessageOverlay';
 import { useEditorViewportTouch } from './useEditorViewportTouch';
 import { useNativeWasmViewport } from './useNativeWasmViewport';
+
+const ViewportFpsBadge = React.memo(function ViewportFpsBadge({
+  engine,
+}: {
+  engine: DojoEngine;
+}) {
+  const fps = useSyncExternalStore(engine.subscribeFps, engine.getFps);
+  return <span className="dojo-viewport-fps">{fps} FPS</span>;
+});
 
 export interface ViewportPanelProps {
   engine: DojoEngine;
@@ -407,7 +416,7 @@ export function ViewportPanel({
                 <IconCameraReset size={13} />
               </button>
             </RichTooltip>
-            <span className="dojo-viewport-fps">{snap.fps} FPS</span>
+            <ViewportFpsBadge engine={engine} />
           </div>
         </div>
       )}

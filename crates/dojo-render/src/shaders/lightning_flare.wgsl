@@ -1,6 +1,6 @@
 #import bevy_pbr::{
     mesh_functions::get_world_from_local,
-    mesh_view_bindings::view,
+    mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
 }
 
@@ -69,7 +69,7 @@ fn fragment(in: FlareVertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let u_time = flare.params.x;
+    let u_time = globals.time + flare.params.x;
     let u_fog_density = flare.params.y;
     let u_intensity = flare.core_color.w;
     let hdr_scale = flare.mid_color.w;

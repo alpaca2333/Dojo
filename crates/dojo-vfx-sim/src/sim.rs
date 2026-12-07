@@ -1,6 +1,9 @@
 use crate::{
     document::{VfxDocument, VfxLayerDoc},
-    expr::{eval_color_expr, eval_scalar_expr, eval_vec3_expr, srgb_to_linear, VfxParamMap},
+    expr::{
+        eval_color_expr, eval_scalar_expr, eval_vec3_expr, srgb_to_linear, CompiledColorExpr,
+        CompiledScalarExpr, VfxParamMap,
+    },
     prng::VfxPrng,
 };
 use dojo_schema::parse_hex_color_srgb;
@@ -240,6 +243,91 @@ impl Default for RibbonTrailState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomDataSlot {
+    Custom1X,
+    Custom1Y,
+    Custom1Z,
+    Custom1W,
+    Custom2X,
+    Custom2Y,
+    Custom2Z,
+    Custom2W,
+}
+
+#[derive(Debug, Clone)]
+pub enum CompiledUpdateModule {
+    SizeOverLife(CompiledScalarExpr),
+    ColorOverLife(CompiledColorExpr),
+    RotationOverLife {
+        axis: Vec3,
+        angular_vel_deg: CompiledScalarExpr,
+    },
+    CustomDataOverLife {
+        slot: CustomDataSlot,
+        expr: CompiledScalarExpr,
+    },
+}
+
+fn compile_layer_update_modules(
+    layer: &VfxLayerDoc,
+    params: &VfxParamMap,
+) -> Vec<CompiledUpdateModule> {
+    let mut dummy_rng = VfxPrng::new(1);
+    let mut out = Vec::with_capacity(layer.update.len());
+    for module in &layer.update {
+        let Some(mtype) = module.get("type").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        match mtype {
+            "sizeOverLife" => {
+                out.push(CompiledUpdateModule::SizeOverLife(
+                    CompiledScalarExpr::compile(Some(module), params, 1.0),
+                ));
+            }
+            "colorOverLife" => {
+                out.push(CompiledUpdateModule::ColorOverLife(
+                    CompiledColorExpr::compile(Some(module), params),
+                ));
+            }
+            "rotationOverLife" => {
+                let axis = eval_vec3_expr(
+                    module.get("axis"),
+                    0.0,
+                    params,
+                    &mut dummy_rng,
+                    Vec3::Y,
+                )
+                .normalize_or_zero();
+                let angular_vel_deg =
+                    CompiledScalarExpr::compile(module.get("angularVelDeg"), params, 0.0);
+                out.push(CompiledUpdateModule::RotationOverLife {
+                    axis,
+                    angular_vel_deg,
+                });
+            }
+            "customDataOverLife" => {
+                let slot = match module.get("slot").and_then(|v| v.as_str()) {
+                    Some("custom1.y") => CustomDataSlot::Custom1Y,
+                    Some("custom1.z") => CustomDataSlot::Custom1Z,
+                    Some("custom1.w") => CustomDataSlot::Custom1W,
+                    Some("custom2.x") => CustomDataSlot::Custom2X,
+                    Some("custom2.y") => CustomDataSlot::Custom2Y,
+                    Some("custom2.z") => CustomDataSlot::Custom2Z,
+                    Some("custom2.w") => CustomDataSlot::Custom2W,
+                    _ => CustomDataSlot::Custom1X,
+                };
+                out.push(CompiledUpdateModule::CustomDataOverLife {
+                    slot,
+                    expr: CompiledScalarExpr::compile(Some(module), params, 0.0),
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct LayerSimState {
     pub layer_index: usize,
@@ -258,6 +346,8 @@ pub struct LayerSimState {
     pub eval_scale: Vec3,
     pub eval_light_intensity: f32,
     pub eval_light_color: [f32; 3],
+    pub compiled_color: CompiledColorExpr,
+    pub compiled_updates: Vec<CompiledUpdateModule>,
 }
 
 fn eval_layer_transform(
@@ -349,6 +439,8 @@ impl VfxInstanceSim {
                     eval_scale: Vec3::ONE,
                     eval_light_intensity: 0.0,
                     eval_light_color: [1.0, 1.0, 1.0],
+                    compiled_color: CompiledColorExpr::compile(l.color.as_ref(), &params),
+                    compiled_updates: compile_layer_update_modules(l, &params),
                 }
             })
             .collect();
@@ -370,6 +462,12 @@ impl VfxInstanceSim {
 
     pub fn set_param_override(&mut self, key: &str, value: Value) {
         self.params.insert(key.to_string(), value);
+        for (idx, lstate) in self.layers.iter_mut().enumerate() {
+            if let Some(ldoc) = self.doc.layers.get(idx) {
+                lstate.compiled_color = CompiledColorExpr::compile(ldoc.color.as_ref(), &self.params);
+                lstate.compiled_updates = compile_layer_update_modules(ldoc, &self.params);
+            }
+        }
     }
 
     /// Editor-only kick arc ported 1:1 from `VfxInstance.ts::applyPreviewKickArc`.
@@ -484,6 +582,8 @@ impl VfxInstanceSim {
                 continue;
             }
 
+            let compiled_color = &layer_state.compiled_color;
+            let compiled_updates = &layer_state.compiled_updates;
             if let Some(ref mut pool) = layer_state.pool {
                 let emitter_world_origin = owner_origin + owner_rot * (eval_pos * self.scale);
 
@@ -749,31 +849,19 @@ impl VfxInstanceSim {
                         pool.rot[i] += pool.rot_vel[i] * eff_dt;
                     }
 
-                    // Evaluate per-particle update curves (always runs, including t = 0)
+                    // Evaluate per-particle update curves via pre-compiled expressions (zero JSON/hex/powf on hot path)
                     if !has_modules {
-                        pool.color[i] =
-                            eval_color_expr(layer_doc.color.as_ref(), norm_age, &self.params);
+                        pool.color[i] = compiled_color.eval(norm_age);
                     } else {
                         let mut cur_size = pool.base_size[i];
                         let mut cur_color = pool.base_color[i];
-                        for module in &layer_doc.update {
-                            let Some(mtype) = module.get("type").and_then(|v| v.as_str()) else {
-                                continue;
-                            };
-                            match mtype {
-                                "sizeOverLife" => {
-                                    let mul = eval_scalar_expr(
-                                        Some(module),
-                                        norm_age,
-                                        &self.params,
-                                        &mut self.rng,
-                                        1.0,
-                                    );
-                                    cur_size = pool.base_size[i] * mul;
+                        for module in compiled_updates.iter() {
+                            match module {
+                                CompiledUpdateModule::SizeOverLife(expr) => {
+                                    cur_size = pool.base_size[i] * expr.eval(norm_age, &mut self.rng);
                                 }
-                                "colorOverLife" => {
-                                    let grad =
-                                        eval_color_expr(Some(module), norm_age, &self.params);
+                                CompiledUpdateModule::ColorOverLife(expr) => {
+                                    let grad = expr.eval(norm_age);
                                     cur_color = [
                                         pool.base_color[i][0] * grad[0],
                                         pool.base_color[i][1] * grad[1],
@@ -781,54 +869,37 @@ impl VfxInstanceSim {
                                         pool.base_color[i][3] * grad[3],
                                     ];
                                 }
-                                "rotationOverLife" => {
+                                CompiledUpdateModule::RotationOverLife {
+                                    axis,
+                                    angular_vel_deg,
+                                } => {
                                     if eff_dt > 0.0 {
-                                        let axis = eval_vec3_expr(
-                                            module.get("axis"),
-                                            norm_age,
-                                            &self.params,
-                                            &mut self.rng,
-                                            Vec3::Y,
-                                        )
-                                        .normalize_or_zero();
-                                        let deg_per_sec = eval_scalar_expr(
-                                            module.get("angularVelDeg"),
-                                            norm_age,
-                                            &self.params,
-                                            &mut self.rng,
-                                            0.0,
-                                        );
+                                        let deg_per_sec =
+                                            angular_vel_deg.eval(norm_age, &mut self.rng);
                                         if deg_per_sec.abs() > 1e-4 {
                                             let d_angle = (deg_per_sec * eff_dt).to_radians();
                                             pool.rot[i] += d_angle;
                                             if axis.length_squared() > 0.01 {
-                                                let delta_q = Quat::from_axis_angle(axis, d_angle);
+                                                let delta_q = Quat::from_axis_angle(*axis, d_angle);
                                                 pool.orientation[i] =
                                                     (pool.orientation[i] * delta_q).normalize();
                                             }
                                         }
                                     }
                                 }
-                                "customDataOverLife" => {
-                                    let val = eval_scalar_expr(
-                                        Some(module),
-                                        norm_age,
-                                        &self.params,
-                                        &mut self.rng,
-                                        0.0,
-                                    );
-                                    match module.get("slot").and_then(|v| v.as_str()) {
-                                        Some("custom1.y") => pool.custom1[i][1] = val,
-                                        Some("custom1.z") => pool.custom1[i][2] = val,
-                                        Some("custom1.w") => pool.custom1[i][3] = val,
-                                        Some("custom2.x") => pool.custom2[i][0] = val,
-                                        Some("custom2.y") => pool.custom2[i][1] = val,
-                                        Some("custom2.z") => pool.custom2[i][2] = val,
-                                        Some("custom2.w") => pool.custom2[i][3] = val,
-                                        _ => pool.custom1[i][0] = val,
+                                CompiledUpdateModule::CustomDataOverLife { slot, expr } => {
+                                    let val = expr.eval(norm_age, &mut self.rng);
+                                    match slot {
+                                        CustomDataSlot::Custom1X => pool.custom1[i][0] = val,
+                                        CustomDataSlot::Custom1Y => pool.custom1[i][1] = val,
+                                        CustomDataSlot::Custom1Z => pool.custom1[i][2] = val,
+                                        CustomDataSlot::Custom1W => pool.custom1[i][3] = val,
+                                        CustomDataSlot::Custom2X => pool.custom2[i][0] = val,
+                                        CustomDataSlot::Custom2Y => pool.custom2[i][1] = val,
+                                        CustomDataSlot::Custom2Z => pool.custom2[i][2] = val,
+                                        CustomDataSlot::Custom2W => pool.custom2[i][3] = val,
                                     }
                                 }
-                                _ => {}
                             }
                         }
                         pool.size[i] = cur_size;

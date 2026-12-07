@@ -1189,12 +1189,43 @@ fn ensure_gizmo_visuals(
     visuals.scale_parts = scale_parts;
 }
 
+fn set_gizmo_vis_diff(
+    entity: Entity,
+    target: Visibility,
+    xforms: &mut Query<(&mut Transform, &mut Visibility)>,
+    commands: &mut Commands,
+) {
+    if let Ok((_, mut vis)) = xforms.get_mut(entity) {
+        if *vis != target {
+            *vis = target;
+        }
+    } else {
+        commands.entity(entity).insert(target);
+    }
+}
+
+fn set_gizmo_xform_diff(
+    entity: Entity,
+    target: Transform,
+    xforms: &mut Query<(&mut Transform, &mut Visibility)>,
+    commands: &mut Commands,
+) {
+    if let Ok((mut tr, _)) = xforms.get_mut(entity) {
+        if *tr != target {
+            *tr = target;
+        }
+    } else {
+        commands.entity(entity).insert(target);
+    }
+}
+
 fn update_parts_style_and_cull(
     parts: &[GizmoPart],
     eye_local: Vec3,
     cull_grazing: bool,
     hovered: Option<GizmoAxis>,
     active: Option<GizmoAxis>,
+    xforms: &mut Query<(&mut Transform, &mut Visibility)>,
     commands: &mut Commands,
     std_mats: &mut Assets<StandardMaterial>,
 ) {
@@ -1202,11 +1233,16 @@ fn update_parts_style_and_cull(
     let highlight = active.or(hovered);
     for part in parts {
         let visible = !cull_grazing || linear_handle_visible(part.axis, eye_local);
-        commands.entity(part.entity).insert(if visible {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        set_gizmo_vis_diff(
+            part.entity,
+            if visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+            xforms,
+            commands,
+        );
 
         let lit = highlight == Some(part.axis)
             || matches!(
@@ -1236,6 +1272,7 @@ fn sync_gizmo_visuals(
     mut visuals: ResMut<GizmoVisualEntities>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut std_mats: ResMut<Assets<StandardMaterial>>,
+    mut xforms: Query<(&mut Transform, &mut Visibility)>,
 ) {
     ensure_gizmo_visuals(
         &mut visuals,
@@ -1253,45 +1290,53 @@ fn sync_gizmo_visuals(
     };
 
     if !snap.visible || state.mode == GizmoModeDoc::Select {
-        commands.entity(root).insert(Visibility::Hidden);
+        set_gizmo_vis_diff(root, Visibility::Hidden, &mut xforms, &mut commands);
         return;
     }
 
-    commands.entity(root).insert((
-        Transform {
-            translation: snap.origin,
-            rotation: snap.basis,
-            scale: Vec3::splat(snap.scale),
-        },
-        Visibility::Visible,
-    ));
+    let root_tr = Transform {
+        translation: snap.origin,
+        rotation: snap.basis,
+        scale: Vec3::splat(snap.scale),
+    };
+    set_gizmo_xform_diff(root, root_tr, &mut xforms, &mut commands);
+    set_gizmo_vis_diff(root, Visibility::Visible, &mut xforms, &mut commands);
 
     if let Some(tg) = visuals.translate_group {
-        commands
-            .entity(tg)
-            .insert(if state.mode == GizmoModeDoc::Translate {
+        set_gizmo_vis_diff(
+            tg,
+            if state.mode == GizmoModeDoc::Translate {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            });
+            },
+            &mut xforms,
+            &mut commands,
+        );
     }
     if let Some(rg) = visuals.rotate_group {
-        commands
-            .entity(rg)
-            .insert(if state.mode == GizmoModeDoc::Rotate {
+        set_gizmo_vis_diff(
+            rg,
+            if state.mode == GizmoModeDoc::Rotate {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            });
+            },
+            &mut xforms,
+            &mut commands,
+        );
     }
     if let Some(sg) = visuals.scale_group {
-        commands
-            .entity(sg)
-            .insert(if state.mode == GizmoModeDoc::Scale {
+        set_gizmo_vis_diff(
+            sg,
+            if state.mode == GizmoModeDoc::Scale {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            });
+            },
+            &mut xforms,
+            &mut commands,
+        );
     }
 
     let eye_local = (snap.basis.inverse() * (snap.cam_pos - snap.origin)).normalize_or_zero();
@@ -1307,15 +1352,21 @@ fn sync_gizmo_visuals(
                 } else {
                     facing_rotation
                 };
-            commands
-                .entity(part.entity)
-                .insert(Transform::from_rotation(rotation));
+            set_gizmo_xform_diff(
+                part.entity,
+                Transform::from_rotation(rotation),
+                &mut xforms,
+                &mut commands,
+            );
         }
         if let Some(guide) = visuals.rotate_guide {
             // Keep the neutral guide behind a coincident axis arc when viewed head-on.
-            commands.entity(guide).insert(
+            set_gizmo_xform_diff(
+                guide,
                 Transform::from_translation(-view_normal * (2.0 * STEM_RADIUS))
                     .with_rotation(facing_rotation),
+                &mut xforms,
+                &mut commands,
             );
         }
     }
@@ -1327,6 +1378,7 @@ fn sync_gizmo_visuals(
                 true,
                 state.hovered_axis,
                 state.active_axis,
+                &mut xforms,
                 &mut commands,
                 &mut std_mats,
             );
@@ -1338,6 +1390,7 @@ fn sync_gizmo_visuals(
                 false,
                 state.hovered_axis,
                 state.active_axis,
+                &mut xforms,
                 &mut commands,
                 &mut std_mats,
             );
@@ -1349,6 +1402,7 @@ fn sync_gizmo_visuals(
                 true,
                 state.hovered_axis,
                 state.active_axis,
+                &mut xforms,
                 &mut commands,
                 &mut std_mats,
             );

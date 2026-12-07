@@ -265,3 +265,197 @@ pub fn eval_color_expr(expr: Option<&Value>, t: f32, params: &VfxParamMap) -> [f
     }
     [1.0, 1.0, 1.0, 1.0]
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurveInterp {
+    Linear,
+    Smooth,
+    Step,
+}
+
+/// Pre-compiled scalar expression avoiding per-particle `serde_json::Value` traversal on the hot path.
+#[derive(Debug, Clone)]
+pub enum CompiledScalarExpr {
+    Const(f32),
+    Range(f32, f32),
+    Curve {
+        interp: CurveInterp,
+        keys: Vec<(f32, f32)>,
+    },
+}
+
+impl CompiledScalarExpr {
+    pub fn compile(expr: Option<&Value>, params: &VfxParamMap, default: f32) -> Self {
+        let Some(v) = expr else {
+            return Self::Const(default);
+        };
+        if let Some(n) = v.as_f64() {
+            return Self::Const(n as f32);
+        }
+        if let Some(s) = v.as_str() {
+            if let Some(pname) = s.strip_prefix("$param.") {
+                if let Some(pv) = params.get(pname).and_then(|x| x.as_f64()) {
+                    return Self::Const(pv as f32);
+                }
+            }
+            return Self::Const(default);
+        }
+        if let Some(obj) = v.as_object() {
+            if let Some(range) = obj.get("range").and_then(|r| r.as_array()) {
+                if range.len() >= 2 {
+                    let a = range[0].as_f64().unwrap_or(default as f64) as f32;
+                    let b = range[1].as_f64().unwrap_or(default as f64) as f32;
+                    return Self::Range(a, b);
+                }
+            }
+            if let Some(curve) = obj.get("curve").and_then(|c| c.as_array()) {
+                let interp = match obj.get("interp").and_then(|i| i.as_str()) {
+                    Some("step") => CurveInterp::Step,
+                    Some("smooth") => CurveInterp::Smooth,
+                    _ => CurveInterp::Linear,
+                };
+                let mut keys = Vec::with_capacity(curve.len());
+                for kv in curve {
+                    if let Some(arr) = kv.as_array() {
+                        if let (Some(kt), Some(kv_num)) =
+                            (arr.first().and_then(|x| x.as_f64()), arr.get(1).and_then(|x| x.as_f64()))
+                        {
+                            keys.push((kt as f32, kv_num as f32));
+                        }
+                    }
+                }
+                if keys.is_empty() {
+                    return Self::Const(default);
+                }
+                if keys.len() == 1 {
+                    return Self::Const(keys[0].1);
+                }
+                return Self::Curve { interp, keys };
+            }
+        }
+        Self::Const(default)
+    }
+
+    #[inline]
+    pub fn eval(&self, t: f32, rng: &mut VfxPrng) -> f32 {
+        match self {
+            Self::Const(v) => *v,
+            Self::Range(a, b) => rng.range(*a, *b),
+            Self::Curve { interp, keys } => {
+                if t <= keys[0].0 {
+                    return keys[0].1;
+                }
+                let last = keys[keys.len() - 1];
+                if t >= last.0 {
+                    return last.1;
+                }
+                for w in keys.windows(2) {
+                    let (ta, va) = w[0];
+                    let (tb, vb) = w[1];
+                    if t >= ta && t <= tb {
+                        if *interp == CurveInterp::Step {
+                            return va;
+                        }
+                        let mut u = ((t - ta) / (tb - ta).max(1e-5)).clamp(0.0, 1.0);
+                        if *interp == CurveInterp::Smooth {
+                            u = smoothstep(u);
+                        }
+                        return va + (vb - va) * u;
+                    }
+                }
+                last.1
+            }
+        }
+    }
+}
+
+/// Pre-compiled linear HDR color / gradient expression (eliminates per-particle hex parsing & `powf(2.4)`).
+#[derive(Debug, Clone)]
+pub enum CompiledColorExpr {
+    Const([f32; 4]),
+    Gradient(Vec<(f32, [f32; 4])>),
+}
+
+impl CompiledColorExpr {
+    pub fn compile(expr: Option<&Value>, params: &VfxParamMap) -> Self {
+        let Some(v) = expr else {
+            return Self::Const([1.0, 1.0, 1.0, 1.0]);
+        };
+        if let Some(s) = v.as_str() {
+            let resolved = if let Some(pname) = s.strip_prefix("$param.") {
+                params.get(pname).and_then(|x| x.as_str()).unwrap_or("#ffffff")
+            } else {
+                s
+            };
+            let rgb = parse_hex_color_srgb(resolved, [1.0, 1.0, 1.0]);
+            return Self::Const([
+                srgb_to_linear(rgb[0]),
+                srgb_to_linear(rgb[1]),
+                srgb_to_linear(rgb[2]),
+                1.0,
+            ]);
+        }
+        if let Some(grad) = v.get("gradient").and_then(|g| g.as_array()) {
+            let mut stops = Vec::with_capacity(grad.len());
+            for sv in grad {
+                let Some(arr) = sv.as_array() else { continue };
+                let Some(st) = arr.first().and_then(|x| x.as_f64()) else {
+                    continue;
+                };
+                let Some(hex_raw) = arr.get(1).and_then(|x| x.as_str()) else {
+                    continue;
+                };
+                let hex = if let Some(pn) = hex_raw.strip_prefix("$param.") {
+                    params.get(pn).and_then(|x| x.as_str()).unwrap_or("#ffffff")
+                } else {
+                    hex_raw
+                };
+                let rgb = parse_hex_color_srgb(hex, [1.0, 1.0, 1.0]);
+                let lr = srgb_to_linear(rgb[0]);
+                let lg = srgb_to_linear(rgb[1]);
+                let lb = srgb_to_linear(rgb[2]);
+                let alpha = arr.get(2).and_then(|a| a.as_f64()).unwrap_or(1.0) as f32;
+                let hdr = arr.get(3).and_then(|h| h.as_f64()).unwrap_or(1.0) as f32;
+                stops.push((st as f32, [lr * hdr, lg * hdr, lb * hdr, alpha]));
+            }
+            if stops.is_empty() {
+                return Self::Const([1.0, 1.0, 1.0, 1.0]);
+            }
+            if stops.len() == 1 {
+                return Self::Const(stops[0].1);
+            }
+            return Self::Gradient(stops);
+        }
+        Self::Const([1.0, 1.0, 1.0, 1.0])
+    }
+
+    #[inline]
+    pub fn eval(&self, t: f32) -> [f32; 4] {
+        match self {
+            Self::Const(c) => *c,
+            Self::Gradient(stops) => {
+                if t <= stops[0].0 {
+                    return stops[0].1;
+                }
+                let last = stops[stops.len() - 1];
+                if t >= last.0 {
+                    return last.1;
+                }
+                for w in stops.windows(2) {
+                    let (ta, ca) = w[0];
+                    let (tb, cb) = w[1];
+                    if t >= ta && t <= tb {
+                        let u = ((t - ta) / (tb - ta).max(1e-5)).clamp(0.0, 1.0);
+                        return [
+                            ca[0] + (cb[0] - ca[0]) * u,
+                            ca[1] + (cb[1] - ca[1]) * u,
+                            ca[2] + (cb[2] - ca[2]) * u,
+                            ca[3] + (cb[3] - ca[3]) * u,
+                        ];
+                    }
+                }
+                last.1
+            }
+        }
+    }
+}

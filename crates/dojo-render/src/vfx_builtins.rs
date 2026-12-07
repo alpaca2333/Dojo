@@ -397,8 +397,8 @@ fn build_unit_quad_mesh() -> Mesh {
 }
 
 fn build_slash_arc_mesh() -> Mesh {
-    let arc_segs = 40usize;
-    let radial_segs = 4usize;
+    let arc_segs = 24usize;
+    let radial_segs = 2usize;
     let inner_r = 0.55_f32;
     let outer_r = 1.45_f32;
     let start_angle = -PI * 0.62;
@@ -450,8 +450,8 @@ fn build_slash_arc_mesh() -> Mesh {
 
 fn build_wind_crescent_mesh() -> Mesh {
     // Matches VfxBuiltinAssets.ts buildWindCrescentGeometry (~250deg curved cylindrical wind band)
-    let arc_segs = 36usize;
-    let height_segs = 4usize;
+    let arc_segs = 20usize;
+    let height_segs = 2usize;
     let radius = 1.0_f32;
     let half_height = 0.145_f32;
     let start_angle = PI * 0.30;

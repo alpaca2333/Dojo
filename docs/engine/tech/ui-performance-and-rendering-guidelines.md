@@ -71,6 +71,24 @@
 - **验证范围**：Chromium/SwiftShader 使用 Playground 场景、661×120 离屏渲染目标和简单 DOM 滚动区，预热后设备能力读取从滚动时约 132 次/帧降到 0 次/帧，渲染 rAF 回调的 CPU 侧耗时 p95 由 14.4 ms 降到 10.8 ms。离屏软件 WebGPU 只能定位 CPU 开销，不能验证 160 Hz 实际呈现。
 - **实屏复测**：使用 `npm run build:wasm:release`，在同一浏览器、屏幕、场景、分辨率和 DPR 下，等资产预热完成后分别记录静止和持续滚动 Outliner 的 Performance trace。比较浏览器帧间隔的 p95/p99、主线程帧工作与 GPU/合成，不只比较 HUD 的平均 FPS。
 
+### 2.9 160 Hz WebGPU Dropped Frame 根因治理（VFX 合批 + GPU 时间 + 相机聚类 + FPS 叶子隔离）
+
+- **问题**：在 160 Hz（单帧预算 6.25 ms）Chrome DevTools Performance 录制下，Playground 编辑态静止查看仍周期性出现成簇红色 `6.3 ms Dropped frame`。100 μs CPU 采样定位出 4 个叠加根因：
+  1. **`VfxUberMaterial` 逐帧高频重建 WebGPU BindGroup（占全部活跃 CPU 21%）**：Playground 场景包含 2 个 `VFX_Qi_AAAAA`（5 层均为 `alpha` 混合，含 8 粒子 `windCrescent` 网格层和折射环层）与 1 个 `VFX_DragonKick_Trail`。旧合批仅覆盖 `Additive && !refraction` 的 billboard，导致 50+ 个粒子槽位与动态层在每帧调用 `vfx_mats.get_mut()`，在 Bevy 0.15 上触发 `AssetEvent::Modified` → 反复经 `web-sys` 重建 `GPUBuffer` + `GPUBindGroup`（伴随大量 `TextDecoder` / `Reflect.set` 分配与 1.5~2 ms V8 GC 尖刺）。
+  2. **粒子更新热路径重复解析 JSON 与 `powf(2.4)`**：`VfxInstanceSim::step` 每帧对每个存活粒子遍历 `serde_json::Value`、解析 hex 颜色字符串并调用 `srgb_to_linear`（`powf`），占 `step_vfx_render_system` 的近一半耗时。
+  3. **空帧 ECS 脏标记扩散与双相机聚类翻倍**：`reconcile_active_viewport_cameras` 每帧无条件写 `Camera.is_active` / `Transform` / `Projection`，`sync_gizmo_visuals` 每帧发 `commands.entity().insert()`；同时 `DojoEditOverlayCamera`（仅渲染无光照 Gizmo 与 2D 图标）未禁用 `ClusterConfig::None`，导致每帧为两台相机各跑一遍完整 PBR 4096-cluster 灯光聚类。
+  4. **React 顶层订阅随 `fps` / `frameTimeMs` 抖动级联重绘**：`DojoEngine.tick()` 中 `frameTimeMs` 随浮点 FPS 持续抖动，打破 `snapshotsShallowEqual`，导致静止态仍周期性触发 `App` → `WorldEditorCore` → `DojoDockWorkspace` 全树重渲染（单次 11~16 ms）。
+- **方案**：
+  - **全模式粒子合批与 GPU 时钟**：`vfx_uber.wgsl` / `lightning_arc.wgsl` / `lightning_flare.wgsl` 改用 Bevy 内置 `globals.time`（`params0.x < -0.5` 时走 GPU 时钟，暂停/Seek 时仍传显式 `local_time`），消除运行态仅因时间推进触发的材质写入。`BillboardBatch` 扩展支持全部混合模式与屏幕空间折射（非 Additive 按相机距离从后往前排序）；新增 `MeshBatch`（`crates/dojo-render/src/vfx_particle_batch.rs`）复用同一 `DOJO_VFX_BILLBOARD_BATCH` 顶点属性路径合批小型网格粒子（`windCrescent` 模板由 `36×4` 精简为 `20×2` 保持视觉一致同时减少 3× 顶点上传量）。未合批回退路径与 `Lightning` 采用约等脏检查 + 60 Hz 节流 + `Query` 差分更新。
+  - **VFX 表达式预编译**：`crates/dojo-vfx-sim/src/expr.rs` 与 `sim.rs` 在实例创建与参数覆盖时一次性将标量曲线、颜色梯度（含线性 HDR 预转换）与更新模块编译为扁平枚举/数组，每帧零 JSON 遍历与零 `powf`。
+  - **相机与 Gizmo 零脏写**：`DojoEditOverlayCamera` 挂载 `ClusterConfig::None`；`reconcile_active_viewport_cameras` 与 `sync_gizmo_visuals` 改为值比对后按需写入。
+  - **FPS 独立叶子订阅**：`DojoEngine` 新增 `subscribeFps` / `getFps`（≤4 Hz 且仅整数变化时推送），`snapshotsShallowEqual` 忽略 `fps` 抖动且 `frameTimeMs` 仅首帧写入；`ViewportPanel` 用 `React.memo` 叶子组件 `<ViewportFpsBadge>` 承载。
+- **验证（160 Hz 实屏 Chrome CDP 100 μs 采样，Playground 场景，`--dev` WASM 同口径对比）**：
+  - `prepare_assets::<PreparedMaterial<VfxUberMaterial>>`：**3,597 ms → ~0 ms（-100%）**；`eval_color_expr`：**314 ms → 1.7 ms（-99.5%）**；集群灯光耗时下降 **34%**；静止态 `App`/`WorldEditorCore` React 重绘降至 **0 ms**。
+  - 单帧活跃 CPU：`p50 3.82 ms → 3.17 ms`，`p99 10.16 ms → 4.82 ms`（稳居 6.25 ms 预算内）。
+  - 8 秒连续 rAF 监测（1,281 帧，含直视双 `VFX_Qi_AAAAA` 折射 + Bloom + Gizmo 6 秒复测 961 帧）：平均帧率 **157 FPS → 160.0 FPS**，超过 8.5 ms 的丢帧尖刺 **12 次（最大 25.1 ms）→ 0 次（最大 6.4~6.5 ms）**。
+  - 日常真机性能录制建议同步使用 `npm run build:wasm:release`（剥离 `wasm-bindgen --dev` 的 `logError` JS 包装层并开启 `opt-level = 3`），可进一步释放约 30~40% 主线程余量。
+
 ## 3. 取舍与原因
 
 | 决策点 | 选定方案 | 放弃方案 | 原因 |

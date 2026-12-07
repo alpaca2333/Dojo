@@ -386,6 +386,9 @@ fn setup_initial_world(
                 ..default()
             },
             bevy::core_pipeline::tonemapping::Tonemapping::None,
+            // Overlay camera only renders unlit transform gizmos and 2D VFX icons on LAYER_EDIT_OVERLAY;
+            // disabling clustered lighting saves ~50% of per-frame cluster extraction/assignment CPU.
+            bevy::pbr::ClusterConfig::None,
             Projection::Perspective(PerspectiveProjection {
                 fov: 48.0_f32.to_radians(),
                 near: 0.1,
@@ -434,6 +437,8 @@ fn apply_preview_camera_pose(
 /// Authoritative post-command camera activation & EditOverlayCamera transform/projection sync.
 /// Runs in `PostUpdate` after deferred entity spawns flush so newly created Preview/PIE cameras
 /// are never left inactive (preventing grey-screen zero-active-camera frames).
+/// Uses diff-writes (`set_if_neq` / value checks) so Bevy's `Changed<Camera>` / `Changed<Projection>`
+/// / `Changed<Transform>` trackers stay clean on idle frames.
 fn reconcile_active_viewport_cameras(
     active_viewport: Res<ActiveViewportState>,
     edit_world: Res<EditWorldState>,
@@ -448,27 +453,54 @@ fn reconcile_active_viewport_cameras(
     let mut edit_sync: Option<(Transform, Projection)> = None;
     if let Some(c) = edit_world.camera_entity {
         if let Ok((mut cam, tr, proj)) = cam_q.get_mut(c) {
-            cam.is_active = edit_active;
+            if cam.is_active != edit_active {
+                cam.is_active = edit_active;
+            }
             edit_sync = Some((*tr, proj.clone()));
         }
     }
     if let Some(oc) = edit_world.overlay_camera_entity {
         if let Ok((mut cam, mut tr, mut proj)) = cam_q.get_mut(oc) {
-            cam.is_active = edit_active;
+            if cam.is_active != edit_active {
+                cam.is_active = edit_active;
+            }
             if let Some((e_tr, e_proj)) = edit_sync {
-                *tr = e_tr;
-                *proj = e_proj;
+                if *tr != e_tr {
+                    *tr = e_tr;
+                }
+                let proj_changed = match (&*proj, &e_proj) {
+                    (Projection::Perspective(a), Projection::Perspective(b)) => {
+                        a.fov != b.fov
+                            || a.aspect_ratio != b.aspect_ratio
+                            || a.near != b.near
+                            || a.far != b.far
+                    }
+                    (Projection::Orthographic(a), Projection::Orthographic(b)) => {
+                        a.scale != b.scale
+                            || a.near != b.near
+                            || a.far != b.far
+                            || a.area != b.area
+                    }
+                    _ => true,
+                };
+                if proj_changed {
+                    *proj = e_proj;
+                }
             }
         }
     }
     if let Some(ref pie) = pie_slot.active {
         if let Ok((mut cam, _, _)) = cam_q.get_mut(pie.camera_entity) {
-            cam.is_active = pie_active;
+            if cam.is_active != pie_active {
+                cam.is_active = pie_active;
+            }
         }
     }
     if let Some(c) = preview_world.camera_entity {
         if let Ok((mut cam, _, _)) = cam_q.get_mut(c) {
-            cam.is_active = preview_active;
+            if cam.is_active != preview_active {
+                cam.is_active = preview_active;
+            }
         }
     }
 }

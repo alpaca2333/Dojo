@@ -1,6 +1,6 @@
 #import bevy_pbr::{
     mesh_functions::get_world_from_local,
-    mesh_view_bindings::view,
+    mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
 }
 
@@ -93,7 +93,7 @@ fn fragment(in: LightningVertexOutput) -> @location(0) vec4<f32> {
     let sharpness = in.strand_meta.z;
     let seed = in.strand_meta.w;
 
-    let u_time = arc.params.x;
+    let u_time = globals.time + arc.params.x;
     let u_flow_speed = arc.params.y;
     let u_pulse_strength = arc.params.z;
     let u_fog_density = arc.params.w;

@@ -9,12 +9,16 @@ use bevy::{
     render::{
         camera::Exposure,
         mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+        primitives::Aabb,
         render_asset::RenderAssetUsages,
         view::{NoFrustumCulling, RenderLayers},
     },
 };
 use dojo_anim::FiredNotifyEvent;
-use dojo_render::vfx_particle_batch::{billboard_batch_mesh, BillboardBatchWriter};
+use dojo_render::vfx_particle_batch::{
+    billboard_batch_mesh, mesh_batch_mesh, BillboardBatchWriter, MeshBatchWriter,
+    ParticleMeshTemplate,
+};
 use dojo_render::{
     DebugDrawBuffer, LightningArcMaterial, LightningArcUniform, LightningFlareMaterial,
     LightningFlareUniform, VfxBlendMode, VfxBuiltinAssets, VfxUberMaterial, VfxUberUniform,
@@ -73,6 +77,7 @@ struct ParsedLayerMaterial {
     subtract_use_custom1_x: bool,
     opacity_expr: Option<Value>,
     camera_offset: f32,
+    uses_shader_time: bool,
 }
 
 fn parse_layer_material(mat_val: Option<&Value>, params: &VfxParamMap) -> ParsedLayerMaterial {
@@ -346,6 +351,14 @@ fn parse_layer_material(mat_val: Option<&Value>, params: &VfxParamMap) -> Parsed
         VFX_UBER_HDR_SCALE
     };
 
+    let has_distortion_flag = (flags as u32 & VFX_FLAG_DISTORTION as u32) != 0;
+    let uses_shader_time = uniform.uv_main.z.abs() > 1e-5
+        || uniform.uv_main.w.abs() > 1e-5
+        || (use_dissolve
+            && (uniform.uv_dissolve.z.abs() > 1e-5 || uniform.uv_dissolve.w.abs() > 1e-5))
+        || ((refraction_enabled || has_distortion_flag)
+            && (uniform.uv_distortion.z.abs() > 1e-5 || uniform.uv_distortion.w.abs() > 1e-5));
+
     ParsedLayerMaterial {
         blend_mode,
         double_sided,
@@ -362,6 +375,7 @@ fn parse_layer_material(mat_val: Option<&Value>, params: &VfxParamMap) -> Parsed
         subtract_use_custom1_x,
         opacity_expr,
         camera_offset,
+        uses_shader_time,
     }
 }
 
@@ -565,18 +579,96 @@ pub fn draw_vfx_sim_to_debug_buffer(sim: &VfxInstanceSim, debug_draw: &mut Debug
 
 // ==================== 3D Real Mesh / Particle / Ribbon Visual Pools ====================
 
+const VFX_MAT_UPDATE_INTERVAL: f32 = 1.0 / 60.0;
+const LIGHTNING_GEO_UPDATE_INTERVAL: f32 = 1.0 / 60.0;
+
+#[inline]
+fn vec4_approx_eq(a: Vec4, b: Vec4, eps: f32) -> bool {
+    (a.x - b.x).abs() <= eps
+        && (a.y - b.y).abs() <= eps
+        && (a.z - b.z).abs() <= eps
+        && (a.w - b.w).abs() <= eps
+}
+
+#[inline]
+fn vfx_uniform_approx_eq(a: &VfxUberUniform, b: &VfxUberUniform) -> bool {
+    vec4_approx_eq(a.base_color, b.base_color, 1e-3)
+        && vec4_approx_eq(a.params0, b.params0, 1e-3)
+        && vec4_approx_eq(a.dissolve, b.dissolve, 1e-3)
+        && vec4_approx_eq(a.stylized, b.stylized, 1e-3)
+        && vec4_approx_eq(a.distortion_refraction, b.distortion_refraction, 1e-3)
+        && vec4_approx_eq(a.stylized2, b.stylized2, 1e-3)
+        && vec4_approx_eq(a.uv_flip_custom, b.uv_flip_custom, 1e-3)
+}
+
+#[inline]
+fn set_vfx_vis_diff(
+    entity: Entity,
+    target: Visibility,
+    xforms: &mut Query<(&mut Transform, &mut Visibility)>,
+    commands: &mut Commands,
+) {
+    if let Ok((_, mut vis)) = xforms.get_mut(entity) {
+        if *vis != target {
+            *vis = target;
+        }
+    } else if let Some(mut ec) = commands.get_entity(entity) {
+        ec.insert(target);
+    }
+}
+
+#[inline]
+fn set_vfx_xform_vis_diff(
+    entity: Entity,
+    next: Transform,
+    target: Visibility,
+    xforms: &mut Query<(&mut Transform, &mut Visibility)>,
+    commands: &mut Commands,
+) {
+    if let Ok((mut tr, mut vis)) = xforms.get_mut(entity) {
+        if tr.translation.distance_squared(next.translation) > 1e-10
+            || tr.rotation.dot(next.rotation).abs() < 0.999_999_5
+            || tr.scale.distance_squared(next.scale) > 1e-10
+        {
+            *tr = next;
+        }
+        if *vis != target {
+            *vis = target;
+        }
+    } else if let Some(mut ec) = commands.get_entity(entity) {
+        ec.insert((next, target));
+    }
+}
+
 struct ParticleVisualSlot {
     entity: Entity,
     material: Handle<VfxUberMaterial>,
+    last_uniform: Option<VfxUberUniform>,
+    mat_accum_sec: f32,
 }
 
 enum LayerVisualKind {
     BillboardBatch {
         entity: Entity,
+        render_mode: String,
+        velocity_scale: f32,
+        length_scale: f32,
         mesh: Handle<Mesh>,
         material: Handle<VfxUberMaterial>,
         parsed_mat: ParsedLayerMaterial,
         visible: bool,
+        last_uniform: Option<VfxUberUniform>,
+        sort_scratch: Vec<(f32, usize)>,
+    },
+    MeshBatch {
+        entity: Entity,
+        template: ParticleMeshTemplate,
+        mesh: Handle<Mesh>,
+        material: Handle<VfxUberMaterial>,
+        parsed_mat: ParsedLayerMaterial,
+        visible: bool,
+        last_uniform: Option<VfxUberUniform>,
+        sort_scratch: Vec<(f32, usize)>,
     },
     Particles {
         render_mode: String,
@@ -593,12 +685,16 @@ enum LayerVisualKind {
         entity: Entity,
         material: Handle<VfxUberMaterial>,
         parsed_mat: ParsedLayerMaterial,
+        last_uniform: Option<VfxUberUniform>,
+        mat_accum_sec: f32,
     },
     Ribbon {
         entity: Entity,
         mesh: Handle<Mesh>,
         material: Handle<VfxUberMaterial>,
         parsed_mat: ParsedLayerMaterial,
+        last_uniform: Option<VfxUberUniform>,
+        mat_accum_sec: f32,
     },
     Light {
         entity: Entity,
@@ -656,15 +752,23 @@ impl SceneVfxPlayerEntry {
         self.visuals.take().map(|v| v.root)
     }
 
-    pub fn set_visuals_visibility(&self, commands: &mut Commands, visible: bool) {
+    pub fn set_visuals_visibility(
+        &self,
+        visual_xforms: &mut Query<(&mut Transform, &mut Visibility)>,
+        commands: &mut Commands,
+        visible: bool,
+    ) {
         if let Some(ref vis) = self.visuals {
-            if let Some(mut ec) = commands.get_entity(vis.root) {
-                ec.insert(if visible {
+            set_vfx_vis_diff(
+                vis.root,
+                if visible {
                     Visibility::Visible
                 } else {
                     Visibility::Hidden
-                });
-            }
+                },
+                visual_xforms,
+                commands,
+            );
         }
     }
 }
@@ -938,7 +1042,15 @@ struct LightningArcVisual {
     kink_v_b: Vec<f32>,
     branch_kink_u: Vec<f32>,
     branch_kink_v: Vec<f32>,
+    ribbon_pos: Vec<[f32; 3]>,
+    ribbon_tan: Vec<[f32; 3]>,
+    ribbon_uv: Vec<[f32; 2]>,
+    ribbon_meta: Vec<[f32; 4]>,
+    flare_pos: Vec<[f32; 3]>,
+    flare_meta: Vec<[f32; 4]>,
     cached_step_index: i32,
+    geo_accum_sec: f32,
+    last_boost: f32,
     sparks: Vec<LightningSparkParticle>,
 }
 
@@ -1008,6 +1120,7 @@ impl LightningArcVisual {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn update_in_place(
         &mut self,
         origin: Vec3,
@@ -1018,8 +1131,65 @@ impl LightningArcVisual {
         arc_mats: &mut Assets<LightningArcMaterial>,
         flare_mats: &mut Assets<LightningFlareMaterial>,
         point_lights: &mut Query<&mut PointLight>,
-        commands: &mut Commands,
+        visual_xforms: &mut Query<(&mut Transform, &mut Visibility)>,
     ) {
+        // Lightning shaders read Bevy's built-in `globals.time`, so materials only need
+        // re-uploading when `boost` actually changes (0 BindGroup rebuilds/frame at steady state).
+        if (boost - self.last_boost).abs() > 1e-4 {
+            self.last_boost = boost;
+            if let Some(mat) = arc_mats.get_mut(&self.ribbon_mat) {
+                mat.uniform.core_color.w = boost;
+            }
+            if let Some(fmat) = flare_mats.get_mut(&self.flare_mat) {
+                fmat.uniform.core_color.w = boost;
+            }
+        }
+
+        // Advance sparks every frame so simulation speed is refresh-rate independent
+        let sim_dt = dt.min(0.05);
+        for (i, sp) in self.sparks.iter_mut().enumerate() {
+            sp.age += sim_dt * self.spec.flow_speed;
+            if sp.age >= sp.lifetime {
+                sp.age %= sp.lifetime;
+                let reseed = self.spec.seed * 13.7 + elapsed_time * 19.3 + i as f32 * 7.11;
+                sp.t = 0.06 + lightning_hash01(reseed) * 0.88;
+                sp.offset = Vec3::new(
+                    lightning_hash_signed(reseed + 1.3) * 0.06,
+                    lightning_hash_signed(reseed + 2.7) * 0.06,
+                    lightning_hash_signed(reseed + 4.1) * 0.06,
+                );
+                sp.vel = Vec3::new(
+                    lightning_hash_signed(reseed + 5.9) * 0.45,
+                    0.16 + lightning_hash01(reseed + 7.3) * 0.58,
+                    lightning_hash_signed(reseed + 8.7) * 0.45,
+                );
+            } else {
+                let drag = (-2.2 * sim_dt).exp();
+                sp.vel.x *= drag;
+                sp.vel.z *= drag;
+                sp.offset += sp.vel * sim_dt;
+            }
+        }
+
+        // Harmonic dynamic midpoint PointLight shimmer (zero GPU resource rebuild)
+        if let Some(pl_ent) = self.point_light {
+            if let Ok(mut pl) = point_lights.get_mut(pl_ent) {
+                let lumens_per_unit = 4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
+                let flicker = 0.84
+                    + 0.11 * (elapsed_time * 13.0 + self.spec.seed * 5.0).sin()
+                    + 0.05 * (elapsed_time * 29.0 + self.spec.seed * 11.0).sin();
+                pl.intensity =
+                    self.spec.point_light_intensity * boost * lumens_per_unit * 2.2 * flicker;
+            }
+        }
+
+        // Stagger dynamic GPU Mesh uploads to 60Hz per arc (avoiding 10 Mesh rebuilds every 160Hz frame)
+        self.geo_accum_sec += dt;
+        if self.cached_step_index != -999_999 && self.geo_accum_sec < LIGHTNING_GEO_UPDATE_INTERVAL {
+            return;
+        }
+        self.geo_accum_sec %= LIGHTNING_GEO_UPDATE_INTERVAL;
+
         let start = origin + self.spec.start;
         let end = origin + self.spec.end;
         let delta = end - start;
@@ -1088,271 +1258,228 @@ impl LightningArcVisual {
                 start + delta * t + arch_dir * arch + right * u_disp + up * v_disp;
         }
 
-        // Mutate ribbon mesh attributes strictly in-place (zero Mesh cloning!)
-        if let Some(mesh) = meshes.get_mut(&self.ribbon_mesh) {
-            let mut pos_buf = match mesh.remove_attribute(Mesh::ATTRIBUTE_POSITION) {
-                Some(VertexAttributeValues::Float32x3(v)) => v,
-                _ => return,
-            };
-            let mut tan_buf = match mesh.remove_attribute(Mesh::ATTRIBUTE_NORMAL) {
-                Some(VertexAttributeValues::Float32x3(v)) => v,
-                _ => return,
-            };
-            let mut uv_buf = match mesh.remove_attribute(Mesh::ATTRIBUTE_UV_0) {
-                Some(VertexAttributeValues::Float32x2(v)) => v,
-                _ => return,
-            };
-            let mut meta_buf = match mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR) {
-                Some(VertexAttributeValues::Float32x4(v)) => v,
-                _ => return,
-            };
+        Self::write_strand_into_arrays(
+            self.main_range,
+            &self.main_pts[..main_count],
+            base_half_width,
+            1.0,
+            1.0,
+            self.spec.seed,
+            false,
+            &mut self.ribbon_pos,
+            &mut self.ribbon_tan,
+            &mut self.ribbon_uv,
+            &mut self.ribbon_meta,
+        );
+
+        // 2) Companion Braided Helical Tendrils (2 strands, 33..38 segments)
+        let tendril_pts_count = self.tendril_segments + 1;
+        for ti in 0..self.spec.tendril_count {
+            let t_seed = self.spec.seed + (ti + 1) as f32 * 19.37;
+            let dir_sign = if ti % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+            let orbit_turns = 1.65 + ti as f32 * 0.65;
+            let orbit_radius = disp_scale * (0.42 + ti as f32 * 0.14);
+
+            for i in 0..tendril_pts_count {
+                let t = i as f32 / self.tendril_segments as f32;
+                let env = (std::f32::consts::PI * t).sin().powf(0.92);
+                let base_p = self.sample_main_point(t);
+
+                let angle = t * std::f32::consts::TAU * orbit_turns * dir_sign
+                    - elapsed_time * (2.6 + ti as f32 * 0.7) * self.spec.flow_speed
+                    + t_seed;
+                let wobble = 0.7
+                    + 0.55
+                        * lightning_fbm_1d(
+                            t * 4.5 - elapsed_time * 2.8 * self.spec.flow_speed + t_seed,
+                        );
+                let r = orbit_radius * env * wobble;
+
+                let crackle_u = lightning_smooth_noise_1d(
+                    t * 14.0 + step_index as f32 * 3.7 + t_seed,
+                ) * disp_scale
+                    * 0.2
+                    * env;
+                let crackle_v = lightning_smooth_noise_1d(
+                    t * 14.0 + step_index as f32 * 3.7 + t_seed + 23.1,
+                ) * disp_scale
+                    * 0.2
+                    * env;
+
+                self.scratch_pts[i] = base_p
+                    + right * (angle.cos() * r + crackle_u)
+                    + up * (angle.sin() * r + crackle_v);
+            }
 
             Self::write_strand_into_arrays(
-                self.main_range,
-                &self.main_pts[..main_count],
-                base_half_width,
-                1.0,
-                1.0,
-                self.spec.seed,
+                self.tendril_ranges[ti],
+                &self.scratch_pts[..tendril_pts_count],
+                base_half_width * (0.48 - ti as f32 * 0.06),
+                0.42 - ti as f32 * 0.07,
+                1.28,
+                t_seed,
                 false,
-                &mut pos_buf,
-                &mut tan_buf,
-                &mut uv_buf,
-                &mut meta_buf,
+                &mut self.ribbon_pos,
+                &mut self.ribbon_tan,
+                &mut self.ribbon_uv,
+                &mut self.ribbon_meta,
             );
+        }
 
-            // 2) Companion Braided Helical Tendrils (2 strands, 33..38 segments)
-            let tendril_pts_count = self.tendril_segments + 1;
-            for ti in 0..self.spec.tendril_count {
-                let t_seed = self.spec.seed + (ti + 1) as f32 * 19.37;
-                let dir_sign = if ti % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                let orbit_turns = 1.65 + ti as f32 * 0.65;
-                let orbit_radius = disp_scale * (0.42 + ti as f32 * 0.14);
+        // 3) Fading Acute-Angle Fork Branches (4..6 strands, 12 segments each)
+        let branch_pts_count = self.branch_segments + 1;
+        let branch_time = elapsed_time * (self.spec.crackle_rate * 0.65) + self.spec.seed * 3.7;
+        let branch_step = branch_time.floor();
+        let branch_frac = branch_time - branch_step;
 
-                for i in 0..tendril_pts_count {
-                    let t = i as f32 / self.tendril_segments as f32;
-                    let env = (std::f32::consts::PI * t).sin().powf(0.92);
-                    let base_p = self.sample_main_point(t);
+        for bi in 0..self.spec.branch_count {
+            let b_seed = self.spec.seed * 11.3 + branch_step * 7.19 + bi as f32 * 31.7;
+            let slot = (bi as f32 + 0.5) / self.spec.branch_count as f32;
+            let attach_t = (0.14 + slot * 0.72 + lightning_hash_signed(b_seed + 1.1) * 0.08)
+                .clamp(0.1, 0.9);
+            let attach_p = self.sample_main_point(attach_t);
 
-                    let angle = t * std::f32::consts::TAU * orbit_turns * dir_sign
-                        - elapsed_time * (2.6 + ti as f32 * 0.7) * self.spec.flow_speed
-                        + t_seed;
-                    let wobble = 0.7
-                        + 0.55
-                            * lightning_fbm_1d(
-                                t * 4.5 - elapsed_time * 2.8 * self.spec.flow_speed + t_seed,
-                            );
-                    let r = orbit_radius * env * wobble;
+            let idx_a = ((attach_t * self.spec.segments as f32).floor() as usize)
+                .saturating_sub(1);
+            let idx_b = (idx_a + 2).min(self.spec.segments);
+            let local_tan = (self.main_pts[idx_b] - self.main_pts[idx_a]).normalize_or_zero();
 
-                    let crackle_u = lightning_smooth_noise_1d(
-                        t * 14.0 + step_index as f32 * 3.7 + t_seed,
-                    ) * disp_scale
-                        * 0.2
-                        * env;
-                    let crackle_v = lightning_smooth_noise_1d(
-                        t * 14.0 + step_index as f32 * 3.7 + t_seed + 23.1,
-                    ) * disp_scale
-                        * 0.2
-                        * env;
+            let azimuth = lightning_hash01(b_seed + 2.7) * std::f32::consts::TAU;
+            let fork_spread = 0.48 + lightning_hash01(b_seed + 4.3) * 0.45;
+            let branch_dir = (local_tan
+                + right * (azimuth.cos() * fork_spread)
+                + up * (azimuth.sin() * fork_spread))
+            .normalize_or_zero();
 
-                    self.scratch_pts[i] = base_p
-                        + right * (angle.cos() * r + crackle_u)
-                        + up * (angle.sin() * r + crackle_v);
-                }
+            let branch_right = if branch_dir.y.abs() > 0.92 {
+                Vec3::X.cross(branch_dir).normalize_or_zero()
+            } else {
+                Vec3::Y.cross(branch_dir).normalize_or_zero()
+            };
+            let branch_up = branch_dir.cross(branch_right).normalize_or_zero();
 
-                Self::write_strand_into_arrays(
-                    self.tendril_ranges[ti],
-                    &self.scratch_pts[..tendril_pts_count],
-                    base_half_width * (0.48 - ti as f32 * 0.06),
-                    0.42 - ti as f32 * 0.07,
-                    1.28,
-                    t_seed,
-                    false,
-                    &mut pos_buf,
-                    &mut tan_buf,
-                    &mut uv_buf,
-                    &mut meta_buf,
-                );
+            let branch_len = length * (0.14 + lightning_hash01(b_seed + 6.1) * 0.18);
+            fill_midpoint_displacement(&mut self.branch_kink_u, b_seed + 9.4, 0.58);
+            fill_midpoint_displacement(&mut self.branch_kink_v, b_seed + 21.8, 0.58);
+
+            for i in 0..branch_pts_count {
+                let bt = i as f32 / self.branch_segments as f32;
+                let b_env = (std::f32::consts::PI * bt * 0.85).sin();
+                let kink_scale = branch_len * 0.24 * b_env;
+                self.scratch_pts[i] = attach_p
+                    + branch_dir * (bt * branch_len)
+                    + branch_right * (self.branch_kink_u[i] * kink_scale)
+                    + branch_up * (self.branch_kink_v[i] * kink_scale);
             }
 
-            // 3) Fading Acute-Angle Fork Branches (4..6 strands, 12 segments each)
-            let branch_pts_count = self.branch_segments + 1;
-            let branch_time = elapsed_time * (self.spec.crackle_rate * 0.65) + self.spec.seed * 3.7;
-            let branch_step = branch_time.floor();
-            let branch_frac = branch_time - branch_step;
+            let branch_fade = smoothstep(0.0, 0.14, branch_frac)
+                * (1.0 - smoothstep(0.72, 1.0, branch_frac));
+            let branch_intensity =
+                (0.32 + lightning_hash01(b_seed + 8.3) * 0.24) * branch_fade;
 
-            for bi in 0..self.spec.branch_count {
-                let b_seed = self.spec.seed * 11.3 + branch_step * 7.19 + bi as f32 * 31.7;
-                let slot = (bi as f32 + 0.5) / self.spec.branch_count as f32;
-                let attach_t = (0.14 + slot * 0.72 + lightning_hash_signed(b_seed + 1.1) * 0.08)
-                    .clamp(0.1, 0.9);
-                let attach_p = self.sample_main_point(attach_t);
+            Self::write_strand_into_arrays(
+                self.branch_ranges[bi],
+                &self.scratch_pts[..branch_pts_count],
+                base_half_width * 0.42,
+                branch_intensity,
+                1.42,
+                b_seed,
+                true,
+                &mut self.ribbon_pos,
+                &mut self.ribbon_tan,
+                &mut self.ribbon_uv,
+                &mut self.ribbon_meta,
+            );
+        }
 
-                let idx_a = ((attach_t * self.spec.segments as f32).floor() as usize)
-                    .saturating_sub(1);
-                let idx_b = (idx_a + 2).min(self.spec.segments);
-                let local_tan = (self.main_pts[idx_b] - self.main_pts[idx_a]).normalize_or_zero();
-
-                let azimuth = lightning_hash01(b_seed + 2.7) * std::f32::consts::TAU;
-                let fork_spread = 0.48 + lightning_hash01(b_seed + 4.3) * 0.45;
-                let branch_dir = (local_tan
-                    + right * (azimuth.cos() * fork_spread)
-                    + up * (azimuth.sin() * fork_spread))
-                .normalize_or_zero();
-
-                let branch_right = if branch_dir.y.abs() > 0.92 {
-                    Vec3::X.cross(branch_dir).normalize_or_zero()
-                } else {
-                    Vec3::Y.cross(branch_dir).normalize_or_zero()
-                };
-                let branch_up = branch_dir.cross(branch_right).normalize_or_zero();
-
-                let branch_len = length * (0.14 + lightning_hash01(b_seed + 6.1) * 0.18);
-                fill_midpoint_displacement(&mut self.branch_kink_u, b_seed + 9.4, 0.58);
-                fill_midpoint_displacement(&mut self.branch_kink_v, b_seed + 21.8, 0.58);
-
-                for i in 0..branch_pts_count {
-                    let bt = i as f32 / self.branch_segments as f32;
-                    let b_env = (std::f32::consts::PI * bt * 0.85).sin();
-                    let kink_scale = branch_len * 0.24 * b_env;
-                    self.scratch_pts[i] = attach_p
-                        + branch_dir * (bt * branch_len)
-                        + branch_right * (self.branch_kink_u[i] * kink_scale)
-                        + branch_up * (self.branch_kink_v[i] * kink_scale);
-                }
-
-                let branch_fade = smoothstep(0.0, 0.14, branch_frac)
-                    * (1.0 - smoothstep(0.72, 1.0, branch_frac));
-                let branch_intensity =
-                    (0.32 + lightning_hash01(b_seed + 8.3) * 0.24) * branch_fade;
-
-                Self::write_strand_into_arrays(
-                    self.branch_ranges[bi],
-                    &self.scratch_pts[..branch_pts_count],
-                    base_half_width * 0.42,
-                    branch_intensity,
-                    1.42,
-                    b_seed,
-                    true,
-                    &mut pos_buf,
-                    &mut tan_buf,
-                    &mut uv_buf,
-                    &mut meta_buf,
-                );
+        if let Some(mesh) = meshes.get_mut(&self.ribbon_mesh) {
+            if let Some(VertexAttributeValues::Float32x3(dst)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+            {
+                dst.copy_from_slice(&self.ribbon_pos);
             }
-
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos_buf);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, tan_buf);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv_buf);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, meta_buf);
+            if let Some(VertexAttributeValues::Float32x3(dst)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+            {
+                dst.copy_from_slice(&self.ribbon_tan);
+            }
+            if let Some(VertexAttributeValues::Float32x2(dst)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+            {
+                dst.copy_from_slice(&self.ribbon_uv);
+            }
+            if let Some(VertexAttributeValues::Float32x4(dst)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+            {
+                dst.copy_from_slice(&self.ribbon_meta);
+            }
         }
 
         // 4) Update Endpoint 4-Point Plasma Flares + Drifting Diamond Micro-Sparks in-place
         let flare_scale = (length * 0.058).clamp(0.11, 0.20);
-        let sim_dt = dt.min(0.05);
-        for (i, sp) in self.sparks.iter_mut().enumerate() {
-            sp.age += sim_dt * self.spec.flow_speed;
-            if sp.age >= sp.lifetime {
-                sp.age %= sp.lifetime;
-                let reseed = self.spec.seed * 13.7 + elapsed_time * 19.3 + i as f32 * 7.11;
-                sp.t = 0.06 + lightning_hash01(reseed) * 0.88;
-                sp.offset = Vec3::new(
-                    lightning_hash_signed(reseed + 1.3) * 0.06,
-                    lightning_hash_signed(reseed + 2.7) * 0.06,
-                    lightning_hash_signed(reseed + 4.1) * 0.06,
-                );
-                sp.vel = Vec3::new(
-                    lightning_hash_signed(reseed + 5.9) * 0.45,
-                    0.16 + lightning_hash01(reseed + 7.3) * 0.58,
-                    lightning_hash_signed(reseed + 8.7) * 0.45,
-                );
-            } else {
-                let drag = (-2.2 * sim_dt).exp();
-                sp.vel.x *= drag;
-                sp.vel.z *= drag;
-                sp.offset += sp.vel * sim_dt;
+        let write_quad = |quad_idx: usize,
+                          center: Vec3,
+                          meta: [f32; 4],
+                          pos_out: &mut [[f32; 3]],
+                          meta_out: &mut [[f32; 4]]| {
+            let base = quad_idx * 4;
+            let c = center.to_array();
+            for k in 0..4 {
+                pos_out[base + k] = c;
+                meta_out[base + k] = meta;
             }
+        };
+
+        write_quad(
+            0,
+            start,
+            [flare_scale, 1.0, self.spec.seed + 0.13, 0.0],
+            &mut self.flare_pos,
+            &mut self.flare_meta,
+        );
+        write_quad(
+            1,
+            end,
+            [flare_scale, 1.0, self.spec.seed + 0.71, 0.0],
+            &mut self.flare_pos,
+            &mut self.flare_meta,
+        );
+
+        for i in 0..self.sparks.len() {
+            let (sp_t, sp_offset, sp_age, sp_lifetime, sp_size, sp_seed) = {
+                let sp = &self.sparks[i];
+                (sp.t, sp.offset, sp.age, sp.lifetime, sp.size, sp.seed)
+            };
+            let center = self.sample_main_point(sp_t) + sp_offset;
+            let u = (sp_age / sp_lifetime.max(1e-4)).clamp(0.0, 1.0);
+            let life_env = smoothstep(0.0, 0.12, u) * (1.0 - u).powf(1.85);
+            write_quad(
+                2 + i,
+                center,
+                [sp_size, life_env, sp_seed, 1.0],
+                &mut self.flare_pos,
+                &mut self.flare_meta,
+            );
         }
 
         if let Some(fmesh) = meshes.get_mut(&self.flare_mesh) {
-            if let (
-                Some(VertexAttributeValues::Float32x3(mut fpos)),
-                Some(VertexAttributeValues::Float32x4(mut fmeta)),
-            ) = (
-                fmesh.remove_attribute(Mesh::ATTRIBUTE_POSITION),
-                fmesh.remove_attribute(Mesh::ATTRIBUTE_COLOR),
-            ) {
-                let write_quad = |quad_idx: usize,
-                                  center: Vec3,
-                                  meta: [f32; 4],
-                                  pos_out: &mut [[f32; 3]],
-                                  meta_out: &mut [[f32; 4]]| {
-                    let base = quad_idx * 4;
-                    let c = center.to_array();
-                    for k in 0..4 {
-                        pos_out[base + k] = c;
-                        meta_out[base + k] = meta;
-                    }
-                };
-
-                // Quad 0 & 1: Start & End 4-point endpoint plasma flares
-                write_quad(
-                    0,
-                    start,
-                    [flare_scale, 1.0, self.spec.seed + 0.13, 0.0],
-                    &mut fpos,
-                    &mut fmeta,
-                );
-                write_quad(
-                    1,
-                    end,
-                    [flare_scale, 1.0, self.spec.seed + 0.71, 0.0],
-                    &mut fpos,
-                    &mut fmeta,
-                );
-
-                // Quads 2..: Drifting diamond micro-sparks
-                for (i, sp) in self.sparks.iter().enumerate() {
-                    let center = self.sample_main_point(sp.t) + sp.offset;
-                    let u = (sp.age / sp.lifetime.max(1e-4)).clamp(0.0, 1.0);
-                    let life_env = smoothstep(0.0, 0.12, u) * (1.0 - u).powf(1.85);
-                    write_quad(
-                        2 + i,
-                        center,
-                        [sp.size, life_env, sp.seed, 1.0],
-                        &mut fpos,
-                        &mut fmeta,
-                    );
-                }
-
-                fmesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, fpos);
-                fmesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, fmeta);
+            if let Some(VertexAttributeValues::Float32x3(dst)) =
+                fmesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+            {
+                dst.copy_from_slice(&self.flare_pos);
+            }
+            if let Some(VertexAttributeValues::Float32x4(dst)) =
+                fmesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+            {
+                dst.copy_from_slice(&self.flare_meta);
             }
         }
 
-        // 5) Update shader uniforms
-        if let Some(mat) = arc_mats.get_mut(&self.ribbon_mat) {
-            mat.uniform.core_color.w = boost;
-            mat.uniform.params.x = elapsed_time;
-        }
-        if let Some(fmat) = flare_mats.get_mut(&self.flare_mat) {
-            fmat.uniform.core_color.w = boost;
-            fmat.uniform.params.x = elapsed_time;
-        }
-
-        // 6) Harmonic dynamic midpoint PointLight shimmer
+        // Update midpoint PointLight position via direct ECS Query
         if let Some(pl_ent) = self.point_light {
             let mid_pos = self.sample_main_point(0.5);
-            commands
-                .entity(pl_ent)
-                .insert(Transform::from_translation(mid_pos));
-            if let Ok(mut pl) = point_lights.get_mut(pl_ent) {
-                let lumens_per_unit = 4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
-                let flicker = 0.84
-                    + 0.11 * (elapsed_time * 13.0 + self.spec.seed * 5.0).sin()
-                    + 0.05 * (elapsed_time * 29.0 + self.spec.seed * 11.0).sin();
-                pl.intensity =
-                    self.spec.point_light_intensity * boost * lumens_per_unit * 2.2 * flicker;
+            if let Ok((mut tr, _)) = visual_xforms.get_mut(pl_ent) {
+                tr.translation = mid_pos;
             }
         }
     }
@@ -1726,13 +1853,18 @@ fn ensure_player_visuals(
                 .and_then(|r| r.length_scale)
                 .unwrap_or(1.1);
 
-            // Additive, non-refracting quads don't require per-particle depth sorting.
+            // Batch ALL billboard layers (billboard / horizontalBillboard / stretchedBillboard,
+            // any blend mode + screen-space refraction) into a single dynamic mesh with ONE static
+            // VfxUberMaterial so per-particle updates never trigger WebGPU bind-group recreation.
+            // Non-additive blend modes are sorted back-to-front per frame inside `sync_player_visuals`.
+            let capacity = entry.sim.layers[layer_visuals.len()]
+                .pool
+                .as_ref()
+                .map_or(0, |pool| pool.capacity.min(512));
             if render_mode == "billboard"
-                && parsed_mat.blend_mode == VfxBlendMode::Additive
-                && !parsed_mat.refraction_enabled
+                || render_mode == "horizontalBillboard"
+                || render_mode == "stretchedBillboard"
             {
-                let capacity = entry.sim.layers[layer_visuals.len()]
-                    .pool.as_ref().map_or(0, |pool| pool.capacity.min(512));
                 let mesh = meshes.add(billboard_batch_mesh(capacity));
                 let material = vfx_mats.add(VfxUberMaterial {
                     uniform: parsed_mat.base_uniform,
@@ -1741,26 +1873,81 @@ fn ensure_player_visuals(
                     distortion_tex,
                     blend_mode: parsed_mat.blend_mode,
                     double_sided: parsed_mat.double_sided,
-                    refraction_enabled: false,
+                    refraction_enabled: parsed_mat.refraction_enabled,
                 });
-                let entity = commands.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    NotShadowCaster,
-                    Transform::default(),
-                    Visibility::Hidden,
-                    layer.clone(),
-                )).id();
+                let entity = commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(material.clone()),
+                        NotShadowCaster,
+                        Transform::default(),
+                        Visibility::Hidden,
+                        layer.clone(),
+                    ))
+                    .id();
                 commands.entity(root).add_child(entity);
                 layer_visuals.push(Some(LayerVisualKind::BillboardBatch {
-                    entity, mesh, material, parsed_mat, visible: false,
+                    entity,
+                    render_mode,
+                    velocity_scale,
+                    length_scale,
+                    mesh,
+                    material,
+                    parsed_mat,
+                    visible: false,
+                    last_uniform: None,
+                    sort_scratch: Vec::with_capacity(capacity.min(64)),
                 }));
                 continue;
             }
 
+            // Batch small procedural mesh particle emitters (e.g. `windCrescent`, `slashArc`)
+            // into ONE dynamic mesh with ONE static VfxUberMaterial using the same vertex-attribute
+            // path as `BillboardBatch` (zero per-particle material bind-group churn).
+            let template_mesh_handle = builtins.get_mesh(mesh_uri, meshes);
+            if render_mode == "mesh" {
+                if let Some(template) = meshes
+                    .get(&template_mesh_handle)
+                    .and_then(|m| ParticleMeshTemplate::from_mesh(m, 512))
+                {
+                    let mesh = meshes.add(mesh_batch_mesh(&template, capacity));
+                    let material = vfx_mats.add(VfxUberMaterial {
+                        uniform: parsed_mat.base_uniform,
+                        main_tex,
+                        dissolve_tex,
+                        distortion_tex,
+                        blend_mode: parsed_mat.blend_mode,
+                        double_sided: parsed_mat.double_sided,
+                        refraction_enabled: parsed_mat.refraction_enabled,
+                    });
+                    let entity = commands
+                        .spawn((
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(material.clone()),
+                            NotShadowCaster,
+                            Transform::default(),
+                            Visibility::Hidden,
+                            layer.clone(),
+                        ))
+                        .id();
+                    commands.entity(root).add_child(entity);
+                    layer_visuals.push(Some(LayerVisualKind::MeshBatch {
+                        entity,
+                        template,
+                        mesh,
+                        material,
+                        parsed_mat,
+                        visible: false,
+                        last_uniform: None,
+                        sort_scratch: Vec::with_capacity(capacity.min(64)),
+                    }));
+                    continue;
+                }
+            }
+
             layer_visuals.push(Some(LayerVisualKind::Particles {
                 render_mode,
-                mesh_handle: builtins.get_mesh(mesh_uri, meshes),
+                mesh_handle: template_mesh_handle,
                 main_tex,
                 dissolve_tex,
                 distortion_tex,
@@ -1808,6 +1995,8 @@ fn ensure_player_visuals(
                 entity: ent,
                 material: mat_handle,
                 parsed_mat,
+                last_uniform: None,
+                mat_accum_sec: VFX_MAT_UPDATE_INTERVAL,
             }));
         } else if ldoc.kind == "ribbon" {
             let parsed_mat = parse_layer_material(ldoc.effective_material(), &entry.sim.params);
@@ -1848,6 +2037,8 @@ fn ensure_player_visuals(
                 mesh: mesh_handle,
                 material: mat_handle,
                 parsed_mat,
+                last_uniform: None,
+                mat_accum_sec: VFX_MAT_UPDATE_INTERVAL,
             }));
         } else if ldoc.kind == "light" {
             let distance = ldoc.distance.unwrap_or(8.0).max(1.0);
@@ -1897,14 +2088,28 @@ fn facing_billboard(pos: Vec3, size: f32, roll: f32, cam_rot: Quat) -> Transform
     }
 }
 
-fn particle_layer_uniform(parsed: &ParsedLayerMaterial, sim: &VfxInstanceSim, time: f32) -> VfxUberUniform {
+fn particle_layer_uniform(
+    parsed: &ParsedLayerMaterial,
+    sim: &VfxInstanceSim,
+    time: f32,
+    force_exact_time: bool,
+) -> VfxUberUniform {
     let mut u = parsed.base_uniform;
-    u.params0.x = time;
-    u.distortion_refraction.w = sim.intensity * if parsed.blend_mode == VfxBlendMode::Multiply {
-        1.0
+    // Negative sentinel (-1.0) tells vfx_uber.wgsl to read Bevy's built-in `globals.time`,
+    // avoiding per-frame WebGPU GPUBuffer/GPUBindGroup recreation in steady-state playback.
+    u.params0.x = if !parsed.uses_shader_time {
+        0.0
+    } else if force_exact_time {
+        time.max(0.0)
     } else {
-        VFX_UBER_HDR_SCALE
+        -1.0
     };
+    u.distortion_refraction.w = sim.intensity
+        * if parsed.blend_mode == VfxBlendMode::Multiply {
+            1.0
+        } else {
+            VFX_UBER_HDR_SCALE
+        };
     u
 }
 
@@ -1945,6 +2150,8 @@ fn particle_uniform(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_player_visuals(
     entry: &mut SceneVfxPlayerEntry,
+    dt: f32,
+    force_mat_sync: bool,
     cam_pos: Vec3,
     cam_rot: Quat,
     commands: &mut Commands,
@@ -1953,6 +2160,8 @@ pub(crate) fn sync_player_visuals(
     images: &mut Assets<Image>,
     vfx_mats: &mut Assets<VfxUberMaterial>,
     point_lights: &mut Query<&mut PointLight>,
+    visual_xforms: &mut Query<(&mut Transform, &mut Visibility)>,
+    aabbs: &mut Query<&mut Aabb>,
 ) {
     ensure_player_visuals(entry, commands, builtins, meshes, images, vfx_mats);
     let Some(ref mut visuals) = entry.visuals else {
@@ -1978,32 +2187,173 @@ pub(crate) fn sync_player_visuals(
         };
 
         match lvis {
-            LayerVisualKind::BillboardBatch { entity, mesh, material, parsed_mat, visible } => {
+            LayerVisualKind::BillboardBatch {
+                entity,
+                render_mode,
+                velocity_scale,
+                length_scale,
+                mesh,
+                material,
+                parsed_mat,
+                visible,
+                last_uniform,
+                sort_scratch,
+            } => {
                 let Some(pool) = &lstate.pool else { continue; };
                 let count = pool.alive.min(pool.capacity.min(512));
                 if count == 0 {
                     if *visible {
-                        commands.entity(*entity).insert(Visibility::Hidden);
+                        set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
                         *visible = false;
                     }
                     continue;
                 }
                 let Some(mesh) = meshes.get_mut(mesh) else { continue; };
-                let Some(mat) = vfx_mats.get_mut(material) else { continue; };
-                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time);
-                mat.uniform = common;
-                let mut writer = BillboardBatchWriter::new(mesh, count);
-                for i in 0..count {
-                    let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
-                    let tr = facing_billboard(pos - sim_origin, pool.size[i].max(0.004), pool.rot[i], cam_rot);
-                    let uniform = particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
-                    writer.write(i, tr, &uniform);
+                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                let mat_changed = match last_uniform {
+                    Some(ref prev) => !vfx_uniform_approx_eq(prev, &common),
+                    None => true,
+                };
+                if mat_changed {
+                    *last_uniform = Some(common);
+                    if let Some(mat) = vfx_mats.get_mut(material) {
+                        mat.uniform = common;
+                    }
                 }
-                commands.entity(*entity).insert((
-                    writer.bounds(),
+                let needs_sort = parsed_mat.blend_mode != VfxBlendMode::Additive && count > 1;
+                if needs_sort {
+                    sort_scratch.clear();
+                    for i in 0..count {
+                        let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
+                        sort_scratch.push((pos.distance_squared(cam_pos), i));
+                    }
+                    // Back-to-front draw order for alpha/premul/multiply blending
+                    sort_scratch.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+                }
+                let mut writer = BillboardBatchWriter::new(mesh, count);
+                for slot in 0..count {
+                    let i = if needs_sort { sort_scratch[slot].1 } else { slot };
+                    let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
+                    let rel_pos = pos - sim_origin;
+                    let sz = pool.size[i].max(0.004);
+                    let tr = if render_mode == "horizontalBillboard" {
+                        Transform {
+                            translation: rel_pos,
+                            rotation: Quat::from_rotation_y(pool.rot[i])
+                                * Quat::from_rotation_x(-FRAC_PI_2),
+                            scale: Vec3::splat(sz),
+                        }
+                    } else if render_mode == "stretchedBillboard" {
+                        let vel = Vec3::new(pool.vel_x[i], pool.vel_y[i], pool.vel_z[i]);
+                        let spd = vel.length();
+                        let to_cam = (cam_pos - pos).normalize_or_zero();
+                        let rot = if spd > 0.05 {
+                            let axis_y = vel / spd;
+                            let axis_x = axis_y.cross(to_cam).normalize_or_zero();
+                            let axis_z = axis_x.cross(axis_y).normalize_or_zero();
+                            if axis_x.length_squared() > 0.01 {
+                                Quat::from_mat3(&Mat3::from_cols(axis_x, axis_y, axis_z))
+                            } else {
+                                cam_rot
+                            }
+                        } else {
+                            cam_rot
+                        };
+                        let stretch_y = sz * (*length_scale + spd * *velocity_scale * 10.0).max(1.0);
+                        Transform {
+                            translation: rel_pos,
+                            rotation: rot,
+                            scale: Vec3::new(sz, stretch_y.max(sz), sz),
+                        }
+                    } else {
+                        facing_billboard(rel_pos, sz, pool.rot[i], cam_rot)
+                    };
+                    let uniform = particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
+                    writer.write(slot, tr, &uniform);
+                }
+                let next_bounds = writer.bounds();
+                set_vfx_xform_vis_diff(
+                    *entity,
                     Transform::from_translation(sim_origin),
                     Visibility::Inherited,
-                ));
+                    visual_xforms,
+                    commands,
+                );
+                if let Ok(mut aabb) = aabbs.get_mut(*entity) {
+                    *aabb = next_bounds;
+                } else if let Some(mut ec) = commands.get_entity(*entity) {
+                    ec.insert(next_bounds);
+                }
+                *visible = true;
+            }
+            LayerVisualKind::MeshBatch {
+                entity,
+                template,
+                mesh,
+                material,
+                parsed_mat,
+                visible,
+                last_uniform,
+                sort_scratch,
+            } => {
+                let Some(pool) = &lstate.pool else { continue; };
+                let count = pool.alive.min(pool.capacity.min(512));
+                if count == 0 {
+                    if *visible {
+                        set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
+                        *visible = false;
+                    }
+                    continue;
+                }
+                let Some(mesh) = meshes.get_mut(mesh) else { continue; };
+                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                let mat_changed = match last_uniform {
+                    Some(ref prev) => !vfx_uniform_approx_eq(prev, &common),
+                    None => true,
+                };
+                if mat_changed {
+                    *last_uniform = Some(common);
+                    if let Some(mat) = vfx_mats.get_mut(material) {
+                        mat.uniform = common;
+                    }
+                }
+                let needs_sort = parsed_mat.blend_mode != VfxBlendMode::Additive && count > 1;
+                if needs_sort {
+                    sort_scratch.clear();
+                    for i in 0..count {
+                        let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
+                        sort_scratch.push((pos.distance_squared(cam_pos), i));
+                    }
+                    sort_scratch.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+                }
+                let mut writer = MeshBatchWriter::new(mesh, template, count);
+                for slot in 0..count {
+                    let i = if needs_sort { sort_scratch[slot].1 } else { slot };
+                    let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
+                    let rel_pos = pos - sim_origin;
+                    let sz = pool.size[i].max(0.004);
+                    let q = pool.orientation[i];
+                    let tr = Transform {
+                        translation: rel_pos,
+                        rotation: Quat::from_xyzw(q.x, q.y, q.z, q.w),
+                        scale: Vec3::splat(sz),
+                    };
+                    let uniform = particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
+                    writer.write(slot, tr, &uniform);
+                }
+                let next_bounds = writer.bounds();
+                set_vfx_xform_vis_diff(
+                    *entity,
+                    Transform::from_translation(sim_origin),
+                    Visibility::Inherited,
+                    visual_xforms,
+                    commands,
+                );
+                if let Ok(mut aabb) = aabbs.get_mut(*entity) {
+                    *aabb = next_bounds;
+                } else if let Some(mut ec) = commands.get_entity(*entity) {
+                    ec.insert(next_bounds);
+                }
                 *visible = true;
             }
             LayerVisualKind::Particles {
@@ -2022,6 +2372,7 @@ pub(crate) fn sync_player_visuals(
                 };
                 let needed = pool.alive.min(pool.capacity.min(512));
                 while slots.len() < needed {
+                    let slot_idx = slots.len();
                     let mat_handle = vfx_mats.add(VfxUberMaterial {
                         uniform: parsed_mat.base_uniform,
                         main_tex: main_tex.clone(),
@@ -2045,13 +2396,16 @@ pub(crate) fn sync_player_visuals(
                     slots.push(ParticleVisualSlot {
                         entity: ent,
                         material: mat_handle,
+                        last_uniform: None,
+                        mat_accum_sec: VFX_MAT_UPDATE_INTERVAL
+                            + (slot_idx % 4) as f32 * (VFX_MAT_UPDATE_INTERVAL * 0.25),
                     });
                 }
 
-                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time);
-                for (i, slot) in slots.iter().enumerate() {
+                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                for (i, slot) in slots.iter_mut().enumerate() {
                     if i >= needed {
-                        commands.entity(slot.entity).insert(Visibility::Hidden);
+                        set_vfx_vis_diff(slot.entity, Visibility::Hidden, visual_xforms, commands);
                         continue;
                     }
                     let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
@@ -2096,12 +2450,34 @@ pub(crate) fn sync_player_visuals(
                         facing_billboard(pos, sz, pool.rot[i], cam_rot)
                     };
 
-                    commands
-                        .entity(slot.entity)
-                        .insert((tr, Visibility::Inherited));
+                    set_vfx_xform_vis_diff(
+                        slot.entity,
+                        tr,
+                        Visibility::Inherited,
+                        visual_xforms,
+                        commands,
+                    );
 
+                    slot.mat_accum_sec += dt;
+                    let should_eval_mat = force_mat_sync
+                        || slot.last_uniform.is_none()
+                        || slot.mat_accum_sec >= VFX_MAT_UPDATE_INTERVAL;
+                    if !should_eval_mat {
+                        continue;
+                    }
+                    if slot.mat_accum_sec >= VFX_MAT_UPDATE_INTERVAL {
+                        slot.mat_accum_sec %= VFX_MAT_UPDATE_INTERVAL;
+                    }
+
+                    let u = particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
+                    if let Some(ref prev) = slot.last_uniform {
+                        if vfx_uniform_approx_eq(prev, &u) {
+                            continue;
+                        }
+                    }
+                    slot.last_uniform = Some(u);
                     if let Some(mat) = vfx_mats.get_mut(&slot.material) {
-                        mat.uniform = particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
+                        mat.uniform = u;
                     }
                 }
             }
@@ -2109,9 +2485,11 @@ pub(crate) fn sync_player_visuals(
                 entity,
                 material,
                 parsed_mat,
+                last_uniform,
+                mat_accum_sec,
             } => {
                 if !lstate.active {
-                    commands.entity(*entity).insert(Visibility::Hidden);
+                    set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
                     continue;
                 }
                 let local_offset =
@@ -2129,46 +2507,56 @@ pub(crate) fn sync_player_visuals(
                     rotation: sim_rot * layer_rot,
                     scale: sc,
                 };
-                commands.entity(*entity).insert((tr, Visibility::Inherited));
+                set_vfx_xform_vis_diff(*entity, tr, Visibility::Inherited, visual_xforms, commands);
 
+                *mat_accum_sec += dt;
+                let should_eval_mat = force_mat_sync
+                    || last_uniform.is_none()
+                    || *mat_accum_sec >= VFX_MAT_UPDATE_INTERVAL;
+                if !should_eval_mat {
+                    continue;
+                }
+                if *mat_accum_sec >= VFX_MAT_UPDATE_INTERVAL {
+                    *mat_accum_sec %= VFX_MAT_UPDATE_INTERVAL;
+                }
+
+                let mut u = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                if let Some(ref ds_expr) = parsed_mat.distortion_strength_expr {
+                    u.distortion_refraction.x = eval_scalar_expr(
+                        Some(ds_expr),
+                        lstate.norm_time,
+                        &sim.params,
+                        &mut dummy_rng,
+                        0.04,
+                    );
+                }
+                if let Some(ref op_expr) = parsed_mat.opacity_expr {
+                    u.params0.z = eval_scalar_expr(
+                        Some(op_expr),
+                        lstate.norm_time,
+                        &sim.params,
+                        &mut dummy_rng,
+                        1.0,
+                    );
+                }
+                if parsed_mat.use_dissolve {
+                    if let Some(ref dexpr) = parsed_mat.dissolve_progress_expr {
+                        u.dissolve.x = eval_scalar_expr(
+                            Some(dexpr),
+                            lstate.norm_time,
+                            &sim.params,
+                            &mut dummy_rng,
+                            u.dissolve.x,
+                        );
+                    }
+                }
+                if let Some(ref prev) = *last_uniform {
+                    if vfx_uniform_approx_eq(prev, &u) {
+                        continue;
+                    }
+                }
+                *last_uniform = Some(u);
                 if let Some(mat) = vfx_mats.get_mut(material) {
-                    let mut u = parsed_mat.base_uniform;
-                    u.params0.x = lstate.local_time;
-                    let hdr_scale = if parsed_mat.blend_mode == VfxBlendMode::Multiply {
-                        1.0
-                    } else {
-                        VFX_UBER_HDR_SCALE
-                    };
-                    u.distortion_refraction.w = sim.intensity * hdr_scale;
-                    if let Some(ref ds_expr) = parsed_mat.distortion_strength_expr {
-                        u.distortion_refraction.x = eval_scalar_expr(
-                            Some(ds_expr),
-                            lstate.norm_time,
-                            &sim.params,
-                            &mut dummy_rng,
-                            0.04,
-                        );
-                    }
-                    if let Some(ref op_expr) = parsed_mat.opacity_expr {
-                        u.params0.z = eval_scalar_expr(
-                            Some(op_expr),
-                            lstate.norm_time,
-                            &sim.params,
-                            &mut dummy_rng,
-                            1.0,
-                        );
-                    }
-                    if parsed_mat.use_dissolve {
-                        if let Some(ref dexpr) = parsed_mat.dissolve_progress_expr {
-                            u.dissolve.x = eval_scalar_expr(
-                                Some(dexpr),
-                                lstate.norm_time,
-                                &sim.params,
-                                &mut dummy_rng,
-                                u.dissolve.x,
-                            );
-                        }
-                    }
                     mat.uniform = u;
                 }
             }
@@ -2177,12 +2565,14 @@ pub(crate) fn sync_player_visuals(
                 mesh,
                 material,
                 parsed_mat,
+                last_uniform,
+                mat_accum_sec,
             } => {
                 let Some(ref ribbon) = lstate.ribbon else {
                     continue;
                 };
                 if ribbon.nodes.len() < 2 {
-                    commands.entity(*entity).insert(Visibility::Hidden);
+                    set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
                     continue;
                 }
                 let n = ribbon.nodes.len();
@@ -2210,27 +2600,38 @@ pub(crate) fn sync_player_visuals(
                     m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
                     m.insert_indices(Indices::U32(indices));
                 }
-                commands.entity(*entity).insert(Visibility::Inherited);
-                if let Some(mat) = vfx_mats.get_mut(material) {
-                    let mut u = parsed_mat.base_uniform;
-                    u.params0.x = lstate.local_time;
-                    let hdr_scale = if parsed_mat.blend_mode == VfxBlendMode::Multiply {
-                        1.0
-                    } else {
-                        VFX_UBER_HDR_SCALE
-                    };
-                    u.distortion_refraction.w = sim.intensity * hdr_scale;
-                    if parsed_mat.use_dissolve {
-                        if let Some(ref dexpr) = parsed_mat.dissolve_progress_expr {
-                            u.dissolve.x = eval_scalar_expr(
-                                Some(dexpr),
-                                lstate.norm_time,
-                                &sim.params,
-                                &mut dummy_rng,
-                                u.dissolve.x,
-                            );
-                        }
+                set_vfx_vis_diff(*entity, Visibility::Inherited, visual_xforms, commands);
+
+                *mat_accum_sec += dt;
+                let should_eval_mat = force_mat_sync
+                    || last_uniform.is_none()
+                    || *mat_accum_sec >= VFX_MAT_UPDATE_INTERVAL;
+                if !should_eval_mat {
+                    continue;
+                }
+                if *mat_accum_sec >= VFX_MAT_UPDATE_INTERVAL {
+                    *mat_accum_sec %= VFX_MAT_UPDATE_INTERVAL;
+                }
+
+                let mut u = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                if parsed_mat.use_dissolve {
+                    if let Some(ref dexpr) = parsed_mat.dissolve_progress_expr {
+                        u.dissolve.x = eval_scalar_expr(
+                            Some(dexpr),
+                            lstate.norm_time,
+                            &sim.params,
+                            &mut dummy_rng,
+                            u.dissolve.x,
+                        );
                     }
+                }
+                if let Some(ref prev) = *last_uniform {
+                    if vfx_uniform_approx_eq(prev, &u) {
+                        continue;
+                    }
+                }
+                *last_uniform = Some(u);
+                if let Some(mat) = vfx_mats.get_mut(material) {
                     mat.uniform = u;
                 }
             }
@@ -2240,9 +2641,13 @@ pub(crate) fn sync_player_visuals(
                         Vec3::new(lstate.eval_pos.x, lstate.eval_pos.y, lstate.eval_pos.z)
                             * sim.scale;
                     let pos = sim_origin + sim_rot * local_offset;
-                    commands
-                        .entity(*entity)
-                        .insert((Transform::from_translation(pos), Visibility::Inherited));
+                    set_vfx_xform_vis_diff(
+                        *entity,
+                        Transform::from_translation(pos),
+                        Visibility::Inherited,
+                        visual_xforms,
+                        commands,
+                    );
                     if let Ok(mut pl) = point_lights.get_mut(*entity) {
                         let c = lstate.eval_light_color;
                         // Match Three.js physical point light intensity under Exposure::BLENDER
@@ -2253,7 +2658,7 @@ pub(crate) fn sync_player_visuals(
                         pl.range = (*distance * sim.scale).max(2.0);
                     }
                 } else {
-                    commands.entity(*entity).insert(Visibility::Hidden);
+                    set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
                 }
             }
         }
@@ -2305,9 +2710,10 @@ fn ensure_lightning_visuals(
     };
 
     let boost = bolt.intensity.clamp(0.25, 4.0);
+    let arc_count = specs.len().max(1);
     let mut arcs = Vec::with_capacity(specs.len());
 
-    for spec in specs {
+    for (arc_idx, spec) in specs.into_iter().enumerate() {
         let (
             ribbon_mesh_data,
             tendril_segments,
@@ -2316,6 +2722,10 @@ fn ensure_lightning_visuals(
             tendril_ranges,
             branch_ranges,
         ) = allocate_lightning_ribbon_mesh(&spec);
+        let ribbon_vert_count = (main_range.point_count
+            + tendril_ranges.iter().map(|r| r.point_count).sum::<usize>()
+            + branch_ranges.iter().map(|r| r.point_count).sum::<usize>())
+            * 2;
         let ribbon_mesh = meshes.add(ribbon_mesh_data);
 
         let core_lin = hex_to_linear_rgb(spec.core_hex);
@@ -2413,6 +2823,7 @@ fn ensure_lightning_visuals(
             });
         }
 
+        let flare_vert_count = total_quads * 4;
         arcs.push(LightningArcVisual {
             spec,
             ribbon_mesh,
@@ -2433,7 +2844,15 @@ fn ensure_lightning_visuals(
             kink_v_b: vec![0.0; main_count],
             branch_kink_u: vec![0.0; branch_segments + 1],
             branch_kink_v: vec![0.0; branch_segments + 1],
+            ribbon_pos: vec![[0.0; 3]; ribbon_vert_count],
+            ribbon_tan: vec![[0.0, 1.0, 0.0]; ribbon_vert_count],
+            ribbon_uv: vec![[0.0, 0.05]; ribbon_vert_count],
+            ribbon_meta: vec![[0.0; 4]; ribbon_vert_count],
+            flare_pos: vec![[0.0; 3]; flare_vert_count],
+            flare_meta: vec![[0.0; 4]; flare_vert_count],
             cached_step_index: -999_999,
+            geo_accum_sec: arc_idx as f32 * (LIGHTNING_GEO_UPDATE_INTERVAL / arc_count as f32),
+            last_boost: boost,
             sparks,
         });
     }
@@ -2451,6 +2870,7 @@ fn sync_lightning_visuals(
     arc_mats: &mut Assets<LightningArcMaterial>,
     flare_mats: &mut Assets<LightningFlareMaterial>,
     point_lights: &mut Query<&mut PointLight>,
+    visual_xforms: &mut Query<(&mut Transform, &mut Visibility)>,
 ) -> usize {
     ensure_lightning_visuals(bolt, commands, meshes, arc_mats, flare_mats);
     let Some(ref mut vis) = bolt.visuals else {
@@ -2468,7 +2888,7 @@ fn sync_lightning_visuals(
             arc_mats,
             flare_mats,
             point_lights,
-            commands,
+            visual_xforms,
         );
         total_particles += arc.spec.segments + arc.spec.spark_count + 2;
     }
@@ -2502,6 +2922,8 @@ pub fn step_vfx_render_system(
     mut telemetry: ResMut<TelemetryBuffer>,
     globals: Query<&GlobalTransform>,
     mut point_lights: Query<&mut PointLight>,
+    mut visual_xforms: Query<(&mut Transform, &mut Visibility)>,
+    mut aabbs: Query<&mut Aabb>,
 ) {
     // Clean up any stale visual roots queued on scene reload / PIE exit / hot-doc upgrade / preview reload
     for old_root in vfx_state.pending_despawn_roots.drain(..) {
@@ -2552,6 +2974,8 @@ pub fn step_vfx_render_system(
                 }
                 sync_player_visuals(
                     entry,
+                    dt,
+                    false,
                     cam_pos,
                     cam_rot,
                     &mut commands,
@@ -2560,6 +2984,8 @@ pub fn step_vfx_render_system(
                     &mut assets.images,
                     &mut assets.vfx_mats,
                     &mut point_lights,
+                    &mut visual_xforms,
+                    &mut aabbs,
                 );
                 active_instances += 1;
                 active_particles += entry.sim.total_alive_particles();
@@ -2579,6 +3005,7 @@ pub fn step_vfx_render_system(
                     &mut assets.lightning_arc_mats,
                     &mut assets.lightning_flare_mats,
                     &mut point_lights,
+                    &mut visual_xforms,
                 );
                 active_instances += 1;
                 active_particles += pts;
@@ -2603,6 +3030,8 @@ pub fn step_vfx_render_system(
                 }
                 sync_player_visuals(
                     entry,
+                    dt,
+                    false,
                     cam_pos,
                     cam_rot,
                     &mut commands,
@@ -2611,6 +3040,8 @@ pub fn step_vfx_render_system(
                     &mut assets.images,
                     &mut assets.vfx_mats,
                     &mut point_lights,
+                    &mut visual_xforms,
+                    &mut aabbs,
                 );
                 active_instances += 1;
                 active_particles += entry.sim.total_alive_particles();
@@ -2630,6 +3061,7 @@ pub fn step_vfx_render_system(
                     &mut assets.lightning_arc_mats,
                     &mut assets.lightning_flare_mats,
                     &mut point_lights,
+                    &mut visual_xforms,
                 );
                 active_instances += 1;
                 active_particles += pts;
@@ -2644,7 +3076,7 @@ pub fn step_vfx_render_system(
                 let is_active = active_owner.as_deref() == Some(owner_id.as_str());
                 if let Some(ref mut entry) = sess.vfx_player {
                     if !is_active {
-                        entry.set_visuals_visibility(&mut commands, false);
+                        entry.set_visuals_visibility(&mut visual_xforms, &mut commands, false);
                         continue;
                     }
                     if !paused {
@@ -2655,9 +3087,11 @@ pub fn step_vfx_render_system(
                             sess.duration_sec = entry.sim.doc.duration.max(0.1);
                         }
                     }
-                    // Always sync 3D VfxUberMaterial visuals (even when paused, so seek(t) / t=0 updates immediately!)
+                    // Always sync 3D VfxUberMaterial visuals (force_mat_sync when paused so seek(t) updates immediately)
                     sync_player_visuals(
                         entry,
+                        if paused { VFX_MAT_UPDATE_INTERVAL } else { dt },
+                        paused,
                         cam_pos,
                         cam_rot,
                         &mut commands,
@@ -2666,13 +3100,14 @@ pub fn step_vfx_render_system(
                         &mut assets.images,
                         &mut assets.vfx_mats,
                         &mut point_lights,
+                        &mut visual_xforms,
+                        &mut aabbs,
                     );
-                    entry.set_visuals_visibility(&mut commands, true);
+                    entry.set_visuals_visibility(&mut visual_xforms, &mut commands, true);
                     active_instances += 1;
                     active_particles += entry.sim.total_alive_particles();
                 }
             }
-
         }
     }
 

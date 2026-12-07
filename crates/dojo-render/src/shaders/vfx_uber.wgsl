@@ -1,5 +1,5 @@
 #import bevy_pbr::{
-    mesh_view_bindings::{view, view_transmission_texture, view_transmission_sampler},
+    mesh_view_bindings::{globals, view, view_transmission_texture, view_transmission_sampler},
     prepass_utils::prepass_depth,
 }
 #ifdef DOJO_VFX_BILLBOARD_BATCH
@@ -87,7 +87,7 @@ fn linearize_reverse_z(ndc_z: f32) -> f32 {
 
 @fragment
 fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
-    let time = vfx.params0.x;
+    let time = select(vfx.params0.x, globals.time, vfx.params0.x < -0.5);
     let hdr_boost = vfx.params0.y;
 #ifdef DOJO_VFX_BILLBOARD_BATCH
     let base_color = in.color;

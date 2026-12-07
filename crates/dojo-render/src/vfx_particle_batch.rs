@@ -156,6 +156,188 @@ impl<'a> BillboardBatchWriter<'a> {
     }
 }
 
+pub struct ParticleMeshTemplate {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+}
+
+impl ParticleMeshTemplate {
+    pub fn from_mesh(mesh: &Mesh, max_verts: usize) -> Option<Self> {
+        let VertexAttributeValues::Float32x3(positions) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
+        else {
+            return None;
+        };
+        if positions.is_empty() || positions.len() > max_verts {
+            return None;
+        }
+        let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(VertexAttributeValues::Float32x3(n)) if n.len() == positions.len() => n.clone(),
+            _ => vec![[0.0, 1.0, 0.0]; positions.len()],
+        };
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(VertexAttributeValues::Float32x2(u)) if u.len() == positions.len() => u.clone(),
+            _ => vec![[0.5, 0.5]; positions.len()],
+        };
+        let indices: Vec<u32> = match mesh.indices() {
+            Some(Indices::U32(idx)) => idx.clone(),
+            Some(Indices::U16(idx)) => idx.iter().map(|&i| i as u32).collect(),
+            None => (0..positions.len() as u32).collect(),
+        };
+        if indices.is_empty() {
+            return None;
+        }
+        Some(Self {
+            positions: positions.clone(),
+            normals,
+            uvs,
+            indices,
+        })
+    }
+}
+
+pub fn mesh_batch_mesh(template: &ParticleMeshTemplate, capacity: usize) -> Mesh {
+    let vertices = template.positions.len() * capacity;
+    let indices = template.indices.len() * capacity;
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        Vec::<[f32; 3]>::with_capacity(vertices),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_NORMAL,
+        Vec::<[f32; 3]>::with_capacity(vertices),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        Vec::<[f32; 2]>::with_capacity(vertices),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_COLOR,
+        Vec::<[f32; 4]>::with_capacity(vertices),
+    )
+    .with_inserted_attribute(PARTICLE_STYLE, Vec::<[f32; 4]>::with_capacity(vertices))
+    .with_inserted_attribute(PARTICLE_UV, Vec::<[f32; 4]>::with_capacity(vertices))
+    .with_inserted_indices(Indices::U32(Vec::with_capacity(indices)))
+}
+
+pub struct MeshBatchWriter<'a> {
+    template: &'a ParticleMeshTemplate,
+    positions: &'a mut Vec<[f32; 3]>,
+    normals: &'a mut Vec<[f32; 3]>,
+    uvs: &'a mut Vec<[f32; 2]>,
+    colors: &'a mut Vec<[f32; 4]>,
+    styles: &'a mut Vec<[f32; 4]>,
+    custom_uvs: &'a mut Vec<[f32; 4]>,
+    min: Vec3,
+    max: Vec3,
+}
+
+impl<'a> MeshBatchWriter<'a> {
+    pub fn new(mesh: &'a mut Mesh, template: &'a ParticleMeshTemplate, count: usize) -> Self {
+        let v_per = template.positions.len();
+        let i_per = template.indices.len();
+        let total_v = v_per * count;
+        let total_i = i_per * count;
+        let Some(Indices::U32(indices)) = mesh.indices_mut() else {
+            unreachable!("mesh batch requires u32 indices");
+        };
+        indices.truncate(total_i);
+        for p in indices.len() / i_per..count {
+            let base = (p * v_per) as u32;
+            indices.extend(template.indices.iter().map(|&idx| base + idx));
+        }
+
+        let (mut positions, mut normals, mut uvs, mut colors, mut styles, mut custom_uvs) =
+            (None, None, None, None, None, None);
+        for (attr, data) in mesh.attributes_mut() {
+            match data {
+                VertexAttributeValues::Float32x2(v) => {
+                    v.resize(total_v, [0.0; 2]);
+                    uvs = Some(v);
+                }
+                VertexAttributeValues::Float32x3(v) => {
+                    v.resize(total_v, [0.0; 3]);
+                    if attr.id == Mesh::ATTRIBUTE_POSITION.id {
+                        positions = Some(v);
+                    } else {
+                        normals = Some(v);
+                    }
+                }
+                VertexAttributeValues::Float32x4(v) => {
+                    v.resize(total_v, [0.0; 4]);
+                    if attr.id == Mesh::ATTRIBUTE_COLOR.id {
+                        colors = Some(v);
+                    } else if attr.id == PARTICLE_STYLE.id {
+                        styles = Some(v);
+                    } else {
+                        custom_uvs = Some(v);
+                    }
+                }
+                _ => unreachable!("unexpected mesh batch attribute"),
+            }
+        }
+        Self {
+            template,
+            positions: positions.unwrap(),
+            normals: normals.unwrap(),
+            uvs: uvs.unwrap(),
+            colors: colors.unwrap(),
+            styles: styles.unwrap(),
+            custom_uvs: custom_uvs.unwrap(),
+            min: Vec3::splat(f32::INFINITY),
+            max: Vec3::splat(f32::NEG_INFINITY),
+        }
+    }
+
+    pub fn write(&mut self, i: usize, transform: Transform, uniform: &VfxUberUniform) {
+        let v_per = self.template.positions.len();
+        let base = i * v_per;
+        let flip_u = uniform.uv_flip_custom.x < -0.5;
+        let flip_v = uniform.uv_flip_custom.y < -0.5;
+        let color = uniform.base_color.to_array();
+        let style = [
+            uniform.params0.z,
+            uniform.dissolve.x,
+            uniform.stylized.x,
+            uniform.stylized2.x,
+        ];
+        let custom_uv = [
+            uniform.uv_flip_custom.z,
+            uniform.uv_flip_custom.w,
+            uniform.distortion_refraction.x,
+            0.0,
+        ];
+        for v in 0..v_per {
+            let j = base + v;
+            let p = transform.transform_point(Vec3::from_array(self.template.positions[v]));
+            self.min = self.min.min(p);
+            self.max = self.max.max(p);
+            self.positions[j] = p.to_array();
+            self.normals[j] = (transform.rotation * Vec3::from_array(self.template.normals[v]))
+                .normalize_or_zero()
+                .to_array();
+            let uv = self.template.uvs[v];
+            self.uvs[j] = [
+                if flip_u { 1.0 - uv[0] } else { uv[0] },
+                if flip_v { 1.0 - uv[1] } else { uv[1] },
+            ];
+            self.colors[j] = color;
+            self.styles[j] = style;
+            self.custom_uvs[j] = custom_uv;
+        }
+    }
+
+    pub fn bounds(&self) -> Aabb {
+        Aabb::from_min_max(self.min - Vec3::splat(0.001), self.max + Vec3::splat(0.001))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

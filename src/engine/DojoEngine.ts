@@ -330,7 +330,7 @@ function snapshotsShallowEqual(a: EngineSnapshot, b: EngineSnapshot): boolean {
     a.activeSceneSessionId === b.activeSceneSessionId &&
     a.activeWorldEntityCount === b.activeWorldEntityCount &&
     a.pieElapsedTime === b.pieElapsedTime &&
-    a.fps === b.fps &&
+    // FPS is pushed via isolated `subscribeFps` so 1-FPS jitter never re-renders App/workspace trees.
     a.frameTimeMs === b.frameTimeMs &&
     a.paused === b.paused &&
     a.timeScale === b.timeScale &&
@@ -520,6 +520,8 @@ export class DojoEngine implements IDojoRuntimeBridge {
   };
 
   private readonly listeners = new Set<() => void>();
+  private readonly fpsListeners = new Set<() => void>();
+  private lastFpsPublishAtMs = 0;
   private readonly screenMessages = new ScreenMessageManager();
   private readonly sceneSessions = new Map<string, SceneSession>();
   private readonly previewCameraOwnerSet = new Set<string>();
@@ -678,6 +680,18 @@ export class DojoEngine implements IDojoRuntimeBridge {
 
   public getSnapshot = (): EngineSnapshot => {
     return this.snapshot;
+  };
+
+  /** Isolated FPS subscription (<= 4Hz) so FPS jitter never re-renders App / workspace trees. */
+  public subscribeFps = (listener: () => void): (() => void) => {
+    this.fpsListeners.add(listener);
+    return () => {
+      this.fpsListeners.delete(listener);
+    };
+  };
+
+  public getFps = (): number => {
+    return this.telemetryFps;
   };
 
   public async init(_options: { eagerPlayground?: boolean } = {}): Promise<void> {
@@ -2181,13 +2195,22 @@ export class DojoEngine implements IDojoRuntimeBridge {
         const t = host.readTelemetry();
         const frameMs = t[TelemetrySlot.FrameTimeMs];
         firstRuntimeTick = this.telemetryFrameMs === 0 && frameMs > 0;
+        if (firstRuntimeTick) {
+          this.telemetryFrameMs = Math.round(frameMs * 100) / 100;
+        }
         const fps = t[TelemetrySlot.Fps];
         if (fps > 0) {
-          // Use the kernel's FPS sample instead of sending interval jitter to App every frame.
-          this.telemetryFps = Math.round(fps);
-          this.telemetryFrameMs = Math.round(100_000 / fps) / 100;
-        } else if (firstRuntimeTick) {
-          this.telemetryFrameMs = frameMs;
+          const roundedFps = Math.round(fps);
+          if (
+            roundedFps !== this.telemetryFps &&
+            (this.telemetryFps === 0 || nowMs - this.lastFpsPublishAtMs >= 250)
+          ) {
+            this.telemetryFps = roundedFps;
+            this.lastFpsPublishAtMs = nowMs;
+            for (const listener of this.fpsListeners) {
+              listener();
+            }
+          }
         }
         this.telemetryPieTime =
           Math.round((t[TelemetrySlot.PieElapsedTime] || 0) * 100) / 100;
