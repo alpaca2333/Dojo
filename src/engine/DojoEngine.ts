@@ -5,10 +5,12 @@ import {
 } from './anim/AnimMath';
 import { DojoAnimClip, SkeletonMatchReport } from './anim/AnimClip';
 import { AnimGraphMode } from './anim/AnimPlayer';
-import type {
-  ActiveNotifyStateSnapshot,
-  FiredNotifyLog,
+import {
+  AnimNotifyRunner,
+  type ActiveNotifyStateSnapshot,
+  type FiredNotifyLog,
 } from './anim/AnimNotifyRunner';
+import type { DanimDocument } from './anim/DanimFormat';
 import {
   BoneDef,
   BoneRetargetingMode,
@@ -41,20 +43,18 @@ import {
   MotionMatchingRuntimeOverrides,
   dojoMotionAssetCache,
 } from './motionmatching/schema';
-import type {
-  MultiPreviewActorSpec,
-  PreviewCustomDebugOverlay,
-  PreviewMultiDebugOverlay,
-} from './preview/PreviewTypes';
+import type { MultiPreviewActorSpec, PreviewCustomDebugOverlay } from './preview/PreviewTypes';
+import mannequinRig from './preview/mannequin-rig.json';
 import {
   DEFAULT_LFP_STYLE_SETTINGS,
   LFPStyleSettings,
 } from './render/LFPStyleSettings';
 import {
+  AnimationPreviewClipDoc,
   IDojoRuntimeBridge,
   InputKeyMask,
   PickCandidate,
-  PreviewActorTransformDoc,
+  PreviewActorClipDoc,
   RuntimeBackendKind,
   RuntimeEvent,
   TelemetrySlot,
@@ -136,6 +136,8 @@ export interface SceneSessionEntitySummary {
   readonly tags: readonly string[];
   readonly sourcePrefabPath?: string | null;
   readonly prefabInstanceRootId?: string;
+  readonly sourcePrefabEntityId?: string;
+  readonly isPrefabChild?: boolean;
   transform: EntityTransformDoc;
   readonly components: readonly ComponentDoc[];
 }
@@ -206,6 +208,7 @@ export interface EngineSnapshot {
   activeWorldEntityCount: number;
   pieElapsedTime: number;
   fps: number;
+  /** Mean runtime frame interval over the FPS sample window (first tick until sampled). */
   frameTimeMs: number;
   paused: boolean;
   timeScale: number;
@@ -310,6 +313,7 @@ const EMPTY_NOTIFY_STATES: ActiveNotifyStateSnapshot[] = [];
 const EMPTY_NOTIFY_LOGS: FiredNotifyLog[] = [];
 const EMPTY_CURVE_VALUES: Record<string, number> = Object.freeze({});
 const ZERO_VEC3: [number, number, number] = [0, 0, 0];
+const UI_TELEMETRY_INTERVAL_MS = 1000 / 60;
 
 function tuplesEqual3(
   a: [number, number, number],
@@ -398,31 +402,8 @@ function createFallbackRootSkeleton(rootName = 'root'): DojoSkeleton {
 }
 
 function createProceduralHumanoidSkeleton(): DojoSkeleton {
-  const specs: Array<[string, number, [number, number, number]]> = [
-    ['root', -1, [0, 0, 0]],
-    ['pelvis', 0, [0, 0.92, 0]],
-    ['spine_01', 1, [0, 0.12, 0]],
-    ['spine_02', 2, [0, 0.16, 0]],
-    ['spine_03', 3, [0, 0.16, 0]],
-    ['neck_01', 4, [0, 0.14, 0]],
-    ['head', 5, [0, 0.12, 0]],
-    ['clavicle_l', 4, [0.08, 0.1, 0]],
-    ['upperarm_l', 7, [0.12, 0, 0]],
-    ['lowerarm_l', 8, [0.28, 0, 0]],
-    ['hand_l', 9, [0.25, 0, 0]],
-    ['clavicle_r', 4, [-0.08, 0.1, 0]],
-    ['upperarm_r', 11, [-0.12, 0, 0]],
-    ['lowerarm_r', 12, [-0.28, 0, 0]],
-    ['hand_r', 13, [-0.25, 0, 0]],
-    ['thigh_l', 1, [0.1, -0.04, 0]],
-    ['calf_l', 15, [0, -0.42, 0]],
-    ['foot_l', 16, [0, -0.4, 0]],
-    ['ball_l', 17, [0, -0.06, 0.12]],
-    ['thigh_r', 1, [-0.1, -0.04, 0]],
-    ['calf_r', 19, [0, -0.42, 0]],
-    ['foot_r', 20, [0, -0.4, 0]],
-    ['ball_r', 21, [0, -0.06, 0.12]],
-  ];
+  // The native PSDB fallback rig uses the same bind pose and bone names.
+  const specs = mannequinRig as Array<[string, number, [number, number, number]]>;
   const bones: BoneDef[] = specs.map(([name, parentIndex, p], index) => ({
     index,
     name,
@@ -438,7 +419,7 @@ function createProceduralHumanoidSkeleton(): DojoSkeleton {
   return new DojoSkeleton(bones, indices, 0, 1);
 }
 
-function createProceduralMannequinAsset(): DojoCharacterAsset {
+export function createProceduralMannequinAsset(): DojoCharacterAsset {
   const skeleton = createProceduralHumanoidSkeleton();
   return {
     name: 'Procedural Mannequin',
@@ -476,8 +457,10 @@ function buildSessionEntities(doc: SceneDocument): {
       parentId: e.parentId ?? null,
       enabled: e.enabled !== false,
       tags: e.tags ? [...e.tags] : [],
-      sourcePrefabPath: e.prefab ?? null,
+      sourcePrefabPath: e.sourcePrefabPath ?? e.prefab ?? null,
       prefabInstanceRootId: e.prefabInstanceRootId,
+      sourcePrefabEntityId: e.sourcePrefabEntityId,
+      isPrefabChild: e.isPrefabChild,
       transform: {
         position: [...e.transform.position] as [number, number, number],
         rotation: [...e.transform.rotation] as [number, number, number],
@@ -581,6 +564,14 @@ export class DojoEngine implements IDojoRuntimeBridge {
   private previewCharacter: DojoCharacterAsset | null = null;
   private activeEditorClip: DojoAnimClip | null = null;
   private previewPlayTime = 0;
+  private previewMultiDuration = 0.001;
+  private readonly animationNotifyRunner = new AnimNotifyRunner();
+  private animationNotifyDoc: DanimDocument | undefined;
+  private animationUiTime = 0;
+  private animationNeedsScrubSync = true;
+  private animationNotifyStates = EMPTY_NOTIFY_STATES;
+  private animationNotifyLogs = EMPTY_NOTIFY_LOGS;
+  private animationCurveValues = EMPTY_CURVE_VALUES;
   private highlightedBoneName: string | null = null;
   private animMode: AnimGraphMode = 'motion_matching';
   private manualClipName = '';
@@ -709,6 +700,10 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.unsubscribeAssetChanges?.();
     this.unsubscribeAssetChanges = null;
     this.screenMessages.clear();
+    const activeSession = this.getActiveSceneSession();
+    if (activeSession && activeSession.playState !== 'edit') {
+      this.wasmHost?.exitPlayMode(activeSession.id);
+    }
     this.sceneSessions.clear();
     this.listeners.clear();
     this.viewportHostEl = null;
@@ -1108,15 +1103,29 @@ export class DojoEngine implements IDojoRuntimeBridge {
   }
 
   public orbitEditorCamera(dx: number, dy: number): void {
-    this.wasmHost?.orbit(-dx * 0.006, dy * 0.006);
+    if (this.isInPreviewMode()) {
+      this.wasmHost?.orbit(-dx * 0.0065, dy * 0.0055);
+    } else {
+      this.wasmHost?.orbit(-dx * 0.006, dy * 0.006);
+    }
   }
 
   public panDollyEditorCamera(
     dx: number,
     dy: number,
     factor: number,
-    _viewportHeight: number,
+    viewportHeight: number,
   ): void {
+    if (this.isInPreviewMode()) {
+      if (Number.isFinite(factor) && factor > 0 && factor !== 1) {
+        // Preview wheel zoom is exponential; convert the touch span ratio to its wheel equivalent.
+        this.wasmHost?.zoom(Math.log(factor) / 0.0012);
+      }
+      if (dx !== 0 || dy !== 0) {
+        this.wasmHost?.pan(dx, dy, viewportHeight);
+      }
+      return;
+    }
     if (dx !== 0 || dy !== 0) {
       this.wasmHost?.pan(dx, dy);
     }
@@ -1129,8 +1138,10 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.wasmHost?.resetCamera();
   }
 
-  public resetPreviewCamera(_distance?: number, _pitch?: number): void {
-    this.wasmHost?.resetCamera();
+  public resetPreviewCamera(distance?: number, pitch?: number): void {
+    if (this.activePreviewOwnerId) {
+      this.wasmHost?.resetPreviewCamera(this.activePreviewOwnerId, distance, pitch);
+    }
   }
 
   public resetCamera(): void {
@@ -1158,9 +1169,24 @@ export class DojoEngine implements IDojoRuntimeBridge {
       return;
     }
 
+    if (session.playState === 'playing') return;
     session.playState = 'playing';
     session.pieElapsedTime = 0;
     this.paused = false;
+    // Install referenced prefabs before Rust resolves PIE entity IDs and script bindings.
+    const seen = new Set<string>();
+    const registerPrefabs = (doc: SceneDocument) => {
+      for (const entity of doc.entities) {
+        const path = entity.prefab;
+        if (!path || seen.has(path)) continue;
+        seen.add(path);
+        const prefab = dojoAssetManager.getCachedPrefabDoc(path);
+        if (!prefab) continue;
+        this.wasmHost?.registerPrefab(path, prefab);
+        registerPrefabs(prefab);
+      }
+    };
+    registerPrefabs(session.doc);
     this.wasmHost?.loadScene(id, session.doc);
     this.wasmHost?.enterPlayMode(id);
     this.wasmHost?.setActiveViewport('pie', id);
@@ -1231,6 +1257,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
       this.wasmHost?.spawnPreview(ownerId, assetKind, ownerId);
       this.wasmHost?.setActiveViewport('preview', ownerId);
       this.wasmHost?.setLfpStyle(this.previewLfpSettings);
+      if (workspaceMode === 'anim_editor') this.wasmHost?.setDebugFlags(this.debugFlags);
     }
 
     this.rebuildAndNotifySnapshot();
@@ -1312,7 +1339,9 @@ export class DojoEngine implements IDojoRuntimeBridge {
       this.previewPlayTime = 0;
     }
     const ownerId = this.activePreviewOwnerId ?? this.workspaceMode;
-    if (asset.assetPath) {
+    if (this.workspaceMode === 'motion_db_editor' || this.workspaceMode === 'anim_editor') {
+      this.wasmHost?.setPreviewModel(ownerId, asset.assetPath ?? null, asset.meta?.rootBone ?? 'root');
+    } else if (asset.assetPath) {
       this.wasmHost?.spawnPreview(ownerId, 'model', asset.assetPath);
     }
     this.rebuildAndNotifySnapshot();
@@ -1340,22 +1369,95 @@ export class DojoEngine implements IDojoRuntimeBridge {
     return this.previewCharacter?.assetPath;
   }
 
-  public setEditorClip(clip: DojoAnimClip | null, autoPlay = true): void {
-    this.activeEditorClip = clip;
-    this.previewPlayTime = 0;
-    this.paused = !autoPlay;
-    this.wasmHost?.setPaused(this.paused);
-    const ownerId = this.activePreviewOwnerId ?? this.workspaceMode;
-    if (clip) {
-      this.wasmHost?.seekPreview(ownerId, 0);
+  public setEditorClip(clip: DojoAnimClip | null, autoPlay = true, seekTime = 0): void {
+    if (this.workspaceMode === 'anim_editor' && this.activeEditorClip !== clip) {
+      this.animationNotifyRunner.reset();
+      this.animationNotifyRunner.clearLogs();
+      this.animationNotifyLogs = EMPTY_NOTIFY_LOGS;
     }
+    this.activeEditorClip = clip;
+    this.previewPlayTime = clip ? Math.max(0, Math.min(clip.duration, seekTime)) : 0;
+    this.animationNeedsScrubSync = true;
+    this.paused = !autoPlay;
+    this.sendAnimationPreviewSettings();
+    this.wasmHost?.setPaused(this.paused);
+    if (this.workspaceMode === 'anim_editor') this.wasmHost?.setTimeScale(this.timeScale);
+    const ownerId = this.activePreviewOwnerId ?? this.workspaceMode;
+    if (clip) this.wasmHost?.seekPreview(ownerId, this.previewPlayTime);
     this.rebuildAndNotifySnapshot();
   }
 
+  private sendAnimationPreviewSettings(): void {
+    const ownerId = this.activePreviewOwnerId;
+    if (this.workspaceMode !== 'anim_editor' || !ownerId) return;
+    const clip = this.activeEditorClip;
+    if (!clip?.assetPath) {
+      this.wasmHost?.setAnimationPreview(ownerId, null);
+      return;
+    }
+    const { xz, y, yaw } = clip.rootMotionAxes;
+    const sockets = this.previewCharacter?.meta?.sockets ?? [];
+    const bySocketName = new Map(sockets.map((socket) => [socket.name, socket]));
+    const skeleton = this.previewCharacter?.skeleton;
+    const hitboxes: AnimationPreviewClipDoc['hitboxes'] = [];
+    for (const state of clip.danimDoc?.notifyStates ?? []) {
+      if (state.type !== 'HitboxWindow' || state.minWeight > 1) continue;
+      const socket = typeof state.payload.socket === 'string' ? bySocketName.get(state.payload.socket) : undefined;
+      const requestedBone = typeof state.payload.bone === 'string' ? state.payload.bone : '';
+      const bone = socket?.boneName || requestedBone;
+      const boneIndex = bone ? skeleton?.findBoneIndex(bone) ?? -1 : -1;
+      const radius = typeof state.payload.radius === 'number' && Number.isFinite(state.payload.radius)
+        ? Math.max(0, state.payload.radius) : 0.24;
+      hitboxes.push({
+        startSec: state.startTime,
+        endSec: state.startTime + state.duration,
+        radius,
+        bone: boneIndex >= 0 ? bone : null,
+        offset: boneIndex >= 0 && socket ? socket.position : [0, 0, 0],
+      });
+    }
+    this.wasmHost?.setAnimationPreview(ownerId, {
+      clipPath: clip.assetPath,
+      durationSec: clip.duration,
+      looping: clip.loop,
+      extractRootMotion: clip.hasRootMotion && this.extractRootMotion,
+      rootMotionAxes: [xz, y, yaw],
+      hitboxes,
+      sockets: sockets.map((socket) => ({ bone: socket.boneName, offset: socket.position })),
+    });
+  }
+
+  private updateAnimationPreviewUi(clip: DojoAnimClip): void {
+    const doc = clip.danimDoc;
+    const time = this.previewPlayTime;
+    const changed = this.animationNotifyDoc !== doc || this.animationNeedsScrubSync;
+    const prev = this.animationUiTime;
+    if (!changed && time === prev) return;
+    const dt = time >= prev ? time - prev : clip.loop ? clip.duration - prev + time : 0;
+    if (!this.paused && !changed && dt > 0) {
+      this.animationNotifyRunner.step(clip, prev, time, 1, dt);
+      const logs = this.animationNotifyRunner.getRecentLogs();
+      if (logs[0]?.seq !== this.animationNotifyLogs[0]?.seq) {
+        this.animationNotifyLogs = logs.length ? logs : EMPTY_NOTIFY_LOGS;
+      }
+    } else {
+      this.animationNotifyRunner.syncForScrub(clip, time);
+    }
+    const states = this.animationNotifyRunner.getActiveStates();
+    this.animationNotifyStates = states.length ? states : EMPTY_NOTIFY_STATES;
+    this.animationCurveValues = doc?.curves.length ? clip.evaluateAllCurves(time) : EMPTY_CURVE_VALUES;
+    this.animationNotifyDoc = doc;
+    this.animationUiTime = time;
+    this.animationNeedsScrubSync = false;
+  }
+
   public seekEditorClip(time: number, pausePlayback = true): void {
-    const dur = Math.max(1e-4, this.activeEditorClip?.duration ?? 1);
+    const dur = this.workspaceMode === 'motion_db_editor'
+      ? this.previewMultiDuration
+      : Math.max(1e-4, this.activeEditorClip?.duration ?? 1);
     const clamped = Math.max(0, Math.min(dur, time));
     this.previewPlayTime = clamped;
+    this.animationNeedsScrubSync = true;
     if (pausePlayback) {
       this.paused = true;
       this.wasmHost?.setPaused(true);
@@ -1366,13 +1468,18 @@ export class DojoEngine implements IDojoRuntimeBridge {
   }
 
   public syncActiveEditorClipMeta(): void {
+    this.activeEditorClip?.syncMetadataFromDanim();
+    this.sendAnimationPreviewSettings();
     this.rebuildAndNotifySnapshot();
   }
 
   public stepEditorFrames(deltaFrames: number): void {
     const sr = this.activeEditorClip?.sampleRate ?? 60;
-    const stepSec = deltaFrames / Math.max(1, sr);
-    this.seekEditorClip(this.previewPlayTime + stepSec, true);
+    const sampleRate = Math.max(1, sr);
+    const t = this.workspaceMode === 'anim_editor'
+      ? (Math.round(this.previewPlayTime * sampleRate) + deltaFrames) / sampleRate
+      : this.previewPlayTime + deltaFrames / sampleRate;
+    this.seekEditorClip(t, true);
   }
 
   public setHighlightedBone(boneName: string | null): void {
@@ -1382,6 +1489,8 @@ export class DojoEngine implements IDojoRuntimeBridge {
   }
 
   public clearNotifyLogs(): void {
+    this.animationNotifyRunner.clearLogs();
+    this.animationNotifyLogs = EMPTY_NOTIFY_LOGS;
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1400,53 +1509,30 @@ export class DojoEngine implements IDojoRuntimeBridge {
       paused?: boolean;
     },
   ): void {
-    if (options?.resetPlayTime) {
-      this.previewPlayTime = options.seekTime ?? 0;
-    } else if (typeof options?.seekTime === 'number') {
-      this.previewPlayTime = options.seekTime;
-    }
+    if (!this.activePreviewOwnerId || this.workspaceMode !== 'motion_db_editor') return;
+    let duration = 0.001;
+    const actors: PreviewActorClipDoc[] = specs.map((spec) => {
+      duration = Math.max(duration, spec.lastSampleTime - spec.firstSampleTime);
+      return {
+        id: spec.id,
+        clipPath: spec.clipPath,
+        firstSampleTime: spec.firstSampleTime,
+        lastSampleTime: spec.lastSampleTime,
+        colorHex: hexToCss(spec.colorHex),
+      };
+    });
+    this.previewMultiDuration = duration;
+    const cursor = options?.seekTime ?? (options?.resetPlayTime ? 0 : this.previewPlayTime);
+    this.previewPlayTime = actors.length === 0 ? 0 : Math.max(0, Math.min(duration, cursor));
     if (typeof options?.paused === 'boolean') {
       this.paused = options.paused;
     } else if (typeof options?.autoPlay === 'boolean') {
       this.paused = !options.autoPlay;
     }
-    if (specs.length > 0) {
-      this.activeEditorClip = specs[0].clip;
-    }
-
-    const ownerId = this.activePreviewOwnerId ?? 'motion_db_editor';
-    const modelPath = this.previewCharacter?.assetPath;
-    const cols = Math.max(1, Math.ceil(Math.sqrt(specs.length)));
-    const spacing = 2.0;
-    const actors: PreviewActorTransformDoc[] = specs.map((spec, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      const x = (col - (cols - 1) * 0.5) * spacing;
-      const z = -row * spacing;
-      return {
-        id: spec.id,
-        label: spec.clipName,
-        position: [x, 0, z],
-        rotationDeg: [0, 0, 0],
-        colorHex: hexToCss(spec.colorHex),
-        modelPath,
-      };
-    });
-    this.wasmHost?.setPreviewActors(ownerId, actors);
+    this.activeEditorClip = specs[0]?.clip ?? null;
+    this.wasmHost?.setPreviewActors(this.activePreviewOwnerId, actors, this.previewPlayTime);
     this.wasmHost?.setPaused(this.paused);
     this.rebuildAndNotifySnapshot();
-  }
-
-  public clearPreviewMultiClips(): void {
-    const ownerId = this.activePreviewOwnerId ?? 'motion_db_editor';
-    this.wasmHost?.setPreviewActors(ownerId, []);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setPreviewMultiDebugOverlay(
-    _overlay: PreviewMultiDebugOverlay | null,
-  ): void {
-    // Multi-actor trajectory debug overlays are handled by the Rust/Bevy runtime.
   }
 
   public setPreviewAnimBlueprint(doc: AnimBlueprintDoc | null): void {
@@ -1613,6 +1699,11 @@ export class DojoEngine implements IDojoRuntimeBridge {
   // ==================== Playback, Simulation & Controls ====================
 
   public togglePause(): void {
+    const clip = this.activeEditorClip;
+    if (this.workspaceMode === 'anim_editor' && this.paused && clip && !clip.loop &&
+        this.previewPlayTime >= clip.duration - 0.0001) {
+      this.seekEditorClip(0, false);
+    }
     this.paused = !this.paused;
     this.wasmHost?.setPaused(this.paused);
     this.rebuildAndNotifySnapshot();
@@ -1647,6 +1738,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
 
   public setExtractRootMotion(enabled: boolean): void {
     this.extractRootMotion = enabled;
+    this.sendAnimationPreviewSettings();
     this.rebuildAndNotifySnapshot();
   }
 
@@ -2065,13 +2157,6 @@ export class DojoEngine implements IDojoRuntimeBridge {
         }
         break;
       }
-      case 'PieEntitiesSync': {
-        const session = this.sceneSessions.get(ev.sessionId);
-        if (session) {
-          session.pieElapsedTime = ev.elapsedTime;
-        }
-        break;
-      }
       default:
         break;
     }
@@ -2080,21 +2165,30 @@ export class DojoEngine implements IDojoRuntimeBridge {
   private startTelemetryLoop(): void {
     if (typeof requestAnimationFrame === 'undefined') return;
     this.lastPollTimeMs = performance.now();
+    let lastUiPublishAtMs = -Infinity;
 
     const tick = (nowMs: number) => {
       if (this.isDisposed) return;
       const dtSec = Math.max(0, Math.min(0.1, (nowMs - this.lastPollTimeMs) * 0.001));
       this.lastPollTimeMs = nowMs;
 
-      this.screenMessages.tick(dtSec);
+      const messagesExpired = this.screenMessages.tick(dtSec);
+      let firstRuntimeTick = false;
 
       const host = this.wasmHost ?? ensureSharedNativeWasmHost();
       if (host) {
         this.wasmHost = host;
         const t = host.readTelemetry();
-        this.telemetryFps = Math.round(t[TelemetrySlot.Fps] || 0);
-        this.telemetryFrameMs =
-          Math.round((t[TelemetrySlot.FrameTimeMs] || 0) * 100) / 100;
+        const frameMs = t[TelemetrySlot.FrameTimeMs];
+        firstRuntimeTick = this.telemetryFrameMs === 0 && frameMs > 0;
+        const fps = t[TelemetrySlot.Fps];
+        if (fps > 0) {
+          // Use the kernel's FPS sample instead of sending interval jitter to App every frame.
+          this.telemetryFps = Math.round(fps);
+          this.telemetryFrameMs = Math.round(100_000 / fps) / 100;
+        } else if (firstRuntimeTick) {
+          this.telemetryFrameMs = frameMs;
+        }
         this.telemetryPieTime =
           Math.round((t[TelemetrySlot.PieElapsedTime] || 0) * 100) / 100;
         this.telemetryEntityCount = Math.round(t[TelemetrySlot.EntityCount] || 0);
@@ -2113,13 +2207,28 @@ export class DojoEngine implements IDojoRuntimeBridge {
         this.telemetryScreenVisible = (t[TelemetrySlot.PlayerScreenVisible] || 0) >= 0.5;
       }
 
-      // Advance client-side preview cursor smoothly when unpaused
       if (this.isInPreviewMode() && !this.paused && this.activeEditorClip) {
-        const dur = Math.max(1e-4, this.activeEditorClip.duration);
-        const nextT = this.previewPlayTime + dtSec * this.timeScale;
-        this.previewPlayTime = this.activeEditorClip.loop
-          ? nextT % dur
-          : Math.min(dur, nextT);
+        if (this.workspaceMode === 'motion_db_editor') {
+          // The same native clock drives both the skins and the PSDB playhead.
+          this.previewPlayTime = Math.min(this.previewMultiDuration, this.telemetryClipTime);
+        } else if (this.workspaceMode === 'anim_editor') {
+          const clip = this.activeEditorClip;
+          if (Math.abs(clip.duration - this.telemetryClipDuration) < 0.002) {
+            this.previewPlayTime = Math.min(clip.duration, this.telemetryClipTime);
+            if (!clip.loop && this.previewPlayTime >= clip.duration - 0.0001) {
+              this.previewPlayTime = clip.duration;
+              this.updateAnimationPreviewUi(clip);
+              this.paused = true;
+              host?.setPaused(true);
+            }
+          }
+        } else {
+          const dur = Math.max(1e-4, this.activeEditorClip.duration);
+          const nextT = this.previewPlayTime + dtSec * this.timeScale;
+          this.previewPlayTime = this.activeEditorClip.loop
+            ? nextT % dur
+            : Math.min(dur, nextT);
+        }
       }
       if (this.previewVfxDoc && !this.vfxPaused) {
         const dur = Math.max(0.05, this.previewVfxDoc.duration);
@@ -2127,7 +2236,12 @@ export class DojoEngine implements IDojoRuntimeBridge {
         this.vfxElapsed = this.vfxLoop ? nextV % dur : Math.min(dur, nextV);
       }
 
-      this.rebuildAndNotifySnapshot();
+      // Only the telemetry-driven UI snapshot is rate-limited. Camera input, rendering,
+      // telemetry ingestion and explicit edits are independent of this cadence.
+      if (firstRuntimeTick || messagesExpired || nowMs - lastUiPublishAtMs >= UI_TELEMETRY_INTERVAL_MS) {
+        lastUiPublishAtMs = nowMs;
+        this.rebuildAndNotifySnapshot();
+      }
       this.pollRafId = requestAnimationFrame(tick);
     };
 
@@ -2212,11 +2326,11 @@ export class DojoEngine implements IDojoRuntimeBridge {
     const previewChar = this.previewCharacter;
     const activeSkeleton = previewChar?.skeleton ?? null;
     const activeClip = inPreview ? this.activeEditorClip : null;
-    const duration = Math.max(
-      1e-4,
-      activeClip?.duration ??
-        (this.telemetryClipDuration > 0 ? this.telemetryClipDuration : 1),
-    );
+    const animationClip = this.workspaceMode === 'anim_editor' ? activeClip : null;
+    if (animationClip) this.updateAnimationPreviewUi(animationClip);
+    const duration = this.workspaceMode === 'motion_db_editor'
+      ? this.previewMultiDuration
+      : Math.max(1e-4, activeClip?.duration ?? (this.telemetryClipDuration > 0 ? this.telemetryClipDuration : 1));
     const rawTime = inPreview
       ? this.previewPlayTime
       : this.telemetryClipTime;
@@ -2283,9 +2397,9 @@ export class DojoEngine implements IDojoRuntimeBridge {
       lastRootMotionSpeed: 0,
 
       activeClipMatchReport: this.getCachedMatchReport(activeClip, activeSkeleton),
-      activeNotifyStates: EMPTY_NOTIFY_STATES,
-      recentNotifyLogs: EMPTY_NOTIFY_LOGS,
-      curveValues: EMPTY_CURVE_VALUES,
+      activeNotifyStates: animationClip ? this.animationNotifyStates : EMPTY_NOTIFY_STATES,
+      recentNotifyLogs: animationClip ? this.animationNotifyLogs : EMPTY_NOTIFY_LOGS,
+      curveValues: animationClip ? this.animationCurveValues : EMPTY_CURVE_VALUES,
 
       debugFlags: this.debugFlags,
       lfpStyle: activeLfp,

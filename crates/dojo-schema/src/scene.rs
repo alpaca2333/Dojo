@@ -96,11 +96,21 @@ impl ComponentDoc {
                     return s.clone();
                 }
             }
-            if let Some(ref id) = self.id {
-                return format!("script:{id}");
-            }
         }
-        self.kind.clone()
+        self.prefab_key()
+    }
+
+    pub fn prefab_key(&self) -> String {
+        match self.id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => format!("{}:{id}", self.kind),
+            None if self.kind == "script" => self
+                .script
+                .as_deref()
+                .filter(|path| !path.is_empty())
+                .unwrap_or("script")
+                .to_owned(),
+            None => self.kind.clone(),
+        }
     }
 
     pub fn prop_str(&self, key: &str) -> Option<&str> {

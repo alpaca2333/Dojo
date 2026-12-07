@@ -342,6 +342,8 @@ export async function generateEngineManifest({ quiet = false } = {}) {
         'entity.attachScript',
         'entity.detachScript',
         'prefab.unpack',
+        'prefab.setComponentProp',
+        'prefab.revertComponentProp',
         'prefab.revertOverrides',
         'prefab.convertEntityToInstance',
       ],

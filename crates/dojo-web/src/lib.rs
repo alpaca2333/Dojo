@@ -6,6 +6,7 @@ mod web_app {
         asset::{AssetMetaCheck, AssetPlugin},
         prelude::*,
         window::WindowResolution,
+        winit::{UpdateMode, WinitSettings},
     };
     use dojo_anim::DanimClip;
     use dojo_runtime::{
@@ -199,6 +200,12 @@ mod web_app {
         };
 
         let mut app = App::new();
+        // DOM focus often belongs to React inputs. Keep Web redraws on requestAnimationFrame
+        // instead of switching to Bevy's unfocused 60 Hz timer when the canvas blurs.
+        app.insert_resource(WinitSettings {
+            focused_mode: UpdateMode::Continuous,
+            unfocused_mode: UpdateMode::Continuous,
+        });
         app.add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {

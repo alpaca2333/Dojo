@@ -1,6 +1,13 @@
 use bevy::{prelude::*, render::view::RenderLayers};
 
 pub const MAX_DEBUG_LINES: usize = 65_536;
+pub const LAYER_PIE_OVERLAY: usize = 4;
+
+#[derive(Resource, Default)]
+pub struct PieDebugDrawBuffer(pub DebugDrawBuffer);
+
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct PieDebugGizmos;
 
 #[derive(Clone, Copy, Debug)]
 pub struct DebugLine {
@@ -77,6 +84,18 @@ impl DebugDrawBuffer {
                 self.line(bot + p0, top + p0, color);
             }
         }
+        for axis in [Vec3::X, Vec3::Z] {
+            for i in 0..8 {
+                let arc_point = |i| {
+                    let theta = i as f32 * std::f32::consts::PI / 8.0;
+                    (axis * theta.cos(), Vec3::Y * theta.sin())
+                };
+                let (x0, y0) = arc_point(i);
+                let (x1, y1) = arc_point(i + 1);
+                self.line(top + (x0 + y0) * radius, top + (x1 + y1) * radius, color);
+                self.line(bot + (x0 - y0) * radius, bot + (x1 - y1) * radius, color);
+            }
+        }
     }
 
     pub fn spark_cross(&mut self, center: Vec3, radius: f32, color: Color) {
@@ -96,6 +115,28 @@ impl DebugDrawBuffer {
         }
     }
 
+    pub fn wire_sphere(&mut self, center: Vec3, radius: f32, segs: usize, color: Color) {
+        let segs = segs.max(6);
+        // Three great circles (XY / XZ / YZ) form a cheap readable debug sphere.
+        for axis in 0..3 {
+            for i in 0..segs {
+                let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                let p0 = match axis {
+                    0 => Vec3::new(a0.cos(), a0.sin(), 0.0),
+                    1 => Vec3::new(a0.cos(), 0.0, a0.sin()),
+                    _ => Vec3::new(0.0, a0.cos(), a0.sin()),
+                };
+                let p1 = match axis {
+                    0 => Vec3::new(a1.cos(), a1.sin(), 0.0),
+                    1 => Vec3::new(a1.cos(), 0.0, a1.sin()),
+                    _ => Vec3::new(0.0, a1.cos(), a1.sin()),
+                };
+                self.line(center + p0 * radius, center + p1 * radius, color);
+            }
+        }
+    }
+
     pub fn lines(&self) -> &[DebugLine] {
         &self.lines
     }
@@ -106,16 +147,23 @@ pub struct DebugDrawPlugin;
 impl Plugin for DebugDrawPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DebugDrawBuffer>()
+            .init_resource::<PieDebugDrawBuffer>()
+            .init_gizmo_group::<PieDebugGizmos>()
             .add_systems(Startup, configure_debug_gizmo_layers)
-            .add_systems(PostUpdate, flush_debug_draw_gizmos);
+            .add_systems(PostUpdate, (flush_debug_draw_gizmos, flush_pie_debug_gizmos));
     }
 }
 
 fn configure_debug_gizmo_layers(mut store: ResMut<GizmoConfigStore>) {
     let (config, _) = store.config_mut::<DefaultGizmoConfigGroup>();
     // Render DebugDraw lines on world layers (Edit=0, PIE=1, Preview=2) so EditOverlayCamera (3)
-    // stays exclusively dedicated to the always-on-top 3D Transform Gizmo.
+    // stays dedicated to editor handles and icons.
     config.render_layers = RenderLayers::from_layers(&[0, 1, 2]);
+
+    let (config, _) = store.config_mut::<PieDebugGizmos>();
+    config.render_layers = RenderLayers::layer(LAYER_PIE_OVERLAY);
+    // Match the old non-depth-tested debug overlay: rays and markers remain visible inside meshes.
+    config.depth_bias = -1.0;
 }
 
 fn flush_debug_draw_gizmos(mut buf: ResMut<DebugDrawBuffer>, mut gizmos: Gizmos) {
@@ -123,4 +171,11 @@ fn flush_debug_draw_gizmos(mut buf: ResMut<DebugDrawBuffer>, mut gizmos: Gizmos)
         gizmos.line(seg.start, seg.end, seg.color);
     }
     buf.clear();
+}
+
+fn flush_pie_debug_gizmos(mut buf: ResMut<PieDebugDrawBuffer>, mut gizmos: Gizmos<PieDebugGizmos>) {
+    for seg in buf.0.lines() {
+        gizmos.line(seg.start, seg.end, seg.color);
+    }
+    buf.0.clear();
 }

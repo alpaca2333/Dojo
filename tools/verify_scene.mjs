@@ -2,10 +2,10 @@
  * Dojo Scene / Prefab / Script / VFX Static Validator & Native Deterministic Verification Suite.
  *
  * Verifies:
- *  1. Gameplay scripts (including reload), static assets, and asset API routes work under a Vite base path.
+ *  1. Gameplay script routes work under a Vite base path, and browser PIE scripts dispatch triggers and reset on Stop.
  *  2. Structural validity, asset reference integrity, and `dojo/script` v2 isolation for every
  *     `.dscene.json`, `.dprefab.json`, `.ts` script, and `.dvfx.json` asset.
- *  3. CommandBus + SceneCommandHistory Undo/Redo exact round-trip determinism.
+ *  3. CommandBus + SceneCommandHistory Undo/Redo, including per-instance prefab property overrides.
  *  4. Native Rust single-kernel `dojo-cli verify` suite: headless physics, CharacterController,
  *     multi-PIE determinism, embedded QuickJS-NG real TS scripts, Motion Matching, and VFX determinism.
  *
@@ -86,6 +86,162 @@ async function verifyBrowserScriptRoutes(vite) {
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+}
+
+async function verifyBrowserPieScripts(vite, entities) {
+  const { BrowserPieScripts } = await vite.ssrLoadModule('/src/engine/runtime/BrowserPieScripts.ts');
+  const doorId = 'demo_sliding_gate/door_panel';
+  const triggerEntityId = 'demo_sliding_gate/trigger_zone';
+  const otherEntityId = 'player_spawn';
+  const door = entities.find((entity) => entity.id === doorId);
+  const baseY = door.transform.position[1];
+  const outputs = new Map();
+  const makeHost = () => new BrowserPieScripts(entities, (batch) => {
+    for (const { entityId, transform } of batch) outputs.set(entityId, structuredClone(transform));
+  });
+  let elapsedTime = 0;
+  const step = (host, entered) => host.step({
+    type: 'PieScriptStep', runId: 1, dt: 1 / 60, elapsedTime: elapsedTime += 1 / 60,
+    moveAxisX: 0, moveAxisY: 0, keysDownMask: 0, keysPressedMask: 0, player: null,
+    triggers: entered === undefined ? [] : [{ entered, triggerEntityId, otherEntityId }],
+  });
+
+  const first = makeHost();
+  await first.start();
+  step(first);
+  assert.ok(outputs.get('demo_beacon')?.rotation.some((v) => v !== 0), 'Rotator.ts must run even without a trigger');
+  assert.ok(!outputs.has(doorId), 'A stationary door must not submit a transform');
+  step(first, true);
+  for (let i = 0; i < 90; i++) step(first);
+  assert.ok(outputs.get(doorId).position[1] > baseY + 2.5, 'SlidingDoor.ts must open on enter');
+  step(first, false);
+  for (let i = 0; i < 90; i++) step(first);
+  assert.ok(Math.abs(outputs.get(doorId).position[1] - baseY) < 0.05, 'SlidingDoor.ts must close on exit');
+  assert.equal(door.transform.position[1], baseY, 'PIE must not mutate the edit document');
+  first.dispose();
+
+  outputs.clear();
+  const stoppedDuringLoad = makeHost();
+  const loading = stoppedDuringLoad.start();
+  stoppedDuringLoad.dispose();
+  await loading;
+  step(stoppedDuringLoad, true);
+  assert.equal(outputs.size, 0, 'Stop must cancel late mounting and further writes');
+
+  const second = makeHost();
+  elapsedTime = 0;
+  await second.start();
+  step(second);
+  assert.ok(!outputs.has(doorId), 'A new PIE run must start with the door closed');
+  step(second, true);
+  assert.ok(outputs.get(doorId).position[1] > baseY, 'A new PIE run must register fresh trigger listeners');
+  second.dispose();
+  console.log('PASS: Browser PIE runs Rotator.ts and opens/closes SlidingDoor.ts with no state carried across Stop.');
+}
+
+async function verifyPrefabPropOverrides(vite, applySceneCommand, SceneCommandHistory, resolveScenePrefabs) {
+  const { createDefaultTransform, normalizeSceneDoc } = await vite.ssrLoadModule('/src/engine/scene/SceneTypes.ts');
+  const { buildWorldComponentItems } = await vite.ssrLoadModule('/src/ui/editors/world/worldComponentItems.ts');
+  const prefab = 'prefabs/OverrideTest.dprefab.json';
+  const script = 'scripts/SlidingDoor.ts';
+  const entity = (id, parentId = null, components = []) => ({ id, name: id, parentId, components, transform: createDefaultTransform() });
+  const makeDoc = (kind, entities) => ({ version: 1, kind, name: kind, entities });
+  const source = makeDoc('prefab', [
+    entity('template', null, [{ type: 'light', props: { intensity: 6, color: '#ff0000' } }]),
+    entity('door', 'template', [
+      { type: 'script', id: 'first', script, props: { openHeight: 2, triggerEntity: 'door' } },
+      { type: 'script', id: 'second', script, props: { openHeight: 3 } },
+    ]),
+  ]);
+  const beforeSource = structuredClone(source);
+  const lookup = (path) => path === prefab ? source : null;
+  const base = makeDoc('scene', [
+    { ...entity('first_instance'), prefab },
+    { ...entity('second_instance'), prefab },
+    entity('door'), // A scene ref that collides with a child ID in the prefab source.
+  ]);
+  const root = { entityId: 'first_instance', componentKey: 'light', propKey: 'intensity' };
+  const child = { entityId: 'first_instance', childId: 'door', componentKey: 'script:second', propKey: 'openHeight' };
+  const set = (doc, target, value) => {
+    const result = applySceneCommand(doc, { type: 'prefab.setComponentProp', ...target, value }, lookup);
+    assert.ok(result.ok, result.error);
+    return result.doc;
+  };
+  const revert = (doc, target) => {
+    const result = applySceneCommand(doc, { type: 'prefab.revertComponentProp', ...target }, lookup);
+    assert.ok(result.ok, result.error);
+    return result.doc;
+  };
+  assert.equal(set(base, root, 6), base, 'Unchanged values must not dirty the document');
+  const rootEdited = set(base, root, 2); // Same as schema default, not the prefab default.
+  const childEdited = set(rootEdited, child, 5);
+  const refTarget = { ...child, componentKey: 'script:first', propKey: 'triggerEntity' };
+  const edited = set(childEdited, refTarget, 'door');
+  assert.deepEqual(edited.entities[0].overrides, {
+    self: { components: { light: { intensity: 2 } } },
+    children: { door: { components: { 'script:first': { triggerEntity: 'door' }, 'script:second': { openHeight: 5 } } } },
+  });
+  assert.deepEqual(edited.entities[0].components, []);
+  assert.equal(base.entities[0].overrides, undefined, 'Commands must not mutate earlier revisions');
+  assert.deepEqual(source, beforeSource, 'Editing an instance must not mutate its source');
+  const roundTrip = normalizeSceneDoc(JSON.parse(JSON.stringify(edited)), 'scene');
+  const resolved = new Map(resolveScenePrefabs(roundTrip, lookup).entities.map((e) => [e.id, e]));
+  assert.equal(resolved.get('first_instance').components[0].props.intensity, 2);
+  assert.equal(resolved.get('second_instance').components[0].props.intensity, 6);
+  assert.equal(resolved.get('first_instance/door').components[0].props.openHeight, 2);
+  assert.equal(resolved.get('first_instance/door').components[0].props.triggerEntity, 'door');
+  assert.equal(resolved.get('first_instance/door').components[1].props.openHeight, 5);
+  assert.equal(resolved.get('second_instance/door').components[0].props.triggerEntity, 'second_instance/door');
+  assert.equal(resolved.get('second_instance/door').components[1].props.openHeight, 3);
+  const updatedSource = structuredClone(source);
+  updatedSource.entities[0].components[0].props.color = '#0000ff';
+  const [updatedInstance] = resolveScenePrefabs(roundTrip, () => updatedSource).entities;
+  assert.deepEqual(updatedInstance.components[0].props, { intensity: 2, color: '#0000ff' },
+    'Unmodified fields must follow source updates without affecting the override');
+
+  const node = resolved.get('first_instance/door');
+  const [firstScript, secondScript] = buildWorldComponentItems(node, node, roundTrip.entities[0]);
+  assert.deepEqual(firstScript.overriddenKeys, new Set(['triggerEntity']));
+  assert.deepEqual(secondScript.overriddenKeys, new Set(['openHeight']));
+  assert.equal(secondScript.prefabTarget.componentKey, 'script:second');
+  assert.equal(secondScript.prefabTarget.childId, 'door');
+
+  const resetRoot = revert(edited, root);
+  assert.equal(resetRoot.entities[0].overrides.self, undefined);
+  assert.deepEqual(resetRoot.entities[0].overrides.children, edited.entities[0].overrides.children);
+  assert.deepEqual(revert(revert(resetRoot, child), refTarget), base, 'Reverting last property removes empty patches');
+  const history = new SceneCommandHistory();
+  history.record(edited, resetRoot, 'prefab.revertComponentProp');
+  assert.deepEqual(history.undo(), edited);
+  assert.deepEqual(history.redo(), resetRoot);
+
+  const legacy = structuredClone(base);
+  legacy.entities[0].overrides = { children: { door: { components: { [script]: { openHeight: 8 } } } } };
+  const firstTarget = { ...child, componentKey: 'script:first' };
+  const migrated = set(legacy, firstTarget, 9);
+  const readChild = (doc) => resolveScenePrefabs(doc, lookup).entities.find((e) => e.id === 'first_instance/door');
+  assert.deepEqual(readChild(migrated).components.map((c) => c.props.openHeight), [9, 3]);
+  assert.deepEqual(revert(migrated, firstTarget), base, 'Revert removes both stable and legacy aliases for this field');
+
+  const wrapper = 'prefabs/Wrapper.dprefab.json';
+  const nestedLookup = (path) => path === wrapper ? makeDoc('prefab', [{ ...entity('inner'), prefab }]) : lookup(path);
+  const nestedDoc = makeDoc('scene', [{ ...entity('first_instance'), prefab: wrapper }]);
+  const nestedResult = applySceneCommand(nestedDoc, {
+    type: 'prefab.setComponentProp', ...child, childId: 'inner/door', value: 7,
+  }, nestedLookup);
+  assert.ok(nestedResult.ok, nestedResult.error);
+  assert.deepEqual(nestedResult.doc.entities[0].overrides.children, {
+    'inner/door': { components: { 'script:second': { openHeight: 7 } } },
+  });
+  const nestedDoor = resolveScenePrefabs(nestedResult.doc, nestedLookup).entities.find((e) => e.id === 'first_instance/inner/door');
+  assert.equal(nestedDoor.components[1].props.openHeight, 7);
+
+  for (const target of [{ ...child, childId: 'missing' }, { ...child, componentKey: 'missing' }, { ...child, propKey: '__enabled' }]) {
+    const result = applySceneCommand(base, { type: 'prefab.setComponentProp', ...target, value: 5 }, lookup);
+    assert.equal(result.ok, false);
+    assert.equal(result.doc, base);
+  }
+  console.log('PASS: Prefab instance and child property overrides round-trip, stay isolated, and revert individually.');
 }
 
 function runNativeDojoCliVerify() {
@@ -315,6 +471,9 @@ async function main() {
       `Static scene validation failed:\n${errors.join('\n')}`,
     );
     console.log('PASS: All scenes, prefabs, scripts, and references are valid (dojo/script v2 isolated).');
+    const playground = docsByPath.get('scenes/Playground.dscene.json');
+    assert.ok(playground, 'Expected the Playground script fixtures');
+    await verifyBrowserPieScripts(vite, resolveScenePrefabs(playground, prefabLookup).entities);
 
     // --- 2. Static Validation: VFX Assets (*.dvfx.json) ---
     const vfxFiles = collectFiles(ASSETS_DIR, (n) =>
@@ -404,6 +563,7 @@ async function main() {
     assert.ok(redone1 && redone2);
     assert.deepEqual(redone2, cur, 'Redo twice must restore exact edited document');
     console.log('PASS: CommandBus + Undo/Redo exact round-trip verified.');
+    await verifyPrefabPropOverrides(vite, applySceneCommand, SceneCommandHistory, resolveScenePrefabs);
   } finally {
     await vite.close();
   }

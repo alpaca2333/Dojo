@@ -14,7 +14,7 @@ import {
 import { PropertyRow } from './PropertyRow';
 import { BoolToggle, SelectField, TelemetryValue, TextField } from './controls/BasicControls';
 import { EntityPicker, EntityPickerItem } from './controls/EntityPicker';
-import { ObjectPicker, PickerOption } from './controls/ObjectPicker';
+import { ObjectPicker, ObjectReference, PickerOption } from './controls/ObjectPicker';
 import { SpinBox } from './controls/SpinBox';
 import { Vec3Input } from './controls/Vec3Input';
 
@@ -22,14 +22,20 @@ export interface SchemaPropertyRendererProps {
   schema: PropSchemaMap;
   values: Record<string, unknown>;
   catalog: AssetCatalog;
+  catalogByPath: ReadonlyMap<string, AssetEntry>;
   entities: readonly EntityPickerItem[];
   fieldPrefix?: string;
   overriddenKeys?: ReadonlySet<string>;
+  /** When present, only instance overrides are marked modified and reset removes the patch. */
+  onRevertOverride?: (propKey: string) => void;
   readOnly?: boolean;
   onChange: (propKey: string, nextValue: unknown, transactionId?: string) => void;
   onOpenAsset?: (entry: AssetEntry) => void;
   onSelectEntity?: (entityId: string) => void;
 }
+
+const NO_PICKER_OPTIONS: PickerOption[] = [];
+const ignoreChange = () => {};
 
 function mapAssetKindToPickerKind(
   kinds: readonly AssetKind[],
@@ -84,57 +90,102 @@ export function SchemaPropertyRenderer({
   schema,
   values,
   catalog,
+  catalogByPath,
   entities,
   fieldPrefix = '',
   overriddenKeys,
+  onRevertOverride,
   readOnly = false,
   onChange,
   onOpenAsset,
   onSelectEntity,
 }: SchemaPropertyRendererProps) {
-  const entriesByKind = useMemo(() => {
-    const map = new Map<AssetKind, AssetEntry[]>();
-    for (const entry of catalog.entries) {
-      let arr = map.get(entry.kind);
-      if (!arr) {
-        arr = [];
-        map.set(entry.kind, arr);
+  const schemaEntries = useMemo(() => Object.entries(schema).map(([key, def]) => {
+    const enumOptions = def.kind === 'enum'
+      ? def.options.map(({ value, label }) => ({ value, label }))
+      : undefined;
+    return { key, def, enumOptions, enumLabels: enumOptions && new Map(enumOptions.map((o) => [o.value, o.label])) };
+  }), [schema]);
+
+  const assetOptions = useMemo(() => {
+    const byProp = new Map<string, PickerOption[]>();
+    if (readOnly) return byProp;
+    const byKind = new Map<AssetKind, PickerOption[]>();
+    for (const { def } of schemaEntries) {
+      if (def.kind !== 'asset' || def.readOnly) continue;
+      for (const kind of def.assetKinds) {
+        if (!byKind.has(kind)) byKind.set(kind, []);
       }
-      arr.push(entry);
     }
-    return map;
-  }, [catalog.entries]);
-
-  const entryByPath = useMemo(() => {
-    const map = new Map<string, AssetEntry>();
+    if (!byKind.size) return byProp;
     for (const entry of catalog.entries) {
-      map.set(entry.path, entry);
+      byKind.get(entry.kind)?.push({ value: entry.path, label: entry.name, sublabel: entry.dir || entry.kind.toUpperCase() });
     }
-    return map;
-  }, [catalog.entries]);
+    for (const { key, def } of schemaEntries) {
+      if (def.kind === 'asset' && !def.readOnly) byProp.set(key, def.assetKinds.flatMap((kind) => byKind.get(kind) ?? []));
+    }
+    return byProp;
+  }, [catalog.entries, readOnly, schemaEntries]);
 
-  const schemaEntries = useMemo(() => Object.entries(schema), [schema]);
+  const entityNameById = useMemo(() => {
+    const byId = new Map<string, string>();
+    if (schemaEntries.some(({ def }) => def.kind === 'entity' && (readOnly || def.readOnly))) {
+      for (const { id, name } of entities) byId.set(id, name);
+    }
+    return byId;
+  }, [entities, readOnly, schemaEntries]);
 
   return (
     <>
-      {schemaEntries.map(([key, def]) => {
+      {schemaEntries.map(({ key, def, enumOptions, enumLabels }) => {
         const rawVal = key in values ? values[key] : clonePropDefault(def);
         const val = coercePropValue(def, rawVal);
         const defaultVal = clonePropDefault(def);
         const isOverride = Boolean(overriddenKeys?.has(key));
-        const isModified = isOverride || !arePropValuesEqual(val, defaultVal);
+        const isModified = isOverride || (!onRevertOverride && !arePropValuesEqual(val, defaultVal));
         const label = formatPropLabel(key, def);
         const fieldPath = fieldPrefix ? `${fieldPrefix}.${key}` : key;
-        if (readOnly) {
-          const text = Array.isArray(val) ? val.join(', ') : String(val);
+        const ref = def.kind === 'asset' ? catalogByPath.get(String(val)) : undefined;
+        const assetEntry = def.kind === 'asset' && ref && def.assetKinds.includes(ref.kind) ? ref : undefined;
+        const openAsset = assetEntry && onOpenAsset ? () => onOpenAsset(assetEntry) : undefined;
+        if (readOnly || def.readOnly) {
+          let control: React.ReactNode;
+          switch (def.kind) {
+            case 'asset':
+              control = (
+                <ObjectReference
+                  value={String(val)} label={assetEntry?.name}
+                  kind={mapAssetKindToPickerKind(def.assetKinds)} onLocate={openAsset}
+                />
+              );
+              break;
+            case 'entity': {
+              const id = String(val);
+              const name = entityNameById.get(id);
+              control = (
+                <ObjectReference
+                  value={id} label={name} kind="entity" locateLabel="Select Entity"
+                  onLocate={name !== undefined && onSelectEntity ? () => onSelectEntity(id) : undefined}
+                />
+              );
+              break;
+            }
+            case 'boolean':
+              control = <BoolToggle checked={Boolean(val)} disabled onChange={ignoreChange} />;
+              break;
+            default: {
+              const text = enumLabels?.get(String(val)) ?? (Array.isArray(val) ? val.join(', ') : String(val));
+              control = <TelemetryValue value={def.kind === 'number' && def.unit ? `${text} ${def.unit}` : text || '—'} />;
+            }
+          }
           return (
             <PropertyRow key={key} label={label} fieldPath={fieldPath}
               description={def.description} isModified={isModified} readonly>
-              <TelemetryValue value={text || '—'} />
+              {control}
             </PropertyRow>
           );
         }
-        const reset = () => onChange(key, clonePropDefault(def));
+        const reset = onRevertOverride ? () => onRevertOverride(key) : () => onChange(key, clonePropDefault(def));
 
         let control: React.ReactNode = null;
 
@@ -148,7 +199,6 @@ export function SchemaPropertyRenderer({
                 step={def.step ?? 0.1}
                 precision={def.precision ?? 2}
                 unit={def.unit}
-                disabled={def.readOnly}
                 onChange={(v) => onChange(key, v, `prop:${fieldPath}`)}
                 onCommit={(v) => onChange(key, v)}
               />
@@ -159,7 +209,6 @@ export function SchemaPropertyRenderer({
             control = (
               <BoolToggle
                 checked={Boolean(val)}
-                disabled={def.readOnly}
                 onChange={(v) => onChange(key, v)}
               />
             );
@@ -220,46 +269,25 @@ export function SchemaPropertyRenderer({
             control = (
               <SelectField
                 value={String(val)}
-                options={def.options.map((o) => ({
-                  value: o.value,
-                  label: o.label,
-                }))}
+                options={enumOptions ?? []}
                 onChange={(v) => onChange(key, v)}
               />
             );
             break;
 
-          case 'asset': {
-            const opts: PickerOption[] = [];
-            for (const kind of def.assetKinds) {
-              const list = entriesByKind.get(kind) ?? [];
-              for (const e of list) {
-                opts.push({
-                  value: e.path,
-                  label: e.name,
-                  sublabel: e.dir || kind.toUpperCase(),
-                });
-              }
-            }
-            const curPath = String(val);
-            const matchedEntry = curPath ? entryByPath.get(curPath) : undefined;
+          case 'asset':
             control = (
               <ObjectPicker
-                value={curPath}
-                options={opts}
+                value={String(val)}
+                options={assetOptions.get(key) ?? NO_PICKER_OPTIONS}
                 kind={mapAssetKindToPickerKind(def.assetKinds)}
                 placeholder="None"
                 allowClear
                 onChange={(v) => onChange(key, v)}
-                onLocate={
-                  matchedEntry && onOpenAsset
-                    ? () => onOpenAsset(matchedEntry)
-                    : undefined
-                }
+                onLocate={openAsset}
               />
             );
             break;
-          }
 
           case 'entity':
             control = (
@@ -279,13 +307,11 @@ export function SchemaPropertyRenderer({
             label={label}
             fieldPath={fieldPath}
             description={def.description}
-            defaultValueText={
-              Array.isArray(defaultVal)
-                ? `[${defaultVal.join(', ')}]`
-                : String(defaultVal)
-            }
+            defaultValueText={onRevertOverride ? undefined :
+              Array.isArray(defaultVal) ? `[${defaultVal.join(', ')}]` : String(defaultVal)}
             isModified={isModified}
-            onReset={def.readOnly ? undefined : reset}
+            onReset={!onRevertOverride || isOverride ? reset : undefined}
+            resetLabel={onRevertOverride ? 'Reset to Prefab Default' : undefined}
           >
             {control}
           </PropertyRow>

@@ -21,6 +21,7 @@ import {
   ComponentCategory,
   listComponentDefs,
 } from '../../../engine/scene/ComponentRegistry';
+import type { SceneSessionEntitySummary } from '../../../engine/DojoEngine';
 import {
   cloneSceneDoc,
   createDefaultTransform,
@@ -101,8 +102,11 @@ export interface WorldEditorCoreProps extends AssetEditorProps {
   kind: SceneKind;
 }
 
+type WorldEditorEntity = EntityDoc | (SceneSessionEntitySummary & { prefab?: undefined });
+type OutlinerEntity = WorldEditorEntity & Pick<SceneSessionEntitySummary, 'isPrefabChild' | 'sourcePrefabPath' | 'sourcePrefabEntityId'>;
+
 interface OutlinerRow {
-  entity: EntityDoc;
+  entity: OutlinerEntity;
   depth: number;
   hasChildren: boolean;
   expanded: boolean;
@@ -188,24 +192,24 @@ export function WorldEditorCore({
     });
   }, []);
 
-  // Honor external entity selection navigation (e.g. from ScriptEditorView Used By)
-  useEffect(() => {
-    if (navRequest?.entityId) {
-      setFocusedComponentKey(null);
-      setSelectedEntityId(navRequest.entityId);
-      engine.setSelectedSceneEntity(asset.path, navRequest.entityId);
-      engine.focusSceneEntity(asset.path, navRequest.entityId);
-    }
-  }, [navRequest, asset.path, engine]);
-
   const selectEntity = useCallback(
     (entityId: string | null) => {
       setFocusedComponentKey(null);
       setSelectedEntityId(entityId);
-      engine.setSelectedSceneEntity(asset.path, entityId);
+      // A generated child is selectable in Details but has no transform gizmo.
+      const authoredId = docRef.current?.entities.some((entity) => entity.id === entityId) ? entityId : null;
+      engine.setSelectedSceneEntity(asset.path, authoredId);
     },
     [asset.path, engine],
   );
+
+  // Honor external entity selection navigation (e.g. from ScriptEditorView Used By)
+  useEffect(() => {
+    if (navRequest?.entityId) {
+      selectEntity(navRequest.entityId);
+      engine.focusSceneEntity(asset.path, navRequest.entityId);
+    }
+  }, [navRequest, asset.path, engine, selectEntity]);
 
   const focusComponent = useCallback((key: string | null) => {
     setFocusedComponentKey(key);
@@ -226,6 +230,7 @@ export function WorldEditorCore({
         current,
         cmd,
         dojoAssetManager.getCachedPrefabDoc,
+        (path) => scriptRegistry.getCached(path)?.props,
       );
       if (!res.ok) {
         if (res.error) onToast(res.error, 'error');
@@ -234,6 +239,10 @@ export function WorldEditorCore({
 
       const txId =
         'transactionId' in cmd ? cmd.transactionId : undefined;
+      if (res.doc === current) {
+        if (!txId && cmd.type === 'prefab.setComponentProp') historyRef.current.finishTransaction();
+        return res;
+      }
       historyRef.current.record(current, res.doc, cmd.type, txId);
       setHistoryVersion((v) => v + 1);
       docRef.current = res.doc;
@@ -480,12 +489,14 @@ export function WorldEditorCore({
 
       if (isPlaying) return;
 
+      const selectedId = selectedIdRef.current;
+      const canEditStructure = selectedId !== null && docRef.current?.entities.some((entity) => entity.id === selectedId);
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
-        if (selectedIdRef.current) {
+        if (canEditStructure) {
           e.preventDefault();
           executeCommand({
             type: 'scene.duplicateEntity',
-            entityId: selectedIdRef.current,
+            entityId: selectedId,
           });
         }
         return;
@@ -500,12 +511,12 @@ export function WorldEditorCore({
       else if (e.code === 'KeyR') changeGizmoMode('scale');
       else if (
         (e.code === 'Delete' || e.code === 'Backspace') &&
-        selectedIdRef.current
+        canEditStructure
       ) {
         e.preventDefault();
         executeCommand({
           type: 'scene.deleteEntity',
-          entityId: selectedIdRef.current,
+          entityId: selectedId,
         });
       }
     };
@@ -541,27 +552,39 @@ export function WorldEditorCore({
     [scriptEntries],
   );
 
-  const entityById = useMemo(() => {
+  const authoredById = useMemo(() => {
     const map = new Map<string, EntityDoc>();
-    for (const e of doc?.entities ?? []) {
-      map.set(e.id, e);
-    }
+    for (const entity of doc?.entities ?? []) map.set(entity.id, entity);
     return map;
   }, [doc]);
-
+  // Reuse the session's expansion across gizmo preview updates to the authored document.
+  const sessionEntities = engine.getSceneSession(asset.path)?.entities;
+  const resolvedById = useMemo(
+    () => new Map(sessionEntities?.map((entity) => [entity.id, entity])),
+    [sessionEntities, prefabRev],
+  );
+  const outlinerEntities = useMemo<OutlinerEntity[]>(() => {
+    const entities: OutlinerEntity[] = [...authoredById.values()];
+    for (const resolved of resolvedById.values()) {
+      if (resolved.isPrefabChild && !authoredById.has(resolved.id)) entities.push(resolved);
+    }
+    return entities;
+  }, [authoredById, resolvedById]);
   const entityPickerItems = useMemo<EntityPickerItem[]>(
-    () => (doc?.entities ?? []).map((e) => ({ id: e.id, name: e.name })),
-    [doc],
+    () => outlinerEntities.map((e) => ({ id: e.id, name: e.name })),
+    [outlinerEntities],
   );
 
-  const selectedEntity = useMemo(
-    () => (selectedEntityId ? entityById.get(selectedEntityId) ?? null : null),
-    [selectedEntityId, entityById],
-  );
+  const selectedResolved = selectedEntityId ? resolvedById.get(selectedEntityId) : undefined;
+  const selectedAuthored = selectedEntityId ? authoredById.get(selectedEntityId) : undefined;
+  const selectedEntity = selectedAuthored ?? selectedResolved ?? null;
+  const instanceRootId = selectedResolved?.prefabInstanceRootId;
+  const selectedInstance = instanceRootId ? authoredById.get(instanceRootId) : undefined;
+  const selectedPrefabChild = Boolean(selectedResolved?.isPrefabChild);
 
   const componentItems = useMemo(
-    () => selectedEntity ? buildWorldComponentItems(selectedEntity, kind) : NO_WORLD_COMPONENTS,
-    [selectedEntity, kind, prefabRev, scriptRev],
+    () => selectedEntity ? buildWorldComponentItems(selectedEntity, selectedResolved, selectedInstance) : NO_WORLD_COMPONENTS,
+    [selectedEntity, selectedResolved, selectedInstance, scriptRev],
   );
   const focusedComponent = useMemo(
     () => focusedComponentKey === null
@@ -575,7 +598,7 @@ export function WorldEditorCore({
 
   // Build virtualized flattened hierarchy rows for Outliner
   const outlinerRows = useMemo<OutlinerRow[]>(() => {
-    const entities = doc?.entities ?? [];
+    const entities = outlinerEntities;
     const q = outlinerQuery.trim().toLowerCase();
     if (q) {
       return entities
@@ -593,10 +616,10 @@ export function WorldEditorCore({
         }));
     }
 
-    const childrenByParent = new Map<string | null, EntityDoc[]>();
+    const childrenByParent = new Map<string | null, OutlinerEntity[]>();
     for (const e of entities) {
       const parentKey =
-        e.parentId && entityById.has(e.parentId) ? e.parentId : null;
+        e.parentId && (authoredById.has(e.parentId) || resolvedById.has(e.parentId)) ? e.parentId : null;
       let list = childrenByParent.get(parentKey);
       if (!list) {
         list = [];
@@ -624,7 +647,7 @@ export function WorldEditorCore({
     };
     walk(null, 0);
     return rows;
-  }, [doc, entityById, outlinerQuery, collapsedIds]);
+  }, [outlinerEntities, authoredById, resolvedById, outlinerQuery, collapsedIds]);
 
   // Reveal the selected entity (viewport pick, nav request, ...) in the Outliner:
   // expand collapsed ancestors here; scrolling is delegated to VirtualList via
@@ -632,11 +655,13 @@ export function WorldEditorCore({
   useEffect(() => {
     if (!selectedEntityId) return;
     const collapsedAncestors: string[] = [];
-    let cursor = entityById.get(selectedEntityId);
-    while (cursor?.parentId) {
+    let cursor = resolvedById.get(selectedEntityId);
+    const visited = new Set([selectedEntityId]);
+    while (cursor?.parentId && !visited.has(cursor.parentId)) {
       const parentId = cursor.parentId;
+      visited.add(parentId);
       if (collapsedIds.has(parentId)) collapsedAncestors.push(parentId);
-      cursor = entityById.get(parentId);
+      cursor = resolvedById.get(parentId);
     }
     if (collapsedAncestors.length === 0) return;
     setCollapsedIds((prev) => {
@@ -644,7 +669,7 @@ export function WorldEditorCore({
       for (const id of collapsedAncestors) next.delete(id);
       return next;
     });
-  }, [selectedEntityId, entityById, collapsedIds]);
+  }, [selectedEntityId, resolvedById, collapsedIds]);
 
   const handleSaveAsPrefab = useCallback(
     async (entityId: string) => {
@@ -712,7 +737,7 @@ export function WorldEditorCore({
 
   const handleCreateAndAttachScript = useCallback(
     async (entityId: string) => {
-      const entity = entityById.get(entityId);
+      const entity = authoredById.get(entityId);
       const suggested = entity
         ? entity.name.replace(/[^a-zA-Z0-9]+/g, '') + 'Behavior'
         : 'NewBehavior';
@@ -743,16 +768,16 @@ export function WorldEditorCore({
         );
       }
     },
-    [entityById, executeCommand, onCatalogRefresh, onOpenAsset, onToast],
+    [authoredById, executeCommand, onCatalogRefresh, onOpenAsset, onToast],
   );
 
-  // Prefab children are editable at the scene-level instance root, not individually.
+  // Viewport picking and drops still target the instance root; Outliner can inspect its children.
   const getViewportSelectionId = useCallback(
     (hit: { id: string; prefabInstanceRootId?: string }) =>
-      hit.prefabInstanceRootId && entityById.has(hit.prefabInstanceRootId)
+      hit.prefabInstanceRootId && authoredById.has(hit.prefabInstanceRootId)
         ? hit.prefabInstanceRootId
         : hit.id,
-    [entityById],
+    [authoredById],
   );
 
   // Viewport Picking & Drag-and-Drop Asset Placement
@@ -911,7 +936,7 @@ export function WorldEditorCore({
             ? getViewportSelectionId(ent)
             : hitId
               ? getViewportSelectionId({ id: hitId })
-              : selectedIdRef.current;
+              : instanceRootId ?? selectedIdRef.current;
           if (!targetId) {
             onToast('Drop a script onto an entity in the viewport or select an entity first', 'info');
             return;
@@ -927,12 +952,12 @@ export function WorldEditorCore({
         });
       }
     },
-    [isPlaying, asset.path, kind, engine, getViewportSelectionId, executeCommand, onToast],
+    [isPlaying, asset.path, kind, engine, getViewportSelectionId, executeCommand, onToast, instanceRootId],
   );
 
   // Add Component menu sections
   const addComponentSections = useMemo<PopoverMenuSection[]>(() => {
-    if (!selectedEntity) return [];
+    if (!selectedEntity || selectedPrefabChild) return [];
     const byCategory = new Map<ComponentCategory, PopoverMenuSection['items']>();
     for (const def of listComponentDefs()) {
       if (def.type === 'script') continue;
@@ -990,7 +1015,7 @@ export function WorldEditorCore({
       ],
     });
     return sections;
-  }, [selectedEntity, scriptEntries, executeCommand, handleCreateAndAttachScript]);
+  }, [selectedEntity, selectedPrefabChild, scriptEntries, executeCommand, handleCreateAndAttachScript]);
 
   // ==================== Dock Panel Renderers ====================
 
@@ -1080,7 +1105,7 @@ export function WorldEditorCore({
                     executeCommand({
                       type: 'scene.createEntity',
                       template: t.id,
-                      parentId: selectedIdRef.current,
+                      parentId: instanceRootId ?? selectedIdRef.current,
                     });
                   },
                 })),
@@ -1113,7 +1138,8 @@ export function WorldEditorCore({
             }
             renderRow={({ entity, depth, hasChildren, expanded }) => {
               const isSel = selectedEntityId === entity.id;
-              const prefabPath = entity.prefab;
+              const prefabChild = entity.isPrefabChild === true;
+              const prefabPath = prefabChild ? entity.sourcePrefabPath : entity.prefab;
               const isPrefabInst = Boolean(prefabPath);
               const sourceKind = isPrefabInst ? 'prefab' : kind;
               const sourceEntry = prefabPath ? catalogByPath.get(prefabPath) : asset;
@@ -1126,8 +1152,9 @@ export function WorldEditorCore({
 
               return (
                 <div
-                  draggable={!isPlaying}
+                  draggable={!isPlaying && !prefabChild}
                   onDragStart={(e) => {
+                    if (prefabChild) return;
                     e.dataTransfer.setData(
                       DOJO_ENTITY_DRAG_MIME,
                       JSON.stringify({ id: entity.id, name: entity.name }),
@@ -1136,7 +1163,7 @@ export function WorldEditorCore({
                   }}
                   onDragOver={(e) => {
                     if (
-                      !isPlaying &&
+                      !isPlaying && !prefabChild &&
                       (e.dataTransfer.types.includes(DOJO_ENTITY_DRAG_MIME) ||
                         e.dataTransfer.types.includes(DOJO_ASSET_DRAG_MIME))
                     ) {
@@ -1145,7 +1172,7 @@ export function WorldEditorCore({
                     }
                   }}
                   onDrop={(e) => {
-                    if (isPlaying) return;
+                    if (isPlaying || prefabChild) return;
                     const entRaw = e.dataTransfer.getData(DOJO_ENTITY_DRAG_MIME);
                     if (entRaw) {
                       e.preventDefault();
@@ -1201,6 +1228,16 @@ export function WorldEditorCore({
                   onContextMenu={(e) => {
                     e.stopPropagation();
                     selectEntity(entity.id);
+                    if (prefabChild) {
+                      openContextMenu(e, { sections: [{ title: entity.name, items: [
+                        { id: 'focus', label: 'Focus Camera', onSelect: () => engine.focusSceneEntity(asset.path, entity.id) },
+                        { id: 'open_prefab', label: 'Open Source Prefab', disabled: !sourceAsset,
+                          onSelect: () => {
+                            if (sourceAsset) onOpenAsset(sourceAsset, { entityId: entity.sourcePrefabEntityId });
+                          } },
+                      ] }] });
+                      return;
+                    }
                     openContextMenu(e, {
                       sections: [
                         {
@@ -1401,7 +1438,8 @@ export function WorldEditorCore({
                     onClick={(e) => {
                       e.stopPropagation();
                       if (sourceAsset) {
-                        onOpenAsset(sourceAsset, isPrefabInst ? undefined : { entityId: entity.id });
+                        const sourceId = prefabChild ? entity.sourcePrefabEntityId : isPrefabInst ? undefined : entity.id;
+                        onOpenAsset(sourceAsset, sourceId ? { entityId: sourceId } : undefined);
                       }
                     }}
                     onDoubleClick={(e) => e.stopPropagation()}
@@ -1414,7 +1452,7 @@ export function WorldEditorCore({
                     className="dojo-icon-btn sm"
                     style={{ width: 18, height: 18, flexShrink: 0, opacity: enabled ? 0.6 : 1 }}
                     title={enabled ? 'Hide / Disable Entity' : 'Show / Enable Entity'}
-                    disabled={isPlaying}
+                    disabled={isPlaying || prefabChild}
                     onClick={(e) => {
                       e.stopPropagation();
                       executeCommand({
@@ -1445,6 +1483,7 @@ export function WorldEditorCore({
     loading,
     selectedEntityId,
     selectedEntity,
+    instanceRootId,
     componentItems,
     focusedComponent,
     focusComponent,
@@ -1566,9 +1605,8 @@ export function WorldEditorCore({
       );
     }
 
-    const prefabEntry = selectedEntity.prefab
-      ? catalogByPath.get(selectedEntity.prefab)
-      : undefined;
+    const prefabPath = selectedInstance?.prefab ?? selectedAuthored?.prefab;
+    const prefabEntry = prefabPath ? catalogByPath.get(prefabPath) : undefined;
 
     return (
       <PropertyInspector
@@ -1579,6 +1617,16 @@ export function WorldEditorCore({
             <button type="button" className="dojo-btn compact" onClick={() => focusComponent(null)}>
               Show All
             </button>
+          </div>
+        ) : selectedPrefabChild ? (
+          <div className="dojo-world-component-context">
+            <span title={selectedEntity.id}>{selectedEntity.name} · Prefab Child</span>
+            {prefabEntry && (
+              <button type="button" className="dojo-btn compact" onClick={() =>
+                onOpenAsset(prefabEntry, { entityId: selectedResolved?.sourcePrefabEntityId })}>
+                Open Prefab
+              </button>
+            )}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
@@ -1648,7 +1696,7 @@ export function WorldEditorCore({
               </div>
             </div>
 
-            {selectedEntity.prefab && (
+            {prefabPath && (
               <div
                 style={{
                   display: 'flex',
@@ -1669,7 +1717,7 @@ export function WorldEditorCore({
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  Prefab: {selectedEntity.prefab}
+                  Prefab: {prefabPath}
                 </span>
                 <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
                   {prefabEntry && (
@@ -1713,7 +1761,7 @@ export function WorldEditorCore({
           </div>
         )}
       >
-        {!focusedComponent && <PropertyCategory title="Transform" defaultOpen>
+        {!focusedComponent && !selectedPrefabChild && <PropertyCategory title="Transform" defaultOpen>
           <PropertyRow label="Position">
             <Vec3Input
               value={selectedEntity.transform.position}
@@ -1823,6 +1871,10 @@ export function WorldEditorCore({
     );
   }, [
     selectedEntity,
+    selectedResolved,
+    selectedAuthored,
+    selectedInstance,
+    selectedPrefabChild,
     focusedComponent,
     focusComponent,
     componentItems,

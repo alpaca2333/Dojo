@@ -60,21 +60,33 @@ Dojo 同时承载两种不可妥协的运行形态：
 - `EnterPlayMode` 从只读 `EditWorldState::source_doc` 重新展开 Prefab 并构建全新 `PieRuntimeState`；`ExitPlayMode` 执行 `pie_slot.active.take()`，通过 Rust `Drop` 确定性销毁全部物理世界、脚本 VM 与 Bevy 实体树，确保多轮 PIE 零状态串台。
 - 昂贵编译资产（如 Motion Matching KD-Tree 索引）以只读 `Arc` 缓存在 `MotionMatchingAssetCache` 中跨局复用。
 
+**Web Motion Matching 索引构建**：桌面和手机共用完整 GASP Dense（35 库／717 clips），不裁剪动画。整库提取会占用浏览器的渲染和输入线程，首库未完成时 UI 就像一直卡在 0。Rust 现在在库内保留 clip/pose 游标，每 8 个采样检查约 4 ms 的帧内预算，并按已提取 pose 报告进度。共享归一化另起一帧，PCA/KD-Tree 每帧最多组装一个库。原生同步提取复用同一算法，特征顺序、排除规则和索引结果保持一致。触屏设备只降低 .danim 下载并发，遇到缺失资产或空索引显示错误，而不是停在加载状态。
+
+**PIE 相机跟随**：`Update` 在角色步进后更新跟随支点，保留按模拟时间计算的指数平滑。`PostUpdate` 先生成 Orbit 相机变换，再同步 Edit 叠层相机，最后由 Bevy 传播世界变换。这样角色、相机和叠层使用同一帧的状态，避免相机偶尔读取上一帧的支点。PIE 初始对准和运行时跟随使用相同的高度偏移，避免开局无输入时镜头漂移。
+
+**PIE 调试叠层**：`SetDebugFlags` 沿用编辑器的 `showIKRays` / `showMM…` 命名。Rust 从实际角色胶囊、运动历史、足部探测和锁定状态、MM 预测轨迹与命中姿势特征绘制 Layer `4`，不往浏览器逐帧传线段。轨迹历史与特征布局只在本局保留；暂停时仍能查看最后一帧，Stop 后清空。Chooser HUD 仍由 React 绘制，读取 Rust 的低频选择快照和相机更新后的屏幕锚点，不受 3D 绘制开关影响。
+
 ## 4. WGSL 渲染管线（`crates/dojo-render`）
 
 - **`LfpStyleMaterial`**：基于 Bevy `ExtendedMaterial<StandardMaterial, LfpStyleExtension>`，在片元着色器中移植 Dojo 风格化光照与 `fwidth` 亚纹素抗锯齿阴影轮廓，全局参数（`LfpStyleSettingsDoc`）通过 `SetLfpStyle` 实时同步。
 - **`ProceduralSkyMaterial`**：程序化大气天顶/地平线渐变与太阳高光 WGSL 着色器，匹配 Edit / PIE 世界环境配置。
 - **HDR 后处理**：开启 `Hdr` 相机、`DepthPrepass`、Jimenez Bloom 与 ACES Filmic Tonemapping。
 - **`VfxUberMaterial`**：统一二次元风格化特效 WGSL 着色器，支持 Premultiplied Alpha、噪声 Dissolve 溶解、Soft Particles 深度软化与 Intersection Glow 相交辉光。
-- **编辑器视觉工具**：`DebugDrawBuffer`（65536 线段预分配缓冲，热路径零分配）、3D Translate/Rotate/Scale Transform Gizmo，以及精确三角形级射线拾取（`PickEntityAt` -> `PickResult`）。
+- **编辑器视觉工具**：`DebugDrawBuffer`（65536 线段预分配缓冲，热路径零分配）、3D Transform Gizmo，以及精确三角形级射线拾取（`PickEntityAt` -> `PickResult`）。
+- **Transform Gizmo**：Rust 保留旧 TransformControls 的细红／绿／蓝轴、双端移动锥头、双端缩放方块、半透明平面手柄及朝相机的三色旋转半环。拾取沿用同一几何尺寸和视角裁剪，不命中负轴空白或半环背面；负轴缩放手柄向外拉同样放大。编辑叠层用独立的透明 SDR 通道合成，避免世界的 HDR/ACES 改变轴色或重复处理场景颜色。
 
 ## 5. `dojo/script` v2 与嵌入式脚本引擎
 
 ### 5.1 后端无关脚本契约（`dojo/script` v2）
 - `src/engine/scripting/sdk.ts` 严禁导入 `three`、`Entity.ts`、`DojoWorld.ts` 或 `VfxWorldRuntime.ts`，仅暴露纯数据/行为接口：`ScriptEntityApi`、`ScriptWorldApi`、`ScriptTransformApi`、`ScriptVfxApi` 与 `ScriptPhysicsApi`。
-- 浏览器侧 `ScriptRunner.ts` 为每个实体构造封闭视图（`WeakMap` 缓存，零每帧分配），在编译期与运行期双端封死 `object3d` / `scene` 泄漏，并由 `npm run verify:scene` 强制校验。
+- `ScriptRunner.ts` 为每个实体构造可复用的封闭视图（`WeakMap` 缓存），不暴露渲染对象或 Rust 世界。`npm run verify:scene` 静态校验 SDK 隔离。
 
-### 5.2 原生脚本执行闭环
+### 5.2 浏览器 PIE 脚本执行闭环
+- 浏览器直接使用自身的 JavaScript 引擎与 Vite 编译的玩法模块，不嵌入 V8 或 QuickJS。Rust 展开预制体后发送 `PieScriptMount`；`BrowserPieScripts` 只加载本局引用的脚本，从同一批实体 ID 与 props 建立 `ScriptRunner`。首个模拟步等待 `onStart` 和初始写回提交，避免漏掉一开局就发生的触发器事件。
+- 每次 Rust PIE 模拟步批量发送 `PieScriptStep`（实际步长、输入、玩家变换和新触发事件）。浏览器先派发触发器信号，再执行脚本更新钩子；只把有改动的实体变换批量回写。写回在下一次 Rust 模拟步之前处理，更新 PIE 场景，并把直接修改的运动学刚体从父级局部坐标转换为 Rapier 世界坐标。没有脚本的场景不启动此桥；有脚本的场景也不逐帧传输完整实体表。
+- 命令与事件用单次 PIE 的 run ID 隔离。Stop 销毁 `ScriptRunner` 和信号监听；晚到的导入或旧局写回不得影响下一局或编辑场景。脚本模块可缓存，实例状态不会跨局保留。浏览器门禁验证 `Rotator.ts`、`SlidingDoor.ts` 的进入/退出和重复 Play；原生 QuickJS 测试独立验证。
+
+### 5.3 原生脚本执行闭环
 - `dojo-cli pack` 调用 `esbuild` 将场景引用的所有 TypeScript 玩法脚本打包为单一无外部依赖的 `scripts.bundle.js` 并写入 `.dpak`。
 - 原生运行时（`dojo-player` / `dojo-cli verify`）通过 `dojo-script-qjs` 启动 `rquickjs` 上下文，注入 `DOJO_SCRIPT_HOST_JS`（实现与浏览器端同构的 `dojo/script` 模块与实体/事件/信号 API）。
 - 每帧宿主向 VM 传入轻量实体状态与输入快照，VM 执行 `onUpdate` / 触发器回调后返回批量 `ScriptWorldMutation`（位移、旋转、启停、VFX、日志），由 `dojo-runtime` 统一回写 Bevy ECS 与 Rapier 物理世界，最大限度降低跨 FFI 往返次数。
@@ -86,6 +98,22 @@ Dojo 同时承载两种不可妥协的运行形态：
 3. **原生宿主组装**：复用预编译的 Release `dojo-player` 二进制，生成独立 macOS `.app`（`Contents/MacOS/<AppName>` + `Contents/Resources/game.dpak` + `Info.plist`，实测约 38 MB，启动 < 350ms）或跨平台原生目录。
 4. **编辑器一键导出**：编辑器顶部栏提供 **Export Native** 按钮，通过 Vite 插件端点 `POST /__dojo_assets/export-native` 调用同一打包管线。
 
+### 6.1 跨平台可执行文件与工具链解析（Windows 必读）
+
+**背景/问题**：打包链路早期按 POSIX 习惯硬编码了二进制名与工具位置，在 Windows 上必然失败且错误信息不含线索：`target/release/dojo-player` 实际为 `dojo-player.exe`，`node_modules/.bin/esbuild` 实际是 sh 脚本（`.bin/esbuild.cmd` 又必须经 `cmd /C` 解析），Vite 插件拼接 cargo PATH 时用了 `:` 与 `$HOME`。
+
+**选定方案**（全部通过 `std::env::consts::EXE_SUFFIX` / `process.platform` / `path.delimiter` 判定，无平台条件编译分支）：
+
+- **播放器与 CLI 二进制探测**：一律带平台后缀（`dojo-player.exe` / `dojo-cli.exe`），`pack` 找不到时给出带后缀的完整期望路径与实际构建命令。
+- **esbuild 解析顺序**：`node_modules/@esbuild/<win32-x64|win32-arm64|win32-ia32>/esbuild.exe`（原生二进制，可直接 spawn）→ `node_modules/.bin/esbuild(.exe)` → `.bin/esbuild.cmd`（经 `cmd /C`，最后兜底，因其参数需 cmd 转义）→ 全局 `esbuild`。传递给 esbuild 的 `--alias:` / `--outfile=` 路径统一改写为 `/` 分隔符，避免反斜杠被当作转义。
+- **插件端点环境**：PATH 使用 `path.delimiter`（Windows 为 `;`），home 目录回退 `USERPROFILE` 并尊重 `CARGO_HOME`，且仅在该目录存在时前置，保留原 PATH 完整可用。
+- **子进程缓冲**：`spawnSync` 的 `maxBuffer` 提到 64MB，避免首次 `cargo run` 的编译日志触发 `ENOBUFS` 造成「假失败」；同时对 `proc.error`（进程无法启动）与 `proc.status !== 0`（打包失败）分别返回独立错误文案。
+- **产物命名**：返回 `binaryName`，Windows 目录形态产物为 `<AppName>.exe`，macOS 为 `<AppName>.app`；复制播放器二进制失败时提示「目标 exe 正在运行导致占用」。
+
+**取舍**：仍优先复用预编译二进制而非每次调用都重新 `cargo build`，导出耗时可控；代价是首次导出前需先执行 `npm run build:player`（缺失时错误信息会明确告知）。
+
+**影响范围**：`crates/dojo-cli/src/main.rs`（`esbuild_command` / `normalize_path_for_tool` / 二进制探测）、`tools/vite/dojoAssetsPlugin.ts`（`/__dojo_assets/export-native`）、`src/App.tsx`（导出结果提示）。
+
 ## 7. Phase 6 切流完成与单内核运行现状
 
 ### 7.1 Phase 6 完全切流已完成
@@ -94,12 +122,16 @@ Dojo 同时承载两种不可妥协的运行形态：
 - **验证管线全面收敛至原生内核**：`tools/verify_scene.mjs` 保留静态资产校验、`dojo/script` v2 边界检查与 `CommandBus` Undo/Redo 确定性测试，并将所有无头物理/脚本/PIE/Motion Matching/VFX 仿真门禁交由 `dojo-cli verify` 执行；`verify:cc` 与 `verify:mm` 分别直接委托给原生 Rust `cargo test -p dojo-physics` 与 `cargo test -p dojo-anim`。
 - **独立原生打包闭环**：`dojo-cli pack` 产出 Zstd 压缩 `.dpak` 归档并与 `dojo-player` 组装为无浏览器/无 WebView 的独立原生可执行应用（支持 macOS `.app` 与跨平台原生目录）。
 
+### 7.2 浏览器视口冷启动反馈
+
+共享 WASM 内核冷启动时，视口左上角复用 Screen Message 显示场景准备、WASM 下载/编译、WebGPU 启动。只有下载总字节数可信时才显示百分比，其他阶段使用不定进度，避免把下载完成误报为视口可用。浏览器桥接保留 WASM 流式编译并节流进度更新；首个运行时帧遥测到达后移除提示（早于首帧发送的 `Ready` 不作为完成依据），下载或同步启动失败时改为错误消息，WebGPU 长时间未启动时改为警告；若随后开始运行，警告也会自动消失。该反馈跟随共享内核，不会在普通编辑器页签切换时重新开始。
+
 ## 8. 常用命令与验证门禁
 
 - **原生 6 套件无头验证**：`npm run verify:native`（或 `cargo run -p dojo-cli -- verify`）
 - **Rust 全工作区单元测试**：`cargo test --workspace`
 - **编译 Release 原生播放器与 CLI**：`cargo build -p dojo-player -p dojo-cli --release`（或 `npm run build:player`）
-- **一键打包独立原生应用**：`npm run pack:native`（或 `./target/release/dojo-cli pack --entry scenes/Playground.dscene.json --out dist-native --name DojoGame`）
-- **构建浏览器 WebGPU WASM**：`npm run build:wasm`（开发） / `npm run build:wasm:release`（发布优化）
-- **启动浏览器编辑器（默认 WebGPU WASM 后端）**：启动 `npm run dev` 后访问 `http://localhost:5173`
+- **一键打包独立原生应用**：`npm run pack:native`（或 `./target/release/dojo-cli pack --entry scenes/Playground.dscene.json --out dist-native --name DojoGame`；Windows 下将路径换成 `target\release\dojo-cli.exe`，产物为 `dist-native/DojoGame.exe`）
+- **开发浏览器编辑器**：安装 Rust 和 `wasm-pack`，首次启动或修改 Rust 后运行 `npm run build:wasm`，再运行 `npm run dev` 并访问 `http://localhost:5173`。开发服务器启动前只检查产物，不自动重编 Rust。
+- **构建浏览器发布产物**：`npm run build` 先执行 `build:wasm:release`，再通过 `build:web` 执行 TypeScript 检查和 Vite 构建。CI 从干净检出运行完整构建；`build:web` 单独运行时要求已有同版本 WASM。`src/engine/wasm/pkg/` 不入库。
 - **TypeScript / 资产与原生联合验证门禁**：`npm run manifest`、`npm run typecheck`、`npm run verify:scene`、`npm run verify:cc`、`npm run verify:mm`

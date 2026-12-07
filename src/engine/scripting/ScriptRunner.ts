@@ -33,7 +33,7 @@ export interface PureScriptEntityRecord {
   rotationDeg: [number, number, number];
   scale: [number, number, number];
   readonly signals: SignalBus;
-  onTransformMutated?: (transform: EntityTransformDoc) => void;
+  onTransformMutated?: () => void;
 }
 
 export interface PureScriptWorldHost {
@@ -80,6 +80,10 @@ export type ScriptResolver = (
   Record<string, unknown>
 > | null;
 
+export function getScriptComponentPath(comp: ComponentDoc): string {
+  return comp.script || (typeof comp.props?.script === 'string' ? comp.props.script : '');
+}
+
 function extractLineFromError(err: unknown): number | undefined {
   if (!(err instanceof Error) || !err.stack) return undefined;
   const match = err.stack.match(/:(\d+):\d+/);
@@ -125,13 +129,7 @@ function createNoopVfxHandle(id: number, assetPath: string): VfxHandle {
  * Zero Three.js dependencies.
  */
 function createSealedEntityApi(entity: PureScriptEntityRecord): ScriptEntityApi {
-  const notifyMutated = () => {
-    entity.onTransformMutated?.({
-      position: [entity.position[0], entity.position[1], entity.position[2]],
-      rotation: [entity.rotationDeg[0], entity.rotationDeg[1], entity.rotationDeg[2]],
-      scale: [entity.scale[0], entity.scale[1], entity.scale[2]],
-    });
-  };
+  const notifyMutated = () => entity.onTransformMutated?.();
 
   const posView: ScriptVec3 = {
     get x() {
@@ -177,32 +175,38 @@ function createSealedEntityApi(entity: PureScriptEntityRecord): ScriptEntityApi 
     quaternion: quatView,
     scale: scaleView,
     setPosition(x: number, y: number, z: number) {
+      if (x === entity.position[0] && y === entity.position[1] && z === entity.position[2]) return;
       entity.position[0] = x;
       entity.position[1] = y;
       entity.position[2] = z;
       notifyMutated();
     },
     setPositionY(y: number) {
+      if (y === entity.position[1]) return;
       entity.position[1] = y;
       notifyMutated();
     },
     translate(dx: number, dy: number, dz: number) {
+      if (dx === 0 && dy === 0 && dz === 0) return;
       entity.position[0] += dx;
       entity.position[1] += dy;
       entity.position[2] += dz;
       notifyMutated();
     },
     setRotationDeg(x: number, y: number, z: number) {
+      if (x === entity.rotationDeg[0] && y === entity.rotationDeg[1] && z === entity.rotationDeg[2]) return;
       entity.rotationDeg[0] = x;
       entity.rotationDeg[1] = y;
       entity.rotationDeg[2] = z;
       notifyMutated();
     },
     rotateY(rad: number) {
+      if (rad === 0) return;
       entity.rotationDeg[1] += rad * RAD2DEG;
       notifyMutated();
     },
     setScale(x: number, y: number, z: number) {
+      if (x === entity.scale[0] && y === entity.scale[1] && z === entity.scale[2]) return;
       entity.scale[0] = x;
       entity.scale[1] = y;
       entity.scale[2] = z;
@@ -349,9 +353,7 @@ export class ScriptRunner {
       (c) => c.type === 'script' && c.enabled !== false,
     );
     for (const comp of scriptComps) {
-      const scriptPath =
-        comp.script ||
-        (typeof comp.props?.script === 'string' ? comp.props.script : '');
+      const scriptPath = getScriptComponentPath(comp);
       const def = scriptPath ? resolveScript(scriptPath) : null;
       if (!def) {
         dojoConsole.log(

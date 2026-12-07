@@ -91,9 +91,6 @@ pub fn pick_entities_along_ray_in_domain(
     domain_filter: Option<&str>,
 ) -> Vec<PickCandidate> {
     let mut best_by_entity: HashMap<String, f32> = HashMap::new();
-    let ray_origin = ray.origin;
-    let ray_dir = ray.direction.as_vec3();
-
     for (ent, mesh_handle, gtr, vis, aabb) in mesh_query.iter() {
         if !vis.get() {
             continue;
@@ -107,75 +104,10 @@ pub fn pick_entities_along_ray_in_domain(
             }
         }
 
-        let world_from_local = gtr.compute_matrix();
-        let inv = world_from_local.inverse();
-        let local_origin = inv.transform_point3(ray_origin);
-        let local_dir = inv.transform_vector3(ray_dir);
-        let dir_len = local_dir.length();
-        if dir_len < 1e-7 {
-            continue;
-        }
-        let local_dir_norm = local_dir / dir_len;
-
-        if let Some(aabb) = aabb {
-            let min = Vec3::from(aabb.min());
-            let max = Vec3::from(aabb.max());
-            let inv_d = Vec3::new(
-                if local_dir_norm.x.abs() > 1e-8 { 1.0 / local_dir_norm.x } else { f32::INFINITY },
-                if local_dir_norm.y.abs() > 1e-8 { 1.0 / local_dir_norm.y } else { f32::INFINITY },
-                if local_dir_norm.z.abs() > 1e-8 { 1.0 / local_dir_norm.z } else { f32::INFINITY },
-            );
-            if ray_aabb(local_origin, inv_d, min, max).is_none() {
-                continue;
-            }
-        }
-
         let Some(mesh) = meshes.get(&mesh_handle.0) else {
             continue;
         };
-        let Some(VertexAttributeValues::Float32x3(positions)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            continue;
-        };
-
-        let mut hit_local_t: Option<f32> = None;
-        match mesh.indices() {
-            Some(Indices::U16(idx)) => {
-                for tri in idx.chunks_exact(3) {
-                    let v0 = Vec3::from_array(positions[tri[0] as usize]);
-                    let v1 = Vec3::from_array(positions[tri[1] as usize]);
-                    let v2 = Vec3::from_array(positions[tri[2] as usize]);
-                    if let Some(t) = ray_triangle(local_origin, local_dir_norm, v0, v1, v2) {
-                        hit_local_t = Some(hit_local_t.map_or(t, |prev| prev.min(t)));
-                    }
-                }
-            }
-            Some(Indices::U32(idx)) => {
-                for tri in idx.chunks_exact(3) {
-                    let v0 = Vec3::from_array(positions[tri[0] as usize]);
-                    let v1 = Vec3::from_array(positions[tri[1] as usize]);
-                    let v2 = Vec3::from_array(positions[tri[2] as usize]);
-                    if let Some(t) = ray_triangle(local_origin, local_dir_norm, v0, v1, v2) {
-                        hit_local_t = Some(hit_local_t.map_or(t, |prev| prev.min(t)));
-                    }
-                }
-            }
-            None => {
-                for tri in positions.chunks_exact(3) {
-                    let v0 = Vec3::from_array(tri[0]);
-                    let v1 = Vec3::from_array(tri[1]);
-                    let v2 = Vec3::from_array(tri[2]);
-                    if let Some(t) = ray_triangle(local_origin, local_dir_norm, v0, v1, v2) {
-                        hit_local_t = Some(hit_local_t.map_or(t, |prev| prev.min(t)));
-                    }
-                }
-            }
-        }
-
-        if let Some(local_t) = hit_local_t {
-            let world_hit = world_from_local.transform_point3(local_origin + local_dir_norm * local_t);
-            let world_dist = (world_hit - ray_origin).length();
+        if let Some(world_dist) = mesh_world_hit_distance(ray, mesh, gtr, aabb) {
             best_by_entity
                 .entry(owner_id)
                 .and_modify(|d| {
@@ -193,6 +125,65 @@ pub fn pick_entities_along_ray_in_domain(
         .collect();
     out.sort_by(|a, b| a.distance.total_cmp(&b.distance));
     out
+}
+
+/// Exact world-space hit distance for a single solid mesh, independent of scene ownership.
+/// Caller decides which geometry is eligible (e.g. visible preview models, not overlays).
+pub fn mesh_world_hit_distance(
+    ray: Ray3d,
+    mesh: &Mesh,
+    gtr: &GlobalTransform,
+    aabb: Option<&Aabb>,
+) -> Option<f32> {
+    let ray_origin = ray.origin;
+    let ray_dir = ray.direction.as_vec3();
+    let world_from_local = gtr.compute_matrix();
+    let inv = world_from_local.inverse();
+    let local_origin = inv.transform_point3(ray_origin);
+    let local_dir = inv.transform_vector3(ray_dir);
+    let dir_len = local_dir.length();
+    if dir_len < 1e-7 {
+        return None;
+    }
+    let local_dir_norm = local_dir / dir_len;
+
+    if let Some(aabb) = aabb {
+        let inv_d = local_dir_norm.map(|d| if d.abs() > 1e-8 { 1.0 / d } else { f32::INFINITY });
+        ray_aabb(local_origin, inv_d, Vec3::from(aabb.min()), Vec3::from(aabb.max()))?;
+    }
+
+    let VertexAttributeValues::Float32x3(positions) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
+    else {
+        return None;
+    };
+
+    let mut hit_local_t: Option<f32> = None;
+    let mut test_triangle = |a, b, c| {
+        let (v0, v1, v2) = (Vec3::from_array(a), Vec3::from_array(b), Vec3::from_array(c));
+        if let Some(t) = ray_triangle(local_origin, local_dir_norm, v0, v1, v2) {
+            hit_local_t = Some(hit_local_t.map_or(t, |prev| prev.min(t)));
+        }
+    };
+    match mesh.indices() {
+        Some(Indices::U16(idx)) => {
+            for tri in idx.chunks_exact(3) {
+                test_triangle(positions[tri[0] as usize], positions[tri[1] as usize], positions[tri[2] as usize]);
+            }
+        }
+        Some(Indices::U32(idx)) => {
+            for tri in idx.chunks_exact(3) {
+                test_triangle(positions[tri[0] as usize], positions[tri[1] as usize], positions[tri[2] as usize]);
+            }
+        }
+        None => {
+            for tri in positions.chunks_exact(3) {
+                test_triangle(tri[0], tri[1], tri[2]);
+            }
+        }
+    }
+
+    let world_hit = world_from_local.transform_point3(local_origin + local_dir_norm * hit_local_t?);
+    Some((world_hit - ray_origin).length())
 }
 
 /// Projects camera center ray onto visible geometry to determine an orbit surface pivot.

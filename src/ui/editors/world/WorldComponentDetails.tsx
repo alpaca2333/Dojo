@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import type { AssetCatalog, AssetEntry } from '../../../engine/assets/DojoAssetManager';
 import type { SceneCommand } from '../../../engine/commands/CommandBus';
 import { getComponentDef } from '../../../engine/scene/ComponentRegistry';
@@ -5,7 +6,7 @@ import type { ComponentDoc } from '../../../engine/scene/SceneTypes';
 import { scriptRegistry } from '../../../engine/scripting/ScriptRegistry';
 import { IconCode, IconTrash } from '../../icons/DojoIcons';
 import {
-  BoolToggle, type EntityPickerItem, ObjectPicker, PropertyCategory,
+  BoolToggle, type EntityPickerItem, ObjectPicker, ObjectReference, PropertyCategory,
   PropertyRow, SchemaPropertyRenderer, TelemetryValue,
 } from '../../inspector';
 import type { PickerOption } from '../../inspector/controls/ObjectPicker';
@@ -34,7 +35,7 @@ export function WorldComponentDetails({
   item, entityId, localComponent, prefabEntry, isPlaying, catalog, catalogByPath,
   scriptOptions, entityPickerItems, executeCommand, onOpenAsset, onSelectEntity,
 }: WorldComponentDetailsProps) {
-  const { label, localIndex } = item;
+  const { label, localIndex, prefabTarget, overriddenKeys } = item;
   const component = localComponent ?? item.component;
   const inherited = localIndex === null;
   const isScript = component.type === 'script';
@@ -44,10 +45,18 @@ export function WorldComponentDetails({
   const schema = isScript ? record?.definition?.props : getComponentDef(component.type)?.props;
   const props = component.props ?? EMPTY_PROPS;
 
+  useEffect(() => {
+    if (isScript && scriptPath && !record) void scriptRegistry.load(scriptPath, false);
+  }, [isScript, scriptPath, record]);
+
   const setProp = (propKey: string, value: unknown, transactionId?: string) => {
-    if (localIndex === null) return;
-    executeCommand({ type: 'entity.setComponentProp', entityId, componentIndex: localIndex,
-      propKey, value, transactionId });
+    if (isPlaying) return;
+    if (prefabTarget) {
+      executeCommand({ type: 'prefab.setComponentProp', ...prefabTarget, propKey, value, transactionId });
+    } else if (localIndex !== null) {
+      executeCommand({ type: 'entity.setComponentProp', entityId, componentIndex: localIndex,
+        propKey, value, transactionId });
+    }
   };
 
   return (
@@ -65,7 +74,10 @@ export function WorldComponentDetails({
               })}
             />
           ) : prefabEntry ? (
-            <button type="button" className="dojo-btn compact" onClick={() => onOpenAsset(prefabEntry)}>
+            <button type="button" className="dojo-btn compact" onClick={() => {
+              const sourceId = prefabTarget?.childId;
+              onOpenAsset(prefabEntry, sourceId ? { entityId: sourceId } : undefined);
+            }}>
               Open Prefab
             </button>
           ) : null}
@@ -95,8 +107,16 @@ export function WorldComponentDetails({
         </PropertyRow>
       )}
       {isScript && (
-        <PropertyRow label="Script File" readonly={inherited}>
-          {inherited ? <TelemetryValue value={scriptPath || '—'} /> : (
+        <PropertyRow label="Script File" readonly={inherited || isPlaying}>
+          {inherited || isPlaying ? (
+            <ObjectReference
+              value={scriptPath}
+              label={scriptEntry?.name}
+              kind="script"
+              locateLabel="Open Script"
+              onLocate={scriptEntry ? () => onOpenAsset(scriptEntry) : undefined}
+            />
+          ) : (
             <ObjectPicker
               value={scriptPath}
               options={scriptOptions}
@@ -117,9 +137,14 @@ export function WorldComponentDetails({
           schema={schema}
           values={props}
           catalog={catalog}
+          catalogByPath={catalogByPath}
           entities={entityPickerItems}
           fieldPrefix={`${entityId}.${item.key}`}
-          readOnly={inherited}
+          readOnly={isPlaying || (inherited && !prefabTarget)}
+          overriddenKeys={overriddenKeys}
+          onRevertOverride={prefabTarget ? (propKey) => {
+            if (!isPlaying) executeCommand({ type: 'prefab.revertComponentProp', ...prefabTarget, propKey });
+          } : undefined}
           onChange={setProp}
           onOpenAsset={onOpenAsset}
           onSelectEntity={onSelectEntity}

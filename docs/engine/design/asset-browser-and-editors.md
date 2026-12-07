@@ -85,7 +85,8 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
   - 左下 `Content Browser` + `Console` 同组页签。默认激活 `Content Browser`；`Console` 有错误时在页签上显示计数，不抢焦点。打开后可独立按级别和分类筛选；日志悬浮查看诊断详情，点击脚本路径可跳到源码；
   - 右侧上下分栏：上方虚拟化 `Outliner`（父子拖拽重排、搜索、新建实体模板、Save as Prefab / Unpack、显隐切换、视口点选 / 外部导航选中时自动展开祖级并滚动到对应行），下方上下文 `Details`（Schema 自动渲染内置组件与脚本 Props、EntityPicker 支持从 Outliner 拖拽实体、`+ Add Component`、`+ New Script` 与脚本源码一键跳转）；
   - `Outliner` 每行在显隐按钮左侧右对齐显示 `Scene` / `Prefab` 类型链接，避免受实体名长度、层级缩进或脚本计数影响。预制体实例跳到源 Prefab，源资产缺失时禁用链接；其余实体跳到所属 Scene / Prefab 并聚焦该实体。两个编辑器共享这一行为。
-  - `Outliner` 底部的 `Components` 区域列出选中实体的组件和脚本（含 Prefab 实例根上的继承／覆盖项及禁用状态，不含子实体）。点组件后，`Details` 只显示该组件；点组件列表的实体父节点、Outliner 实体行或 `Show All` 恢复实体总览。属性修改保留组件焦点，切换实体或删除焦点组件时回到总览。继承组件在当前实例中只读，可跳转源 Prefab 编辑。
+  - `Outliner` 展开 Prefab 实例后可选中其中的子实体；视口点选仍定位实例根，便于整体摆放。`Components` 列出当前选中实体的组件与脚本（包括继承项）。点组件后，`Details` 只显示该组件；点实体行或 `Show All` 恢复总览。修改属性保留组件焦点。
+  - 在编辑态，实例根与子实体的继承组件可直接修改 Schema 中可编辑的字段（含脚本参数）。修改只记在当前实例；覆盖项高亮，可点字段的 `Reset to Prefab Default` 按钮清除。未覆盖的字段继续跟随源 Prefab。继承组件的添加、移除、启停、脚本文件替换，以及继承子实体的结构和变换，应在 `Open Prefab` 打开的源编辑器里调整。资产和实体引用保留跳转能力。
   - `Components` 可折叠、限高并虚拟滚动。实体总览显示 Transform、Tags 和所有组件；组件超过 50 项时，总览改用可点选的虚拟列表，详细属性按选中的组件加载，避免同时渲染大量控件。
   - 最右侧边栏收起 `World Settings` 与 `PIE & Motion`。
 - **预制体编辑器（`PrefabEditorView`，`*.dprefab.json`）**：共享 `WorldEditorCore`，运行在隔离的 Studio `DojoWorld` 中，支持独立 `Test` 试跑与保存后热同步引用实例。
@@ -104,7 +105,7 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 
 ## 6. 动画时间轴专属编辑界面（`src/ui/editors/AnimEditorView.tsx` + `AnimTimeline.tsx`）
 
-运行在独立 `AssetPreviewScene` 中，基于 `DojoDockWorkspace` 组织零损编辑 `.danim` 的多面板布局：
+运行在独立 Bevy 预览世界中（见[单动画预览](asset-and-preview-architecture.md#bevy-单动画编辑器预览)），基于 `DojoDockWorkspace` 组织零损编辑 `.danim` 的多面板布局：
 - **中央 `Viewport`**：实时预览骨骼动画与 `HitboxWindow` 3D 判定球；顶部工具条内嵌紧凑 Preview Mesh 选择器（支持搜索与虚拟化列表、快速切回内置假人及跳转模型编辑器），切换模型时无缝保留当前播放帧与暂停态，并将偏好持久化至 `.danim` 的 `editor.previewModelPath`（重导同名 `.glb` 自动保留）。
 - **左侧边栏（默认收起）`Preview & Notifies`**：预览模型切换与骨名匹配诊断（含未匹配轨道提示）、当前活跃 `NotifyState` 进度与近期 `Notify` 事件流。
 - **底部 `Timeline`（正式 Dock Panel，与视口零遮挡）**：

@@ -179,6 +179,7 @@ function main() {
 
   console.log('\n[Dojo Init] Workspace ready!');
   console.log('Next steps:');
+  console.log('  npm run build:wasm # Generate the browser runtime (requires Rust and wasm-pack)');
   console.log('  npm run dev        # Start Vite dev server (http://localhost:5173)');
   console.log('  npm run verify:mm  # Verify Motion Matching engine suite');
   console.log('  npm run typecheck  # Run TypeScript type check');

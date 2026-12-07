@@ -10,8 +10,14 @@ import { AssetEditorProps } from './types';
 import {
   LifecycleSignal,
   useAssetEditorLifecycle,
+  useTabActivity,
 } from './useAssetEditorLifecycle';
-import { DEFAULT_PLAYGROUND_MODEL_PATH } from '../../engine/DojoEngine';
+import {
+  createProceduralMannequinAsset,
+  DEFAULT_PLAYGROUND_MODEL_PATH,
+  type DojoCharacterAsset,
+  type DojoEngine,
+} from '../../engine/DojoEngine';
 import {
   AssetEntry,
   dojoAssetManager,
@@ -25,6 +31,7 @@ import {
   DanimNotifyTriggerMode,
 } from '../../engine/anim/DanimFormat';
 import { DojoAnimClip } from '../../engine/anim/AnimClip';
+import { useEngineSelector } from '../../engine/useEngineSelector';
 import { AnimTimeline, TimelineSelection } from './AnimTimeline';
 import {
   DockPanelDef,
@@ -72,6 +79,50 @@ const NOTIFY_STATE_PRESETS = [
   'TrailVFX',
 ];
 
+function AnimationViewport({ engine }: { engine: DojoEngine }) {
+  const active = useTabActivity();
+  const current = useEngineSelector(active ? engine : null, (s) => s, (a, b) =>
+    a.debugFlags === b.debugFlags && a.lfpStyle === b.lfpStyle && a.fps === b.fps &&
+    a.playState === b.playState && a.activeSceneSessionId === b.activeSceneSessionId,
+  );
+  return <ViewportPanel engine={engine} snap={current ?? engine.getSnapshot()} mode="anim_editor" />;
+}
+
+function AnimationTimelinePanel({ engine, doc, selection, setSelection, mutateDoc }: {
+  engine: DojoEngine;
+  doc: DanimDocument;
+  selection: TimelineSelection;
+  setSelection: (selection: TimelineSelection) => void;
+  mutateDoc: (updater: (doc: DanimDocument) => DanimDocument) => void;
+}) {
+  const active = useTabActivity();
+  const playback = useEngineSelector(active ? engine : null, (s) => s, (a, b) =>
+    a.currentTime === b.currentTime && a.paused === b.paused && a.timeScale === b.timeScale &&
+    a.activeNotifyStates === b.activeNotifyStates && a.curveValues === b.curveValues,
+  ) ?? engine.getSnapshot();
+  const activeNotifyStateIds = useMemo(
+    () => new Set(playback.activeNotifyStates.map((s) => s.id)),
+    [playback.activeNotifyStates],
+  );
+  return (
+    <AnimTimeline
+      doc={doc}
+      currentTime={playback.currentTime}
+      paused={playback.paused}
+      timeScale={playback.timeScale}
+      selection={selection}
+      activeNotifyStateIds={activeNotifyStateIds}
+      curveValues={playback.curveValues}
+      onSelect={setSelection}
+      onSeek={(time) => engine.seekEditorClip(time)}
+      onTogglePause={() => engine.togglePause()}
+      onStepFrames={(frames) => engine.stepEditorFrames(frames)}
+      onSetTimeScale={(scale) => engine.setTimeScale(scale)}
+      onMutateDoc={mutateDoc}
+    />
+  );
+}
+
 export function AnimEditorView({
   asset,
   catalog,
@@ -97,11 +148,14 @@ export function AnimEditorView({
 
   const clipRef = useRef<DojoAnimClip | null>(null);
   const binarySizeRef = useRef<number>(0);
-  const previewModelPathRef = useRef(previewModelPath);
-  previewModelPathRef.current = previewModelPath;
+  const previewModelRef = useRef<DojoCharacterAsset | null>(null);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
   const modelLoadSeqRef = useRef(0);
   const savedPlayTimeRef = useRef(0);
   const savedPausedRef = useRef(false);
+
+  useEffect(() => () => { ++modelLoadSeqRef.current; }, [asset.path]);
 
   const modelEntries = useMemo(
     () => catalog.entries.filter((e) => e.kind === 'model'),
@@ -141,19 +195,11 @@ export function AnimEditorView({
 
   const mutateDoc = useCallback(
     (updater: (prev: DanimDocument) => DanimDocument) => {
-      setDoc((prev) => {
-        if (!prev) return prev;
-        const next = updater(prev);
-        if (clipRef.current?.danim) {
-          clipRef.current.danim.doc = next;
-          engine.syncActiveEditorClipMeta();
-        }
-        return next;
-      });
+      setDoc((prev) => (prev ? updater(prev) : prev));
       setDirty(true);
       onDirtyChange(asset.path, true);
     },
-    [asset.path, engine, onDirtyChange],
+    [asset.path, onDirtyChange],
   );
 
   const handleSave = useCallback(async () => {
@@ -179,78 +225,48 @@ export function AnimEditorView({
 
   const resolveFallbackModelPath = useCallback((): string => {
     const models = modelEntriesRef.current;
-    if (models.length === 0) return '';
-    const preferred = models.find(
-      (m) => m.path === DEFAULT_PLAYGROUND_MODEL_PATH,
-    );
-    return (preferred ?? models[0]).path;
+    const preferred = models.find((m) => m.path === DEFAULT_PLAYGROUND_MODEL_PATH);
+    return (preferred ?? models[0])?.path ?? DEFAULT_PLAYGROUND_MODEL_PATH;
   }, []);
 
-  const mountPreviewModelByPath = useCallback(
-    async (
-      modelPath: string,
-      preserveClip: boolean,
-      signal?: LifecycleSignal,
-    ): Promise<boolean> => {
+  const loadPreviewModelByPath = useCallback(
+    async (modelPath: string, signal?: LifecycleSignal, allowFallback = false) => {
       const seq = ++modelLoadSeqRef.current;
-      const currentlyMounted = engine.getPreviewAssetPath() ?? '';
-
-      if (!modelPath) {
-        if (currentlyMounted !== '') {
-          engine.resetPreviewToProceduralMannequin(preserveClip);
-        }
-        setPreviewModelPath('');
+      const cached = previewModelRef.current;
+      if (cached && (cached.assetPath ?? '') === modelPath) {
         setSwitchingModel(false);
-        return true;
+        return cached;
       }
-
-      if (currentlyMounted === modelPath) {
-        setPreviewModelPath(modelPath);
-        setSwitchingModel(false);
-        return true;
-      }
-
-      setSwitchingModel(true);
+      setSwitchingModel(Boolean(modelPath));
+      const isStale = () => signal?.cancelled || seq !== modelLoadSeqRef.current;
       try {
-        const charAsset = await engine.loadModel(modelPath);
-        if (signal?.cancelled || seq !== modelLoadSeqRef.current) {
-          return false;
+        let model: DojoCharacterAsset;
+        try {
+          model = modelPath ? await engine.loadModel(modelPath) : createProceduralMannequinAsset();
+        } catch (err) {
+          if (isStale()) return null;
+          if (!allowFallback) throw err;
+          model = createProceduralMannequinAsset();
+          onToast(`Preview model "${modelPath}" unavailable; using procedural mannequin`, 'info');
         }
-        engine.mountPreviewCharacter(charAsset, preserveClip);
-        setPreviewModelPath(modelPath);
-        return true;
+        if (isStale()) return null;
+        previewModelRef.current = model;
+        setPreviewModelPath(model.assetPath ?? '');
+        return model;
       } finally {
-        if (seq === modelLoadSeqRef.current) {
-          setSwitchingModel(false);
-        }
+        if (!isStale()) setSwitchingModel(false);
       }
     },
-    [engine],
+    [engine, onToast],
   );
 
-  const mountFallbackPreviewModel = useCallback(
-    async (preserveClip: boolean, signal?: LifecycleSignal): Promise<void> => {
-      const currentPreviewPath = engine.getPreviewAssetPath() ?? '';
-      if (currentPreviewPath) {
-        setPreviewModelPath(currentPreviewPath);
-        return;
-      }
-      const fallbackPath = resolveFallbackModelPath();
-      if (!fallbackPath) {
-        setPreviewModelPath('');
-        return;
-      }
-      try {
-        await mountPreviewModelByPath(fallbackPath, preserveClip, signal);
-      } catch {
-        if (!signal?.cancelled) {
-          engine.resetPreviewToProceduralMannequin(preserveClip);
-          setPreviewModelPath('');
-        }
-      }
-    },
-    [engine, mountPreviewModelByPath, resolveFallbackModelPath],
-  );
+  const applyPreviewModel = useCallback((model: DojoCharacterAsset) => {
+    if (!isActiveRef.current || engine.getPreviewOwnerId() !== asset.path) return;
+    const time = engine.getPreviewCurrentTime();
+    const { paused } = engine.getSnapshot();
+    engine.mountPreviewCharacter(model, true);
+    engine.setEditorClip(clipRef.current, !paused, time);
+  }, [asset.path, engine]);
 
   const { loading } = useAssetEditorLifecycle({
     assetPath: asset.path,
@@ -263,21 +279,8 @@ export function AnimEditorView({
       clipRef.current = clip;
       binarySizeRef.current = clip.danim?.binary.byteLength ?? 0;
 
-      const savedPreviewPath = clip.danim?.doc.editor.previewModelPath;
-      if (savedPreviewPath !== undefined) {
-        try {
-          await mountPreviewModelByPath(savedPreviewPath, false, signal);
-        } catch {
-          if (signal.cancelled) return;
-          onToast(
-            `Preview model "${savedPreviewPath}" not found, using fallback`,
-            'info',
-          );
-          await mountFallbackPreviewModel(false, signal);
-        }
-      } else {
-        await mountFallbackPreviewModel(false, signal);
-      }
+      const wantedModel = clip.danim?.doc.editor.previewModelPath ?? resolveFallbackModelPath();
+      await loadPreviewModelByPath(wantedModel, signal, true);
       if (signal.cancelled) return;
 
       if (clip.danim) {
@@ -286,26 +289,11 @@ export function AnimEditorView({
       setSelection(null);
       setDirty(false);
       onDirtyChange(asset.path, false);
-
-      engine.setEditorClip(clip, true);
     },
-    onActivate: async (ctx, signal) => {
-      if (ctx.resumed) return;
-      if (!ctx.isInitialActivation) {
-        const wantedModel = previewModelPathRef.current;
-        try {
-          await mountPreviewModelByPath(wantedModel, false, signal);
-          if (signal.cancelled) return;
-        } catch {
-          if (signal.cancelled) return;
-          engine.resetPreviewToProceduralMannequin(false);
-          setPreviewModelPath('');
-        }
-        if (clipRef.current) {
-          engine.setEditorClip(clipRef.current, !savedPausedRef.current);
-          engine.seekEditorClip(savedPlayTimeRef.current, savedPausedRef.current);
-        }
-      }
+    onActivate: (ctx) => {
+      const model = previewModelRef.current;
+      if (model) engine.mountPreviewCharacter(model, true);
+      engine.setEditorClip(clipRef.current, !savedPausedRef.current, savedPlayTimeRef.current);
       if (!ctx.restoredCamera) {
         engine.resetPreviewCamera();
       }
@@ -322,6 +310,17 @@ export function AnimEditorView({
       );
     },
   });
+
+  useEffect(() => {
+    const clip = clipRef.current;
+    if (!doc || !clip?.danim) return;
+    clip.danim.doc = doc;
+    if (isActive && engine.getPreviewOwnerId() === asset.path) {
+      engine.syncActiveEditorClipMeta();
+    } else {
+      clip.syncMetadataFromDanim();
+    }
+  }, [asset.path, doc, engine, isActive]);
 
   const handleDeleteSelection = useCallback(() => {
     if (!selection) return;
@@ -417,12 +416,13 @@ export function AnimEditorView({
   const handleSwitchPreviewModel = useCallback(
     async (modelPath: string) => {
       const alreadySaved = doc?.editor.previewModelPath === modelPath;
-      const alreadyMounted = (engine.getPreviewAssetPath() ?? '') === modelPath;
+      const alreadyMounted = (previewModelRef.current?.assetPath ?? '') === modelPath;
       if (alreadySaved && alreadyMounted) return;
 
       try {
-        const applied = await mountPreviewModelByPath(modelPath, true);
-        if (!applied) return;
+        const model = await loadPreviewModelByPath(modelPath);
+        if (!model) return;
+        applyPreviewModel(model);
         if (!alreadySaved) {
           mutateDoc((p) => ({
             ...p,
@@ -433,7 +433,6 @@ export function AnimEditorView({
           }));
         }
       } catch (err) {
-        setPreviewModelPath(engine.getPreviewAssetPath() ?? '');
         onToast(
           `Switch preview failed: ${err instanceof Error ? err.message : String(err)}`,
           'error',
@@ -442,22 +441,17 @@ export function AnimEditorView({
     },
     [
       doc?.editor.previewModelPath,
-      engine,
-      mountPreviewModelByPath,
+      applyPreviewModel,
+      loadPreviewModelByPath,
       mutateDoc,
       onToast,
     ],
   );
 
   const handleResetPreviewModel = useCallback(async () => {
-    const fallbackPath = resolveFallbackModelPath();
-    try {
-      const applied = await mountPreviewModelByPath(fallbackPath, true);
-      if (!applied) return;
-    } catch {
-      engine.resetPreviewToProceduralMannequin(true);
-      setPreviewModelPath('');
-    }
+    const model = await loadPreviewModelByPath(resolveFallbackModelPath(), undefined, true);
+    if (!model) return;
+    applyPreviewModel(model);
     mutateDoc((p) => {
       const nextEditor = { ...p.editor };
       delete nextEditor.previewModelPath;
@@ -466,18 +460,13 @@ export function AnimEditorView({
         editor: nextEditor,
       };
     });
-  }, [engine, mountPreviewModelByPath, mutateDoc, resolveFallbackModelPath]);
+  }, [applyPreviewModel, loadPreviewModelByPath, mutateDoc, resolveFallbackModelPath]);
 
   const handleLocatePreviewModel = useCallback(() => {
     if (!previewModelPath) return;
     const found = modelEntryByPath.get(previewModelPath);
     if (found) onOpenAsset(found);
   }, [previewModelPath, modelEntryByPath, onOpenAsset]);
-
-  const activeNotifyStateIds = useMemo(
-    () => new Set(snap.activeNotifyStates.map((s) => s.id)),
-    [snap.activeNotifyStates],
-  );
 
   const applyPayloadJson = useCallback(
     (text: string, target: 'notify' | 'notifyState', id: string) => {
@@ -1492,43 +1481,20 @@ export function AnimEditorView({
       );
     }
     return (
-      <AnimTimeline
-        doc={doc}
-        currentTime={snap.currentTime}
-        paused={snap.paused}
-        timeScale={snap.timeScale}
-        selection={selection}
-        activeNotifyStateIds={activeNotifyStateIds}
-        curveValues={snap.curveValues}
-        onSelect={setSelection}
-        onSeek={(t) => engine.seekEditorClip(t)}
-        onTogglePause={() => engine.togglePause()}
-        onStepFrames={(d) => engine.stepEditorFrames(d)}
-        onSetTimeScale={(s) => engine.setTimeScale(s)}
-        onMutateDoc={mutateDoc}
-      />
-    );
-  }, [
-    doc,
-    snap.currentTime,
-    snap.paused,
-    snap.timeScale,
-    snap.curveValues,
-    selection,
-    activeNotifyStateIds,
-    engine,
-    mutateDoc,
-  ]);
-
-  const renderViewportPanel = useCallback(() => {
-    return (
-      <ViewportPanel
+      <AnimationTimelinePanel
         engine={engine}
-        snap={snap}
-        mode="anim_editor"
+        doc={doc}
+        selection={selection}
+        setSelection={setSelection}
+        mutateDoc={mutateDoc}
       />
     );
-  }, [engine, snap]);
+  }, [doc, selection, engine, mutateDoc]);
+
+  const renderViewportPanel = useCallback(
+    () => <AnimationViewport engine={engine} />,
+    [engine],
+  );
 
   const panels = useMemo<DockPanelDef[]>(
     () => [

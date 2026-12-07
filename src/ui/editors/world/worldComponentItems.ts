@@ -1,49 +1,72 @@
-import { dojoAssetManager } from '../../../engine/assets/DojoAssetManager';
 import { getComponentDef } from '../../../engine/scene/ComponentRegistry';
-import { resolveScenePrefabs } from '../../../engine/scene/PrefabResolver';
-import { getComponentOverrideKey, type ComponentDoc, type EntityDoc, type SceneKind } from '../../../engine/scene/SceneTypes';
+import type { SceneSessionEntitySummary } from '../../../engine/DojoEngine';
+import { getPrefabComponentOverrides, indexPrefabComponentTargets } from '../../../engine/scene/PrefabResolver';
+import { getPrefabComponentKey, type ComponentDoc, type EntityDoc } from '../../../engine/scene/SceneTypes';
 import { scriptRegistry } from '../../../engine/scripting/ScriptRegistry';
 
 export interface WorldComponentItem {
   key: string;
   component: ComponentDoc;
-  /** Null for components inherited from the prefab, which are read-only here. */
+  /** Null for inherited components, whose structure is owned by the prefab. */
   localIndex: number | null;
+  prefabTarget?: {
+    entityId: string;
+    childId?: string;
+    componentKey: string;
+  };
+  overriddenKeys?: ReadonlySet<string>;
   label: string;
 }
 
 export const NO_WORLD_COMPONENTS: readonly WorldComponentItem[] = [];
 
-export function buildWorldComponentItems(entity: EntityDoc, kind: SceneKind): WorldComponentItem[] {
+export function buildWorldComponentItems(
+  entity: Pick<SceneSessionEntitySummary, 'components'>,
+  resolved: Pick<SceneSessionEntitySummary, 'components' | 'isPrefabChild' | 'sourcePrefabEntityId'> | undefined,
+  instance: EntityDoc | undefined,
+): WorldComponentItem[] {
+  const childId = resolved?.isPrefabChild ? resolved.sourcePrefabEntityId : undefined;
+  const components = instance && resolved ? resolved.components : entity.components;
   const localIndices = new Map<string, number>();
-  const components = entity.prefab
-    ? resolveScenePrefabs(
-        { version: 1, kind, name: entity.name, entities: [entity] },
-        dojoAssetManager.getCachedPrefabDoc,
-      ).entities[0]?.components ?? entity.components
-    : entity.components;
-  if (components !== entity.components) {
+  if (instance && childId === undefined) {
     entity.components.forEach((component, index) => {
-      const key = getComponentOverrideKey(component);
+      const key = getPrefabComponentKey(component);
       if (!localIndices.has(key)) localIndices.set(key, index);
     });
   }
 
+  const overridesByComponent = new Map<ComponentDoc, Set<string>>();
+  const patches = instance && getPrefabComponentOverrides(instance, childId ?? null);
+  if (patches) {
+    const targets = indexPrefabComponentTargets(components);
+    for (const [key, patch] of Object.entries(patches)) {
+      const component = targets.get(key);
+      if (!component) continue;
+      const keys = overridesByComponent.get(component) ?? new Set<string>();
+      for (const propKey of Object.keys(patch)) keys.add(propKey);
+      overridesByComponent.set(component, keys);
+    }
+  }
+
+  const counts = new Map<string, number>();
+  for (const component of components) {
+    const key = getPrefabComponentKey(component);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   const occurrences = new Map<string, number>();
   return components.map((component, index) => {
-    const localIndex = components === entity.components
-      ? index
-      : localIndices.get(getComponentOverrideKey(component)) ?? null;
-    const local = localIndex !== null ? entity.components[localIndex] : undefined;
-    const identity = local ?? component;
-    const base = identity.id ? `${identity.type}:${identity.id}` : getComponentOverrideKey(identity);
-    const slot = occurrences.get(base) ?? 0;
-    occurrences.set(base, slot + 1);
-    const key = JSON.stringify([base, slot]);
+    const address = getPrefabComponentKey(component);
+    const localIndex = instance ? localIndices.get(address) ?? null : index;
+    const prefabTarget = instance && localIndex === null && counts.get(address) === 1
+      ? { entityId: instance.id, childId, componentKey: address }
+      : undefined;
+    const slot = occurrences.get(address) ?? 0;
+    occurrences.set(address, slot + 1);
+    const key = JSON.stringify([address, slot]);
     const path = component.script ?? '';
     const label = component.type === 'script'
       ? `Script · ${scriptRegistry.getRecord(path)?.definition?.displayName || path.split('/').pop()?.replace(/\.ts$/i, '') || 'Unassigned'}`
       : getComponentDef(component.type)?.label ?? component.type;
-    return { key, component, localIndex, label };
+    return { key, component, localIndex, label, prefabTarget, overriddenKeys: overridesByComponent.get(component) };
   });
 }

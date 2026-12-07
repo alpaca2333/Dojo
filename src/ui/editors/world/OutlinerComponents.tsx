@@ -5,7 +5,7 @@ import { VirtualList } from '../../primitives/VirtualList';
 import type { WorldComponentItem } from './worldComponentItems';
 
 interface OutlinerComponentsProps {
-  entity: EntityDoc | null;
+  entity: Pick<EntityDoc, 'id' | 'name'> | null;
   items: readonly WorldComponentItem[];
   focusedKey: string | null;
   onFocus: (key: string | null) => void;

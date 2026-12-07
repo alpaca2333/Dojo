@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 32" width="256" height="128">
+  <!-- The left/right tiles are the normal/selected variants of the same badge. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0.85" y2="1">
+      <stop stop-color="#6544af"/>
+      <stop offset=".56" stop-color="#42267c"/>
+      <stop offset="1" stop-color="#281942"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#b89af4"/>
+      <stop offset="1" stop-color="#7254ae"/>
+    </linearGradient>
+    <linearGradient id="spark" x2=".25" y2="1">
+      <stop stop-color="#fffaff"/>
+      <stop offset=".65" stop-color="#e4d2ff"/>
+      <stop offset="1" stop-color="#bda5fa"/>
+    </linearGradient>
+    <path id="star" d="M0-1C.16-.33 .33-.16 1 0 .33.16 .16.33 0 1-.16.33-.33.16-1 0-.33-.16-.16-.33 0-1Z"/>
+    <g id="badge">
+      <circle cx="16" cy="17.2" r="14.4" fill="#120c22" opacity=".58"/>
+      <circle cx="16" cy="16" r="14" fill="#1d142e"/>
+      <circle cx="16" cy="16" r="13" fill="url(#rim)"/>
+      <circle cx="16" cy="16" r="12" fill="url(#plate)"/>
+      <path d="M10.2 6.7a11 11 0 0 1 11.6 0" fill="none" stroke="#f0deff" stroke-opacity=".24" stroke-width=".7" stroke-linecap="round"/>
+      <use xlink:href="#star" transform="translate(14.4 17.1) scale(8.1 8.9)" fill="#201238" opacity=".68"/>
+      <use xlink:href="#star" transform="translate(14.4 16) scale(8.1 8.9)" fill="url(#spark)"/>
+      <use xlink:href="#star" transform="translate(22.2 9.9) scale(2.85)" fill="#f2e6ff"/>
+      <circle cx="22.65" cy="22.8" r="1.2" fill="#c2a8fa"/>
+    </g>
+  </defs>
+  <use xlink:href="#badge"/>
+  <g transform="translate(32 0)">
+    <use xlink:href="#badge"/>
+    <circle cx="16" cy="16" r="13.3" fill="none" stroke="#8acbff" stroke-width="1.4"/>
+  </g>
+</svg>

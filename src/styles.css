@@ -1163,6 +1163,23 @@ body,
   transition: width 80ms linear;
 }
 
+.dojo-screen-message-progress-fill.is-indeterminate {
+  width: 36%;
+  animation: dojo-screen-message-progress-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes dojo-screen-message-progress-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(280%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dojo-screen-message-progress-fill.is-indeterminate {
+    animation: none;
+    margin-inline: auto;
+  }
+}
+
 .dojo-screen-message-dot {
   width: 6px;
   height: 6px;
@@ -1646,6 +1663,13 @@ body,
 
 .dojo-picker-btn:hover {
   background: #141417;
+}
+
+.dojo-picker-reference-static,
+.dojo-picker-reference-static:hover {
+  background: transparent;
+  color: var(--text-muted);
+  cursor: default;
 }
 
 .dojo-picker-value {

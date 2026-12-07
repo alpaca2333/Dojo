@@ -444,7 +444,7 @@ impl VfxInstanceSim {
         let owner_rot = self.rotation;
 
         for li in 0..self.layers.len() {
-            let layer_doc: VfxLayerDoc = self.doc.layers[li].clone();
+            let layer_doc = &self.doc.layers[li];
             if !layer_doc.enabled {
                 self.layers[li].active = false;
                 self.layers[li].eval_light_intensity = 0.0;
@@ -456,7 +456,7 @@ impl VfxInstanceSim {
             let norm_t = (local_t / dur).clamp(0.0, 1.0);
 
             let (eval_pos, eval_rot, eval_scale) =
-                eval_layer_transform(&layer_doc, norm_t, &self.params, &mut self.rng);
+                eval_layer_transform(layer_doc, norm_t, &self.params, &mut self.rng);
 
             let layer_state = &mut self.layers[li];
             layer_state.active = active;
@@ -505,7 +505,7 @@ impl VfxInstanceSim {
                                 for _ in 0..to_spawn {
                                     Self::emit_one(
                                         pool,
-                                        &layer_doc,
+                                        layer_doc,
                                         owner_origin,
                                         owner_rot,
                                         eval_pos,
@@ -539,7 +539,7 @@ impl VfxInstanceSim {
                                         let slide = delta * (inv_dist * back);
                                         Self::emit_one(
                                             pool,
-                                            &layer_doc,
+                                            layer_doc,
                                             owner_origin,
                                             owner_rot,
                                             eval_pos,
@@ -570,7 +570,7 @@ impl VfxInstanceSim {
                                 for _ in 0..burst_count {
                                     Self::emit_one(
                                         pool,
-                                        &layer_doc,
+                                        layer_doc,
                                         owner_origin,
                                         owner_rot,
                                         eval_pos,

@@ -6,7 +6,10 @@ use crate::lfp_style::KeepStandardMaterial;
 use bevy::{
     pbr::{NotShadowCaster, NotShadowReceiver},
     prelude::*,
-    render::view::RenderLayers,
+    render::{
+        render_asset::RenderAssetUsages, render_resource::PrimitiveTopology, view::RenderLayers,
+    },
+    transform::TransformSystem,
 };
 use dojo_schema::{EntityTransformDoc, GizmoModeDoc, GizmoSpaceDoc};
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -15,6 +18,29 @@ pub const DEFAULT_GIZMO_OVERLAY_LAYER: usize = 3;
 pub const GIZMO_SNAP_TRANSLATE: f32 = 0.25;
 pub const GIZMO_SNAP_ROTATE_DEG: f32 = 15.0;
 pub const GIZMO_SNAP_SCALE: f32 = 0.1;
+
+// Local dimensions of the original TransformControls silhouette. Hit tests use the same
+// landmarks, with a little extra tolerance for picking thin handles.
+const STEM_LENGTH: f32 = 0.5;
+const STEM_RADIUS: f32 = 0.0075;
+const MOVE_TIP_LENGTH: f32 = 0.10;
+const MOVE_TIP_RADIUS: f32 = 0.04;
+const SCALE_TIP_SIZE: f32 = 0.08;
+const PLANE_CENTER: f32 = 0.15;
+const PLANE_SIZE: f32 = 0.15;
+const ROTATE_RADIUS: f32 = 0.5;
+const VIEW_ROTATE_RADIUS: f32 = 0.75;
+
+const AXES: [(Vec3, GizmoAxis); 3] = [
+    (Vec3::X, GizmoAxis::X),
+    (Vec3::Y, GizmoAxis::Y),
+    (Vec3::Z, GizmoAxis::Z),
+];
+const PLANES: [(Vec3, Vec3, GizmoAxis); 3] = [
+    (Vec3::X, Vec3::Y, GizmoAxis::XY),
+    (Vec3::Y, Vec3::Z, GizmoAxis::YZ),
+    (Vec3::X, Vec3::Z, GizmoAxis::XZ),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GizmoAxis {
@@ -149,7 +175,7 @@ impl GizmoState {
 
     pub fn compute_screen_scale(&self, origin: Vec3) -> f32 {
         let dist = (self.cam_world_pos - origin).length().max(0.25);
-        let factor = (1.9 * (self.cam_fov_rad * 0.5).tan()).min(7.0) / 6.0;
+        let factor = (1.9 * (self.cam_fov_rad * 0.5).tan()).min(7.0) / 4.0;
         (dist * factor).max(0.05)
     }
 
@@ -203,7 +229,12 @@ pub fn ray_from_ndc(
     (cam_pos, dir)
 }
 
-fn intersect_ray_plane(ray_o: Vec3, ray_d: Vec3, plane_p: Vec3, plane_n: Vec3) -> Option<(f32, Vec3)> {
+fn intersect_ray_plane(
+    ray_o: Vec3,
+    ray_d: Vec3,
+    plane_p: Vec3,
+    plane_n: Vec3,
+) -> Option<(f32, Vec3)> {
     let denom = ray_d.dot(plane_n);
     if denom.abs() < 1e-5 {
         return None;
@@ -290,34 +321,60 @@ fn ray_sphere_hit(ray_o: Vec3, ray_d: Vec3, radius: f32) -> Option<f32> {
     }
 }
 
-/// Closest distance from a ray to a circle centered at origin with normal `n` and `radius`.
-fn ray_circle_hit(ray_o: Vec3, ray_d: Vec3, normal: Vec3, radius: f32, tube_r: f32) -> Option<f32> {
-    // 1. Direct plane intersection when ray isn't grazing the circle plane
-    if let Some((t, p)) = intersect_ray_plane(ray_o, ray_d, Vec3::ZERO, normal) {
-        if (p.length() - radius).abs() <= tube_r {
-            return Some(t);
-        }
+fn arc_front(normal: Vec3, eye: Vec3) -> Vec3 {
+    let front = eye - normal * eye.dot(normal);
+    front
+        .try_normalize()
+        .unwrap_or_else(|| normal.any_orthonormal_vector())
+}
+
+/// Hit the displayed arc, not the invisible back half of an axis ring.
+fn ray_circle_hit(
+    ray_o: Vec3,
+    ray_d: Vec3,
+    normal: Vec3,
+    radius: f32,
+    tube_r: f32,
+    front: Option<Vec3>,
+) -> Option<f32> {
+    if ray_d.dot(normal).abs() >= 0.08 {
+        let (t, p) = intersect_ray_plane(ray_o, ray_d, Vec3::ZERO, normal)?;
+        return ((p.length() - radius).abs() <= tube_r
+            && front.is_none_or(|u| p.dot(u) >= -STEM_RADIUS))
+        .then_some(t);
     }
-    // 2. Fallback edge-on sampling for grazing angles where the ring looks like a line
-    let u = if normal.y.abs() < 0.9 {
-        normal.cross(Vec3::Y).normalize()
+    // Edge-on rings are almost a line. Sample only the arc that is actually drawn.
+    let u = front.unwrap_or_else(|| normal.any_orthonormal_vector());
+    let v = normal.cross(u);
+    let (start, span) = if front.is_some() {
+        (-FRAC_PI_2, 2.0 * FRAC_PI_2)
     } else {
-        normal.cross(Vec3::X).normalize()
+        (0.0, TAU)
     };
-    let v = normal.cross(u).normalize();
-    let segs = 24;
-    let mut best_t: Option<f32> = None;
-    let mut prev = u * radius;
-    for i in 1..=segs {
-        let ang = (i as f32 / segs as f32) * TAU;
-        let cur = (u * ang.cos() + v * ang.sin()) * radius;
-        let (t, dist) = ray_segment_distance(ray_o, ray_d, prev, cur);
+    let point = |angle: f32| (u * angle.cos() + v * angle.sin()) * radius;
+    let mut prev = point(start);
+    let mut best: Option<f32> = None;
+    for i in 1..=24 {
+        let next = point(start + span * i as f32 / 24.0);
+        let (t, dist) = ray_segment_distance(ray_o, ray_d, prev, next);
         if dist <= tube_r * 0.9 {
-            best_t = Some(best_t.map_or(t, |bt| bt.min(t)));
+            best = Some(best.map_or(t, |b| b.min(t)));
         }
-        prev = cur;
+        prev = next;
     }
-    best_t
+    best
+}
+
+fn linear_handle_visible(axis: GizmoAxis, eye: Vec3) -> bool {
+    match axis {
+        GizmoAxis::X => eye.x.abs() <= 0.99,
+        GizmoAxis::Y => eye.y.abs() <= 0.99,
+        GizmoAxis::Z => eye.z.abs() <= 0.99,
+        GizmoAxis::XY => eye.z.abs() >= 0.20,
+        GizmoAxis::YZ => eye.x.abs() >= 0.20,
+        GizmoAxis::XZ => eye.y.abs() >= 0.20,
+        _ => true,
+    }
 }
 
 /// Pure analytical gizmo hit test in NDC (`[-1, 1]`, `+Y` up).
@@ -342,7 +399,7 @@ pub fn hit_test_gizmo(snap: &GizmoHitSnapshot, ndc_x: f32, ndc_y: f32) -> Option
         GizmoModeDoc::Select => None,
         GizmoModeDoc::Translate | GizmoModeDoc::Scale => {
             // Center XYZ handle gets slight priority when cursor is directly on the origin
-            if ray_sphere_hit(local_o, local_d, 0.14).is_some() {
+            if ray_sphere_hit(local_o, local_d, 0.09).is_some() {
                 return Some(GizmoAxis::XYZ);
             }
 
@@ -353,44 +410,47 @@ pub fn hit_test_gizmo(snap: &GizmoHitSnapshot, ndc_x: f32, ndc_y: f32) -> Option
                 }
             };
 
-            // 3 Axis handles (skipping grazing-culled axes: |eye · axis| > 0.99)
-            let axes = [
-                (Vec3::X, GizmoAxis::X),
-                (Vec3::Y, GizmoAxis::Y),
-                (Vec3::Z, GizmoAxis::Z),
-            ];
-            for (dir, axis) in axes {
-                if eye_local.dot(dir).abs() > 0.99 {
+            let tip_length = if snap.mode == GizmoModeDoc::Translate {
+                MOVE_TIP_LENGTH
+            } else {
+                SCALE_TIP_SIZE
+            };
+            for (dir, axis) in AXES {
+                if !linear_handle_visible(axis, eye_local) {
                     continue;
                 }
-                let (t, dist) = ray_segment_distance(local_o, local_d, dir * 0.12, dir * 1.08);
-                if dist <= 0.11 {
+                let (t, dist) =
+                    ray_segment_distance(local_o, local_d, dir * 0.08, dir * STEM_LENGTH);
+                if dist <= 0.038 {
                     consider(t, axis);
+                }
+                // Only the negative tip is drawn, so the empty space between it and the
+                // pivot doesn't capture clicks on other objects.
+                for sign in [1.0, -1.0] {
+                    let dir = dir * sign;
+                    let (t, dist) = ray_segment_distance(
+                        local_o,
+                        local_d,
+                        dir * STEM_LENGTH,
+                        dir * (STEM_LENGTH + tip_length),
+                    );
+                    if dist <= 0.052 {
+                        consider(t, axis);
+                    }
                 }
             }
 
-            // 3 Plane quads (skipping grazing-culled planes: |eye · n| < 0.15)
-            // XY quad: x,y in [0.13, 0.39], z = 0
-            if eye_local.z.abs() >= 0.15 {
-                if let Some((t, p)) = intersect_ray_plane(local_o, local_d, Vec3::ZERO, Vec3::Z) {
-                    if (0.13..=0.39).contains(&p.x) && (0.13..=0.39).contains(&p.y) {
-                        consider(t, GizmoAxis::XY);
-                    }
+            let half = PLANE_SIZE * 0.5 + 0.018;
+            for (u, v, axis) in PLANES {
+                if !linear_handle_visible(axis, eye_local) {
+                    continue;
                 }
-            }
-            // YZ quad: y,z in [0.13, 0.39], x = 0
-            if eye_local.x.abs() >= 0.15 {
-                if let Some((t, p)) = intersect_ray_plane(local_o, local_d, Vec3::ZERO, Vec3::X) {
-                    if (0.13..=0.39).contains(&p.y) && (0.13..=0.39).contains(&p.z) {
-                        consider(t, GizmoAxis::YZ);
-                    }
-                }
-            }
-            // XZ quad: x,z in [0.13, 0.39], y = 0
-            if eye_local.y.abs() >= 0.15 {
-                if let Some((t, p)) = intersect_ray_plane(local_o, local_d, Vec3::ZERO, Vec3::Y) {
-                    if (0.13..=0.39).contains(&p.x) && (0.13..=0.39).contains(&p.z) {
-                        consider(t, GizmoAxis::XZ);
+                if let Some((t, p)) = intersect_ray_plane(local_o, local_d, Vec3::ZERO, u.cross(v))
+                {
+                    if (p.dot(u) - PLANE_CENTER).abs() <= half
+                        && (p.dot(v) - PLANE_CENTER).abs() <= half
+                    {
+                        consider(t, axis);
                     }
                 }
             }
@@ -405,21 +465,19 @@ pub fn hit_test_gizmo(snap: &GizmoHitSnapshot, ndc_x: f32, ndc_y: f32) -> Option
                 }
             };
 
-            let rings = [
-                (Vec3::X, GizmoAxis::X),
-                (Vec3::Y, GizmoAxis::Y),
-                (Vec3::Z, GizmoAxis::Z),
-            ];
-            for (n, axis) in rings {
-                if let Some(t) = ray_circle_hit(local_o, local_d, n, 0.92, 0.11) {
+            for (normal, axis) in AXES {
+                let front = arc_front(normal, eye_local);
+                if let Some(t) =
+                    ray_circle_hit(local_o, local_d, normal, ROTATE_RADIUS, 0.058, Some(front))
+                {
                     consider(t, axis);
                 }
             }
 
-            // Outer camera-facing ring `E` (radius 1.12)
-            let cam_fwd_local = (inv_rot * (snap.cam_rot * -Vec3::Z)).normalize_or_zero();
-            if cam_fwd_local.length_squared() > 0.1 {
-                if let Some(t) = ray_circle_hit(local_o, local_d, cam_fwd_local, 1.12, 0.09) {
+            if eye_local.length_squared() > 0.1 {
+                if let Some(t) =
+                    ray_circle_hit(local_o, local_d, eye_local, VIEW_ROTATE_RADIUS, 0.052, None)
+                {
                     consider(t, GizmoAxis::E);
                 }
             }
@@ -474,7 +532,10 @@ pub fn begin_gizmo_drag_session(
             GizmoAxis::X => basis * Vec3::X,
             GizmoAxis::Y => basis * Vec3::Y,
             GizmoAxis::Z => basis * Vec3::Z,
-            _ => cam_fwd,
+            // Match the billboard ring's pivot-facing plane, including off-center pivots.
+            _ => (start_world_pos - snap.cam_pos)
+                .try_normalize()
+                .unwrap_or(cam_fwd),
         },
         GizmoModeDoc::Select => cam_fwd,
     };
@@ -637,8 +698,8 @@ pub fn evaluate_gizmo_drag(
             if snap_enabled {
                 eff_angle = snap_f32(eff_angle, GIZMO_SNAP_ROTATE_DEG.to_radians());
             }
-            world_rot = (Quat::from_axis_angle(rot_axis, eff_angle) * drag.start_world_rot)
-                .normalize();
+            world_rot =
+                (Quat::from_axis_angle(rot_axis, eff_angle) * drag.start_world_rot).normalize();
         }
         GizmoModeDoc::Scale => {
             let base = drag.start_local_transform.scale;
@@ -669,7 +730,12 @@ pub fn evaluate_gizmo_drag(
                             GizmoAxis::Y => basis * Vec3::Y,
                             _ => basis * Vec3::Z,
                         };
-                        let d = (hit - drag.start_hit_point).dot(a);
+                        let side = if (drag.start_hit_point - drag.start_world_pos).dot(a) < 0.0 {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        let d = (hit - drag.start_hit_point).dot(a) * side;
                         let factor = (1.0 + d / ref_len).max(0.01);
                         match drag.axis {
                             GizmoAxis::X => local_scale.x = apply_scale_comp(base.x, factor),
@@ -746,7 +812,6 @@ struct GizmoPart {
     material: Handle<StandardMaterial>,
     axis: GizmoAxis,
     base_color: Color,
-    is_plane: bool,
 }
 
 #[derive(Resource, Default)]
@@ -755,7 +820,7 @@ struct GizmoVisualEntities {
     translate_group: Option<Entity>,
     rotate_group: Option<Entity>,
     scale_group: Option<Entity>,
-    rotate_ring_e: Option<Entity>,
+    rotate_guide: Option<Entity>,
     translate_parts: Vec<GizmoPart>,
     rotate_parts: Vec<GizmoPart>,
     scale_parts: Vec<GizmoPart>,
@@ -767,7 +832,10 @@ impl Plugin for DojoGizmoPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GizmoState>()
             .init_resource::<GizmoVisualEntities>()
-            .add_systems(PostUpdate, sync_gizmo_visuals);
+            .add_systems(
+                PostUpdate,
+                sync_gizmo_visuals.before(TransformSystem::TransformPropagate),
+            );
     }
 }
 
@@ -784,8 +852,6 @@ fn make_gizmo_mat(
         } else {
             AlphaMode::Opaque
         },
-        cull_mode: if translucent { None } else { Some(bevy::render::render_resource::Face::Back) },
-        double_sided: translucent,
         ..default()
     })
 }
@@ -798,10 +864,10 @@ fn spawn_gizmo_part(
     transform: Transform,
     axis: GizmoAxis,
     base_color: Color,
-    is_plane: bool,
+    translucent: bool,
     layer: RenderLayers,
 ) -> GizmoPart {
-    let mat = make_gizmo_mat(std_mats, base_color, is_plane);
+    let mat = make_gizmo_mat(std_mats, base_color, translucent);
     let ent = commands
         .spawn((
             Mesh3d(mesh),
@@ -820,8 +886,32 @@ fn spawn_gizmo_part(
         material: mat,
         axis,
         base_color,
-        is_plane,
     }
+}
+
+fn octahedron_mesh(radius: f32) -> Mesh {
+    let mut vertices = Vec::with_capacity(24);
+    for x in [-1.0, 1.0] {
+        for y in [-1.0, 1.0] {
+            for z in [-1.0, 1.0] {
+                let mut face = [
+                    Vec3::X * (radius * x),
+                    Vec3::Y * (radius * y),
+                    Vec3::Z * (radius * z),
+                ];
+                if x * y * z < 0.0 {
+                    face.swap(1, 2);
+                }
+                vertices.extend(face.map(|p| p.to_array()));
+            }
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
+    .with_computed_flat_normals()
 }
 
 fn ensure_gizmo_visuals(
@@ -845,35 +935,34 @@ fn ensure_gizmo_visuals(
         ))
         .id();
 
-    let col_x = Color::srgb(0.98, 0.22, 0.24);
-    let col_y = Color::srgb(0.20, 0.90, 0.32);
-    let col_z = Color::srgb(0.22, 0.52, 1.0);
-    let col_xy = Color::srgba(0.98, 0.92, 0.22, 0.36);
-    let col_yz = Color::srgba(0.22, 0.90, 0.96, 0.36);
-    let col_xz = Color::srgba(0.94, 0.28, 0.88, 0.36);
-    let col_xyz = Color::srgba(0.94, 0.94, 0.96, 0.88);
-    let col_e = Color::srgba(0.94, 0.92, 0.34, 0.82);
+    let col_x = Color::srgb_u8(255, 34, 33);
+    let col_y = Color::srgb_u8(159, 237, 100);
+    let col_z = Color::srgb_u8(25, 24, 246);
+    let col_xy = col_z.with_alpha(0.5);
+    let col_yz = col_x.with_alpha(0.5);
+    let col_xz = col_y.with_alpha(0.5);
+    let col_xyz = Color::WHITE.with_alpha(0.28);
+    let col_e = Color::srgba(1.0, 1.0, 0.0, 0.28);
 
-    let shaft_mesh = meshes.add(Cylinder::new(0.022, 0.82));
-    let cone_mesh = meshes.add(Cone::new(0.072, 0.24));
-    let tip_cube_mesh = meshes.add(Cuboid::from_length(0.13));
-    let center_sphere_mesh = meshes.add(Sphere::new(0.088));
-    let center_cube_mesh = meshes.add(Cuboid::from_length(0.16));
-    let plane_mesh = meshes.add(Rectangle::new(0.26, 0.26));
-    // Note: Bevy `Torus::new(inner_radius, outer_radius)` takes hole radius & outer radius,
-    // NOT `(minor_radius, major_radius)`!
-    let ring_mesh = meshes.add(
-        Torus::new(0.92 - 0.016, 0.92 + 0.016)
+    let shaft_mesh = meshes.add(Cylinder::new(STEM_RADIUS, STEM_LENGTH).mesh().resolution(3));
+    let cone_mesh = meshes.add(
+        Cone::new(MOVE_TIP_RADIUS, MOVE_TIP_LENGTH)
+            .mesh()
+            .resolution(12),
+    );
+    let tip_cube_mesh = meshes.add(Cuboid::from_length(SCALE_TIP_SIZE));
+    let center_diamond_mesh = meshes.add(octahedron_mesh(0.10));
+    let center_cube_mesh = meshes.add(Cuboid::from_length(0.10));
+    let plane_mesh = meshes.add(Cuboid::new(PLANE_SIZE, PLANE_SIZE, 0.01));
+    let ring = |radius| {
+        Torus::new(radius - STEM_RADIUS, radius + STEM_RADIUS)
             .mesh()
             .major_resolution(64)
-            .minor_resolution(16),
-    );
-    let outer_ring_mesh = meshes.add(
-        Torus::new(1.12 - 0.013, 1.12 + 0.013)
-            .mesh()
-            .major_resolution(64)
-            .minor_resolution(16),
-    );
+            .minor_resolution(4)
+    };
+    let ring_mesh = meshes.add(ring(ROTATE_RADIUS).angle_range(-FRAC_PI_2..=FRAC_PI_2));
+    let guide_mesh = meshes.add(ring(ROTATE_RADIUS));
+    let outer_ring_mesh = meshes.add(ring(VIEW_ROTATE_RADIUS));
 
     // ---- 1. Translate Group ----
     let translate_group = commands
@@ -886,76 +975,67 @@ fn ensure_gizmo_visuals(
         .id();
     commands.entity(root).add_child(translate_group);
 
-    let mut translate_parts = Vec::with_capacity(10);
-    // Shafts & Cones along +X, +Y, +Z
-    let axis_defs = [
-        (GizmoAxis::X, col_x, Quat::from_rotation_z(-FRAC_PI_2), Vec3::X),
-        (GizmoAxis::Y, col_y, Quat::IDENTITY, Vec3::Y),
-        (GizmoAxis::Z, col_z, Quat::from_rotation_x(FRAC_PI_2), Vec3::Z),
-    ];
-    for (axis, col, rot, dir) in axis_defs {
+    let mut translate_parts = Vec::with_capacity(13);
+    let axis_defs = AXES.into_iter().zip([col_x, col_y, col_z]);
+    // Classic silhouette: a thin shaft on +axis, a solid tip in both directions.
+    for ((dir, axis), col) in axis_defs.clone() {
+        let rot = Quat::from_rotation_arc(Vec3::Y, dir);
         translate_parts.push(spawn_gizmo_part(
             commands,
             translate_group,
             shaft_mesh.clone(),
             std_mats,
-            Transform::from_translation(dir * 0.41).with_rotation(rot),
+            Transform::from_translation(dir * (STEM_LENGTH * 0.5)).with_rotation(rot),
             axis,
             col,
             false,
             layer.clone(),
         ));
+        for sign in [1.0, -1.0] {
+            let tip_dir = dir * sign;
+            translate_parts.push(spawn_gizmo_part(
+                commands,
+                translate_group,
+                cone_mesh.clone(),
+                std_mats,
+                Transform::from_translation(tip_dir * (STEM_LENGTH + MOVE_TIP_LENGTH * 0.5))
+                    .with_rotation(Quat::from_rotation_arc(Vec3::Y, tip_dir)),
+                axis,
+                col,
+                false,
+                layer.clone(),
+            ));
+        }
+    }
+    // Plane color denotes the missing (normal) axis.
+    let plane_defs = PLANES
+        .map(|(u, v, axis)| {
+            (
+                axis,
+                Transform::from_translation((u + v) * PLANE_CENTER)
+                    .with_rotation(Quat::from_mat3(&Mat3::from_cols(u, v, u.cross(v)))),
+            )
+        })
+        .into_iter()
+        .zip([col_xy, col_yz, col_xz]);
+    for ((axis, transform), col) in plane_defs.clone() {
         translate_parts.push(spawn_gizmo_part(
             commands,
             translate_group,
-            cone_mesh.clone(),
+            plane_mesh.clone(),
             std_mats,
-            Transform::from_translation(dir * 0.92).with_rotation(rot),
+            transform,
             axis,
             col,
-            false,
+            true,
             layer.clone(),
         ));
     }
-    // Translucent plane quads (XY, YZ, XZ)
-    translate_parts.push(spawn_gizmo_part(
-        commands,
-        translate_group,
-        plane_mesh.clone(),
-        std_mats,
-        Transform::from_xyz(0.26, 0.26, 0.0),
-        GizmoAxis::XY,
-        col_xy,
-        true,
-        layer.clone(),
-    ));
-    translate_parts.push(spawn_gizmo_part(
-        commands,
-        translate_group,
-        plane_mesh.clone(),
-        std_mats,
-        Transform::from_xyz(0.0, 0.26, 0.26).with_rotation(Quat::from_rotation_y(FRAC_PI_2)),
-        GizmoAxis::YZ,
-        col_yz,
-        true,
-        layer.clone(),
-    ));
-    translate_parts.push(spawn_gizmo_part(
-        commands,
-        translate_group,
-        plane_mesh.clone(),
-        std_mats,
-        Transform::from_xyz(0.26, 0.0, 0.26).with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
-        GizmoAxis::XZ,
-        col_xz,
-        true,
-        layer.clone(),
-    ));
     // Center XYZ handle
     translate_parts.push(spawn_gizmo_part(
         commands,
         translate_group,
-        center_sphere_mesh,
+        center_diamond_mesh,
         std_mats,
         Transform::IDENTITY,
         GizmoAxis::XYZ,
@@ -1021,8 +1101,19 @@ fn ensure_gizmo_visuals(
         true,
         layer.clone(),
     );
-    let rotate_ring_e = Some(ring_e.entity);
     rotate_parts.push(ring_e);
+    let rotate_guide = spawn_gizmo_part(
+        commands,
+        rotate_group,
+        guide_mesh,
+        std_mats,
+        Transform::IDENTITY,
+        GizmoAxis::E,
+        Color::srgb_u8(120, 120, 120),
+        false,
+        layer.clone(),
+    )
+    .entity;
 
     // ---- 3. Scale Group ----
     let scale_group = commands
@@ -1035,64 +1126,47 @@ fn ensure_gizmo_visuals(
         .id();
     commands.entity(root).add_child(scale_group);
 
-    let mut scale_parts = Vec::with_capacity(10);
-    for (axis, col, rot, dir) in axis_defs {
+    let mut scale_parts = Vec::with_capacity(13);
+    for ((dir, axis), col) in axis_defs {
+        let rot = Quat::from_rotation_arc(Vec3::Y, dir);
         scale_parts.push(spawn_gizmo_part(
             commands,
             scale_group,
             shaft_mesh.clone(),
             std_mats,
-            Transform::from_translation(dir * 0.41).with_rotation(rot),
+            Transform::from_translation(dir * (STEM_LENGTH * 0.5)).with_rotation(rot),
             axis,
             col,
             false,
             layer.clone(),
         ));
+        for sign in [1.0, -1.0] {
+            scale_parts.push(spawn_gizmo_part(
+                commands,
+                scale_group,
+                tip_cube_mesh.clone(),
+                std_mats,
+                Transform::from_translation(dir * (sign * (STEM_LENGTH + SCALE_TIP_SIZE * 0.5))),
+                axis,
+                col,
+                false,
+                layer.clone(),
+            ));
+        }
+    }
+    for ((axis, transform), col) in plane_defs {
         scale_parts.push(spawn_gizmo_part(
             commands,
             scale_group,
-            tip_cube_mesh.clone(),
+            plane_mesh.clone(),
             std_mats,
-            Transform::from_translation(dir * 0.89),
+            transform,
             axis,
             col,
-            false,
+            true,
             layer.clone(),
         ));
     }
-    scale_parts.push(spawn_gizmo_part(
-        commands,
-        scale_group,
-        plane_mesh.clone(),
-        std_mats,
-        Transform::from_xyz(0.26, 0.26, 0.0),
-        GizmoAxis::XY,
-        col_xy,
-        true,
-        layer.clone(),
-    ));
-    scale_parts.push(spawn_gizmo_part(
-        commands,
-        scale_group,
-        plane_mesh.clone(),
-        std_mats,
-        Transform::from_xyz(0.0, 0.26, 0.26).with_rotation(Quat::from_rotation_y(FRAC_PI_2)),
-        GizmoAxis::YZ,
-        col_yz,
-        true,
-        layer.clone(),
-    ));
-    scale_parts.push(spawn_gizmo_part(
-        commands,
-        scale_group,
-        plane_mesh,
-        std_mats,
-        Transform::from_xyz(0.26, 0.0, 0.26).with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
-        GizmoAxis::XZ,
-        col_xz,
-        true,
-        layer.clone(),
-    ));
     scale_parts.push(spawn_gizmo_part(
         commands,
         scale_group,
@@ -1109,7 +1183,7 @@ fn ensure_gizmo_visuals(
     visuals.translate_group = Some(translate_group);
     visuals.rotate_group = Some(rotate_group);
     visuals.scale_group = Some(scale_group);
-    visuals.rotate_ring_e = rotate_ring_e;
+    visuals.rotate_guide = Some(rotate_guide);
     visuals.translate_parts = translate_parts;
     visuals.rotate_parts = rotate_parts;
     visuals.scale_parts = scale_parts;
@@ -1124,45 +1198,33 @@ fn update_parts_style_and_cull(
     commands: &mut Commands,
     std_mats: &mut Assets<StandardMaterial>,
 ) {
+    use GizmoAxis::*;
     let highlight = active.or(hovered);
     for part in parts {
-        let mut visible = true;
-        if cull_grazing {
-            match part.axis {
-                GizmoAxis::X => visible = eye_local.x.abs() <= 0.99,
-                GizmoAxis::Y => visible = eye_local.y.abs() <= 0.99,
-                GizmoAxis::Z => visible = eye_local.z.abs() <= 0.99,
-                GizmoAxis::XY => visible = eye_local.z.abs() >= 0.15,
-                GizmoAxis::YZ => visible = eye_local.x.abs() >= 0.15,
-                GizmoAxis::XZ => visible = eye_local.y.abs() >= 0.15,
-                GizmoAxis::XYZ | GizmoAxis::E => {}
-            }
-        }
+        let visible = !cull_grazing || linear_handle_visible(part.axis, eye_local);
         commands.entity(part.entity).insert(if visible {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
 
-        if let Some(mat) = std_mats.get_mut(&part.material) {
-            let is_highlighted = highlight == Some(part.axis);
-            let is_dimmed = active.is_some() && active != Some(part.axis);
-            if is_highlighted {
-                mat.base_color = if part.is_plane {
-                    Color::srgba(1.0, 1.0, 0.0, 0.68)
-                } else {
-                    Color::srgb(1.0, 1.0, 0.0)
-                };
-            } else if is_dimmed {
-                let srgba = part.base_color.to_srgba();
-                mat.base_color = Color::srgba(
-                    srgba.red * 0.35,
-                    srgba.green * 0.35,
-                    srgba.blue * 0.35,
-                    (srgba.alpha * 0.28).max(0.12),
-                );
-            } else {
-                mat.base_color = part.base_color;
+        let lit = highlight == Some(part.axis)
+            || matches!(
+                (part.axis, highlight),
+                (X, Some(XY | XZ | XYZ)) | (Y, Some(XY | YZ | XYZ)) | (Z, Some(XZ | YZ | XYZ))
+            );
+        let color = if lit {
+            Color::srgb(1.0, 1.0, 0.0)
+        } else {
+            part.base_color
+        };
+        // `Assets::get_mut` emits a material-modified event even if the color isn't changed.
+        if std_mats
+            .get(&part.material)
+            .is_some_and(|mat| mat.base_color != color)
+        {
+            if let Some(mat) = std_mats.get_mut(&part.material) {
+                mat.base_color = color;
             }
         }
     }
@@ -1205,39 +1267,58 @@ fn sync_gizmo_visuals(
     ));
 
     if let Some(tg) = visuals.translate_group {
-        commands.entity(tg).insert(if state.mode == GizmoModeDoc::Translate {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        commands
+            .entity(tg)
+            .insert(if state.mode == GizmoModeDoc::Translate {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
     }
     if let Some(rg) = visuals.rotate_group {
-        commands.entity(rg).insert(if state.mode == GizmoModeDoc::Rotate {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        commands
+            .entity(rg)
+            .insert(if state.mode == GizmoModeDoc::Rotate {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
     }
     if let Some(sg) = visuals.scale_group {
-        commands.entity(sg).insert(if state.mode == GizmoModeDoc::Scale {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-    }
-
-    // Orient camera-facing outer rotation ring `E` perpendicular to view forward
-    if state.mode == GizmoModeDoc::Rotate {
-        if let Some(re) = visuals.rotate_ring_e {
-            let local_e_rot =
-                snap.basis.inverse() * snap.cam_rot * Quat::from_rotation_x(FRAC_PI_2);
-            commands
-                .entity(re)
-                .insert(Transform::from_rotation(local_e_rot));
-        }
+        commands
+            .entity(sg)
+            .insert(if state.mode == GizmoModeDoc::Scale {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
     }
 
     let eye_local = (snap.basis.inverse() * (snap.cam_pos - snap.origin)).normalize_or_zero();
+    if state.mode == GizmoModeDoc::Rotate {
+        let view_normal = eye_local.try_normalize().unwrap_or(Vec3::Z);
+        let facing_rotation = Quat::from_rotation_arc(Vec3::Y, view_normal);
+        for part in &visuals.rotate_parts {
+            let rotation =
+                if let Some(&(normal, _)) = AXES.iter().find(|(_, axis)| *axis == part.axis) {
+                    let front = arc_front(normal, eye_local);
+                    // Bevy torus: +Y normal, with the middle of the half-torus along +X.
+                    Quat::from_mat3(&Mat3::from_cols(front, normal, front.cross(normal)))
+                } else {
+                    facing_rotation
+                };
+            commands
+                .entity(part.entity)
+                .insert(Transform::from_rotation(rotation));
+        }
+        if let Some(guide) = visuals.rotate_guide {
+            // Keep the neutral guide behind a coincident axis arc when viewed head-on.
+            commands.entity(guide).insert(
+                Transform::from_translation(-view_normal * (2.0 * STEM_RADIUS))
+                    .with_rotation(facing_rotation),
+            );
+        }
+    }
     match state.mode {
         GizmoModeDoc::Translate => {
             update_parts_style_and_cull(
@@ -1309,16 +1390,16 @@ mod tests {
     fn hit_test_gizmo_picks_translate_axes_planes_center_and_misses_empty() {
         let (snap, vp) = make_test_snapshot(GizmoModeDoc::Translate);
 
-        let (nx, ny) = world_to_ndc(vp, Vec3::new(0.75, 0.0, 0.0));
+        let (nx, ny) = world_to_ndc(vp, Vec3::X * 0.55);
         assert_eq!(hit_test_gizmo(&snap, nx, ny), Some(GizmoAxis::X));
 
-        let (nx, ny) = world_to_ndc(vp, Vec3::new(0.0, 0.75, 0.0));
+        let (nx, ny) = world_to_ndc(vp, Vec3::Y * 0.55);
         assert_eq!(hit_test_gizmo(&snap, nx, ny), Some(GizmoAxis::Y));
 
-        let (nx, ny) = world_to_ndc(vp, Vec3::new(0.0, 0.0, 0.75));
+        let (nx, ny) = world_to_ndc(vp, Vec3::Z * 0.55);
         assert_eq!(hit_test_gizmo(&snap, nx, ny), Some(GizmoAxis::Z));
 
-        let (nx, ny) = world_to_ndc(vp, Vec3::new(0.26, 0.26, 0.0));
+        let (nx, ny) = world_to_ndc(vp, Vec3::new(PLANE_CENTER, PLANE_CENTER, 0.0));
         assert_eq!(hit_test_gizmo(&snap, nx, ny), Some(GizmoAxis::XY));
 
         let (nx, ny) = world_to_ndc(vp, Vec3::ZERO);
@@ -1336,13 +1417,39 @@ mod tests {
     #[test]
     fn hit_test_gizmo_picks_rotate_rings() {
         let (snap, vp) = make_test_snapshot(GizmoModeDoc::Rotate);
-        // Point on Y ring (XZ plane, r=0.92) at +X/+Z diagonal
-        let (nx, ny) = world_to_ndc(vp, Vec3::new(0.65, 0.0, 0.65));
+        let diagonal = ROTATE_RADIUS * std::f32::consts::FRAC_1_SQRT_2;
+        let (nx, ny) = world_to_ndc(vp, Vec3::new(diagonal, 0.0, diagonal));
         assert_eq!(hit_test_gizmo(&snap, nx, ny), Some(GizmoAxis::Y));
 
-        // Point on Z ring (XY plane, r=0.92) at top-left
-        let (nx, ny) = world_to_ndc(vp, Vec3::new(-0.65, 0.65, 0.0));
+        let (nx, ny) = world_to_ndc(vp, Vec3::new(-diagonal, diagonal, 0.0));
         assert_eq!(hit_test_gizmo(&snap, nx, ny), Some(GizmoAxis::Z));
+
+        let (nx, ny) = world_to_ndc(vp, Vec3::X * VIEW_ROTATE_RADIUS);
+        assert_eq!(hit_test_gizmo(&snap, nx, ny), Some(GizmoAxis::E));
+    }
+
+    #[test]
+    fn negative_tip_is_pickable_but_the_undrawn_shaft_is_not() {
+        for mode in [GizmoModeDoc::Translate, GizmoModeDoc::Scale] {
+            let (snap, vp) = make_test_snapshot(mode);
+            let (nx, ny) = world_to_ndc(vp, Vec3::NEG_X * 0.54);
+            assert_eq!(hit_test_gizmo(&snap, nx, ny), Some(GizmoAxis::X));
+            let (nx, ny) = world_to_ndc(vp, Vec3::NEG_X * 0.26);
+            assert_eq!(hit_test_gizmo(&snap, nx, ny), None);
+        }
+    }
+
+    #[test]
+    fn only_the_camera_facing_half_of_a_rotation_ring_is_pickable() {
+        let origin = Vec3::new(0.0, 3.0, 3.0);
+        let front = arc_front(Vec3::Y, origin.normalize());
+        for sign in [1.0, -1.0] {
+            let ray = (Vec3::Z * ROTATE_RADIUS * sign - origin).normalize();
+            assert_eq!(
+                ray_circle_hit(origin, ray, Vec3::Y, ROTATE_RADIUS, 0.05, Some(front)).is_some(),
+                sign > 0.0
+            );
+        }
     }
 
     #[test]
@@ -1387,7 +1494,7 @@ mod tests {
     fn drag_rotate_y_and_scale_x_respect_snapping() {
         let (snap, vp) = make_test_snapshot(GizmoModeDoc::Rotate);
         let start_tr = Transform::IDENTITY;
-        let (sx, sy) = world_to_ndc(vp, Vec3::new(0.92, 0.0, 0.0));
+        let (sx, sy) = world_to_ndc(vp, Vec3::X * ROTATE_RADIUS);
         let mut drag = begin_gizmo_drag_session(
             "e1".to_string(),
             Entity::PLACEHOLDER,
@@ -1405,7 +1512,7 @@ mod tests {
 
         // Rotate ~32 degrees around Y (from +X toward -Z -> positive Y rotation)
         let ang = 32.0_f32.to_radians();
-        let (ex, ey) = world_to_ndc(vp, Vec3::new(0.92 * ang.cos(), 0.0, -0.92 * ang.sin()));
+        let (ex, ey) = world_to_ndc(vp, Vec3::new(ang.cos(), 0.0, -ang.sin()) * ROTATE_RADIUS);
         let (snapped_tr, _, _) = evaluate_gizmo_drag(&mut drag, ex, ey, true);
         let (_, ry, _) = snapped_tr.rotation.to_euler(EulerRot::XYZ);
         assert!(
@@ -1414,30 +1521,28 @@ mod tests {
             ry.to_degrees()
         );
 
-        // Scale X
+        // Dragging either tip outward grows the selection by the same amount.
         let (s_snap, s_vp) = make_test_snapshot(GizmoModeDoc::Scale);
-        let (sx, sy) = world_to_ndc(s_vp, Vec3::new(0.8, 0.0, 0.0));
-        let mut s_drag = begin_gizmo_drag_session(
-            "e1".to_string(),
-            Entity::PLACEHOLDER,
-            &s_snap,
-            GizmoAxis::X,
-            Vec3::ZERO,
-            Quat::IDENTITY,
-            start_tr,
-            doc_from_transform(&start_tr),
-            Mat4::IDENTITY,
-            Quat::IDENTITY,
-            sx,
-            sy,
-        );
-        let (ex, ey) = world_to_ndc(s_vp, Vec3::new(1.6, 0.0, 0.0));
-        let (scaled_tr, _, _) = evaluate_gizmo_drag(&mut s_drag, ex, ey, true);
-        assert!(
-            (scaled_tr.scale.x - 2.0).abs() < 0.15,
-            "Expected ~2.0 X scale, got {}",
-            scaled_tr.scale.x
-        );
-        assert!((scaled_tr.scale.y - 1.0).abs() < 1e-4);
+        for sign in [1.0, -1.0] {
+            let start = Vec3::X * (sign * (STEM_LENGTH + SCALE_TIP_SIZE * 0.5));
+            let (sx, sy) = world_to_ndc(s_vp, start);
+            let mut s_drag = begin_gizmo_drag_session(
+                "e1".to_string(),
+                Entity::PLACEHOLDER,
+                &s_snap,
+                GizmoAxis::X,
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                start_tr,
+                doc_from_transform(&start_tr),
+                Mat4::IDENTITY,
+                Quat::IDENTITY,
+                sx,
+                sy,
+            );
+            let (ex, ey) = world_to_ndc(s_vp, start * 2.0);
+            let (scaled_tr, _, _) = evaluate_gizmo_drag(&mut s_drag, ex, ey, true);
+            assert_eq!(scaled_tr.scale, Vec3::new(2.0, 1.0, 1.0));
+        }
     }
 }

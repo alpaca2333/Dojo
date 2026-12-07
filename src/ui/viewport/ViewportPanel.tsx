@@ -439,8 +439,7 @@ export function ViewportPanel({
           />
         )}
         {!chromeless &&
-          (mode === 'playground' ||
-            (mode === 'scene_editor' && snap.playState !== 'edit')) &&
+          (isPieViewport || (mode === 'playground' && effectiveActive)) &&
           snap.debugFlags.showMMChooserDebug &&
           snap.animMode === 'motion_matching' && (
             <CharacterChooserDebugOverlay

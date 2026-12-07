@@ -1,8 +1,12 @@
 #import bevy_pbr::{
-    forward_io::VertexOutput,
     mesh_view_bindings::{view, view_transmission_texture, view_transmission_sampler},
     prepass_utils::prepass_depth,
 }
+#ifdef DOJO_VFX_BILLBOARD_BATCH
+#import dojo_render::vfx_billboard::BillboardOutput as VfxVertexOutput
+#else
+#import bevy_pbr::forward_io::VertexOutput as VfxVertexOutput
+#endif
 
 struct VfxUberUniform {
     base_color: vec4<f32>,
@@ -82,10 +86,26 @@ fn linearize_reverse_z(ndc_z: f32) -> f32 {
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
     let time = vfx.params0.x;
     let hdr_boost = vfx.params0.y;
+#ifdef DOJO_VFX_BILLBOARD_BATCH
+    let base_color = in.color;
+    let opacity = in.style.x;
+    let dissolve_progress = in.style.y;
+    let center_erode = in.style.z;
+    let subtract_threshold = in.style.w;
+    let uv_shift = in.custom_uv.xy;
+    let distortion_strength = in.custom_uv.z;
+#else
+    let base_color = vfx.base_color;
     let opacity = vfx.params0.z;
+    let dissolve_progress = vfx.dissolve.x;
+    let center_erode = vfx.stylized.x;
+    let subtract_threshold = vfx.stylized2.x;
+    let uv_shift = vfx.uv_flip_custom.zw;
+    let distortion_strength = vfx.distortion_refraction.x;
+#endif
     let posterize_steps = vfx.params0.w;
     let intensity = max(vfx.distortion_refraction.w, 0.0);
     let blend_code = u32(vfx.stylized.z + 0.5);
@@ -98,12 +118,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let use_subtract_mask = (flags & 32u) != 0u;
 
     var base_uv = in.uv;
+#ifndef DOJO_VFX_BILLBOARD_BATCH
     if (vfx.uv_flip_custom.x < -0.5) {
         base_uv.x = 1.0 - base_uv.x;
     }
     if (vfx.uv_flip_custom.y < -0.5) {
         base_uv.y = 1.0 - base_uv.y;
     }
+#endif
     if (vfx.uv_extra.w > 0.5) {
         base_uv = to_polar_uv(base_uv);
     }
@@ -113,11 +135,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let dist_uv = fb_uv * vfx.uv_distortion.xy + vfx.uv_distortion.zw * time;
     let dist_center = textureSampleLevel(distortion_tex, distortion_sampler, dist_uv, 0.0);
     var uv_dist_offset = vec2<f32>(0.0);
-    if (use_uv_distortion && vfx.distortion_refraction.x > 0.0001) {
-        uv_dist_offset = (dist_center.rg * 2.0 - vec2<f32>(1.0)) * vfx.distortion_refraction.x;
+    if (use_uv_distortion && distortion_strength > 0.0001) {
+        uv_dist_offset = (dist_center.rg * 2.0 - vec2<f32>(1.0)) * distortion_strength;
     }
 
-    let uv = fb_uv * vfx.uv_main.xy + vfx.uv_main.zw * time + vfx.uv_flip_custom.zw + uv_dist_offset;
+    let uv = fb_uv * vfx.uv_main.xy + vfx.uv_main.zw * time + uv_shift + uv_dist_offset;
     let d_uv = fb_uv * vfx.uv_dissolve.xy + vfx.uv_dissolve.zw * time + uv_dist_offset * 0.65;
 
     var main_sample = textureSample(main_tex, main_sampler, uv);
@@ -128,7 +150,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Optional subtractMask (UE flame graphs: ParticleColor * max(0, tex.R * gain - DynamicParameter.x))
     if (use_subtract_mask) {
-        let sub_mask = max(0.0, main_sample.r * vfx.stylized.y - vfx.stylized2.x);
+        let sub_mask = max(0.0, main_sample.r * vfx.stylized.y - subtract_threshold);
         main_sample = vec4<f32>(sub_mask);
         mask = sub_mask;
         lum = sub_mask;
@@ -137,8 +159,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Optional center erode (UE MF Dissolve_by_center cutout); fwidth evaluated unconditionally outside branch
     let erode_r = length(base_uv - vec2<f32>(0.5, 0.5)) * 2.0;
     let erode_aa = fwidth(erode_r) * 1.5;
-    if (vfx.stylized.x > 0.001) {
-        let erode_mask = smoothstep(vfx.stylized.x - erode_aa, vfx.stylized.x + erode_aa, erode_r);
+    if (center_erode > 0.001) {
+        let erode_mask = smoothstep(center_erode - erode_aa, center_erode + erode_aa, erode_r);
         mask = mask * erode_mask;
         lum = lum * mix(1.0, erode_mask, 0.55);
     }
@@ -151,7 +173,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var diss_alpha = 1.0;
     var edge_band = 0.0;
     if (use_dissolve) {
-        let progress = clamp(vfx.dissolve.x, 0.0, 1.15);
+        let progress = clamp(dissolve_progress, 0.0, 1.15);
         let diss_sharp = max(vfx.dissolve.y, 0.01);
         let feather = max((1.0 - diss_sharp) * 0.22, diss_aa + 0.002);
         diss_alpha = smoothstep(progress - feather, progress + feather, diss_field);
@@ -166,7 +188,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Un-premultiplied HDR edge glow kept separate from base rgb
     let edge_glow = vfx.edge_color.rgb
-        * (edge_band * vfx.dissolve.w * opacity * vfx.base_color.a)
+        * (edge_band * vfx.dissolve.w * opacity * base_color.a)
         * intensity;
 
     // 3-Stop HDR Anime ColorRamp (1:1 thresholds with VfxUberMaterial.ts)
@@ -179,12 +201,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let low_mid = mix(vfx.outer_color.rgb, vfx.mid_color.rgb, smoothstep(0.05, 0.58, ramp_t));
         rgb = mix(low_mid, vfx.core_color.rgb, smoothstep(0.55, 0.94, ramp_t))
             * (1.0 + smoothstep(0.55, 0.98, ramp_t) * max(0.0, hdr_boost - 1.0));
-        rgb *= vfx.base_color.rgb;
+        rgb *= base_color.rgb;
     } else {
-        rgb = main_sample.rgb * vfx.base_color.rgb;
+        rgb = main_sample.rgb * base_color.rgb;
     }
 
-    var alpha = clamp(mask * diss_alpha * opacity * vfx.base_color.a, 0.0, 1.0);
+    var alpha = clamp(mask * diss_alpha * opacity * base_color.a, 0.0, 1.0);
 
     // Optional UE MF_StylizedOpacity quantization (exact VfxUberMaterial.ts formula)
     if (use_stylized_opacity) {
@@ -200,7 +222,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let V = normalize(view.world_position.xyz - in.world_position.xyz);
         let fres = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), max(vfx.depth_fresnel.z, 0.25));
         rgb += vfx.fresnel_color.rgb * (fres * vfx.depth_fresnel.w);
-        alpha = clamp(max(alpha, fres * 0.85 * opacity * vfx.base_color.a), 0.0, 1.0);
+        alpha = clamp(max(alpha, fres * 0.85 * opacity * base_color.a), 0.0, 1.0);
     }
 
     // Native DepthPrepass soft particles & ground/model intersection glow

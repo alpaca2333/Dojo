@@ -16,7 +16,7 @@ export {
   TelemetryValue,
   JsonPayloadField,
 } from './controls/BasicControls';
-export { ObjectPicker } from './controls/ObjectPicker';
+export { ObjectPicker, ObjectReference } from './controls/ObjectPicker';
 export type { ObjectPickerProps, PickerOption } from './controls/ObjectPicker';
 export { EntityPicker, DOJO_ENTITY_DRAG_MIME } from './controls/EntityPicker';
 export type { EntityPickerProps, EntityPickerItem } from './controls/EntityPicker';

@@ -5,6 +5,7 @@ use crate::{
     },
     primitives::{build_primitive_mesh, create_metric_grid_texture},
     procedural_sky::{sky_uniform_for_preset, ProceduralSkyMaterial},
+    vfx_gizmo::VfxGizmoAssets,
 };
 use bevy::{
     pbr::{CascadeShadowConfigBuilder, ExtendedMaterial, NotShadowCaster, NotShadowReceiver},
@@ -442,6 +443,7 @@ pub fn spawn_resolved_scene(
     resolved: &[ResolvedEntityDoc],
     world_settings: &WorldSettingsDoc,
     render_layers: RenderLayers,
+    edit_vfx_gizmos: Option<&VfxGizmoAssets>,
 ) -> SpawnedSceneSummary {
     // 0. Pre-scan scene hemisphere light & world sky preset so every LfpStyleMaterial receives
     //    the exact hemisphere sky/ground colors & sky IBL intensity from frame 0.
@@ -528,7 +530,7 @@ pub fn spawn_resolved_scene(
 
     let mut entity_map = HashMap::with_capacity(resolved.len());
 
-    // 1. Spawn entity nodes
+    // 1. Spawn entity nodes. Create editor icons independently of preview playback.
     for rdoc in resolved {
         let ent_doc = &rdoc.entity;
         let vis = if ent_doc.enabled {
@@ -548,6 +550,13 @@ pub fn spawn_resolved_scene(
                 render_layers.clone(),
             ))
             .id();
+        if let Some(gizmos) = edit_vfx_gizmos {
+            if ent_doc.components.iter().any(|comp| {
+                matches!(comp.kind.as_str(), "vfxPlayer" | "lightningVfx")
+            }) {
+                gizmos.spawn(commands, root_entity, e);
+            }
+        }
         entity_map.insert(ent_doc.id.clone(), e);
     }
 
@@ -567,7 +576,7 @@ pub fn spawn_resolved_scene(
     let dir_lux_per_unit = 1.0 / Exposure::BLENDER.exposure();
     let point_lumens_per_unit = 4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
 
-    // 3. Attach visual components (primitiveMesh, modelMesh, light, lightningVfx, vfxPlayer)
+    // 3. Attach visual components (primitiveMesh, modelMesh, light, lightningVfx)
     for rdoc in resolved {
         let ent_doc = &rdoc.entity;
         let entity = entity_map[&ent_doc.id];
@@ -798,29 +807,6 @@ pub fn spawn_resolved_scene(
                             intensity,
                             &render_layers,
                         );
-                    }
-                }
-                "vfxPlayer" => {
-                    // Subtle orange picking diamond at base of VFX anchor (only when in Edit layer 0)
-                    if render_layers.intersects(&RenderLayers::layer(0)) {
-                        let marker_mesh = meshes.add(Sphere::new(0.11).mesh().ico(0).unwrap());
-                        let marker_mat = std_mats.add(StandardMaterial {
-                            base_color: Color::srgb(1.0, 0.56, 0.16),
-                            emissive: LinearRgba::rgb(1.4, 0.55, 0.12),
-                            unlit: true,
-                            ..default()
-                        });
-                        let marker = commands
-                            .spawn((
-                                Mesh3d(marker_mesh),
-                                MeshMaterial3d(marker_mat),
-                                KeepStandardMaterial,
-                                NotShadowCaster,
-                                Transform::from_xyz(0.0, 0.16, 0.0),
-                                render_layers.clone(),
-                            ))
-                            .id();
-                        commands.entity(entity).add_child(marker);
                     }
                 }
                 _ => {}

@@ -203,6 +203,55 @@ fn collect_motion_asset_closure(
     }
 }
 
+/// Resolves the esbuild executable for the host platform.
+///
+/// `node_modules/.bin/esbuild` 在 Windows 上只是 sh 脚本，`.bin/esbuild.cmd` 需要 cmd.exe 解析，
+/// 两者都无法被 `Command::new` 直接 spawn。因此顺序为：esbuild 原生二进制包（`@esbuild/<platform>`）
+/// → `.bin/esbuild.exe` → `.bin/esbuild.cmd`（经 cmd /C）→ 全局 `esbuild`。
+fn esbuild_command(project_root: &Path) -> Command {
+    let node_modules = project_root.join("node_modules");
+    let bin_dir = node_modules.join(".bin");
+
+    let native_candidates: Vec<PathBuf> = if cfg!(windows) {
+        let platform_pkg = match std::env::consts::ARCH {
+            "x86_64" => Some("win32-x64"),
+            "aarch64" => Some("win32-arm64"),
+            "x86" => Some("win32-ia32"),
+            _ => None,
+        };
+        let mut v = Vec::new();
+        if let Some(pkg) = platform_pkg {
+            v.push(node_modules.join("@esbuild").join(pkg).join("esbuild.exe"));
+        }
+        v.push(bin_dir.join("esbuild.exe"));
+        v
+    } else {
+        vec![bin_dir.join("esbuild")]
+    };
+
+    for cand in &native_candidates {
+        if cand.is_file() {
+            return Command::new(cand);
+        }
+    }
+
+    if cfg!(windows) {
+        let cmd_shim = bin_dir.join("esbuild.cmd");
+        if cmd_shim.is_file() {
+            let mut c = Command::new("cmd");
+            c.arg("/C").arg(&cmd_shim);
+            return c;
+        }
+    }
+
+    Command::new("esbuild")
+}
+
+/// esbuild 的 `--alias:` / `--outfile=` 参数值统一使用 `/` 分隔符，避免 Windows 反斜杠被当作转义。
+fn normalize_path_for_tool(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
 /// Bundles all referenced TypeScript gameplay scripts into a single self-contained ES2020 JS IIFE
 /// via local `esbuild` so QuickJS-NG / V8 executes the exact TS scripts with zero Node/browser runtime.
 fn bundle_ts_scripts_with_esbuild(
@@ -239,22 +288,26 @@ fn bundle_ts_scripts_with_esbuild(
     std::fs::write(&entry_file, entry_src)?;
 
     let out_file = tmp_dir.join("bundle.js");
-    let esbuild_bin = project_root.join("node_modules/.bin/esbuild");
-    let esbuild_cmd = if esbuild_bin.is_file() {
-        esbuild_bin
-    } else {
-        PathBuf::from("esbuild")
-    };
+    // esbuild 在 Windows 上不是可执行文件本体（`.bin/esbuild` 是 sh 脚本，`.bin/esbuild.cmd` 需经 cmd 解析），
+    // 因此优先使用 esbuild 的原生二进制，保证跨平台可直接 spawn。
+    let mut esbuild_cmd = esbuild_command(project_root);
+    let esbuild_label = esbuild_cmd.get_program().to_string_lossy().to_string();
 
-    let output = Command::new(&esbuild_cmd)
+    let output = esbuild_cmd
         .arg(&entry_file)
         .arg("--bundle")
         .arg("--format=iife")
         .arg("--target=es2020")
-        .arg(format!("--alias:dojo/script={}", shim_sdk.display()))
-        .arg(format!("--outfile={}", out_file.display()))
+        .arg(format!(
+            "--alias:dojo/script={}",
+            normalize_path_for_tool(&shim_sdk)
+        ))
+        .arg(format!(
+            "--outfile={}",
+            normalize_path_for_tool(&out_file)
+        ))
         .output()
-        .with_context(|| format!("Failed to invoke esbuild at {}", esbuild_cmd.display()))?;
+        .with_context(|| format!("Failed to invoke esbuild at {esbuild_label}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -793,15 +846,17 @@ fn cmd_pack(
     std::fs::create_dir_all(out_dir)?;
 
     // Locate compiled dojo-player binary (prefer release, fall back to debug)
-    let release_bin = project_root.join("target/release/dojo-player");
-    let debug_bin = project_root.join("target/debug/dojo-player");
+    // Windows 可执行文件带 `.exe` 后缀，缺失会导致打包在「找不到播放器二进制」处失败。
+    let player_exe = format!("dojo-player{}", std::env::consts::EXE_SUFFIX);
+    let release_bin = project_root.join("target/release").join(&player_exe);
+    let debug_bin = project_root.join("target/debug").join(&player_exe);
     let player_bin = if release_bin.is_file() {
         release_bin
     } else if debug_bin.is_file() {
         debug_bin
     } else {
         bail!(
-            "Prebuilt dojo-player binary not found in target/release or target/debug. Build it first with `cargo build -p dojo-player --release`."
+            "Prebuilt dojo-player binary not found at target/release/{player_exe} or target/debug/{player_exe}. Build it first with `npm run build:player` (or `cargo build -p dojo-player --release`), then click Export Native again."
         );
     };
 
@@ -859,7 +914,13 @@ fn cmd_pack(
         } else {
             app_name.to_string()
         });
-        std::fs::copy(&player_bin, &dest_bin)?;
+        std::fs::copy(&player_bin, &dest_bin).with_context(|| {
+            format!(
+                "Failed to copy {} -> {}（Windows 上若目标 exe 正在运行会因文件占用而失败，请先关闭已打包的游戏后重试）",
+                player_bin.display(),
+                dest_bin.display()
+            )
+        })?;
         println!(
             "  [4/4] Packaged standalone native build in {} ({} assets)",
             out_dir.display(),

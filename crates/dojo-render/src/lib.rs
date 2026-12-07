@@ -14,7 +14,9 @@ pub mod primitives;
 pub mod procedural_sky;
 pub mod scene_spawner;
 pub mod vfx_builtins;
+pub mod vfx_gizmo;
 pub mod vfx_material;
+pub mod vfx_particle_batch;
 
 use bevy::prelude::*;
 
@@ -56,6 +58,7 @@ pub struct DojoRenderPlugin;
 impl Plugin for DojoRenderPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VfxBuiltinAssets>()
+            .init_resource::<vfx_gizmo::VfxGizmoAssets>()
             .add_plugins((
                 LfpStylePlugin,
                 ProceduralSkyPlugin,

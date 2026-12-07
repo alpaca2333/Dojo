@@ -1,19 +1,199 @@
 use crate::{
+    preview_animation::SkeletalPreview,
     vfx_bridge::{fallback_procedural_vfx_doc, norm_vfx_path, SceneVfxPlayerEntry},
     LAYER_PREVIEW_OVERLAY, LAYER_PREVIEW_WORLD,
 };
 use bevy::{pbr::ExtendedMaterial, prelude::*, render::view::RenderLayers};
 use dojo_anim::MotionMatchingAssetCache;
 use dojo_render::{
-    create_metric_grid_texture, lfp_style::LfpStyleUniform, spawn_dojo_camera,
-    srgb_to_aces_pre_exposed_color, DebugDrawBuffer, DojoOrbitCamera, LfpStyleExtension,
+    camera::spawn_dojo_camera_with_projection, create_metric_grid_texture, lfp_style::LfpStyleUniform,
+    srgb_to_aces_pre_exposed_color, DojoOrbitCamera, LfpStyleExtension,
     LfpStyleGlobalSettings, LfpStyleMaterial,
 };
-use dojo_schema::{parse_hex_color_srgb, PreviewActorTransformDoc};
+use dojo_schema::{AnimationPreviewClipDoc, PreviewActorClipDoc};
 use dojo_vfx_sim::VfxDocument;
 use std::collections::HashMap;
 
-pub const MULTI_PREVIEW_POOL_CAPACITY: usize = 50;
+const PREVIEW_SESSION_CAPACITY: usize = 50;
+const PREVIEW_FOV: f32 = 42.0_f32.to_radians();
+const STUDIO_FLOOR_SIZE: f32 = 24.0;
+const PREVIEW_NEAR: f32 = 0.05;
+const PREVIEW_FAR: f32 = 100.0;
+const PREVIEW_MIN_PITCH: f32 = -0.55;
+const PREVIEW_MAX_PITCH: f32 = 1.42;
+
+fn studio_orbit() -> DojoOrbitCamera {
+    DojoOrbitCamera {
+        target: Vec3::new(0.0, 0.96, 0.0),
+        yaw: 0.45,
+        pitch: 0.22,
+        distance: 3.1,
+        // The studio dolly has its own bounds; explicitly framed poses may fall outside them.
+        min_distance: f32::MIN_POSITIVE,
+        max_distance: f32::MAX,
+        accept_native_input: false,
+    }
+}
+
+/// Separate from preview assets so framing can be queued before a model or camera exists.
+#[derive(Resource, Default)]
+pub(crate) struct PreviewCameraPoses {
+    by_owner: HashMap<String, DojoOrbitCamera>,
+}
+
+impl PreviewCameraPoses {
+    fn get_mut(&mut self, owner: &str) -> &mut DojoOrbitCamera {
+        if !self.by_owner.contains_key(owner) {
+            self.by_owner.insert(owner.to_owned(), studio_orbit());
+        }
+        self.by_owner.get_mut(owner).unwrap()
+    }
+
+    pub(crate) fn reset(&mut self, owner: &str, distance: Option<f32>, pitch: Option<f32>) {
+        let mut pose = studio_orbit();
+        if let Some(distance) = distance.filter(|d| d.is_finite() && *d > 0.0) {
+            pose.distance = distance;
+        }
+        if let Some(pitch) = pitch.filter(|p| p.is_finite()) {
+            pose.pitch = pitch.clamp(PREVIEW_MIN_PITCH, PREVIEW_MAX_PITCH);
+        }
+        *self.get_mut(owner) = pose;
+    }
+
+    pub(crate) fn orbit(&mut self, owner: &str, yaw: f32, pitch: f32) {
+        let pose = self.get_mut(owner);
+        pose.yaw += yaw;
+        pose.pitch = (pose.pitch + pitch).clamp(PREVIEW_MIN_PITCH, PREVIEW_MAX_PITCH);
+    }
+
+    pub(crate) fn zoom(&mut self, owner: &str, delta: f32) {
+        let pose = self.get_mut(owner);
+        let distance = pose.distance;
+        pose.distance = (distance * (delta * 0.0012).exp())
+            .clamp(distance.min(0.65), distance.max(24.0));
+    }
+
+    pub(crate) fn pan(
+        &mut self,
+        owner: &str,
+        x: f32,
+        y: f32,
+        viewport_height: Option<f32>,
+        surface_distance: impl FnOnce(Ray3d, f32) -> f32,
+    ) {
+        let pose = self.get_mut(owner);
+        match viewport_height.filter(|height| height.is_finite() && *height > 0.0) {
+            Some(height) => {
+                let transform = pose.compute_transform();
+                let units_per_pixel = 2.0 * pose.distance * (PREVIEW_FOV * 0.5).tan() / height;
+                pose.target += (-transform.right().as_vec3() * x + transform.up().as_vec3() * y)
+                    * units_per_pixel;
+                // Re-anchor to the visible surface without moving the camera or changing its angle.
+                let translated = pose.compute_transform();
+                let ray = Ray3d::new(translated.translation, translated.forward());
+                let nearest = surface_distance(ray, studio_floor_hit(ray).unwrap_or(f32::INFINITY));
+                if nearest.is_finite() {
+                    pose.target = ray.get_point(nearest);
+                    pose.distance = nearest;
+                }
+            }
+            None => {
+                pose.pan(x, y);
+                pose.target.y = pose.target.y.clamp(0.1, 3.0);
+            }
+        }
+    }
+
+    pub(crate) fn release(&mut self, owner: &str) {
+        self.by_owner.remove(owner);
+    }
+
+    pub(crate) fn apply(&self, owner: &str, orbit: &mut DojoOrbitCamera) {
+        let mut pose = self
+            .by_owner
+            .get(owner)
+            .cloned()
+            .unwrap_or_else(studio_orbit);
+        pose.accept_native_input = orbit.accept_native_input;
+        *orbit = pose;
+    }
+}
+
+fn studio_floor_hit(ray: Ray3d) -> Option<f32> {
+    let y = ray.direction.y;
+    if y >= -1e-6 {
+        return None;
+    }
+    // Use the logical stage (y = 0), not the grid plane slightly below it.
+    let distance = -ray.origin.y / y;
+    let point = ray.get_point(distance);
+    (preview_clip_contains(distance) && point.x.abs().max(point.z.abs()) <= STUDIO_FLOOR_SIZE * 0.5)
+        .then_some(distance)
+}
+
+pub(crate) fn preview_clip_contains(distance: f32) -> bool {
+    (PREVIEW_NEAR..=PREVIEW_FAR).contains(&distance)
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+
+    #[test]
+    fn studio_orbit_and_zoom_match_legacy_controls() {
+        let mut poses = PreviewCameraPoses::default();
+        poses.orbit("model", -0.065, 50.0);
+        poses.zoom("model", 120.0);
+        let camera = &poses.by_owner["model"];
+        assert!((camera.yaw - 0.385).abs() < 1e-6);
+        assert_eq!(camera.pitch, PREVIEW_MAX_PITCH);
+        assert!((camera.distance - 3.1 * 0.144_f32.exp()).abs() < 1e-6);
+        poses.zoom("model", 1e4);
+        assert_eq!(poses.by_owner["model"].distance, 24.0);
+        poses.zoom("model", -1e4);
+        assert_eq!(poses.by_owner["model"].distance, 0.65);
+        poses.orbit("model", 0.0, -50.0);
+        assert_eq!(poses.by_owner["model"].pitch, PREVIEW_MIN_PITCH);
+    }
+
+    #[test]
+    fn preview_reset_and_tab_restore_are_owner_scoped() {
+        let mut poses = PreviewCameraPoses::default();
+        poses.reset("db", Some(5.2), Some(0.42));
+        poses.orbit("db", 0.1, 0.0);
+        let mut camera = DojoOrbitCamera::default();
+        poses.apply("model", &mut camera);
+        assert_eq!((camera.distance, camera.pitch, camera.yaw), (3.1, 0.22, 0.45));
+        poses.apply("db", &mut camera);
+        assert_eq!((camera.distance, camera.pitch, camera.yaw), (5.2, 0.42, 0.55));
+        poses.reset("db", None, None);
+        poses.apply("db", &mut camera);
+        assert_eq!((camera.distance, camera.pitch, camera.yaw), (3.1, 0.22, 0.45));
+        assert_eq!(camera.target, Vec3::new(0.0, 0.96, 0.0));
+        poses.zoom("db", 20.0);
+        poses.release("db");
+        poses.apply("db", &mut camera);
+        assert_eq!(camera.distance, 3.1);
+    }
+
+    #[test]
+    fn touch_pan_reanchors_without_moving_the_panned_view() {
+        let initial = studio_orbit();
+        let initial_transform = initial.compute_transform();
+        let units_per_pixel = 2.0 * initial.distance * (PREVIEW_FOV * 0.5).tan() / 720.0;
+        let expected_camera = initial_transform.translation
+            + (-initial_transform.right().as_vec3() * 22.0 + initial_transform.up().as_vec3() * 13.0)
+                * units_per_pixel;
+        let mut poses = PreviewCameraPoses::default();
+        poses.pan("vfx", 22.0, 13.0, Some(720.0), |_, floor| floor);
+        let camera = &poses.by_owner["vfx"];
+        assert!(camera.target.y.abs() < 1e-6);
+        assert!(camera.compute_transform().translation.abs_diff_eq(expected_camera, 1e-5));
+        assert_eq!((camera.yaw, camera.pitch), (initial.yaw, initial.pitch));
+        poses.pan("model", 0.0, 1e4, None, |_, _| panic!("mouse does not re-anchor"));
+        assert_eq!(poses.by_owner["model"].target.y, 3.0);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewAssetMode {
@@ -59,12 +239,6 @@ pub struct PreviewActorSlot {
     pub in_use: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct MultiPreviewActorSlot {
-    pub entity: Entity,
-    pub material: Handle<LfpStyleMaterial>,
-}
-
 pub struct PreviewSessionState {
     pub owner_id: String,
     pub asset_kind: String,
@@ -74,20 +248,17 @@ pub struct PreviewSessionState {
     pub duration_sec: f32,
     pub slot_index: usize,
     pub vfx_player: Option<SceneVfxPlayerEntry>,
-    pub multi_actors: Vec<PreviewActorTransformDoc>,
+    pub(crate) skeletal_preview: Option<SkeletalPreview>,
 }
 
 /// Isolated Asset Preview World (Layer 2 + Layer 5) with Studio Floor Grid, 3-point lighting,
-/// real 3D `VfxUberMaterial` rendering, and a 50-slot pooled multi-actor bank for 0ms Keep-Alive
-/// tab switching across Model / Anim / ABP / PSDB / Chooser / Schema / VFX editors.
+/// real 3D `VfxUberMaterial` rendering, and owner-scoped actor rigs for PSDB comparison.
 #[derive(Resource)]
 pub struct AssetPreviewWorld {
     pub root_entity: Option<Entity>,
     pub camera_entity: Option<Entity>,
-    pub multi_actor_root: Option<Entity>,
     pub sessions: HashMap<String, PreviewSessionState>,
     pub pool: Vec<PreviewActorSlot>,
-    pub multi_actor_pool: Vec<MultiPreviewActorSlot>,
     pub active_owner_id: Option<String>,
     pub paused: bool,
     pub time_scale: f32,
@@ -99,10 +270,8 @@ impl Default for AssetPreviewWorld {
         Self {
             root_entity: None,
             camera_entity: None,
-            multi_actor_root: None,
             sessions: HashMap::new(),
-            pool: Vec::with_capacity(MULTI_PREVIEW_POOL_CAPACITY),
-            multi_actor_pool: Vec::with_capacity(MULTI_PREVIEW_POOL_CAPACITY),
+            pool: Vec::with_capacity(PREVIEW_SESSION_CAPACITY),
             active_owner_id: None,
             paused: false,
             time_scale: 1.0,
@@ -244,14 +413,17 @@ impl AssetPreviewWorld {
                 Name::new("DojoAssetPreviewWorldRoot"),
                 Transform::default(),
                 Visibility::Visible,
-                preview_layer.clone(),
             ))
             .id();
 
         // 1. Studio Floor Grid (24m x 24m dark studio metric grid on LAYER_PREVIEW_WORLD)
         // Balanced against DOJO_ACES_PRE_EXPOSURE (1.80) so dark studio floor stays crisp & grounded
         let grid_tex = images.add(create_metric_grid_texture("#1e2432", 256, 6));
-        let floor_mesh = meshes.add(Plane3d::default().mesh().size(24.0, 24.0));
+        let floor_mesh = meshes.add(
+            Plane3d::default()
+                .mesh()
+                .size(STUDIO_FLOOR_SIZE, STUDIO_FLOOR_SIZE),
+        );
         let floor_mat = lfp_mats.add(ExtendedMaterial {
             base: StandardMaterial {
                 base_color: Color::WHITE,
@@ -315,45 +487,28 @@ impl AssetPreviewWorld {
             ))
             .id();
 
-        let multi_root = commands
-            .spawn((
-                Name::new("PreviewMultiActorBank"),
-                Transform::default(),
-                Visibility::Visible,
-                preview_layer,
-            ))
-            .id();
+        commands.entity(root).add_children(&[floor_ent, key_light, fill_light, rim_light]);
 
-        commands.entity(root).add_children(&[
-            floor_ent,
-            key_light,
-            fill_light,
-            rim_light,
-            multi_root,
-        ]);
+        let mut orbit = studio_orbit();
+        orbit.accept_native_input = accept_native_input;
 
-        let mut orbit = DojoOrbitCamera {
-            target: Vec3::new(0.0, 0.9, 0.0),
-            yaw: 0.55,
-            pitch: 0.32,
-            distance: 5.0,
-            accept_native_input,
-            ..default()
-        };
-        orbit.min_distance = 0.6;
-
-        // Dark anime studio backdrop (#131620) scaled by DOJO_ACES_PRE_EXPOSURE matching legacy AssetPreviewScene.ts
-        let cam = spawn_dojo_camera(
+        // Match the legacy studio's framing and dark anime backdrop, not the world camera.
+        let cam = spawn_dojo_camera_with_projection(
             commands,
             orbit,
             cam_layers,
             srgb_to_aces_pre_exposed_color([0.075, 0.086, 0.125]),
             initially_active,
+            PerspectiveProjection {
+                fov: PREVIEW_FOV,
+                near: PREVIEW_NEAR,
+                far: PREVIEW_FAR,
+                ..default()
+            },
         );
 
         self.root_entity = Some(root);
         self.camera_entity = Some(cam);
-        self.multi_actor_root = Some(multi_root);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -415,20 +570,19 @@ impl AssetPreviewWorld {
             return;
         };
 
-        // Acquire free pool slot (up to MULTI_PREVIEW_POOL_CAPACITY = 50)
+        // Acquire a session slot. PSDB actors are pooled within their session.
         let slot_index = if let Some(idx) = self.pool.iter().position(|s| !s.in_use) {
             self.pool[idx].in_use = true;
             self.pool[idx].asset_path = asset_path.clone();
             self.pool[idx].time_sec = 0.0;
             commands.entity(self.pool[idx].entity).insert(Visibility::Visible);
             idx
-        } else if self.pool.len() < MULTI_PREVIEW_POOL_CAPACITY {
+        } else if self.pool.len() < PREVIEW_SESSION_CAPACITY {
             let slot_ent = commands
                 .spawn((
                     Name::new(format!("PreviewSlot_{}", self.pool.len())),
                     Transform::default(),
                     Visibility::Visible,
-                    RenderLayers::layer(LAYER_PREVIEW_WORLD),
                 ))
                 .id();
             commands.entity(root).add_child(slot_ent);
@@ -523,7 +677,7 @@ impl AssetPreviewWorld {
                 duration_sec,
                 slot_index,
                 vfx_player,
-                multi_actors: Vec::new(),
+                skeletal_preview: None,
             },
         );
         self.active_owner_id = Some(owner_id);
@@ -578,16 +732,17 @@ impl AssetPreviewWorld {
         }
         if self.active_owner_id.as_deref() == Some(owner_id) {
             self.active_owner_id = None;
-            for actor in &self.multi_actor_pool {
-                commands.entity(actor.entity).insert(Visibility::Hidden);
-            }
         }
     }
 
     /// Advances VFX `seek(time_sec)` or animation scrub time and returns `(time_sec, duration_sec)`.
     pub fn seek(&mut self, owner_id: &str, time_sec: f32) -> Option<(f32, f32)> {
         let sess = self.sessions.get_mut(owner_id)?;
-        sess.time_sec = time_sec.max(0.0);
+        sess.time_sec = if sess.skeletal_preview.is_some() {
+            time_sec.clamp(0.0, sess.duration_sec)
+        } else {
+            time_sec.max(0.0)
+        };
         if let Some(slot) = self.pool.get_mut(sess.slot_index) {
             slot.time_sec = sess.time_sec;
         }
@@ -598,111 +753,74 @@ impl AssetPreviewWorld {
         Some((sess.time_sec, sess.duration_sec))
     }
 
-    /// Updates the pooled multi-actor bank (up to `MULTI_PREVIEW_POOL_CAPACITY = 50` actors)
-    /// for `MotionDbEditor` multi-clip trajectory & pose comparison.
     #[allow(clippy::too_many_arguments)]
-    pub fn set_preview_actors(
+    pub(crate) fn set_preview_model(
         &mut self,
         commands: &mut Commands,
+        asset_server: &AssetServer,
         meshes: &mut Assets<Mesh>,
-        lfp_mats: &mut Assets<LfpStyleMaterial>,
-        lfp_global: &LfpStyleGlobalSettings,
+        materials: &mut Assets<StandardMaterial>,
         owner_id: &str,
-        actors: Vec<PreviewActorTransformDoc>,
+        model_path: Option<String>,
+        root_bone: String,
     ) {
-        let Some(multi_root) = self.multi_actor_root else {
+        let Some(sess) = self.sessions.get_mut(owner_id) else {
             return;
         };
-        let count = actors.len().min(MULTI_PREVIEW_POOL_CAPACITY);
-        let lfp_uniform = lfp_global.build_uniform();
-
-        while self.multi_actor_pool.len() < count {
-            let idx = self.multi_actor_pool.len();
-            let ent = commands
-                .spawn((
-                    Name::new(format!("PreviewMultiActor_{idx}")),
-                    Transform::default(),
-                    Visibility::Hidden,
-                    RenderLayers::layer(LAYER_PREVIEW_WORLD),
-                ))
-                .id();
-            commands.entity(multi_root).add_child(ent);
-            let mat = spawn_stylized_mannequin(
-                commands,
-                meshes,
-                lfp_mats,
-                lfp_uniform,
-                Color::srgb(0.45, 0.72, 0.98),
-                ent,
-            );
-            self.multi_actor_pool.push(MultiPreviewActorSlot {
-                entity: ent,
-                material: mat,
-            });
+        if !matches!(sess.mode, PreviewAssetMode::MotionDb | PreviewAssetMode::Animation)
+            || sess.skeletal_preview.as_ref().is_some_and(|preview| {
+                preview.matches_model(model_path.as_deref(), &root_bone)
+            })
+        {
+            return;
         }
-
-        if let Some(sess) = self.sessions.get_mut(owner_id) {
-            if let Some(slot) = self.pool.get(sess.slot_index) {
-                commands.entity(slot.entity).insert(if count > 0 {
-                    Visibility::Hidden
-                } else {
-                    Visibility::Visible
-                });
-            }
-            sess.multi_actors = actors.into_iter().take(count).collect();
-
-            for (i, actor_slot) in self.multi_actor_pool.iter().enumerate() {
-                if i < count {
-                    let spec = &sess.multi_actors[i];
-                    let rot = Quat::from_euler(
-                        EulerRot::XYZ,
-                        spec.rotation_deg[0].to_radians(),
-                        spec.rotation_deg[1].to_radians(),
-                        spec.rotation_deg[2].to_radians(),
-                    );
-                    let tr = Transform {
-                        translation: Vec3::from_array(spec.position),
-                        rotation: rot,
-                        scale: Vec3::ONE,
-                    };
-                    commands
-                        .entity(actor_slot.entity)
-                        .insert((tr, Visibility::Visible));
-                    let rgb = parse_hex_color_srgb(&spec.color_hex, [0.35, 0.65, 0.98]);
-                    if let Some(mat) = lfp_mats.get_mut(&actor_slot.material) {
-                        mat.base.base_color = Color::srgb(rgb[0], rgb[1], rgb[2]);
-                    }
-                } else {
-                    commands
-                        .entity(actor_slot.entity)
-                        .insert(Visibility::Hidden);
-                }
-            }
-        }
+        let parent = self.pool[sess.slot_index].entity;
+        commands.entity(parent).despawn_descendants();
+        sess.skeletal_preview = Some(SkeletalPreview::new(
+            commands,
+            asset_server,
+            meshes,
+            materials,
+            parent,
+            model_path,
+            root_bone,
+        ));
+        sess.time_sec = 0.0;
+        sess.duration_sec = 0.001;
     }
 
-    /// Draws active preview multi-actor ground rings and facing arrows into `DebugDrawBuffer`.
-    pub fn draw_active_multi_actors(&self, debug_draw: &mut DebugDrawBuffer) {
-        let Some(ref owner) = self.active_owner_id else {
+    pub(crate) fn set_animation_preview(
+        &mut self,
+        commands: &mut Commands,
+        asset_server: &AssetServer,
+        owner_id: &str,
+        clip: Option<AnimationPreviewClipDoc>,
+    ) {
+        let Some(sess) = self.sessions.get_mut(owner_id).filter(|s| s.mode == PreviewAssetMode::Animation) else {
             return;
         };
-        let Some(sess) = self.sessions.get(owner) else {
+        let Some(preview) = &mut sess.skeletal_preview else {
             return;
         };
-        for actor in &sess.multi_actors {
-            let pos = Vec3::from_array(actor.position);
-            let rot = Quat::from_euler(
-                EulerRot::XYZ,
-                actor.rotation_deg[0].to_radians(),
-                actor.rotation_deg[1].to_radians(),
-                actor.rotation_deg[2].to_radians(),
-            );
-            let rgb = parse_hex_color_srgb(&actor.color_hex, [0.35, 0.65, 0.98]);
-            let col = Color::srgb(rgb[0], rgb[1], rgb[2]);
-            let ring_pos = pos + Vec3::Y * 0.03;
-            debug_draw.ring_xz(ring_pos, 0.24, 14, col);
-            let fwd = rot * Vec3::Z;
-            debug_draw.line(ring_pos, ring_pos + fwd * 0.45, col);
-        }
+        sess.duration_sec = preview.set_animation(commands, asset_server, clip);
+        sess.time_sec = sess.time_sec.min(sess.duration_sec);
+    }
+
+    pub(crate) fn set_preview_actors(
+        &mut self,
+        commands: &mut Commands,
+        asset_server: &AssetServer,
+        owner_id: &str,
+        actors: Vec<PreviewActorClipDoc>,
+        time_sec: f32,
+    ) {
+        let Some(sess) = self.sessions.get_mut(owner_id) else {
+            return;
+        };
+        let Some(preview) = &mut sess.skeletal_preview else {
+            return;
+        };
+        sess.duration_sec = preview.set_actors(commands, asset_server, actors);
+        sess.time_sec = time_sec.clamp(0.0, sess.duration_sec);
     }
 }

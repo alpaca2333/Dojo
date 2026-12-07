@@ -34,7 +34,8 @@ export interface EntityOverridePatch {
   /**
    * Keyed by component key:
    * - Built-in unique component: component `type` (e.g. `light`, `modelMesh`)
-   * - Script component: script relative path (e.g. `scripts/SlidingDoor.ts`) or `script:<id>`
+   * - Component with an ID: `<type>:<id>` (including `script:<id>`)
+   * - Legacy scripts without an ID: script relative path (e.g. `scripts/SlidingDoor.ts`)
    */
   components?: Record<string, Record<string, unknown>>;
 }
@@ -237,6 +238,11 @@ export function getComponentOverrideKey(comp: ComponentDoc): string {
     return comp.script ? comp.script : comp.id ? `script:${comp.id}` : 'script';
   }
   return comp.id ? `${comp.type}:${comp.id}` : comp.type;
+}
+
+/** Stable address for new prefab edits. Existing documents may still use the script path. */
+export function getPrefabComponentKey(comp: ComponentDoc): string {
+  return comp.id ? `${comp.type}:${comp.id}` : getComponentOverrideKey(comp);
 }
 
 function normalizeVec3(raw: unknown, fallback: Vec3Tuple): Vec3Tuple {

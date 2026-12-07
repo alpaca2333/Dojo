@@ -46,6 +46,47 @@ export interface ObjectPickerProps {
   onLocate?: () => void;
 }
 
+interface ObjectReferenceProps {
+  value: string;
+  label?: string;
+  kind: NonNullable<ObjectPickerProps['kind']>;
+  locateLabel?: string;
+  onLocate?: () => void;
+}
+
+/** Read-only counterpart of ObjectPicker: navigate the reference without changing it. */
+export function ObjectReference({
+  value, label, kind, locateLabel = 'Open Asset', onLocate,
+}: ObjectReferenceProps) {
+  const displayLabel = label || value || 'None';
+  const content = (
+    <span className="dojo-picker-value">
+      {value && <span className={`dojo-picker-dot ${kind}`} />}
+      <span>{displayLabel}</span>
+    </span>
+  );
+  return (
+    <div className="dojo-picker-row">
+      {value && onLocate ? (
+        <button
+          type="button"
+          className="dojo-picker-btn"
+          title={`${locateLabel}: ${value}`}
+          aria-label={`${locateLabel}: ${displayLabel}`}
+          onClick={onLocate}
+        >
+          {content}
+          <IconExternal size={11} />
+        </button>
+      ) : (
+        <span className="dojo-picker-btn dojo-picker-reference-static" title={value || undefined}>
+          {content}
+        </span>
+      )}
+    </div>
+  );
+}
+
 const CLEAR_SENTINEL_KEY = '__dojo_picker_clear__';
 
 export function ObjectPicker({

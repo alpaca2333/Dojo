@@ -61,4 +61,8 @@ npm run init
 - `package.json`
 - `docs/engine/tech/local-asset-pipeline.md`
 
-作为反向代理下的子应用运行时，使用仓库内的 `scripts/portal/`；参见 [门户子路径部署](portal-subpath-deployment.md)。
+## 3. 浏览器运行时构建
+
+初始化脚本只安装 npm 依赖与准备资产，不安装 Rust 工具链。安装 Rust 和 `wasm-pack` 后，首次开发运行 `npm run build:wasm`，再运行 `npm run dev`；修改 Rust 源码后重新生成 WASM。`npm run build` 会自动生成发布版 WASM，再构建前端，避免干净检出或 CI 依赖本地残留产物。
+
+作为反向代理下的子应用运行时，使用仓库内的 `scripts/portal/`；这个启动脚本直接调用 Vite，首次启动前也需要生成 WASM。参见 [门户子路径部署](portal-subpath-deployment.md)。

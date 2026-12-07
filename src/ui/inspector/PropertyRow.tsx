@@ -21,6 +21,7 @@ export interface PropertyRowProps {
   searchKeywords?: string;
   isModified?: boolean;
   onReset?: () => void;
+  resetLabel?: string;
   indent?: number;
   readonly?: boolean;
   multiline?: boolean;
@@ -39,6 +40,7 @@ export function PropertyRow({
   searchKeywords,
   isModified = false,
   onReset,
+  resetLabel,
   indent = 0,
   readonly = false,
   multiline = false,
@@ -50,6 +52,7 @@ export function PropertyRow({
   const { searchQuery, modifiedOnly, keyWidthPct, setKeyWidthPct, containerRef } =
     useInspectorContext();
   const { openContextMenu } = useContextMenu();
+  const resetText = resetLabel ?? (defaultValueText ? `Reset to ${defaultValueText}` : 'Reset to Default');
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -58,9 +61,7 @@ export function PropertyRow({
       if (onReset) {
         items.push({
           id: 'reset_default',
-          label: defaultValueText
-            ? `Reset to ${defaultValueText}`
-            : 'Reset to Default',
+          label: resetText,
           icon: <IconReset size={11} />,
           disabled: !isModified,
           onSelect: onReset,
@@ -80,7 +81,7 @@ export function PropertyRow({
         sections: [{ title: label, items }],
       });
     },
-    [defaultValueText, fieldPath, isModified, label, onReset, openContextMenu],
+    [fieldPath, isModified, label, onReset, openContextMenu, resetText],
   );
 
   const handleSplitterDown = useCallback(
@@ -163,16 +164,11 @@ export function PropertyRow({
 
       <div className="dojo-prop-reset-cell">
         {isModified && onReset && (
-          <RichTooltip
-            simpleText={
-              defaultValueText
-                ? `Reset to ${defaultValueText}`
-                : 'Reset to Default'
-            }
-          >
+          <RichTooltip simpleText={resetText}>
             <button
               type="button"
               className="dojo-prop-reset-btn"
+              aria-label={`${resetText}: ${label}`}
               onClick={onReset}
             >
               <IconReset size={11} />

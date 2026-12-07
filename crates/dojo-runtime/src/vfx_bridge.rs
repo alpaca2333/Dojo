@@ -14,6 +14,7 @@ use bevy::{
     },
 };
 use dojo_anim::FiredNotifyEvent;
+use dojo_render::vfx_particle_batch::{billboard_batch_mesh, BillboardBatchWriter};
 use dojo_render::{
     DebugDrawBuffer, LightningArcMaterial, LightningArcUniform, LightningFlareMaterial,
     LightningFlareUniform, VfxBlendMode, VfxBuiltinAssets, VfxUberMaterial, VfxUberUniform,
@@ -25,7 +26,7 @@ use dojo_schema::{
     TELEMETRY_VFX_ACTIVE_PARTICLES,
 };
 use dojo_vfx_sim::{
-    eval_scalar_expr, VfxBurstDoc, VfxDocument, VfxInstanceSim, VfxLayerDoc, VfxParamMap, VfxPrng,
+    eval_scalar_expr, ParticlePoolSoA, VfxBurstDoc, VfxDocument, VfxInstanceSim, VfxLayerDoc, VfxParamMap, VfxPrng,
     VfxSpawnDoc, VfxTimingDoc,
 };
 use glam::Vec3 as GlamVec3;
@@ -570,6 +571,13 @@ struct ParticleVisualSlot {
 }
 
 enum LayerVisualKind {
+    BillboardBatch {
+        entity: Entity,
+        mesh: Handle<Mesh>,
+        material: Handle<VfxUberMaterial>,
+        parsed_mat: ParsedLayerMaterial,
+        visible: bool,
+    },
     Particles {
         render_mode: String,
         mesh_handle: Handle<Mesh>,
@@ -1696,7 +1704,6 @@ fn ensure_player_visuals(
             } else {
                 "builtin://mesh/quad"
             };
-            let mesh_handle = builtins.get_mesh(mesh_uri, meshes);
             let main_tex = builtins.get_texture(&parsed_mat.main_tex_uri, images);
             let dissolve_tex = parsed_mat
                 .dissolve_tex_uri
@@ -1719,9 +1726,41 @@ fn ensure_player_visuals(
                 .and_then(|r| r.length_scale)
                 .unwrap_or(1.1);
 
+            // Additive, non-refracting quads don't require per-particle depth sorting.
+            if render_mode == "billboard"
+                && parsed_mat.blend_mode == VfxBlendMode::Additive
+                && !parsed_mat.refraction_enabled
+            {
+                let capacity = entry.sim.layers[layer_visuals.len()]
+                    .pool.as_ref().map_or(0, |pool| pool.capacity.min(512));
+                let mesh = meshes.add(billboard_batch_mesh(capacity));
+                let material = vfx_mats.add(VfxUberMaterial {
+                    uniform: parsed_mat.base_uniform,
+                    main_tex,
+                    dissolve_tex,
+                    distortion_tex,
+                    blend_mode: parsed_mat.blend_mode,
+                    double_sided: parsed_mat.double_sided,
+                    refraction_enabled: false,
+                });
+                let entity = commands.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    NotShadowCaster,
+                    Transform::default(),
+                    Visibility::Hidden,
+                    layer.clone(),
+                )).id();
+                commands.entity(root).add_child(entity);
+                layer_visuals.push(Some(LayerVisualKind::BillboardBatch {
+                    entity, mesh, material, parsed_mat, visible: false,
+                }));
+                continue;
+            }
+
             layer_visuals.push(Some(LayerVisualKind::Particles {
                 render_mode,
-                mesh_handle,
+                mesh_handle: builtins.get_mesh(mesh_uri, meshes),
                 main_tex,
                 dissolve_tex,
                 distortion_tex,
@@ -1842,6 +1881,67 @@ fn ensure_player_visuals(
     });
 }
 
+fn particle_position(pool: &ParticlePoolSoA, i: usize, camera_offset: f32, cam_pos: Vec3) -> Vec3 {
+    let mut pos = Vec3::new(pool.pos_x[i], pool.pos_y[i], pool.pos_z[i]);
+    if camera_offset.abs() > 1e-4 {
+        pos += (cam_pos - pos).normalize_or_zero() * camera_offset;
+    }
+    pos
+}
+
+fn facing_billboard(pos: Vec3, size: f32, roll: f32, cam_rot: Quat) -> Transform {
+    Transform {
+        translation: pos,
+        rotation: cam_rot * Quat::from_rotation_z(roll),
+        scale: Vec3::splat(size),
+    }
+}
+
+fn particle_layer_uniform(parsed: &ParsedLayerMaterial, sim: &VfxInstanceSim, time: f32) -> VfxUberUniform {
+    let mut u = parsed.base_uniform;
+    u.params0.x = time;
+    u.distortion_refraction.w = sim.intensity * if parsed.blend_mode == VfxBlendMode::Multiply {
+        1.0
+    } else {
+        VFX_UBER_HDR_SCALE
+    };
+    u
+}
+
+fn particle_uniform(
+    parsed: &ParsedLayerMaterial,
+    mut u: VfxUberUniform,
+    sim: &VfxInstanceSim,
+    pool: &ParticlePoolSoA,
+    i: usize,
+    rng: &mut VfxPrng,
+) -> VfxUberUniform {
+    let pc = pool.color[i];
+    u.base_color = Vec4::new(u.base_color.x * pc[0], u.base_color.y * pc[1], u.base_color.z * pc[2], pc[3].clamp(0.0, 1.0));
+    let norm_age = (pool.age[i] / pool.lifetime[i].max(1e-4)).clamp(0.0, 1.0);
+    if let Some(expr) = &parsed.distortion_strength_expr {
+        u.distortion_refraction.x = eval_scalar_expr(Some(expr), norm_age, &sim.params, rng, 0.04);
+    }
+    if let Some(expr) = &parsed.opacity_expr {
+        u.params0.z = eval_scalar_expr(Some(expr), norm_age, &sim.params, rng, 1.0);
+    }
+    if parsed.use_dissolve {
+        if parsed.dissolve_use_custom1_x {
+            u.dissolve.x = pool.custom1[i][0];
+        } else if let Some(expr) = &parsed.dissolve_progress_expr {
+            u.dissolve.x = eval_scalar_expr(Some(expr), norm_age, &sim.params, rng, u.dissolve.x);
+        }
+    }
+    if parsed.center_erode_use_custom1_x {
+        u.stylized.x += pool.custom1[i][0];
+    }
+    if parsed.subtract_use_custom1_x {
+        u.stylized2.x = pool.custom1[i][0];
+    }
+    u.uv_flip_custom = Vec4::new(pool.custom2[i][2], pool.custom2[i][3], pool.custom1[i][1], pool.custom1[i][2]);
+    u
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_player_visuals(
     entry: &mut SceneVfxPlayerEntry,
@@ -1878,6 +1978,34 @@ pub(crate) fn sync_player_visuals(
         };
 
         match lvis {
+            LayerVisualKind::BillboardBatch { entity, mesh, material, parsed_mat, visible } => {
+                let Some(pool) = &lstate.pool else { continue; };
+                let count = pool.alive.min(pool.capacity.min(512));
+                if count == 0 {
+                    if *visible {
+                        commands.entity(*entity).insert(Visibility::Hidden);
+                        *visible = false;
+                    }
+                    continue;
+                }
+                let Some(mesh) = meshes.get_mut(mesh) else { continue; };
+                let Some(mat) = vfx_mats.get_mut(material) else { continue; };
+                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time);
+                mat.uniform = common;
+                let mut writer = BillboardBatchWriter::new(mesh, count);
+                for i in 0..count {
+                    let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
+                    let tr = facing_billboard(pos - sim_origin, pool.size[i].max(0.004), pool.rot[i], cam_rot);
+                    let uniform = particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
+                    writer.write(i, tr, &uniform);
+                }
+                commands.entity(*entity).insert((
+                    writer.bounds(),
+                    Transform::from_translation(sim_origin),
+                    Visibility::Inherited,
+                ));
+                *visible = true;
+            }
             LayerVisualKind::Particles {
                 render_mode,
                 mesh_handle,
@@ -1920,20 +2048,14 @@ pub(crate) fn sync_player_visuals(
                     });
                 }
 
+                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time);
                 for (i, slot) in slots.iter().enumerate() {
                     if i >= needed {
                         commands.entity(slot.entity).insert(Visibility::Hidden);
                         continue;
                     }
-                    let mut pos = Vec3::new(pool.pos_x[i], pool.pos_y[i], pool.pos_z[i]);
+                    let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
                     let sz = pool.size[i].max(0.004);
-                    let norm_age = (pool.age[i] / pool.lifetime[i].max(1e-4)).clamp(0.0, 1.0);
-
-                    if parsed_mat.camera_offset.abs() > 1e-4 {
-                        let to_cam = (cam_pos - pos).normalize_or_zero();
-                        pos += to_cam * parsed_mat.camera_offset;
-                    }
-
                     let tr = if render_mode == "mesh" {
                         let q = pool.orientation[i];
                         Transform {
@@ -1971,12 +2093,7 @@ pub(crate) fn sync_player_visuals(
                             scale: Vec3::new(sz, stretch_y.max(sz), sz),
                         }
                     } else {
-                        // Standard camera-facing billboard with per-particle 2D roll
-                        Transform {
-                            translation: pos,
-                            rotation: cam_rot * Quat::from_rotation_z(pool.rot[i]),
-                            scale: Vec3::splat(sz),
-                        }
+                        facing_billboard(pos, sz, pool.rot[i], cam_rot)
                     };
 
                     commands
@@ -1984,65 +2101,7 @@ pub(crate) fn sync_player_visuals(
                         .insert((tr, Visibility::Inherited));
 
                     if let Some(mat) = vfx_mats.get_mut(&slot.material) {
-                        let mut u = parsed_mat.base_uniform;
-                        let pc = pool.color[i];
-                        u.base_color = Vec4::new(
-                            u.base_color.x * pc[0],
-                            u.base_color.y * pc[1],
-                            u.base_color.z * pc[2],
-                            pc[3].clamp(0.0, 1.0),
-                        );
-                        u.params0.x = lstate.local_time;
-                        let hdr_scale = if parsed_mat.blend_mode == VfxBlendMode::Multiply {
-                            1.0
-                        } else {
-                            VFX_UBER_HDR_SCALE
-                        };
-                        u.distortion_refraction.w = sim.intensity * hdr_scale;
-                        if let Some(ref ds_expr) = parsed_mat.distortion_strength_expr {
-                            u.distortion_refraction.x = eval_scalar_expr(
-                                Some(ds_expr),
-                                norm_age,
-                                &sim.params,
-                                &mut dummy_rng,
-                                0.04,
-                            );
-                        }
-                        if let Some(ref op_expr) = parsed_mat.opacity_expr {
-                            u.params0.z = eval_scalar_expr(
-                                Some(op_expr),
-                                norm_age,
-                                &sim.params,
-                                &mut dummy_rng,
-                                1.0,
-                            );
-                        }
-                        if parsed_mat.use_dissolve {
-                            if parsed_mat.dissolve_use_custom1_x {
-                                u.dissolve.x = pool.custom1[i][0];
-                            } else if let Some(ref dexpr) = parsed_mat.dissolve_progress_expr {
-                                u.dissolve.x = eval_scalar_expr(
-                                    Some(dexpr),
-                                    norm_age,
-                                    &sim.params,
-                                    &mut dummy_rng,
-                                    u.dissolve.x,
-                                );
-                            }
-                        }
-                        if parsed_mat.center_erode_use_custom1_x {
-                            u.stylized.x += pool.custom1[i][0];
-                        }
-                        if parsed_mat.subtract_use_custom1_x {
-                            u.stylized2.x = pool.custom1[i][0];
-                        }
-                        u.uv_flip_custom = Vec4::new(
-                            pool.custom2[i][2],
-                            pool.custom2[i][3],
-                            pool.custom1[i][1],
-                            pool.custom1[i][2],
-                        );
-                        mat.uniform = u;
+                        mat.uniform = particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
                     }
                 }
             }
@@ -2614,8 +2673,6 @@ pub fn step_vfx_render_system(
                 }
             }
 
-            // Still draw multi-actor ground rings/facing arrows for MotionDbEditor
-            preview_world.draw_active_multi_actors(&mut debug_draw);
         }
     }
 

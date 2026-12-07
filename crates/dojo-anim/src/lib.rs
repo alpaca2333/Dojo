@@ -42,7 +42,7 @@ pub use motion_matching::{
     compile_pose_search_schema, compute_common_channel_normalization_key,
     compute_shared_normalization_deviations, decode_feature_vec3, encode_feature_vec3, estimate_trajectory_speed_ratio, extract_clip_feature_vector_at_time,
     extract_database_raw_features, is_motion_related_asset_path, CompiledFeatureChannel,
-    CompiledSchema, ExtractedDatabaseRawFeatures, FeatureKind, FeatureNormalizeMode,
+    CompiledSchema, DatabaseFeatureExtractor, ExtractedDatabaseRawFeatures, FeatureKind, FeatureNormalizeMode,
     FeatureSource, HeadingAxis, IndexedPoseMeta, KdTree, LoopingOverride,
     MotionMatchingAssetCache, NormalizationChannelDeviationSummary, NormalizationSetBuildResult,
     NormalizationSource, PcaModel, PoseBoneSampleDef, PoseSearchDataPreprocessor,
@@ -147,6 +147,25 @@ mod tests {
         let skeleton = DojoSkeleton::from_danim(&clips[0]);
         let index = PoseSearchIndex::build(compiled, &clips, &skeleton, 4, 16);
         assert!(index.pose_count > 30, "Expected indexed poses");
+
+        // Yield inside a clip, then resume repeatedly. Order, values and pose addresses
+        // must match the synchronous index builder exactly.
+        let mut sliced = DatabaseFeatureExtractor::new(
+            index.db_doc.clone(), index.schema.clone(), &skeleton,
+            index.db_path.clone(), index.schema_path.clone(),
+        );
+        assert!(!sliced.advance(&skeleton, &index.clips_by_anim_path, 1));
+        assert_eq!(sliced.assets_finished(), 0);
+        while !sliced.advance(&skeleton, &index.clips_by_anim_path, 7) {}
+        let sliced = sliced.finish();
+        assert_eq!(sliced.raw_features, index.raw_features);
+        assert_eq!(sliced.pose_meta.len(), index.pose_count);
+        for (a, b) in sliced.pose_meta.iter().zip(&index.pose_meta) {
+            assert_eq!((a.source_asset_idx, a.index_asset_idx, a.sample_time),
+                       (b.source_asset_idx, b.index_asset_idx, b.sample_time));
+            assert_eq!((a.block_transition, a.cost_bias, a.speed),
+                       (b.block_transition, b.cost_bias, b.speed));
+        }
 
         // 3. Verify PCA eigenvectors are orthonormal
         let k = index.pca.num_components;

@@ -8,11 +8,15 @@
 //! - `PlayerMotionMatchingRuntime` lives strictly inside `PieRuntimeState` (created fresh on
 //!   `EnterPlayMode`, dropped on `ExitPlayMode`).
 
-use crate::{preview::MotionMatchingCacheRes, EditWorldState, PieWorldSlot, RuntimeEventQueue};
+use crate::{
+    pie_debug::{draw_foot_lock, draw_trajectory, FeatureLayout, FootProbe},
+    preview::MotionMatchingCacheRes,
+    EditWorldState, PieWorldSlot, RuntimeDebugFlags, RuntimeEventQueue,
+};
 use bevy::prelude::*;
 use dojo_anim::{
     apply_leg_ik_pass, collect_chooser_database_paths, compile_pose_search_schema,
-    extract_database_raw_features, CompiledSchema, DanimClip, DojoBone, DojoSkeleton,
+    CompiledSchema, DanimClip, DojoBone, DojoSkeleton,
     ExtractedDatabaseRawFeatures, FootIkTarget, FootLockEvalContext, FootLockState,
     GroundFootIkEvalContext, GroundFootIkState, GroundProbeHit, LegIkSolverParams, MotionGait,
     MotionMatchingController, MotionMatchingDebugSnapshot, MotionMatchingQueryContext,
@@ -23,12 +27,17 @@ use dojo_anim::{
 #[cfg(target_arch = "wasm32")]
 use dojo_anim::{
     assemble_pose_search_index_from_raw, build_override_devs,
-    compute_shared_normalization_deviations, NormalizationSource,
+    compute_shared_normalization_deviations, DatabaseFeatureExtractor, NormalizationSource,
 };
+#[cfg(target_arch = "wasm32")]
+use bevy::utils::{Duration, Instant};
+#[cfg(not(target_arch = "wasm32"))]
+use dojo_anim::extract_database_raw_features;
 use dojo_physics::{
     CharacterController, CharacterControllerWorldMotionOverride, PhysicsWorld, RootMotionDelta,
     TriggerOverlapEvent,
 };
+use dojo_render::DebugDrawBuffer;
 use dojo_schema::{ResolvedEntityDoc, RuntimeEvent};
 use glam::{Mat4 as GlamMat4, Quat as GlamQuat, Vec3 as GlamVec3};
 use std::{
@@ -104,8 +113,17 @@ enum PendingBuildPhase {
         skeleton: Arc<DojoSkeleton>,
         compiled_schemas: HashMap<String, CompiledSchema>,
         pending_dbs: VecDeque<(String, PoseSearchDatabaseDoc)>,
+        current: Option<DatabaseFeatureExtractor>,
         raw_entries: Vec<ExtractedDatabaseRawFeatures>,
-        total_dbs: usize,
+        total_assets: usize,
+        finished_assets: usize,
+        finished_poses: usize,
+        next_report: Instant,
+    },
+    #[cfg(target_arch = "wasm32")]
+    Normalizing {
+        skeleton: Arc<DojoSkeleton>,
+        raw_entries: Vec<ExtractedDatabaseRawFeatures>,
     },
     #[cfg(target_arch = "wasm32")]
     Assembling {
@@ -188,7 +206,7 @@ impl MotionAssetBank {
     }
 
     /// Commits a fully-uploaded motion source (`.dchooser.json` or `.dmm.json`) and schedules
-    /// index compilation (parallel on Native, frame-sliced 2-3 DBs/frame on WASM).
+    /// index compilation (parallel on Native, time-sliced pose extraction on WASM).
     pub fn commit_motion_source(&mut self, source_path: &str) {
         let norm = normalize_motion_rel(source_path);
         if norm.is_empty() {
@@ -672,7 +690,7 @@ pub fn step_motion_bank_build_system(
 
                 let dbs = motion_bank.collect_source_databases(&source_path);
                 if dbs.is_empty() {
-                    warn!("Dojo MotionAssetBank: no databases found for '{source_path}'");
+                    emit_motion_build_error(&mut ev_queue, format!("No databases found for '{source_path}'"));
                     return;
                 }
                 let compiled_schemas = motion_bank.compile_schemas_for_dbs(&dbs);
@@ -747,15 +765,21 @@ pub fn step_motion_bank_build_system(
 
                 #[cfg(target_arch = "wasm32")]
                 {
-                    let total_dbs = dbs.len();
+                    let total_assets = dbs.iter().map(|(_, db)| db.assets.len()).sum();
                     next_phase = Some(PendingBuildPhase::Extracting {
                         skeleton: skel,
                         compiled_schemas,
+                        raw_entries: Vec::with_capacity(dbs.len()),
                         pending_dbs: VecDeque::from(dbs),
-                        raw_entries: Vec::with_capacity(total_dbs),
-                        total_dbs,
+                        current: None,
+                        total_assets,
+                        finished_assets: 0,
+                        finished_poses: 0,
+                        next_report: Instant::now(),
                     });
                 }
+            } else if next_phase.is_none() {
+                emit_motion_build_error(&mut ev_queue, "No skeleton or animation clips available".to_string());
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -763,60 +787,123 @@ pub fn step_motion_bank_build_system(
             skeleton,
             compiled_schemas,
             mut pending_dbs,
+            mut current,
             mut raw_entries,
-            total_dbs,
+            total_assets,
+            mut finished_assets,
+            mut finished_poses,
+            mut next_report,
         } => {
-            // Process up to 2 databases per frame on WASM so the browser viewport stays smooth
-            let batch_size = 2usize;
-            for _ in 0..batch_size {
-                let Some((db_path, db_doc)) = pending_dbs.pop_front() else {
-                    break;
-                };
-                let sp = normalize_motion_rel(&db_doc.schema_path);
-                if let Some(schema) = compiled_schemas.get(&sp) {
-                    let raw = extract_database_raw_features(
+            // A database is not a bounded unit: dense buckets contain thousands of poses.
+            // Leave time for rendering, input and bridge polling on the same browser thread.
+            let deadline = Instant::now() + Duration::from_millis(4);
+            loop {
+                if current.is_none() {
+                    let Some((db_path, db_doc)) = pending_dbs.pop_front() else {
+                        break;
+                    };
+                    let schema_path = normalize_motion_rel(&db_doc.schema_path);
+                    let Some(schema) = compiled_schemas.get(&schema_path) else {
+                        emit_motion_build_error(
+                            &mut ev_queue,
+                            format!("Missing schema '{schema_path}' for '{db_path}'"),
+                        );
+                        return;
+                    };
+                    current = Some(DatabaseFeatureExtractor::new(
                         db_doc,
                         schema.clone(),
-                        skeleton.as_ref(),
-                        &motion_bank.clips,
+                        &skeleton,
                         db_path,
-                        sp,
-                    );
-                    raw_entries.push(raw);
+                        schema_path,
+                    ));
+                }
+                let extractor = current.as_mut().unwrap();
+                if extractor.advance(&skeleton, &motion_bank.clips, 8) {
+                    finished_assets += extractor.assets_finished();
+                    finished_poses += extractor.pose_count();
+                    raw_entries.push(current.take().unwrap().finish());
+                }
+                if Instant::now() >= deadline {
+                    break;
                 }
             }
 
-            let completed = total_dbs.saturating_sub(pending_dbs.len());
-            let frac = completed as f32 / total_dbs.max(1) as f32;
-            ev_queue.outgoing.push_back(RuntimeEvent::MotionMatchingProgress {
-                phase: "extracting".to_string(),
-                progress: 0.55 + frac * 0.30,
-                completed,
-                total: total_dbs,
-                loaded_bytes: 0,
-                label: format!("[3/4] Extracting Features {completed}/{total_dbs} DBs"),
-            });
-
-            if pending_dbs.is_empty() {
-                let (shared_devs, _, total_poses) =
-                    compute_shared_normalization_deviations(&raw_entries);
-                next_phase = Some(PendingBuildPhase::Assembling {
+            if current.is_none() && pending_dbs.is_empty() {
+                if finished_poses == 0 {
+                    emit_motion_build_error(
+                        &mut ev_queue,
+                        "No usable poses were extracted".to_string(),
+                    );
+                    return;
+                }
+                ev_queue
+                    .outgoing
+                    .push_back(RuntimeEvent::MotionMatchingProgress {
+                        phase: "indexing".to_string(),
+                        progress: 0.85,
+                        completed: 0,
+                        total: raw_entries.len(),
+                        loaded_bytes: 0,
+                        label: format!("[4/4] Normalizing {finished_poses} poses"),
+                    });
+                next_phase = Some(PendingBuildPhase::Normalizing {
                     skeleton,
-                    shared_devs,
-                    pending_raw: VecDeque::from(raw_entries),
-                    indices_by_path: HashMap::with_capacity(total_dbs),
-                    total_dbs,
-                    total_poses,
+                    raw_entries,
                 });
             } else {
+                let now = Instant::now();
+                if now >= next_report {
+                    let completed = finished_assets
+                        + current
+                            .as_ref()
+                            .map_or(0, DatabaseFeatureExtractor::assets_finished);
+                    let poses = finished_poses
+                        + current
+                            .as_ref()
+                            .map_or(0, DatabaseFeatureExtractor::pose_count);
+                    let frac = completed as f32 / total_assets.max(1) as f32;
+                    ev_queue
+                        .outgoing
+                        .push_back(RuntimeEvent::MotionMatchingProgress {
+                            phase: "extracting".to_string(),
+                            progress: 0.55 + frac * 0.30,
+                            completed,
+                            total: total_assets,
+                            loaded_bytes: 0,
+                            label: format!("[3/4] Extracting Features · {poses} poses"),
+                        });
+                    next_report = now + Duration::from_millis(100);
+                }
                 next_phase = Some(PendingBuildPhase::Extracting {
                     skeleton,
                     compiled_schemas,
                     pending_dbs,
+                    current,
                     raw_entries,
-                    total_dbs,
+                    total_assets,
+                    finished_assets,
+                    finished_poses,
+                    next_report,
                 });
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        PendingBuildPhase::Normalizing {
+            skeleton,
+            raw_entries,
+        } => {
+            let total_dbs = raw_entries.len();
+            let (shared_devs, _, total_poses) =
+                compute_shared_normalization_deviations(&raw_entries);
+            next_phase = Some(PendingBuildPhase::Assembling {
+                skeleton,
+                shared_devs,
+                pending_raw: VecDeque::from(raw_entries),
+                indices_by_path: HashMap::with_capacity(total_dbs),
+                total_dbs,
+                total_poses,
+            });
         }
         #[cfg(target_arch = "wasm32")]
         PendingBuildPhase::Assembling {
@@ -827,11 +914,8 @@ pub fn step_motion_bank_build_system(
             total_dbs,
             total_poses,
         } => {
-            let batch_size = 3usize;
-            for _ in 0..batch_size {
-                let Some(raw) = pending_raw.pop_front() else {
-                    break;
-                };
+            // The per-DB PCA/KD-tree build is synchronous. Never stack multiple builds in one frame.
+            if let Some(raw) = pending_raw.pop_front() {
                 let key = if !raw.db_path.is_empty() {
                     raw.db_path.clone()
                 } else {
@@ -858,27 +942,31 @@ pub fn step_motion_bank_build_system(
                         "Dojo MotionMatching (WASM): ready '{}' ({} DBs, {} poses)",
                         source_path, total_dbs, actual_poses
                     );
-                    ev_queue.outgoing.push_back(RuntimeEvent::MotionMatchingProgress {
-                        phase: "ready".to_string(),
-                        progress: 1.0,
-                        completed: total_dbs,
-                        total: total_dbs,
-                        loaded_bytes: 0,
-                        label: format!("[4/4] Ready ({} poses)", actual_poses),
-                    });
+                    ev_queue
+                        .outgoing
+                        .push_back(RuntimeEvent::MotionMatchingProgress {
+                            phase: "ready".to_string(),
+                            progress: 1.0,
+                            completed: total_dbs,
+                            total: total_dbs,
+                            loaded_bytes: 0,
+                            label: format!("[4/4] Ready ({} poses)", actual_poses),
+                        });
                 }
             } else {
                 let frac = completed as f32 / total_dbs.max(1) as f32;
-                ev_queue.outgoing.push_back(RuntimeEvent::MotionMatchingProgress {
-                    phase: "indexing".to_string(),
-                    progress: 0.85 + frac * 0.14,
-                    completed,
-                    total: total_dbs,
-                    loaded_bytes: 0,
-                    label: format!(
+                ev_queue
+                    .outgoing
+                    .push_back(RuntimeEvent::MotionMatchingProgress {
+                        phase: "indexing".to_string(),
+                        progress: 0.85 + frac * 0.14,
+                        completed,
+                        total: total_dbs,
+                        loaded_bytes: 0,
+                        label: format!(
                         "[4/4] Indexing KD-Trees {completed}/{total_dbs} DBs ({total_poses} poses)"
                     ),
-                });
+                    });
                 next_phase = Some(PendingBuildPhase::Assembling {
                     skeleton,
                     shared_devs,
@@ -894,6 +982,20 @@ pub fn step_motion_bank_build_system(
     if let Some(phase) = next_phase {
         motion_bank.pending_build = Some(PendingMotionBuild { source_path, phase });
     }
+}
+
+fn emit_motion_build_error(ev_queue: &mut RuntimeEventQueue, reason: String) {
+    warn!("Dojo Motion Matching: {reason}");
+    ev_queue
+        .outgoing
+        .push_back(RuntimeEvent::MotionMatchingProgress {
+            phase: "error".to_string(),
+            progress: 0.0,
+            completed: 0,
+            total: 0,
+            loaded_bytes: 0,
+            label: format!("Motion Matching build failed: {reason}"),
+        });
 }
 
 // ===========================================================================
@@ -983,6 +1085,8 @@ pub struct PlayerMotionMatchingRuntime {
     left_target: FootIkTarget,
     right_target: FootIkTarget,
     current_pose: Pose,
+    foot_probes: [Option<FootProbe>; 2],
+    feature_layouts: HashMap<String, FeatureLayout>,
 
     // Ephemeral locomotion state (1:1 port of PlayerSimulationRuntime.ts)
     pub is_crouching: bool,
@@ -1022,6 +1126,8 @@ impl PlayerMotionMatchingRuntime {
             left_target: FootIkTarget::default(),
             right_target: FootIkTarget::default(),
             current_pose: Pose::new(1),
+            foot_probes: [None; 2],
+            feature_layouts: HashMap::new(),
             is_crouching: false,
             strafe_mode: false,
             was_grounded: true,
@@ -1084,6 +1190,7 @@ impl PlayerMotionMatchingRuntime {
         self.steerer.sync_world_velocity(cc.velocity);
         self.did_teleport = true;
         self.controller = Some(ctrl);
+        self.feature_layouts.clear();
         self.bound_commit_seq = asset_bank.bundle_commit_seq;
         self.snapshot_emit_timer = 1.0;
 
@@ -1097,6 +1204,47 @@ impl PlayerMotionMatchingRuntime {
                 .map(|i| i.pose_count)
                 .sum::<usize>(),
         );
+    }
+
+    pub(crate) fn draw_debug(
+        &mut self,
+        draw: &mut DebugDrawBuffer,
+        flags: &RuntimeDebugFlags,
+        cc: &CharacterController,
+    ) {
+        let Some(ctrl) = &self.controller else {
+            return;
+        };
+        if flags.show_ik_rays {
+            for probe in self.foot_probes.iter().flatten() {
+                probe.draw(draw);
+            }
+        }
+        if flags.show_foot_lock_debug && self.leg_bones.is_some() {
+            draw_foot_lock(draw, &self.left_target);
+            draw_foot_lock(draw, &self.right_target);
+        }
+        if flags.show_mm_trajectory {
+            draw_trajectory(draw, &ctrl.trajectory_predictor.trajectory);
+        }
+        if flags.show_mm_trajectory || flags.show_mm_pose_features {
+            if let Some((index, pose_idx)) = ctrl.matched_pose() {
+                if !self.feature_layouts.contains_key(&index.schema_path) {
+                    self.feature_layouts.insert(
+                        index.schema_path.clone(),
+                        FeatureLayout::new(&index.schema),
+                    );
+                }
+                self.feature_layouts[&index.schema_path].draw(
+                    draw,
+                    &index.schema,
+                    index.pose_vector_slice(pose_idx),
+                    (cc.position, cc.quaternion),
+                    flags.show_mm_trajectory,
+                    flags.show_mm_pose_features,
+                );
+            }
+        }
     }
 
     /// Executes the full two-phase PIE loop (1:1 port of `PlayerSimulationRuntime.ts`):
@@ -1495,6 +1643,8 @@ impl PlayerMotionMatchingRuntime {
             );
 
             let player_collider = Some(cc.collider);
+            self.foot_probes.fill(None);
+            let mut probes = self.foot_probes.iter_mut();
             let pelvis_drop = self.ground_ik.evaluate(
                 &self.current_pose,
                 &GroundFootIkEvalContext {
@@ -1515,12 +1665,20 @@ impl PlayerMotionMatchingRuntime {
                 &mut self.left_target,
                 &mut self.right_target,
                 |origin, ray_len| {
-                    physics
+                    let hit = physics
                         .cast_solid_ray(origin, GlamVec3::NEG_Y, ray_len, player_collider)
                         .map(|h| GroundProbeHit {
                             hit_point: h.point,
                             hit_normal: h.normal,
-                        })
+                        });
+                    if let Some(probe) = probes.next() {
+                        *probe = Some(FootProbe {
+                            origin,
+                            length: ray_len,
+                            hit,
+                        });
+                    }
+                    hit
                 },
             );
 

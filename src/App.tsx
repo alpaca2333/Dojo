@@ -913,19 +913,34 @@ export function App() {
                   body: JSON.stringify({ entry, name: appName }),
                 })
                   .then((r) => r.json())
-                  .then((res: { ok?: boolean; outDir?: string; error?: string }) => {
-                    if (res.ok) {
-                      showToast(
-                        `Native build exported to ${res.outDir}/${appName}`,
-                        'success',
-                      );
-                    } else {
-                      showToast(
-                        `Native export failed: ${res.error ?? 'Unknown error'}`,
-                        'error',
-                      );
-                    }
-                  })
+                  .then(
+                    (res: {
+                      ok?: boolean;
+                      outDir?: string;
+                      binaryName?: string;
+                      error?: string;
+                    }) => {
+                      if (res.ok) {
+                        showToast(
+                          `Native build exported to ${res.outDir}/${res.binaryName ?? appName}`,
+                          'success',
+                        );
+                      } else {
+                        const detail = (res.error ?? 'Unknown error').trim();
+                        // cargo / esbuild 的错误是多行日志，toast 只展示最后一条关键行，完整内容进 console。
+                        const lines = detail
+                          .split('\n')
+                          .map((l) => l.trim())
+                          .filter(Boolean);
+                        const keyLine = lines[lines.length - 1] ?? detail;
+                        console.error('[export-native]', detail);
+                        showToast(
+                          `Native export failed: ${keyLine.slice(0, 240)}`,
+                          'error',
+                        );
+                      }
+                    },
+                  )
                   .catch((err) => {
                     showToast(
                       `Native export error: ${err instanceof Error ? err.message : String(err)}`,

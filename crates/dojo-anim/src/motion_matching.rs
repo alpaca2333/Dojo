@@ -1605,72 +1605,140 @@ fn elapsed_ms(t: std::time::Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 
-/// Stage A: Extracts un-normalized feature matrix, pose metadata, assets, and motion stats
-/// for a single database, faithfully honoring `samplingRange`, `loopingOverride`,
-/// `excludeFromDatabaseStart/End`, cost biases, and `.danim` PoseSearch notify states.
-pub fn extract_database_raw_features(
-    db_doc: PoseSearchDatabaseDoc,
-    schema: CompiledSchema,
-    skeleton: &DojoSkeleton,
-    clips_by_anim_path: &HashMap<String, Arc<DanimClip>>,
-    db_path: String,
-    schema_path: String,
-) -> ExtractedDatabaseRawFeatures {
-    #[cfg(not(target_arch = "wasm32"))]
-    let t_start = now_ms();
+struct ExtractingClip {
+    clip: Arc<DanimClip>,
+    binding: CompiledBinding,
+    first_sample: usize,
+    last_sample: usize,
+    next_sample: usize,
+    first_pose: usize,
+    looping: bool,
+    prev_velocity: Option<Vec3>,
+}
 
-    let dim = schema.feature_dim;
-    let sr = schema.sample_rate as f32;
-    let dt = 1.0 / sr;
+/// Resumable stage A. Native can drain it in one call; WASM can yield inside a database
+/// or even inside a large clip, keeping the same ordering and normalization inputs.
+pub struct DatabaseFeatureExtractor {
+    raw: ExtractedDatabaseRawFeatures,
+    asset_cursor: usize,
+    active_clip: Option<ExtractingClip>,
+    channel_bones: Vec<Option<usize>>,
+    pose_cur: Pose,
+    pose_prev: Pose,
+    pose_next: Pose,
+    feature_scratch: Vec<f32>,
+    speed_sum: f64,
+    accel_sum: f64,
+    accel_samples: usize,
+}
 
-    // Pre-resolve bone indices once per schema channel (zero string lookups in pose loop)
-    let channel_bone_indices: Vec<Option<usize>> = schema
-        .channels
-        .iter()
-        .map(|ch| {
-            if ch.source == FeatureSource::Bone {
-                skeleton.find_bone_index(&ch.bone_name)
-            } else {
-                None
+impl DatabaseFeatureExtractor {
+    pub fn new(
+        db_doc: PoseSearchDatabaseDoc,
+        schema: CompiledSchema,
+        skeleton: &DojoSkeleton,
+        db_path: String,
+        schema_path: String,
+    ) -> Self {
+        let channel_bones = schema
+            .channels
+            .iter()
+            .map(|ch| {
+                if ch.source == FeatureSource::Bone {
+                    skeleton.find_bone_index(&ch.bone_name)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let dim = schema.feature_dim;
+        Self {
+            raw: ExtractedDatabaseRawFeatures {
+                db_path,
+                db_doc,
+                schema_path,
+                schema,
+                raw_features: Vec::new(),
+                pose_meta: Vec::new(),
+                assets: Vec::new(),
+                clips_by_anim_path: HashMap::new(),
+                active_assets: 0,
+                average_speed: 0.0,
+                max_speed: 0.0,
+                average_acceleration: 0.0,
+                max_acceleration: 0.0,
+                extract_time_ms: 0.0,
+            },
+            asset_cursor: 0,
+            active_clip: None,
+            channel_bones,
+            pose_cur: Pose::new(skeleton.bone_count()),
+            pose_prev: Pose::new(skeleton.bone_count()),
+            pose_next: Pose::new(skeleton.bone_count()),
+            feature_scratch: vec![0.0; dim],
+            speed_sum: 0.0,
+            accel_sum: 0.0,
+            accel_samples: 0,
+        }
+    }
+
+    pub fn assets_finished(&self) -> usize {
+        self.asset_cursor
+    }
+
+    pub fn pose_count(&self) -> usize {
+        self.raw.pose_meta.len()
+    }
+
+    /// Each budget unit either samples one pose or skips a disabled/unavailable asset.
+    pub fn advance(
+        &mut self,
+        skeleton: &DojoSkeleton,
+        clips: &HashMap<String, Arc<DanimClip>>,
+        budget: usize,
+    ) -> bool {
+        for _ in 0..budget {
+            if self.asset_cursor == self.raw.db_doc.assets.len() {
+                return true;
             }
-        })
-        .collect();
-
-    let mut assets = Vec::new();
-    let mut pose_meta = Vec::new();
-    let mut raw_features = Vec::new();
-    let mut used_clips: HashMap<String, Arc<DanimClip>> = HashMap::new();
-
-    let mut pose_cur = Pose::new(skeleton.bone_count());
-    let mut pose_prev = Pose::new(skeleton.bone_count());
-    let mut pose_next = Pose::new(skeleton.bone_count());
-    let mut temp_vec = vec![0.0_f32; dim];
-
-    let mut total_speed = 0.0_f64;
-    let mut max_speed = 0.0_f32;
-    let mut total_accel = 0.0_f64;
-    let mut max_accel = 0.0_f32;
-    let mut accel_samples = 0usize;
-    let mut active_assets = 0usize;
-
-    for (src_idx, entry) in db_doc.assets.iter().enumerate() {
-        if !entry.enabled {
-            continue;
+            if self.active_clip.is_none() {
+                self.active_clip = self.start_clip(skeleton, clips);
+                if self.active_clip.is_none() {
+                    self.asset_cursor += 1;
+                    continue;
+                }
+            }
+            self.sample_pose(skeleton);
+            let state = self.active_clip.as_mut().unwrap();
+            if state.next_sample == state.last_sample {
+                self.finish_clip();
+                self.asset_cursor += 1;
+            } else {
+                state.next_sample += 1;
+            }
         }
-        let Some(clip) = clips_by_anim_path.get(&entry.anim_path) else {
-            continue;
-        };
-        if clip.duration() <= 1e-4 {
-            continue;
-        }
+        self.asset_cursor == self.raw.db_doc.assets.len()
+    }
 
-        used_clips
+    fn start_clip(
+        &mut self,
+        skeleton: &DojoSkeleton,
+        clips: &HashMap<String, Arc<DanimClip>>,
+    ) -> Option<ExtractingClip> {
+        let raw = &mut self.raw;
+        let db_doc = &raw.db_doc;
+        let entry = &db_doc.assets[self.asset_cursor];
+        let clip = clips.get(&entry.anim_path)?;
+        if !entry.enabled || clip.duration() <= 1e-4 {
+            return None;
+        }
+        raw.clips_by_anim_path
             .entry(entry.anim_path.clone())
             .or_insert_with(|| clip.clone());
-        active_assets += 1;
+        raw.active_assets += 1;
+        let sr = raw.schema.sample_rate as f32;
 
-        let has_custom_range =
-            entry.sampling_range[0] != 0.0 || entry.sampling_range[1] != 0.0;
+        let has_custom_range = entry.sampling_range[0] != 0.0 || entry.sampling_range[1] != 0.0;
         let mut min_t = if has_custom_range {
             entry.sampling_range[0].max(0.0)
         } else {
@@ -1709,160 +1777,167 @@ pub fn extract_database_raw_features(
             last_sample_idx = first_sample_idx;
         }
 
-        let binding = skeleton.compile_binding(clip);
-        let notify_states = &clip.doc.notify_states;
-        let first_pose_idx = pose_meta.len();
-        let index_asset_idx = assets.len();
-        let mut sampled_count = 0usize;
-        let mut has_prev_vel = false;
-        let mut prev_vel = Vec3::ZERO;
+        Some(ExtractingClip {
+            clip: clip.clone(),
+            binding: skeleton.compile_binding(clip),
+            first_sample: first_sample_idx,
+            last_sample: last_sample_idx,
+            next_sample: first_sample_idx,
+            first_pose: raw.pose_meta.len(),
+            looping: is_looping,
+            prev_velocity: None,
+        })
+    }
 
-        for s_idx in first_sample_idx..=last_sample_idx {
-            let t = (s_idx as f32 / sr).min(clip.duration());
+    fn sample_pose(&mut self, skeleton: &DojoSkeleton) {
+        let active = self.active_clip.as_mut().unwrap();
+        let raw = &mut self.raw;
+        let db_doc = &raw.db_doc;
+        let src_idx = self.asset_cursor;
+        let entry = &db_doc.assets[src_idx];
+        let clip = &active.clip;
+        let sr = raw.schema.sample_rate as f32;
+        let dt = 1.0 / sr;
+        let t = (active.next_sample as f32 / sr).min(clip.duration());
 
-            let mut excluded = false;
-            let mut block_transition = false;
-            let mut notify_cost_addend = 0.0_f32;
-            for ns in notify_states {
-                if t >= ns.start_time && t <= ns.start_time + ns.duration {
-                    match ns.kind.as_str() {
-                        "PoseSearchExclude"
-                        | "AnimNotifyState_PoseSearchExcludeFromDatabase" => {
-                            excluded = true;
-                            break;
-                        }
-                        "PoseSearchBlockTransition"
-                        | "AnimNotifyState_PoseSearchBlockTransition" => {
-                            block_transition = true;
-                        }
-                        "PoseSearchModifyCost"
-                        | "AnimNotifyState_PoseSearchModifyCost" => {
-                            let add = ns
-                                .payload
-                                .get("costAddend")
-                                .and_then(|v| v.as_f64())
-                                .or_else(|| {
-                                    ns.payload.get("costModifier").and_then(|v| v.as_f64())
-                                })
-                                .unwrap_or(0.0) as f32;
-                            notify_cost_addend += add;
-                        }
-                        _ => {}
+        let mut excluded = false;
+        let mut block_transition = false;
+        let mut notify_cost_addend = 0.0_f32;
+        for ns in &clip.doc.notify_states {
+            if t >= ns.start_time && t <= ns.start_time + ns.duration {
+                match ns.kind.as_str() {
+                    "PoseSearchExclude" | "AnimNotifyState_PoseSearchExcludeFromDatabase" => {
+                        excluded = true;
+                        break;
                     }
+                    "PoseSearchBlockTransition" | "AnimNotifyState_PoseSearchBlockTransition" => {
+                        block_transition = true;
+                    }
+                    "PoseSearchModifyCost" | "AnimNotifyState_PoseSearchModifyCost" => {
+                        let add = ns
+                            .payload
+                            .get("costAddend")
+                            .and_then(|v| v.as_f64())
+                            .or_else(|| ns.payload.get("costModifier").and_then(|v| v.as_f64()))
+                            .unwrap_or(0.0) as f32;
+                        notify_cost_addend += add;
+                    }
+                    _ => {}
                 }
             }
-            if excluded {
-                continue;
-            }
-
-            extract_clip_feature_vector_at_time(
-                clip,
-                &binding,
-                skeleton,
-                &schema,
-                &channel_bone_indices,
-                t,
-                is_looping,
-                &mut temp_vec,
-                &mut pose_cur,
-                &mut pose_prev,
-                &mut pose_next,
-            );
-            raw_features.extend_from_slice(&temp_vec);
-
-            let (rpa, _) = sample_clip_root_transform_extended_with_loop(clip, t - dt, is_looping);
-            let (rpb, _) = sample_clip_root_transform_extended_with_loop(clip, t + dt, is_looping);
-            let r_vel = (rpb - rpa) / (2.0 * dt);
-            let speed = r_vel.x.hypot(r_vel.z);
-            total_speed += speed as f64;
-            if speed > max_speed {
-                max_speed = speed;
-            }
-            if has_prev_vel {
-                let accel = r_vel.distance(prev_vel) / dt;
-                total_accel += accel as f64;
-                if accel > max_accel {
-                    max_accel = accel;
-                }
-                accel_samples += 1;
-            }
-            prev_vel = r_vel;
-            has_prev_vel = true;
-
-            let cost_bias = db_doc.base_cost_bias
-                + if is_looping {
-                    db_doc.looping_cost_bias
-                } else {
-                    0.0
-                }
-                + entry.cost_bias
-                + notify_cost_addend;
-
-            let pose_idx = pose_meta.len();
-            pose_meta.push(IndexedPoseMeta {
-                pose_idx,
-                index_asset_idx,
-                source_asset_idx: src_idx,
-                clip_index: src_idx,
-                anim_path: entry.anim_path.clone(),
-                clip_name: clip.doc.name.clone(),
-                sample_time: t,
-                cost_bias,
-                block_transition,
-                speed,
-            });
-            sampled_count += 1;
+        }
+        if excluded {
+            return;
         }
 
-        if sampled_count > 0 {
-            assets.push(SearchIndexAsset {
-                index_asset_idx,
-                source_asset_idx: src_idx,
-                anim_path: entry.anim_path.clone(),
-                clip_name: clip.doc.name.clone(),
-                duration: clip.duration(),
-                looping: is_looping,
-                disable_reselection: entry.disable_reselection,
-                first_pose_idx,
-                pose_count: sampled_count,
-                first_sample_idx,
-                last_sample_idx: first_sample_idx + sampled_count - 1,
-                first_sample_time: first_sample_idx as f32 / sr,
-                last_sample_time: (first_sample_idx + sampled_count - 1) as f32 / sr,
-            });
+        extract_clip_feature_vector_at_time(
+            clip,
+            &active.binding,
+            skeleton,
+            &raw.schema,
+            &self.channel_bones,
+            t,
+            active.looping,
+            &mut self.feature_scratch,
+            &mut self.pose_cur,
+            &mut self.pose_prev,
+            &mut self.pose_next,
+        );
+        raw.raw_features.extend_from_slice(&self.feature_scratch);
+
+        let (rpa, _) = sample_clip_root_transform_extended_with_loop(clip, t - dt, active.looping);
+        let (rpb, _) = sample_clip_root_transform_extended_with_loop(clip, t + dt, active.looping);
+        let r_vel = (rpb - rpa) / (2.0 * dt);
+        let speed = r_vel.x.hypot(r_vel.z);
+        self.speed_sum += speed as f64;
+        raw.max_speed = raw.max_speed.max(speed);
+        if let Some(prev_vel) = active.prev_velocity {
+            let accel = r_vel.distance(prev_vel) / dt;
+            self.accel_sum += accel as f64;
+            raw.max_acceleration = raw.max_acceleration.max(accel);
+            self.accel_samples += 1;
         }
+        active.prev_velocity = Some(r_vel);
+
+        let cost_bias = db_doc.base_cost_bias
+            + if active.looping {
+                db_doc.looping_cost_bias
+            } else {
+                0.0
+            }
+            + entry.cost_bias
+            + notify_cost_addend;
+
+        raw.pose_meta.push(IndexedPoseMeta {
+            pose_idx: raw.pose_meta.len(),
+            index_asset_idx: raw.assets.len(),
+            source_asset_idx: src_idx,
+            clip_index: src_idx,
+            anim_path: entry.anim_path.clone(),
+            clip_name: clip.doc.name.clone(),
+            sample_time: t,
+            cost_bias,
+            block_transition,
+            speed,
+        });
     }
 
-    let num_poses = pose_meta.len();
+    fn finish_clip(&mut self) {
+        let active = self.active_clip.take().unwrap();
+        let raw = &mut self.raw;
+        let count = raw.pose_meta.len() - active.first_pose;
+        if count == 0 {
+            return;
+        }
+        let entry = &raw.db_doc.assets[self.asset_cursor];
+        let sr = raw.schema.sample_rate as f32;
+        let last_sample_idx = active.first_sample + count - 1;
+        raw.assets.push(SearchIndexAsset {
+            index_asset_idx: raw.assets.len(),
+            source_asset_idx: self.asset_cursor,
+            anim_path: entry.anim_path.clone(),
+            clip_name: active.clip.doc.name.clone(),
+            duration: active.clip.duration(),
+            looping: active.looping,
+            disable_reselection: entry.disable_reselection,
+            first_pose_idx: active.first_pose,
+            pose_count: count,
+            first_sample_idx: active.first_sample,
+            last_sample_idx,
+            first_sample_time: active.first_sample as f32 / sr,
+            last_sample_time: last_sample_idx as f32 / sr,
+        });
+    }
+
+    pub fn finish(mut self) -> ExtractedDatabaseRawFeatures {
+        debug_assert_eq!(self.asset_cursor, self.raw.db_doc.assets.len());
+        self.raw.average_speed = (self.speed_sum / self.raw.pose_meta.len().max(1) as f64) as f32;
+        self.raw.average_acceleration = (self.accel_sum / self.accel_samples.max(1) as f64) as f32;
+        self.raw
+    }
+}
+
+/// Synchronous extraction for native builds and offline tools.
+pub fn extract_database_raw_features(
+    db_doc: PoseSearchDatabaseDoc,
+    schema: CompiledSchema,
+    skeleton: &DojoSkeleton,
+    clips_by_anim_path: &HashMap<String, Arc<DanimClip>>,
+    db_path: String,
+    schema_path: String,
+) -> ExtractedDatabaseRawFeatures {
     #[cfg(not(target_arch = "wasm32"))]
-    let extract_time_ms = elapsed_ms(t_start);
-    #[cfg(target_arch = "wasm32")]
-    let extract_time_ms = 0.0;
-
-    ExtractedDatabaseRawFeatures {
-        db_path,
-        db_doc,
-        schema_path,
-        schema,
-        raw_features,
-        pose_meta,
-        assets,
-        clips_by_anim_path: used_clips,
-        active_assets,
-        average_speed: if num_poses > 0 {
-            (total_speed / num_poses as f64) as f32
-        } else {
-            0.0
-        },
-        max_speed,
-        average_acceleration: if accel_samples > 0 {
-            (total_accel / accel_samples as f64) as f32
-        } else {
-            0.0
-        },
-        max_acceleration: max_accel,
-        extract_time_ms,
-    }
+    let start = now_ms();
+    let mut extractor =
+        DatabaseFeatureExtractor::new(db_doc, schema, skeleton, db_path, schema_path);
+    while !extractor.advance(skeleton, clips_by_anim_path, usize::MAX) {}
+    let raw = extractor.finish();
+    #[cfg(not(target_arch = "wasm32"))]
+    let raw = ExtractedDatabaseRawFeatures {
+        extract_time_ms: elapsed_ms(start),
+        ..raw
+    };
+    raw
 }
 
 /// Computes single-database vector-norm L2 MAD deviations per normalization group.

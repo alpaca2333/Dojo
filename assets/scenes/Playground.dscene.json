@@ -663,9 +663,9 @@
       "enabled": true,
       "transform": {
         "position": [
-          1.4,
-          0.72,
-          6.4
+          1.4038,
+          0.7289,
+          6.4023
         ],
         "rotation": [
           0,
@@ -1118,31 +1118,6 @@
       ]
     },
     {
-      "id": "lightning_showcase",
-      "name": "Lightning Showcase",
-      "parentId": null,
-      "enabled": true,
-      "transform": {
-        "position": [
-          0,
-          0,
-          0
-        ],
-        "rotation": [
-          0,
-          0,
-          0
-        ],
-        "scale": [
-          1,
-          1,
-          1
-        ]
-      },
-      "components": [],
-      "prefab": "prefabs/LightningShowcase.dprefab.json"
-    },
-    {
       "id": "demo_sliding_gate",
       "name": "Demo Sliding Gate",
       "parentId": null,
@@ -1228,8 +1203,8 @@
       "enabled": true,
       "transform": {
         "position": [
-          -0.06,
-          0,
+          2.6373,
+          -0.1025,
           1.13
         ],
         "rotation": [
@@ -1289,6 +1264,46 @@
           "enabled": true,
           "props": {
             "vfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+            "autoPlay": true,
+            "previewInEdit": true,
+            "loop": true,
+            "playbackSpeed": 1,
+            "scale": 1,
+            "intensity": 1,
+            "seed": 1337,
+            "accentColor": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "vfx_dragonkick_trail",
+      "name": "VFX_DragonKick_Trail",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          5.3512,
+          1.5704,
+          8.1987
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "vfxPlayer",
+          "enabled": true,
+          "props": {
+            "vfx": "vfx/VFX_DragonKick_Trail.dvfx.json",
             "autoPlay": true,
             "previewInEdit": true,
             "loop": true,

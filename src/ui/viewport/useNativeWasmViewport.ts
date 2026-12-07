@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { DojoEngine, PlayState, WorkspaceMode } from '../../engine/DojoEngine';
 import type { LFPStyleSettings } from '../../engine/render/LFPStyleSettings';
+import type { ScreenMessageProgress } from '../../engine/ScreenMessageManager';
 import { InputKeyMask } from '../../engine/runtime/IDojoRuntimeBridge';
 import {
   ensureSharedNativeWasmHost,
@@ -9,6 +10,7 @@ import {
   isNativeWasmBackendEnabled,
 } from '../../engine/runtime/NativeWasmRuntimeBridge';
 import type { SceneDocument } from '../../engine/scene/SceneTypes';
+import { isDevNativeMenuBypass } from '../primitives/ContextMenu';
 
 export { getSharedNativeWasmHost, isNativeWasmBackendEnabled };
 
@@ -22,7 +24,28 @@ const VFX_PATHS = [
   'vfx/VFX_Qi_AAAAA.dvfx.json',
 ];
 
+const WASM_BOOT_MESSAGE_KEY = 'native_wasm_boot';
+const WEBGPU_START_WARNING_MS = 30_000;
 let sharedWasmBootPromise: Promise<void> | null = null;
+
+function dismissWasmBootMessageOnFirstTick(engine: DojoEngine): void {
+  // The bridge's Ready event is queued before Bevy starts its frame loop.
+  const warningTimer = window.setTimeout(() => {
+    engine.addScreenMessage('WebGPU has not started yet. See Console.', {
+      key: WASM_BOOT_MESSAGE_KEY,
+      severity: 'warning',
+      duration: 0,
+    });
+  }, WEBGPU_START_WARNING_MS);
+  const dismiss = () => {
+    if (engine.getSnapshot().frameTimeMs <= 0) return;
+    window.clearTimeout(warningTimer);
+    unsubscribe();
+    engine.removeScreenMessage(WASM_BOOT_MESSAGE_KEY);
+  };
+  const unsubscribe = engine.subscribe(dismiss);
+  dismiss();
+}
 
 function isTextInputFocused(): boolean {
   const el = document.activeElement;
@@ -31,6 +54,11 @@ function isTextInputFocused(): boolean {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if ((el as HTMLElement).isContentEditable) return true;
   return Boolean(el.closest('.cm-editor'));
+}
+
+function isPreviewMode(mode: WorkspaceMode): boolean {
+  return mode !== 'scene_editor' && mode !== 'prefab_editor' &&
+    mode !== 'playground' && mode !== 'script_editor';
 }
 
 function resolveViewportTarget(
@@ -77,11 +105,12 @@ export function useNativeWasmViewport(
   playStateRef.current = playState;
 
   const dragStateRef = useRef<{
-    active: boolean;
+    pointerId: number;
     button: number;
+    previewPan: boolean | null;
     lastX: number;
     lastY: number;
-  }>({ active: false, button: -1, lastX: 0, lastY: 0 });
+  } | null>(null);
   const gizmoDragRef = useRef(false);
   const lastHoverAxisRef = useRef<string | null>(null);
 
@@ -97,7 +126,18 @@ export function useNativeWasmViewport(
     wasmHost.attachToHost(hostEl);
 
     if (!sharedWasmBootPromise) {
+      const showProgress = (
+        text: string,
+        progress: ScreenMessageProgress = 'indeterminate',
+        detail?: string,
+      ) => engine.addScreenMessage(text, {
+        key: WASM_BOOT_MESSAGE_KEY,
+        duration: 0,
+        progress,
+        detail,
+      });
       sharedWasmBootPromise = (async () => {
+        showProgress('Preparing viewport…');
         const base = `${import.meta.env.BASE_URL}assets`;
         const prefabs: Array<{ path: string; doc: SceneDocument }> = [];
         for (const p of PREFAB_PATHS) {
@@ -157,9 +197,29 @@ export function useNativeWasmViewport(
           initialSessionId,
           prefabs,
           vfxDocs,
+          onLoadProgress: (progress) => {
+            if (progress.phase === 'download') {
+              const fraction = progress.fraction;
+              showProgress(
+                'Loading WASM…',
+                fraction,
+                fraction === undefined ? undefined : `${Math.round(fraction * 100)}%`,
+              );
+            } else if (progress.phase === 'compile') {
+              showProgress('Compiling WASM…');
+            } else {
+              showProgress('Starting WebGPU…');
+            }
+          },
         });
+        dismissWasmBootMessageOnFirstTick(engine);
       })().catch((err) => {
         sharedWasmBootPromise = null;
+        engine.addScreenMessage('Could not start the viewport. See Console.', {
+          key: WASM_BOOT_MESSAGE_KEY,
+          severity: 'error',
+          duration: 0,
+        });
         console.error('[NativeWasmViewport]', err);
       });
     } else {
@@ -229,6 +289,24 @@ export function useNativeWasmViewport(
       }
       if (isTextInputFocused()) return;
       const curMode = modeRef.current;
+      if (isPreviewMode(curMode)) {
+        if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        if (ev.code === 'KeyF') {
+          ev.preventDefault();
+          if (!ev.repeat) engine.resetPreviewCamera();
+        } else if (curMode === 'anim_editor' || curMode === 'motion_db_editor') {
+          if (ev.code === 'Space') {
+            // Leave Space activation to focused toolbar/menu controls.
+            if (ev.target instanceof Element && ev.target.closest('button, [role="button"], [role="menuitem"]')) return;
+            ev.preventDefault();
+            if (!ev.repeat) engine.togglePause();
+          } else if (ev.code === 'ArrowRight' || ev.code === 'ArrowLeft') {
+            ev.preventDefault();
+            engine.stepEditorFrames(ev.code === 'ArrowRight' ? 1 : -1);
+          }
+        }
+        return;
+      }
       const isLivePie =
         curMode === 'playground' ||
         ((curMode === 'scene_editor' || curMode === 'prefab_editor') &&
@@ -236,6 +314,7 @@ export function useNativeWasmViewport(
       if (!isLivePie) return;
       const isNewPress = !keysDown.has(ev.code);
       keysDown.add(ev.code);
+      wasmHost.setScriptKey(ev.code, true);
       let pressedMask = InputKeyMask.None;
       if (isNewPress && ev.code === 'Space') {
         pressedMask |= InputKeyMask.Jump;
@@ -253,16 +332,26 @@ export function useNativeWasmViewport(
     const onKeyUp = (ev: KeyboardEvent) => {
       if (!keysDown.has(ev.code)) return;
       keysDown.delete(ev.code);
+      wasmHost.setScriptKey(ev.code, false);
       emitKeyboardInput(InputKeyMask.None);
     };
 
+    const stopCameraDrag = (pointerId?: number) => {
+      const drag = dragStateRef.current;
+      if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return;
+      dragStateRef.current = null;
+      engine.setEditorCameraInteracting(false);
+    };
+
     const onWindowBlur = () => {
+      stopCameraDrag();
       if (gizmoDragRef.current) {
         gizmoDragRef.current = false;
         wasmHost.gizmoPointerCancel();
         engine.endGizmoDrag();
         hostEl.style.cursor = '';
       }
+      wasmHost.clearScriptKeys();
       if (keysDown.size === 0) return;
       keysDown.clear();
       emitKeyboardInput(InputKeyMask.None);
@@ -271,6 +360,8 @@ export function useNativeWasmViewport(
     const onPointerDown = (ev: PointerEvent) => {
       if (ev.pointerType === 'touch') return;
       if (ev.button !== 0 && ev.button !== 1 && ev.button !== 2) return;
+      const preview = isPreviewMode(modeRef.current);
+      if (preview && (dragStateRef.current || (ev.button === 2 && isDevNativeMenuBypass(ev)))) return;
       const isWorldEdit = isWorldEditActive();
       // In world edit mode, plain LMB first checks for an active 3D Transform Gizmo hit;
       // otherwise falls through to WorldEditorCore scene entity picking.
@@ -288,8 +379,9 @@ export function useNativeWasmViewport(
         return;
       }
       dragStateRef.current = {
-        active: true,
+        pointerId: ev.pointerId,
         button: ev.button,
+        previewPan: preview ? ev.button === 1 || (ev.button === 0 && ev.shiftKey) : null,
         lastX: ev.clientX,
         lastY: ev.clientY,
       };
@@ -305,13 +397,17 @@ export function useNativeWasmViewport(
         return;
       }
       const st = dragStateRef.current;
-      if (st.active) {
+      if (st) {
+        if (ev.pointerId !== st.pointerId) return;
         const dx = ev.clientX - st.lastX;
         const dy = ev.clientY - st.lastY;
         st.lastX = ev.clientX;
         st.lastY = ev.clientY;
-        if (st.button === 1 || (st.button === 0 && ev.shiftKey)) {
+        const pan = st.previewPan ?? (st.button === 1 || (st.button === 0 && ev.shiftKey));
+        if (pan) {
           wasmHost.pan(dx, dy);
+        } else if (st.previewPan !== null) {
+          engine.orbitEditorCamera(dx, dy);
         } else {
           wasmHost.orbit(-dx * 0.006, dy * 0.006);
         }
@@ -334,27 +430,27 @@ export function useNativeWasmViewport(
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (ev: PointerEvent) => {
       if (gizmoDragRef.current) {
         gizmoDragRef.current = false;
         wasmHost.gizmoPointerUp();
         engine.endGizmoDrag();
         hostEl.style.cursor = lastHoverAxisRef.current ? 'grab' : '';
       }
-      if (dragStateRef.current.active) {
-        dragStateRef.current.active = false;
-        engine.setEditorCameraInteracting(false);
-      }
+      stopCameraDrag(ev.pointerId);
     };
+
+    const onPointerCancel = (ev: PointerEvent) => stopCameraDrag(ev.pointerId);
 
     const onWheel = (ev: WheelEvent) => {
       ev.preventDefault();
-      wasmHost.zoom(ev.deltaY * 1.4);
+      wasmHost.zoom(isPreviewMode(modeRef.current) ? ev.deltaY : ev.deltaY * 1.4);
     };
 
     hostEl.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
     hostEl.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -364,6 +460,7 @@ export function useNativeWasmViewport(
       hostEl.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
       hostEl.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
@@ -375,11 +472,9 @@ export function useNativeWasmViewport(
       }
       lastHoverAxisRef.current = null;
       hostEl.style.cursor = '';
-      if (dragStateRef.current.active) {
-        dragStateRef.current.active = false;
-        engine.setEditorCameraInteracting(false);
-      }
+      stopCameraDrag();
       keysDown.clear();
+      wasmHost.clearScriptKeys();
       wasmHost.setInput({
         moveAxisX: 0,
         moveAxisY: 0,

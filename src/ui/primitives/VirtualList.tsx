@@ -1,5 +1,6 @@
 import React, {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -32,8 +33,29 @@ export interface VirtualListProps<T> {
    */
   revealKey?: React.Key | null;
   getKey?: (item: T, index: number) => React.Key;
+  /** Rows are memoized: replace changed items and include external state in the renderer's dependencies. */
   renderRow: (item: T, index: number) => React.ReactNode;
 }
+
+interface VirtualListRowProps<T> {
+  item: T;
+  index: number;
+  top: number;
+  height: number;
+  renderRow: VirtualListProps<T>['renderRow'];
+}
+
+function VirtualListRowInner<T>({ item, index, top, height, renderRow }: VirtualListRowProps<T>) {
+  return (
+    <div style={{ position: 'absolute', top, left: 0, right: 0, height }}>
+      {renderRow(item, index)}
+    </div>
+  );
+}
+
+// Adjacent windows mostly contain the same rows. Keep their JSX and event
+// handlers intact while scrolling; new item/renderer props still update them.
+const VirtualListRow = memo(VirtualListRowInner) as typeof VirtualListRowInner;
 
 function VirtualListInner<T>(
   {
@@ -186,18 +208,14 @@ function VirtualListInner<T>(
     const item = items[i];
     const key = getKey ? getKey(item, i) : i;
     rows.push(
-      <div
+      <VirtualListRow
         key={key}
-        style={{
-          position: 'absolute',
-          top: i * stride,
-          left: 0,
-          right: 0,
-          height: rowHeight,
-        }}
-      >
-        {renderRow(item, i)}
-      </div>,
+        item={item}
+        index={i}
+        top={i * stride}
+        height={rowHeight}
+        renderRow={renderRow}
+      />,
     );
   }
 

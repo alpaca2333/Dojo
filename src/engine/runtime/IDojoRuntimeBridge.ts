@@ -1,7 +1,7 @@
 import type { DebugFlags, EngineSnapshot, PlayState, WorkspaceMode } from '../DojoEngine';
 import type { MotionMatchingDebugSnapshot } from '../motionmatching/schema';
 import type { LFPStyleSettings } from '../render/LFPStyleSettings';
-import type { EntityTransformDoc, SceneDocument, Vec3Tuple } from '../scene/SceneTypes';
+import type { EntityDoc, EntityTransformDoc, SceneDocument, Vec3Tuple } from '../scene/SceneTypes';
 import type { GizmoMode, GizmoSpace, TouchGizmoDrag } from '../world/ViewportToolTypes';
 
 export type { GizmoMode, GizmoSpace, TouchGizmoDrag };
@@ -81,13 +81,22 @@ export interface ViewportInputFrame {
   keysPressedMask: number;
 }
 
-export interface PreviewActorTransformDoc {
+export interface PreviewActorClipDoc {
   id: string;
-  label?: string;
-  position: Vec3Tuple;
-  rotationDeg: Vec3Tuple;
-  colorHex?: string;
-  modelPath?: string;
+  clipPath: string;
+  firstSampleTime: number;
+  lastSampleTime: number;
+  colorHex: string;
+}
+
+export interface AnimationPreviewClipDoc {
+  clipPath: string;
+  durationSec: number;
+  looping: boolean;
+  extractRootMotion: boolean;
+  rootMotionAxes: [boolean, boolean, boolean];
+  hitboxes: Array<{ startSec: number; endSec: number; radius: number; bone: string | null; offset: Vec3Tuple }>;
+  sockets: Array<{ bone: string; offset: Vec3Tuple }>;
 }
 
 export interface PickCandidate {
@@ -95,11 +104,22 @@ export interface PickCandidate {
   distance: number;
 }
 
-export interface PieEntityTransformSync {
+export interface PieScriptTransform {
   entityId: string;
-  position: Vec3Tuple;
-  quaternion: [number, number, number, number];
-  scale: Vec3Tuple;
+  transform: EntityTransformDoc;
+}
+
+export interface PieScriptStep {
+  type: 'PieScriptStep';
+  runId: number;
+  dt: number;
+  elapsedTime: number;
+  moveAxisX: number;
+  moveAxisY: number;
+  keysDownMask: number;
+  keysPressedMask: number;
+  player: PieScriptTransform | null;
+  triggers: { entered: boolean; triggerEntityId: string; otherEntityId: string }[];
 }
 
 /**
@@ -109,8 +129,10 @@ export interface PieEntityTransformSync {
 export type RuntimeCommand =
   | { type: 'LoadScene'; sessionId: string; doc: SceneDocument }
   | { type: 'SetActiveViewport'; target: 'edit' | 'pie' | 'preview'; id: string }
-  | { type: 'EnterPlayMode'; sessionId: string }
+  | { type: 'EnterPlayMode'; sessionId: string; scriptRunId?: number }
   | { type: 'ExitPlayMode'; sessionId: string }
+  | { type: 'PieScriptsReady'; runId: number }
+  | { type: 'ApplyPieScriptTransforms'; runId: number; transforms: PieScriptTransform[] }
   | { type: 'SetPaused'; paused: boolean }
   | { type: 'SetTimeScale'; scale: number }
   | { type: 'SelectEntity'; sessionId: string; entityId: string | null }
@@ -126,15 +148,18 @@ export type RuntimeCommand =
   | { type: 'SetLfpStyle'; settings: Partial<LFPStyleSettings> }
   | { type: 'SetDebugFlags'; flags: Partial<DebugFlags> }
   | { type: 'ResetCamera' }
+  | { type: 'ResetPreviewCamera'; ownerId: string; distance?: number; pitch?: number }
   | { type: 'FocusEntity'; entityId: string }
   | { type: 'OrbitCamera'; deltaYaw: number; deltaPitch: number }
-  | { type: 'PanCamera'; deltaX: number; deltaY: number }
+  | { type: 'PanCamera'; deltaX: number; deltaY: number; viewportHeight?: number }
   | { type: 'ZoomCamera'; delta: number }
   | { type: 'PickEntityAt'; ndcX: number; ndcY: number; requestId: number }
   | { type: 'SpawnPreview'; ownerId: string; assetKind: string; assetPath: string }
   | { type: 'ReleasePreview'; ownerId: string }
   | { type: 'SeekPreview'; ownerId: string; timeSec: number }
-  | { type: 'SetPreviewActors'; ownerId: string; actors: PreviewActorTransformDoc[] }
+  | { type: 'SetPreviewModel'; ownerId: string; modelPath: string | null; rootBone: string }
+  | { type: 'SetAnimationPreview'; ownerId: string; clip: AnimationPreviewClipDoc | null }
+  | { type: 'SetPreviewActors'; ownerId: string; actors: PreviewActorClipDoc[]; timeSec: number }
   | { type: 'InvalidateAsset'; assetPath: string };
 
 /**
@@ -150,8 +175,8 @@ export type RuntimeEvent =
   | { type: 'EntityTransformCommitted'; sessionId: string; entityId: string; before: EntityTransformDoc; transform: EntityTransformDoc; transactionId: string }
   | { type: 'ConsoleLog'; level: 'info' | 'warn' | 'error'; channel: string; source: string; message: string; entityId?: string; scriptPath?: string; line?: number }
   | { type: 'PlayerPoseSummary'; position: Vec3Tuple; grounded: boolean }
-  | { type: 'TriggerOverlap'; sessionId: string; kind: 'enter' | 'exit'; triggerEntityId: string; otherEntityId: string }
-  | { type: 'PieEntitiesSync'; sessionId: string; elapsedTime: number; entities: PieEntityTransformSync[] }
+  | { type: 'PieScriptMount'; runId: number; entities: EntityDoc[] }
+  | PieScriptStep
   | { type: 'MotionMatchingSnapshot'; snapshot: MotionMatchingDebugSnapshot }
   | {
       type: 'MotionMatchingProgress';

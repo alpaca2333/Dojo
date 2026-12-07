@@ -2,9 +2,11 @@ import { dojoConsole } from '../ConsoleStore';
 import type { DebugFlags } from '../DojoEngine';
 import type { LFPStyleSettings } from '../render/LFPStyleSettings';
 import type { EntityTransformDoc, SceneDocument } from '../scene/SceneTypes';
+import { BrowserPieScripts } from './BrowserPieScripts';
 import {
   PickCandidate,
-  PreviewActorTransformDoc,
+  AnimationPreviewClipDoc,
+  PreviewActorClipDoc,
   resolveRuntimeBackendFromUrl,
   RuntimeCommand,
   RuntimeEvent,
@@ -13,7 +15,7 @@ import {
 } from './IDojoRuntimeBridge';
 
 interface DojoWasmExports {
-  default: (moduleOrPath?: unknown) => Promise<unknown>;
+  default: (options?: { module_or_path: Response }) => Promise<unknown>;
   dojo_wasm_version: () => string;
   dojo_wasm_gizmo_hit_test?: (ndcX: number, ndcY: number) => string;
   dojo_wasm_register_prefab: (relPath: string, docJson: string) => void;
@@ -82,6 +84,53 @@ interface PendingPickEntry {
 const NATIVE_WGPU_CANVAS_ID = 'dojo-native-wgpu-canvas';
 const MAX_PENDING_COMMANDS = 256;
 
+type WasmLoadProgress =
+  | { phase: 'download'; fraction?: number }
+  | { phase: 'compile' }
+  | { phase: 'renderer' };
+
+async function fetchWasmWithProgress(
+  report: (progress: WasmLoadProgress) => void,
+): Promise<Response> {
+  const url = new URL('../wasm/pkg/dojo_web_bg.wasm', import.meta.url);
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`WASM download failed (HTTP ${response.status})`);
+  if (!response.body) return response;
+
+  // Fetch yields decoded chunks; a compressed response's Content-Length is not comparable.
+  const encoding = response.headers.get('Content-Encoding');
+  const length = Number(response.headers.get('Content-Length'));
+  const total = response.type === 'basic' && (!encoding || encoding === 'identity') && length > 0
+    ? length
+    : undefined;
+  let loaded = 0;
+  let lastPercent = 0;
+  let lastUpdate = performance.now();
+  if (total !== undefined) report({ phase: 'download', fraction: 0 });
+
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (total !== undefined) {
+        loaded += chunk.byteLength;
+        const percent = Math.min(100, Math.floor(loaded * 100 / total));
+        const now = performance.now();
+        if (percent !== lastPercent && now - lastUpdate >= 80) {
+          lastPercent = percent;
+          lastUpdate = now;
+          report({ phase: 'download', fraction: percent / 100 });
+        }
+      }
+      controller.enqueue(chunk);
+    },
+    flush() {
+      report({ phase: 'compile' });
+    },
+  }));
+  // Forward the stream and MIME type so wasm-bindgen can keep compiling during download.
+  const contentType = response.headers.get('Content-Type');
+  return new Response(body, { headers: contentType ? { 'Content-Type': contentType } : undefined });
+}
+
 function normalizeAssetRelPath(relPath: string): string {
   return relPath.trim().replace(/^\/+/, '').replace(/^assets\//, '');
 }
@@ -138,6 +187,8 @@ export class NativeWasmViewportHost {
   private lastW = 0;
   private lastH = 0;
   private nextPickRequestId = 1;
+  private nextScriptRunId = 1;
+  private pieScriptRun: { id: number; sessionId: string; host?: BrowserPieScripts } | null = null;
   private readonly pendingCommands: RuntimeCommand[] = [];
   private readonly pendingPicks = new Map<number, PendingPickEntry>();
   private readonly pendingPrefabs = new Map<string, SceneDocument>();
@@ -260,6 +311,7 @@ export class NativeWasmViewportHost {
       initialSessionId?: string;
       prefabs?: ReadonlyArray<{ path: string; doc: SceneDocument }>;
       vfxDocs?: ReadonlyArray<{ path: string; docJson: string }>;
+      onLoadProgress?: (progress: WasmLoadProgress) => void;
     } = {},
   ): Promise<void> {
     if (this.disposed) return;
@@ -267,9 +319,16 @@ export class NativeWasmViewportHost {
     this.attachToHost(hostEl);
 
     try {
+      const report = options.onLoadProgress;
+      report?.({ phase: 'download' });
       const mod = (await import('../wasm/pkg/dojo_web.js')) as unknown as DojoWasmExports;
-      await mod.default();
+      if (report && !this.wasm) {
+        await mod.default({ module_or_path: await fetchWasmWithProgress(report) });
+      } else {
+        await mod.default();
+      }
       if (this.disposed) return;
+      report?.({ phase: 'renderer' });
       this.wasm = mod;
       const baseUrl = (options.assetsBaseUrl ?? this.assetsBaseUrl).replace(/\/+$/, '');
       this.assetsBaseUrl = baseUrl;
@@ -442,8 +501,13 @@ export class NativeWasmViewportHost {
         });
 
         // [1/4] Fetch Chooser -> 35 .dmm.json -> .dnorm.json -> 4 .dschema.json
-        const chooserRes = await fetch(`${base}/${DEFAULT_MOTION_CHOOSER_PATH}`);
-        if (!chooserRes.ok || this.disposed) return;
+        const fetchRequired = async (path: string) => {
+          const response = await fetch(`${base}/${path}`);
+          if (!response.ok) throw new Error(`${path} (HTTP ${response.status})`);
+          return response;
+        };
+        const chooserRes = await fetchRequired(DEFAULT_MOTION_CHOOSER_PATH);
+        if (this.disposed) return;
         const chooserJson = await chooserRes.text();
         if (this.disposed) return;
         wasm.dojo_wasm_register_mm_chooser?.(DEFAULT_MOTION_CHOOSER_PATH, chooserJson);
@@ -469,8 +533,7 @@ export class NativeWasmViewportHost {
 
         await runWithConcurrency(initialDbPaths, MOTION_FETCH_CONCURRENCY, async (dbPath) => {
           if (this.disposed) return;
-          const res = await fetch(`${base}/${dbPath}`);
-          if (!res.ok || this.disposed) return;
+          const res = await fetchRequired(dbPath);
           const text = await res.text();
           if (this.disposed) return;
           wasm.dojo_wasm_register_mm_database?.(dbPath, text);
@@ -491,8 +554,7 @@ export class NativeWasmViewportHost {
         const extraDbPaths: string[] = [];
         for (const normPath of normSetPaths) {
           if (this.disposed) return;
-          const res = await fetch(`${base}/${normPath}`);
-          if (!res.ok || this.disposed) return;
+          const res = await fetchRequired(normPath);
           const text = await res.text();
           if (this.disposed) return;
           wasm.dojo_wasm_register_mm_norm_set?.(normPath, text);
@@ -508,8 +570,7 @@ export class NativeWasmViewportHost {
         if (extraDbPaths.length > 0) {
           await runWithConcurrency(extraDbPaths, MOTION_FETCH_CONCURRENCY, async (dbPath) => {
             if (this.disposed) return;
-            const res = await fetch(`${base}/${dbPath}`);
-            if (!res.ok || this.disposed) return;
+            const res = await fetchRequired(dbPath);
             const text = await res.text();
             if (this.disposed) return;
             wasm.dojo_wasm_register_mm_database?.(dbPath, text);
@@ -527,8 +588,7 @@ export class NativeWasmViewportHost {
         // Fetch all 4 unique PoseSearchSchemas
         await runWithConcurrency(Array.from(schemaPaths), MOTION_FETCH_CONCURRENCY, async (sp) => {
           if (this.disposed) return;
-          const res = await fetch(`${base}/${sp}`);
-          if (!res.ok || this.disposed) return;
+          const res = await fetchRequired(sp);
           const text = await res.text();
           if (this.disposed) return;
           wasm.dojo_wasm_register_mm_schema?.(sp, text);
@@ -548,15 +608,17 @@ export class NativeWasmViewportHost {
           label: `[2/4] Downloading Clips 0/${totalClips}`,
         });
 
-        // [2/4] Stream-fetch all 717 unique .danim clips with bounded concurrency (16)
+        // Keep fewer raw .danim buffers in flight on touch devices, without changing the library.
+        const clipConcurrency = globalThis.matchMedia?.('(pointer: coarse)').matches
+          ? 4
+          : MOTION_FETCH_CONCURRENCY;
         let completedClips = 0;
         let loadedBytes = 0;
         let lastProgressAt = 0;
 
-        await runWithConcurrency(uniqueClips, MOTION_FETCH_CONCURRENCY, async (clipPath) => {
+        await runWithConcurrency(uniqueClips, clipConcurrency, async (clipPath) => {
           if (this.disposed) return;
-          const res = await fetch(`${base}/${clipPath}`);
-          if (!res.ok || this.disposed) return;
+          const res = await fetchRequired(clipPath);
           const buf = await res.arrayBuffer();
           if (this.disposed) return;
           const bytes = new Uint8Array(buf);
@@ -587,10 +649,10 @@ export class NativeWasmViewportHost {
           type: 'MotionMatchingProgress',
           phase: 'extracting',
           progress: 0.55,
-          completed: 0,
+          completed: loadedDbs,
           total: loadedDbs,
           loadedBytes,
-          label: `[3/4] Extracting Features 0/${loadedDbs} DBs`,
+          label: '[3/4] Preparing feature extraction…',
         });
         wasm.dojo_wasm_commit_mm_source?.(DEFAULT_MOTION_CHOOSER_PATH);
       } catch (err) {
@@ -673,11 +735,49 @@ export class NativeWasmViewportHost {
   }
 
   public enterPlayMode(sessionId: string): void {
-    this.sendCommand({ type: 'EnterPlayMode', sessionId });
+    if (this.disposed) return;
+    this.pieScriptRun?.host?.dispose();
+    const id = this.nextScriptRunId++;
+    this.pieScriptRun = { id, sessionId };
+    this.sendCommand({ type: 'EnterPlayMode', sessionId, scriptRunId: id });
   }
 
   public exitPlayMode(sessionId: string): void {
+    if (this.pieScriptRun?.sessionId === sessionId) {
+      this.pieScriptRun.host?.dispose();
+      this.pieScriptRun = null;
+    }
     this.sendCommand({ type: 'ExitPlayMode', sessionId });
+  }
+
+  public setScriptKey(code: string, down: boolean): void {
+    this.pieScriptRun?.host?.setKey(code, down);
+  }
+
+  public clearScriptKeys(): void {
+    this.pieScriptRun?.host?.clearKeys();
+  }
+
+  private handlePieScriptEvent(ev: Extract<RuntimeEvent, { type: 'PieScriptMount' | 'PieScriptStep' }>): void {
+    const run = this.pieScriptRun;
+    if (!run || run.id !== ev.runId) return;
+    if (ev.type === 'PieScriptStep') {
+      run.host?.step(ev);
+      return;
+    }
+    if (run.host) return;
+    const host = new BrowserPieScripts(ev.entities, (transforms) => {
+      if (this.pieScriptRun === run) {
+        this.sendCommandNow({ type: 'ApplyPieScriptTransforms', runId: run.id, transforms });
+      }
+    });
+    run.host = host;
+    void host.start().catch((error) => {
+      if (this.pieScriptRun !== run) return;
+      dojoConsole.error('script-runtime', 'BrowserPieScripts', `Failed to start browser scripts: ${String(error)}`);
+    }).finally(() => {
+      if (this.pieScriptRun === run) this.sendCommandNow({ type: 'PieScriptsReady', runId: run.id });
+    });
   }
 
   public setPaused(paused: boolean): void {
@@ -769,8 +869,16 @@ export class NativeWasmViewportHost {
     this.sendCommand({ type: 'SeekPreview', ownerId, timeSec });
   }
 
-  public setPreviewActors(ownerId: string, actors: PreviewActorTransformDoc[]): void {
-    this.sendCommand({ type: 'SetPreviewActors', ownerId, actors });
+  public setPreviewModel(ownerId: string, modelPath: string | null, rootBone: string): void {
+    this.sendCommand({ type: 'SetPreviewModel', ownerId, modelPath, rootBone });
+  }
+
+  public setAnimationPreview(ownerId: string, clip: AnimationPreviewClipDoc | null): void {
+    this.sendCommand({ type: 'SetAnimationPreview', ownerId, clip });
+  }
+
+  public setPreviewActors(ownerId: string, actors: PreviewActorClipDoc[], timeSec: number): void {
+    this.sendCommand({ type: 'SetPreviewActors', ownerId, actors, timeSec });
   }
 
   public pickEntity(ndcX: number, ndcY: number, timeoutMs = 1500): Promise<PickCandidate[]> {
@@ -795,8 +903,8 @@ export class NativeWasmViewportHost {
     this.sendCommand({ type: 'OrbitCamera', deltaYaw, deltaPitch });
   }
 
-  public pan(deltaX: number, deltaY: number): void {
-    this.sendCommand({ type: 'PanCamera', deltaX, deltaY });
+  public pan(deltaX: number, deltaY: number, viewportHeight?: number): void {
+    this.sendCommand({ type: 'PanCamera', deltaX, deltaY, viewportHeight });
   }
 
   public zoom(delta: number): void {
@@ -805,6 +913,10 @@ export class NativeWasmViewportHost {
 
   public resetCamera(): void {
     this.sendCommand({ type: 'ResetCamera' });
+  }
+
+  public resetPreviewCamera(ownerId: string, distance?: number, pitch?: number): void {
+    this.sendCommand({ type: 'ResetPreviewCamera', ownerId, distance, pitch });
   }
 
   public readTelemetry(): Float32Array {
@@ -831,7 +943,9 @@ export class NativeWasmViewportHost {
           try {
             const events = JSON.parse(raw) as RuntimeEvent[];
             for (const ev of events) {
-              if (ev.type === 'PickResult') {
+              if (ev.type === 'PieScriptMount' || ev.type === 'PieScriptStep') {
+                this.handlePieScriptEvent(ev);
+              } else if (ev.type === 'PickResult') {
                 const pending = this.pendingPicks.get(ev.requestId);
                 if (pending) {
                   clearTimeout(pending.timer);
@@ -862,6 +976,8 @@ export class NativeWasmViewportHost {
 
   public dispose(): void {
     this.disposed = true;
+    this.pieScriptRun?.host?.dispose();
+    this.pieScriptRun = null;
     if (this.pollRafId) {
       cancelAnimationFrame(this.pollRafId);
       this.pollRafId = 0;

@@ -974,8 +974,9 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             const appName = (body.name || 'DojoGame').replace(/[^a-zA-Z0-9_-]/g, '');
             const outRel = body.outDir || 'dist-native';
 
-            const relCli = path.join(projectRoot, 'target/release/dojo-cli');
-            const dbgCli = path.join(projectRoot, 'target/debug/dojo-cli');
+            const exeSuffix = process.platform === 'win32' ? '.exe' : '';
+            const relCli = path.join(projectRoot, `target/release/dojo-cli${exeSuffix}`);
+            const dbgCli = path.join(projectRoot, `target/debug/dojo-cli${exeSuffix}`);
             const usePrebuilt = fs.existsSync(relCli)
               ? relCli
               : fs.existsSync(dbgCli)
@@ -999,14 +1000,40 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
                   appName,
                 ];
 
+            // Windows 使用 `;` 分隔 PATH，且 home 目录来自 USERPROFILE，不能直接拼 unix 风格前缀。
+            const cargoHome =
+              process.env.CARGO_HOME ??
+              path.join(
+                process.env.HOME ?? process.env.USERPROFILE ?? '',
+                '.cargo',
+              );
+            const cargoBin = path.join(cargoHome, 'bin');
+            const envPath = [
+              ...(fs.existsSync(cargoBin) ? [cargoBin] : []),
+              process.env.PATH ?? process.env.Path ?? '',
+            ]
+              .filter(Boolean)
+              .join(path.delimiter);
+
             const proc = spawnSync(cmd, args, {
               cwd: projectRoot,
               encoding: 'utf8',
+              // cargo 首次编译输出可达数百 KB，默认 1MB 上限会触发 ENOBUFS 让导出假失败。
+              maxBuffer: 64 * 1024 * 1024,
               env: {
                 ...process.env,
-                PATH: `${process.env.HOME ?? ''}/.cargo/bin:${process.env.PATH ?? ''}`,
+                PATH: envPath,
+                Path: envPath,
               },
             });
+
+            if (proc.error) {
+              sendJson(res, 500, {
+                ok: false,
+                error: `${cmd} 启动失败：${proc.error.message}`,
+              });
+              return;
+            }
 
             if (proc.status !== 0) {
               sendJson(res, 500, {
@@ -1019,6 +1046,10 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
               ok: true,
               outDir: outRel,
               appName,
+              binaryName:
+                process.platform === 'win32' && !outRel.endsWith('.app')
+                  ? `${appName}.exe`
+                  : appName,
               output: (proc.stdout || '').trim(),
             });
             return;

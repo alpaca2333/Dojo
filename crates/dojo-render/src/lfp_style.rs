@@ -7,6 +7,7 @@ use bevy::{
     render::render_resource::{AsBindGroup, ShaderRef, ShaderType},
 };
 use dojo_schema::{parse_hex_color_srgb, LfpStyleSettingsDoc, SkyPreset};
+use std::collections::HashMap;
 
 pub type LfpStyleMaterial = ExtendedMaterial<StandardMaterial, LfpStyleExtension>;
 
@@ -201,6 +202,8 @@ fn upgrade_standard_materials_to_lfp(
     global: Res<LfpStyleGlobalSettings>,
     std_mats: Res<Assets<StandardMaterial>>,
     mut lfp_mats: ResMut<Assets<LfpStyleMaterial>>,
+    mut material_events: EventReader<AssetEvent<StandardMaterial>>,
+    mut upgraded: Local<HashMap<AssetId<StandardMaterial>, Handle<LfpStyleMaterial>>>,
     query: Query<
         (
             Entity,
@@ -214,6 +217,11 @@ fn upgrade_standard_materials_to_lfp(
         ),
     >,
 ) {
+    for event in material_events.read() {
+        if let AssetEvent::Removed { id } | AssetEvent::Modified { id } = event {
+            upgraded.remove(id);
+        }
+    }
     if query.is_empty() {
         return;
     }
@@ -225,13 +233,20 @@ fn upgrade_standard_materials_to_lfp(
             if std_mat.unlit {
                 continue;
             }
-            let mut base = std_mat.clone();
-            // Match Three.js DojoWorld `normalizeRoughnessToLFP: true` for glTF characters
-            base.perceptual_roughness = 0.6;
-            let lfp_handle = lfp_mats.add(ExtendedMaterial {
-                base,
-                extension: LfpStyleExtension { uniform },
-            });
+            // Scene instances share the source material. Preserve that sharing after upgrading
+            // (in particular, a PSDB comparison can instantiate hundreds of skins).
+            let lfp_handle = upgraded
+                .entry(handle.0.id())
+                .or_insert_with(|| {
+                    let mut base = std_mat.clone();
+                    // Match legacy glTF `normalizeRoughnessToLFP: true`.
+                    base.perceptual_roughness = 0.6;
+                    lfp_mats.add(ExtendedMaterial {
+                        base,
+                        extension: LfpStyleExtension { uniform },
+                    })
+                })
+                .clone();
             commands
                 .entity(entity)
                 .remove::<MeshMaterial3d<StandardMaterial>>()

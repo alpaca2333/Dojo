@@ -8,6 +8,7 @@ import {
   SceneDocument,
   SceneValidationIssue,
   getComponentOverrideKey,
+  getPrefabComponentKey,
 } from './SceneTypes';
 
 export interface ResolvedEntityDoc extends EntityDoc {
@@ -56,6 +57,23 @@ function applyTransformPatch(
   return out;
 }
 
+/** New addresses take priority over legacy script-path and component-type aliases. */
+export function indexPrefabComponentTargets(components: readonly ComponentDoc[]): Map<string, ComponentDoc> {
+  const targets = new Map<string, ComponentDoc>();
+  for (const component of components) {
+    const key = getPrefabComponentKey(component);
+    if (!targets.has(key)) targets.set(key, component);
+  }
+  for (const component of components) {
+    const key = getComponentOverrideKey(component);
+    if (!targets.has(key)) targets.set(key, component);
+  }
+  for (const component of components) {
+    if (!targets.has(component.type)) targets.set(component.type, component);
+  }
+  return targets;
+}
+
 function mergeComponentsWithOverrides(
   baseComponents: readonly ComponentDoc[],
   extraComponents: readonly ComponentDoc[],
@@ -67,43 +85,48 @@ function mergeComponentsWithOverrides(
     props: c.props ? structuredClone(c.props) : {},
   }));
 
-  // Append or merge extra scene-level components attached directly to prefab instance
+  // An explicitly attached script with its own ID is a separate component, even at the same path.
+  const byKey = new Map<string, ComponentDoc>();
+  for (const component of result) {
+    const key = getPrefabComponentKey(component);
+    if (!byKey.has(key)) byKey.set(key, component);
+  }
   for (const extra of extraComponents) {
-    const key = getComponentOverrideKey(extra);
-    const existingIdx = result.findIndex(
-      (c) => getComponentOverrideKey(c) === key,
-    );
-    if (existingIdx >= 0) {
-      const target = result[existingIdx];
+    const key = getPrefabComponentKey(extra);
+    const target = byKey.get(key);
+    if (target) {
       target.enabled = extra.enabled ?? target.enabled;
       target.props = { ...(target.props ?? {}), ...(extra.props ?? {}) };
       for (const propKey of Object.keys(extra.props ?? {})) {
         overriddenFields.add(`comp.${key}.${propKey}`);
       }
     } else {
-      result.push({
-        ...extra,
-        props: extra.props ? structuredClone(extra.props) : {},
-      });
+      const added = { ...extra, props: extra.props ? structuredClone(extra.props) : {} };
+      result.push(added);
+      byKey.set(key, added);
       overriddenFields.add(`comp.${key}`);
     }
   }
 
-  // Apply sparse overrides map
   if (componentOverrides) {
-    for (const [compKey, propPatch] of Object.entries(componentOverrides)) {
-      const target = result.find(
-        (c) => getComponentOverrideKey(c) === compKey || c.type === compKey,
-      );
-      if (!target) continue;
-      if (!target.props) target.props = {};
-      for (const [propKey, val] of Object.entries(propPatch)) {
-        if (propKey === '__enabled') {
-          target.enabled = Boolean(val);
-        } else {
-          target.props[propKey] = structuredClone(val);
+    const targets = indexPrefabComponentTargets(result);
+    const patches = Object.entries(componentOverrides).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    for (const exact of [false, true]) {
+      for (const [key, propPatch] of patches) {
+        const target = targets.get(key);
+        if (!target) continue;
+        const address = getPrefabComponentKey(target);
+        if ((key === address) !== exact) continue;
+        for (const [propKey, val] of Object.entries(propPatch)) {
+          if (propKey === '__enabled') {
+            target.enabled = Boolean(val);
+          } else {
+            Object.defineProperty(target.props ??= {}, propKey, {
+              value: structuredClone(val), enumerable: true, writable: true, configurable: true,
+            });
+          }
+          overriddenFields.add(`comp.${address}.${propKey}`);
         }
-        overriddenFields.add(`comp.${getComponentOverrideKey(target)}.${propKey}`);
       }
     }
   }
@@ -254,13 +277,12 @@ export function resolveScenePrefabs(
       transform: structuredClone(entity.transform),
       prefab: prefabPath,
       overrides: entity.overrides ? structuredClone(entity.overrides) : undefined,
-      components: remapEntityRefs(
-        mergeComponentsWithOverrides(
-          prefabRoot.components,
-          entity.components,
-          entity.overrides?.self?.components,
-          rootOverridden,
-        ),
+      // Remap inherited references only. Local components/overrides use IDs in the owning document.
+      components: mergeComponentsWithOverrides(
+        remapEntityRefs(prefabRoot.components),
+        entity.components,
+        entity.overrides?.self?.components,
+        rootOverridden,
       ),
       sourcePrefabPath: prefabPath,
       prefabInstanceRootId: entity.id,
@@ -362,12 +384,12 @@ export function computeEntityOverridePatch(
 
   const baseCompMap = new Map<string, ComponentDoc>();
   for (const c of baseEntity.components) {
-    baseCompMap.set(getComponentOverrideKey(c), c);
+    baseCompMap.set(getPrefabComponentKey(c), c);
   }
 
   const compOverrides: Record<string, Record<string, unknown>> = {};
   for (const c of editedEntity.components) {
-    const key = getComponentOverrideKey(c);
+    const key = getPrefabComponentKey(c);
     const baseC = baseCompMap.get(key);
     const diffProps: Record<string, unknown> = {};
     if (baseC) {
@@ -407,10 +429,46 @@ export function setPrefabOverrideValue(
     instanceEntity.overrides = {};
   }
   const overrides: PrefabOverridesDoc = instanceEntity.overrides;
-  const bucket: EntityOverridePatch = targetChildId
-    ? ((overrides.children ??= {}), (overrides.children[targetChildId] ??= {}))
-    : (overrides.self ??= {});
-  bucket.components ??= {};
-  bucket.components[componentKey] ??= {};
-  bucket.components[componentKey][propKey] = structuredClone(value);
+  const bucket: EntityOverridePatch = targetChildId === null
+    ? (overrides.self ??= {})
+    : Object.hasOwn(overrides.children ?? {}, targetChildId)
+      ? overrides.children![targetChildId]
+      : (overrides.children = { ...overrides.children, [targetChildId]: {} })[targetChildId];
+  const patch = Object.hasOwn(bucket.components ?? {}, componentKey) ? bucket.components![componentKey] : undefined;
+  bucket.components = {
+    ...bucket.components,
+    [componentKey]: { ...patch, [propKey]: structuredClone(value) },
+  };
+}
+
+export function getPrefabComponentOverrides(instance: EntityDoc, childId: string | null): EntityOverridePatch['components'] {
+  return (childId === null ? instance.overrides?.self : instance.overrides?.children?.[childId])?.components;
+}
+
+export function revertPrefabOverrideValue(
+  instance: EntityDoc,
+  childId: string | null,
+  componentKeys: readonly string[],
+  propKey: string,
+): boolean {
+  const overrides = instance.overrides;
+  const bucket = childId === null ? overrides?.self : overrides?.children?.[childId];
+  const components = bucket?.components;
+  if (!overrides || !bucket || !components) return false;
+  let changed = false;
+  for (const key of componentKeys) {
+    if (!Object.hasOwn(components, key) || !Object.hasOwn(components[key], propKey)) continue;
+    delete components[key][propKey];
+    if (Object.keys(components[key]).length === 0) delete components[key];
+    changed = true;
+  }
+  if (!changed) return false;
+  if (Object.keys(components).length === 0) delete bucket.components;
+  if (Object.keys(bucket).length === 0) {
+    if (childId === null) delete overrides.self;
+    else delete overrides.children![childId];
+  }
+  if (overrides.children && Object.keys(overrides.children).length === 0) delete overrides.children;
+  if (Object.keys(overrides).length === 0) delete instance.overrides;
+  return true;
 }

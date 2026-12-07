@@ -8,25 +8,19 @@ import React, {
 } from 'react';
 import type { DockviewApi } from 'dockview-react';
 import { AssetEditorProps } from './types';
+import { useAssetEditorLifecycle } from './useAssetEditorLifecycle';
 import {
-  LifecycleSignal,
-  PreviewActivationContext,
-  useAssetEditorLifecycle,
-} from './useAssetEditorLifecycle';
-import { DojoEngine } from '../../engine/DojoEngine';
+  createProceduralMannequinAsset,
+  DojoEngine,
+  type DojoCharacterAsset,
+} from '../../engine/DojoEngine';
 import { useEngineSelector } from '../../engine/useEngineSelector';
-import {
-  MAX_MULTI_PREVIEW_ACTORS,
-  MultiPreviewActorSpec,
-  QuatLike,
-  Vec3Like,
-} from '../../engine/preview/PreviewTypes';
+import type { MultiPreviewActorSpec } from '../../engine/preview/PreviewTypes';
 import {
   AssetEntry,
   dojoAssetManager,
 } from '../../engine/assets/DojoAssetManager';
 import { DojoAnimClip } from '../../engine/anim/AnimClip';
-import { DojoSkeleton } from '../../engine/anim/Skeleton';
 import {
   IndexedPoseMetadata,
   PoseSearchDatabaseAssetEntry,
@@ -38,11 +32,8 @@ import {
   buildPoseSearchIndex,
   compilePoseSearchSchema,
   createDefaultPoseSearchSchema,
-  drawAssetTrajectoryDebug,
-  drawFeatureVectorDebug,
   generateMotionId,
   getMultiPreviewColor,
-  sampleClipRootTransformPlain,
 } from '../../engine/motionmatching/schema';
 import {
   DockPanelDef,
@@ -77,123 +68,6 @@ import {
 import { RichTooltip } from '../primitives/RichTooltip';
 import { VirtualList, VirtualListHandle } from '../primitives/VirtualList';
 import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
-
-const _tmpStartPos: Vec3Like = { x: 0, y: 0, z: 0 };
-const _tmpStartRot: QuatLike = { x: 0, y: 0, z: 0, w: 1 };
-const _tmpSamplePos: Vec3Like = { x: 0, y: 0, z: 0 };
-const _tmpSampleRot: QuatLike = { x: 0, y: 0, z: 0, w: 1 };
-
-function invertUnitQuat(q: QuatLike): QuatLike {
-  const lenSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
-  if (lenSq < 1e-12) return { x: 0, y: 0, z: 0, w: 1 };
-  const inv = 1 / lenSq;
-  return { x: -q.x * inv, y: -q.y * inv, z: -q.z * inv, w: q.w * inv };
-}
-
-function multiplyNormalizeQuat(a: QuatLike, b: QuatLike): QuatLike {
-  const x = a.x * b.w + a.w * b.x + a.y * b.z - a.z * b.y;
-  const y = a.y * b.w + a.w * b.y + a.z * b.x - a.x * b.z;
-  const z = a.z * b.w + a.w * b.z + a.x * b.y - a.y * b.x;
-  const w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z;
-  const len = Math.hypot(x, y, z, w);
-  if (len < 1e-12) return { x: 0, y: 0, z: 0, w: 1 };
-  const inv = 1 / len;
-  return { x: x * inv, y: y * inv, z: z * inv, w: w * inv };
-}
-
-function rotateSubVec3(a: Vec3Like, b: Vec3Like, q: QuatLike): Vec3Like {
-  const vx = a.x - b.x;
-  const vy = a.y - b.y;
-  const vz = a.z - b.z;
-  const tx = 2 * (q.y * vz - q.z * vy);
-  const ty = 2 * (q.z * vx - q.x * vz);
-  const tz = 2 * (q.x * vy - q.y * vx);
-  return {
-    x: vx + q.w * tx + (q.y * tz - q.z * ty),
-    y: vy + q.w * ty + (q.z * tx - q.x * tz),
-    z: vz + q.w * tz + (q.x * ty - q.y * tx),
-  };
-}
-
-function buildMultiPreviewActorSpec(
-  entry: PoseSearchDatabaseAssetEntry,
-  indexAsset: SearchIndexAsset,
-  index: PoseSearchIndex,
-  skeleton: DojoSkeleton,
-  colorHex: number,
-): MultiPreviewActorSpec | null {
-  const clip = index.clipsByAnimPath.get(indexAsset.animPath);
-  if (!clip) return null;
-
-  sampleClipRootTransformPlain(
-    clip,
-    skeleton,
-    indexAsset.firstSampleTime,
-    _tmpStartPos,
-    _tmpStartRot,
-  );
-  const startRootPos: Vec3Like = {
-    x: _tmpStartPos.x,
-    y: _tmpStartPos.y,
-    z: _tmpStartPos.z,
-  };
-  const invStartRootRot = invertUnitQuat(_tmpStartRot);
-
-  const count = indexAsset.poseCount;
-  const trajectoryTimes = new Float32Array(count);
-  const trajectoryPoseIndices = new Int32Array(count);
-  const trajectoryPoints: Vec3Like[] = new Array(count);
-  const trajectoryFacings: QuatLike[] = new Array(count);
-  const trajectorySpeeds = new Float32Array(count);
-  const trajectoryBlockTransitions: boolean[] = new Array(count);
-
-  for (let k = 0; k < count; k++) {
-    const poseIdx = indexAsset.firstPoseIdx + k;
-    const meta = index.poseMetadata[poseIdx];
-    trajectoryTimes[k] = meta.time;
-    trajectoryPoseIndices[k] = poseIdx;
-    trajectorySpeeds[k] = meta.speed;
-    trajectoryBlockTransitions[k] = meta.blockTransition;
-
-    sampleClipRootTransformPlain(
-      clip,
-      skeleton,
-      meta.time,
-      _tmpSamplePos,
-      _tmpSampleRot,
-    );
-    trajectoryPoints[k] = rotateSubVec3(
-      _tmpSamplePos,
-      startRootPos,
-      invStartRootRot,
-    );
-    trajectoryFacings[k] = multiplyNormalizeQuat(
-      invStartRootRot,
-      _tmpSampleRot,
-    );
-  }
-
-  return {
-    id: entry.id,
-    clip,
-    clipName: indexAsset.clipName,
-    firstSampleTime: indexAsset.firstSampleTime,
-    lastSampleTime: indexAsset.lastSampleTime,
-    looping: indexAsset.looping,
-    colorHex,
-    indexAssetIdx: indexAsset.indexAssetIdx,
-    firstPoseIdx: indexAsset.firstPoseIdx,
-    poseCount: count,
-    trajectoryTimes,
-    trajectoryPoseIndices,
-    trajectoryPoints,
-    trajectoryFacings,
-    trajectorySpeeds,
-    trajectoryBlockTransitions,
-    startRootPos,
-    invStartRootRot,
-  };
-}
 
 interface PlaybackSlice {
   paused: boolean;
@@ -303,20 +177,25 @@ export function MotionDbEditorView({
   const [addClipPath, setAddClipPath] = useState<string>('');
 
   const posesListRef = useRef<VirtualListHandle | null>(null);
-  const dbDocRef = useRef<PoseSearchDatabaseDoc | null>(null);
+  const dbDocRef = useRef(dbDoc);
   dbDocRef.current = dbDoc;
-  const indexRef = useRef<PoseSearchIndex | null>(null);
-  indexRef.current = index;
+  const previewModelRef = useRef<DojoCharacterAsset | null>(null);
+  const modelRevision = useRef(0);
+  const indexRevision = useRef(0);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
   const syncIntentRef = useRef<SyncIntent>({
     resetPlayTime: true,
     autoPlay: false,
   });
   const savedPlayTimeRef = useRef(0);
   const savedPausedRef = useRef(true);
-  const lastPushedRef = useRef<{
-    index: PoseSearchIndex | null;
-    selection: unknown;
-  }>({ index: null, selection: null });
+  const lastPushedRef = useRef<readonly MultiPreviewActorSpec[] | null>(null);
+
+  useEffect(() => () => {
+    ++modelRevision.current;
+    ++indexRevision.current;
+  }, [asset.path]);
 
   const schemaEntries = useMemo(
     () => catalog.entries.filter((e) => e.kind === 'pose_schema'),
@@ -363,25 +242,20 @@ export function MotionDbEditorView({
   );
 
   const rebuildIndexFromDoc = useCallback(
-    async (
-      nextDb: PoseSearchDatabaseDoc,
-      overrideSchema?: PoseSearchSchemaDoc,
-    ) => {
-      const skel = engine.getPreviewSkeleton();
+    async (nextDb: PoseSearchDatabaseDoc) => {
+      const skel = previewModelRef.current?.skeleton;
       if (!skel) return null;
+      const revision = ++indexRevision.current;
       setBuilding(true);
       try {
-        let sDoc = overrideSchema;
-        if (!sDoc) {
-          try {
-            sDoc = nextDb.schemaPath
-              ? await dojoAssetManager.loadPoseSchema(nextDb.schemaPath)
-              : createDefaultPoseSearchSchema();
-          } catch {
-            sDoc = createDefaultPoseSearchSchema();
-          }
+        let sDoc: PoseSearchSchemaDoc;
+        try {
+          sDoc = nextDb.schemaPath
+            ? await dojoAssetManager.loadPoseSchema(nextDb.schemaPath)
+            : createDefaultPoseSearchSchema();
+        } catch {
+          sDoc = createDefaultPoseSearchSchema();
         }
-        setSchemaDoc(sDoc);
         const compiled = compilePoseSearchSchema(sDoc);
 
         const uniquePaths = Array.from(
@@ -403,37 +277,16 @@ export function MotionDbEditorView({
           }),
         );
 
+        if (revision !== indexRevision.current) return null;
         const built = buildPoseSearchIndex(nextDb, compiled, skel, clipsByPath);
+        setSchemaDoc(sDoc);
         setIndex(built);
         return built;
       } finally {
-        setBuilding(false);
+        if (revision === indexRevision.current) setBuilding(false);
       }
     },
-    [engine],
-  );
-
-  const ensurePreviewModelMounted = useCallback(
-    async (modelPath: string | undefined, signal: LifecycleSignal) => {
-      const targetPath = modelPath ?? '';
-      const mountedPath = engine.getPreviewAssetPath() ?? '';
-      if (targetPath === mountedPath) return;
-      if (targetPath) {
-        try {
-          const model = await engine.loadModel(targetPath);
-          if (!signal.cancelled) {
-            engine.mountPreviewCharacter(model, false);
-          }
-        } catch {
-          if (!signal.cancelled) {
-            engine.resetPreviewToProceduralMannequin(false);
-          }
-        }
-      } else {
-        engine.resetPreviewToProceduralMannequin(false);
-      }
-    },
-    [engine],
+    [],
   );
 
   // O(1) lookup maps derived from dbDoc & index
@@ -485,133 +338,38 @@ export function MotionDbEditorView({
 
   const previewSelection = useMemo(() => {
     const colorCssByEntryId = new Map<string, string>();
-    const items: Array<{
-      entry: PoseSearchDatabaseAssetEntry;
-      indexAsset: SearchIndexAsset;
-      colorHex: number;
-      colorCss: string;
-    }> = [];
-    let totalIndexedSelected = 0;
-
-    if (dbDoc && index) {
-      for (let i = 0; i < selectedEntries.length; i++) {
-        const entry = selectedEntries[i];
-        const srcIdx = sourceIdxByEntryId.get(entry.id);
-        if (srcIdx === undefined) continue;
-        const idxAsset = indexAssetBySourceIdx.get(srcIdx);
-        if (!idxAsset) continue;
-        totalIndexedSelected++;
-        if (items.length < MAX_MULTI_PREVIEW_ACTORS) {
-          const palette = getMultiPreviewColor(items.length);
-          colorCssByEntryId.set(entry.id, palette.css);
-          items.push({
-            entry,
-            indexAsset: idxAsset,
-            colorHex: palette.hex,
-            colorCss: palette.css,
-          });
-        }
+    const actors: MultiPreviewActorSpec[] = [];
+    let poseCount = 0;
+    if (index) {
+      for (const entry of selectedEntries) {
+        const sourceIndex = sourceIdxByEntryId.get(entry.id);
+        const indexed = sourceIndex === undefined ? undefined : indexAssetBySourceIdx.get(sourceIndex);
+        if (!entry.enabled || !indexed || indexed.animPath !== entry.animPath) continue;
+        const clip = index.clipsByAnimPath.get(indexed.animPath);
+        if (!clip) continue;
+        const palette = getMultiPreviewColor(actors.length);
+        colorCssByEntryId.set(entry.id, palette.css);
+        poseCount += indexed.poseCount;
+        actors.push({
+          id: entry.id,
+          clip,
+          clipPath: indexed.animPath,
+          firstSampleTime: indexed.firstSampleTime,
+          lastSampleTime: indexed.lastSampleTime,
+          colorHex: palette.hex,
+        });
       }
     }
-
-    return {
-      items,
-      colorCssByEntryId,
-      totalIndexedSelected,
-      overflowCount: Math.max(0, totalIndexedSelected - items.length),
-    };
-  }, [dbDoc, index, selectedEntries, sourceIdxByEntryId, indexAssetBySourceIdx]);
-
-  const previewSelectionRef = useRef(previewSelection);
-  previewSelectionRef.current = previewSelection;
+    return { actors, colorCssByEntryId, poseCount };
+  }, [index, selectedEntries, sourceIdxByEntryId, indexAssetBySourceIdx]);
 
   const pushMultiClipsToPreview = useCallback(
-    (options: { resetPlayTime: boolean; autoPlay?: boolean; seekTime?: number }) => {
-      const idx = indexRef.current;
-      const sel = previewSelectionRef.current;
-      const skel = engine.getPreviewSkeleton();
-      if (!idx || !skel || sel.items.length === 0) {
-        engine.clearPreviewMultiClips();
-        lastPushedRef.current = { index: idx, selection: sel };
-        return;
-      }
-
-      const specs: MultiPreviewActorSpec[] = [];
-      for (let i = 0; i < sel.items.length; i++) {
-        const item = sel.items[i];
-        const spec = buildMultiPreviewActorSpec(
-          item.entry,
-          item.indexAsset,
-          idx,
-          skel,
-          item.colorHex,
-        );
-        if (spec) specs.push(spec);
-      }
-
-      engine.setPreviewMultiClips(specs, options);
-      lastPushedRef.current = { index: idx, selection: sel };
+    (actors: MultiPreviewActorSpec[], options: SyncIntent) => {
+      engine.setPreviewMultiClips(actors, options);
+      lastPushedRef.current = actors;
     },
     [engine],
   );
-
-  const attachMultiDebugOverlay = useCallback(() => {
-    engine.setPreviewMultiDebugOverlay((debugDraw, actors) => {
-      const idx = indexRef.current;
-      if (!idx || idx.numPoses === 0 || actors.length === 0) return;
-
-      const flags = engine.debugFlags;
-      const isMulti = actors.length > 1;
-      const sphereSegs = actors.length > 12 ? 5 : isMulti ? 6 : 10;
-
-      for (let i = 0; i < actors.length; i++) {
-        const actor = actors[i];
-        const spec = actor.spec;
-
-        if (
-          flags.showMMTrajectory ||
-          flags.showMMSpeedGraph ||
-          flags.showMMBlockTransition
-        ) {
-          drawAssetTrajectoryDebug(debugDraw, {
-            points: spec.trajectoryPoints,
-            facings: spec.trajectoryFacings,
-            speeds: spec.trajectorySpeeds,
-            blockTransitions: spec.trajectoryBlockTransitions,
-            currentPos: actor.worldPos,
-            currentQuat: actor.worldQuat,
-            colorHex: spec.colorHex,
-            heightOffset: 0.025,
-            drawPath: flags.showMMTrajectory,
-            drawSpeedGraph: flags.showMMSpeedGraph,
-            drawBlockTransition: flags.showMMBlockTransition,
-          });
-        }
-
-        if (
-          flags.showMMPoseFeatures &&
-          actor.currentPoseIdx >= 0 &&
-          actor.currentPoseIdx < idx.numPoses
-        ) {
-          const vec = idx.getPoseVectorSlice(actor.currentPoseIdx);
-          drawFeatureVectorDebug(
-            debugDraw,
-            idx.schema,
-            vec,
-            actor.worldPos,
-            actor.worldQuat,
-            {
-              drawTrajectory: flags.showMMTrajectory,
-              drawPoseBones: flags.showMMPoseFeatures,
-              overrideColorHex: isMulti ? spec.colorHex : undefined,
-              heightOffset: 0.045,
-              sphereSegs,
-            },
-          );
-        }
-      }
-    });
-  }, [engine]);
 
   const handleSave = useCallback(async () => {
     if (!dbDoc || saving) return;
@@ -641,38 +399,49 @@ export function MotionDbEditorView({
       const loadedDb = await dojoAssetManager.loadMotionDatabase(asset.path);
       if (signal.cancelled) return;
 
-      await ensurePreviewModelMounted(loadedDb.previewModelPath, signal);
+      let model: DojoCharacterAsset | undefined;
+      if (loadedDb.previewModelPath) {
+        try {
+          model = await engine.loadModel(loadedDb.previewModelPath);
+        } catch (err) {
+          if (!signal.cancelled) onToast(`Preview model unavailable: ${String(err)}`, 'error');
+        }
+      }
       if (signal.cancelled) return;
+      previewModelRef.current = model ?? createProceduralMannequinAsset();
 
-      const firstId = loadedDb.assets[0]?.id ?? null;
       syncIntentRef.current = { resetPlayTime: true, autoPlay: false };
-      lastPushedRef.current = { index: null, selection: null };
+      lastPushedRef.current = null;
       setDbDoc(loadedDb);
-      setSelectedAssetIds(firstId ? new Set([firstId]) : new Set());
-      setPrimaryAssetId(firstId);
-      setAnchorAssetId(firstId);
       setDirty(false);
       onDirtyChange(asset.path, false);
-
-      await rebuildIndexFromDoc(loadedDb);
+      const built = await rebuildIndexFromDoc(loadedDb);
+      if (signal.cancelled) return;
+      const firstIndexed = built?.assets[0];
+      const firstId = firstIndexed ? loadedDb.assets[firstIndexed.sourceAssetIdx]?.id : undefined;
+      setSelectedAssetIds(firstId ? new Set([firstId]) : new Set());
+      setPrimaryAssetId(firstId ?? null);
+      setAnchorAssetId(firstId ?? null);
     },
-    onActivate: async (ctx: PreviewActivationContext, signal) => {
-      // Returned from Playground while still owning AssetPreviewScene: 0ms instant resume!
-      if (ctx.resumed) return;
-
+    onActivate: (ctx) => {
+      if (previewModelRef.current) engine.mountPreviewCharacter(previewModelRef.current, true);
       if (!ctx.isInitialActivation) {
-        await ensurePreviewModelMounted(dbDocRef.current?.previewModelPath, signal);
-        if (signal.cancelled) return;
-        pushMultiClipsToPreview({
-          resetPlayTime: false,
-          seekTime: savedPlayTimeRef.current,
-          autoPlay: !savedPausedRef.current,
-        });
+        const changed = lastPushedRef.current !== previewSelection.actors;
+        const intent = changed ? syncIntentRef.current : { resetPlayTime: false };
+        const restore = {
+          ...intent,
+          seekTime: intent.seekTime ?? (intent.resetPlayTime ? 0 : savedPlayTimeRef.current),
+          autoPlay: intent.autoPlay ?? !savedPausedRef.current,
+        };
+        if (building) {
+          lastPushedRef.current = null;
+          syncIntentRef.current = restore;
+        } else {
+          syncIntentRef.current = { resetPlayTime: false };
+          pushMultiClipsToPreview(previewSelection.actors, restore);
+        }
       }
-      attachMultiDebugOverlay();
-      if (!ctx.restoredCamera) {
-        engine.resetPreviewCamera(5.2, 0.42);
-      }
+      if (!ctx.restoredCamera) engine.resetPreviewCamera(5.2, 0.42);
     },
     onDeactivate: () => {
       savedPlayTimeRef.current = engine.getPreviewCurrentTime();
@@ -687,23 +456,13 @@ export function MotionDbEditorView({
     },
   });
 
-  // Sync selection or index changes -> AssetPreviewScene multi-actor pool (skips redundant tab re-activations)
+  // Send only complete index selections; the runtime owns actor poses and the shared clock.
   useEffect(() => {
-    if (!isActive || !loaded) return;
-    if (
-      lastPushedRef.current.index === index &&
-      lastPushedRef.current.selection === previewSelection
-    ) {
-      return;
-    }
+    if (!isActive || !loaded || building || lastPushedRef.current === previewSelection.actors) return;
     const intent = syncIntentRef.current;
     syncIntentRef.current = { resetPlayTime: false };
-    pushMultiClipsToPreview({
-      resetPlayTime: intent.resetPlayTime,
-      autoPlay: intent.autoPlay,
-      seekTime: intent.seekTime,
-    });
-  }, [isActive, loaded, index, previewSelection, pushMultiClipsToPreview]);
+    pushMultiClipsToPreview(previewSelection.actors, intent);
+  }, [isActive, loaded, building, previewSelection.actors, pushMultiClipsToPreview]);
 
   const mutateDb = useCallback(
     (updater: (prev: PoseSearchDatabaseDoc) => PoseSearchDatabaseDoc) => {
@@ -827,26 +586,23 @@ export function MotionDbEditorView({
 
   const handleChangePreviewModel = useCallback(
     async (modelPath: string) => {
-      mutateDb((p) => ({ ...p, previewModelPath: modelPath }));
-      if (!modelPath) {
-        engine.resetPreviewToProceduralMannequin(true);
-      } else {
-        try {
-          const m = await engine.loadModel(modelPath);
-          engine.mountPreviewCharacter(m, true);
-        } catch (err) {
-          onToast(
-            `Model load failed: ${err instanceof Error ? err.message : String(err)}`,
-            'error',
-          );
+      const revision = ++modelRevision.current;
+      try {
+        const model = modelPath ? await engine.loadModel(modelPath) : createProceduralMannequinAsset();
+        if (revision !== modelRevision.current || !dbDocRef.current) return;
+        const nextDb = { ...dbDocRef.current, previewModelPath: modelPath };
+        previewModelRef.current = model;
+        if (isActiveRef.current && engine.getPreviewOwnerId() === asset.path) {
+          engine.mountPreviewCharacter(model, true);
         }
-      }
-      if (dbDoc) {
+        mutateDb(() => nextDb);
         syncIntentRef.current = { resetPlayTime: false };
-        void rebuildIndexFromDoc({ ...dbDoc, previewModelPath: modelPath });
+        void rebuildIndexFromDoc(nextDb);
+      } catch (err) {
+        if (revision === modelRevision.current) onToast(`Model load failed: ${String(err)}`, 'error');
       }
     },
-    [dbDoc, engine, mutateDb, onToast, rebuildIndexFromDoc],
+    [asset.path, engine, mutateDb, onToast, rebuildIndexFromDoc],
   );
 
   const handleToggleAssetEnabled = useCallback(
@@ -877,13 +633,7 @@ export function MotionDbEditorView({
     setSelectedAssetIds(next);
     setPrimaryAssetId(filteredDbAssets[0].id);
     setAnchorAssetId(filteredDbAssets[0].id);
-    if (filteredDbAssets.length > MAX_MULTI_PREVIEW_ACTORS) {
-      onToast(
-        `Selected ${filteredDbAssets.length} clips (previewing first ${MAX_MULTI_PREVIEW_ACTORS} actors & trajectories)`,
-        'info',
-      );
-    }
-  }, [filteredDbAssets, onToast]);
+  }, [filteredDbAssets]);
 
   const handleCollapseToSingle = useCallback(() => {
     const keepId =
@@ -1175,7 +925,6 @@ export function MotionDbEditorView({
     }
 
     const selCount = selectedAssetIds.size;
-    const isCapped = previewSelection.overflowCount > 0;
 
     return (
       <div className="dojo-panel-surface">
@@ -1211,14 +960,9 @@ export function MotionDbEditorView({
 
         <div className="dojo-mm-selection-bar">
           <span className="dojo-mono">
-            {isCapped ? (
-              <span style={{ color: 'var(--orange-400)' }}>
-                {previewSelection.items.length}/{selCount} drawn (cap{' '}
-                {MAX_MULTI_PREVIEW_ACTORS})
-              </span>
-            ) : (
-              `${selCount} selected`
-            )}
+            {selCount} selected
+            {!building && previewSelection.actors.length < selCount &&
+              ` · ${previewSelection.actors.length} previewable`}
           </span>
           <span className="dojo-mm-selection-bar-actions">
             <RichTooltip simpleText="Select all filtered clips (Ctrl/Cmd+A)">
@@ -1272,8 +1016,8 @@ export function MotionDbEditorView({
     loading,
     dbDoc,
     selectedAssetIds.size,
-    previewSelection.items.length,
-    previewSelection.overflowCount,
+    previewSelection.actors.length,
+    building,
     addClipPath,
     animOptions,
     assetFilter,
@@ -1497,13 +1241,7 @@ export function MotionDbEditorView({
     renderPoseRow,
   ]);
 
-  const selectedTotalPoses = useMemo(() => {
-    let total = 0;
-    for (let i = 0; i < previewSelection.items.length; i++) {
-      total += previewSelection.items[i].indexAsset.poseCount;
-    }
-    return total;
-  }, [previewSelection.items]);
+  const selectedTotalPoses = previewSelection.poseCount;
 
   const renderDetailsPanel = useCallback(() => {
     if (loading || !dbDoc) {
@@ -1631,12 +1369,8 @@ export function MotionDbEditorView({
           >
             <PropertyRow label="Preview Actors" readonly>
               <TelemetryValue
-                value={
-                  previewSelection.overflowCount > 0
-                    ? `${previewSelection.items.length} / ${previewSelection.totalIndexedSelected} (cap ${MAX_MULTI_PREVIEW_ACTORS})`
-                    : `${previewSelection.items.length} active`
-                }
-                tone={previewSelection.overflowCount > 0 ? 'yellow' : 'blue'}
+                value={`${previewSelection.actors.length} active`}
+                tone="blue"
               />
             </PropertyRow>
             <PropertyRow label="Preview Poses" readonly>
@@ -2009,9 +1743,7 @@ export function MotionDbEditorView({
     dbDoc,
     selectedEntries,
     selectedAssetIds,
-    previewSelection.items.length,
-    previewSelection.totalIndexedSelected,
-    previewSelection.overflowCount,
+    previewSelection.actors.length,
     selectedTotalPoses,
     schemaOptions,
     schemaEntries,

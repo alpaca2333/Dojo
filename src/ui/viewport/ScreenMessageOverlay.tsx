@@ -71,10 +71,10 @@ export const ScreenMessageOverlay = memo(function ScreenMessageOverlay({
   return (
     <div className="dojo-screen-messages" aria-live="polite">
       {messages.map((msg) => {
-        const hasProgress = typeof msg.progress === 'number';
-        const pct = hasProgress
-          ? Math.round(Math.max(0, Math.min(1, msg.progress!)) * 1000) / 10
-          : 0;
+        const hasProgress = msg.progress !== undefined;
+        const pct = typeof msg.progress === 'number'
+          ? Math.round(msg.progress * 1000) / 10
+          : undefined;
         return (
           <div
             key={msg.id}
@@ -98,11 +98,12 @@ export const ScreenMessageOverlay = memo(function ScreenMessageOverlay({
                 role="progressbar"
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-valuenow={Math.round(pct)}
+                aria-label={msg.text}
+                aria-valuenow={pct === undefined ? undefined : Math.round(pct)}
               >
                 <div
-                  className="dojo-screen-message-progress-fill"
-                  style={{ width: `${pct}%` }}
+                  className={`dojo-screen-message-progress-fill${pct === undefined ? ' is-indeterminate' : ''}`}
+                  style={pct === undefined ? undefined : { width: `${pct}%` }}
                 />
               </div>
             )}

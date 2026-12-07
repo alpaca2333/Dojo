@@ -65,35 +65,50 @@ fn merge_components_with_overrides(
     overridden: &mut HashSet<String>,
 ) -> Vec<ComponentDoc> {
     let mut result = base_components.to_vec();
+    let mut targets = HashMap::new();
+    for (index, component) in result.iter().enumerate() {
+        targets.entry(component.prefab_key()).or_insert(index);
+    }
 
     for extra in extra_components {
-        let key = extra.override_key();
-        if let Some(target) = result.iter_mut().find(|c| c.override_key() == key) {
+        let key = extra.prefab_key();
+        if let Some(&index) = targets.get(&key) {
+            let target = &mut result[index];
             target.enabled = extra.enabled;
             for (pk, pv) in &extra.props {
                 target.props.insert(pk.clone(), pv.clone());
                 overridden.insert(format!("comp.{key}.{pk}"));
             }
         } else {
+            targets.insert(key.clone(), result.len());
             result.push(extra.clone());
             overridden.insert(format!("comp.{key}"));
         }
     }
 
     if let Some(ov_map) = component_overrides {
-        for (comp_key, prop_patch) in ov_map {
-            if let Some(target) = result
-                .iter_mut()
-                .find(|c| c.override_key() == *comp_key || c.kind == *comp_key)
-            {
-                let resolved_key = target.override_key();
-                for (pk, pv) in prop_patch {
-                    if pk == "__enabled" {
-                        target.enabled = pv.as_bool().unwrap_or(true);
-                    } else {
-                        target.props.insert(pk.clone(), pv.clone());
+        for (index, component) in result.iter().enumerate() {
+            targets.entry(component.override_key()).or_insert(index);
+        }
+        for (index, component) in result.iter().enumerate() {
+            targets.entry(component.kind.clone()).or_insert(index);
+        }
+        for exact in [false, true] {
+            for (comp_key, prop_patch) in ov_map {
+                if let Some(&index) = targets.get(comp_key) {
+                    let target = &mut result[index];
+                    let address = target.prefab_key();
+                    if (comp_key == &address) != exact {
+                        continue;
                     }
-                    overridden.insert(format!("comp.{resolved_key}.{pk}"));
+                    for (pk, pv) in prop_patch {
+                        if pk == "__enabled" {
+                            target.enabled = pv.as_bool().unwrap_or(true);
+                        } else {
+                            target.props.insert(pk.clone(), pv.clone());
+                        }
+                        overridden.insert(format!("comp.{address}.{pk}"));
+                    }
                 }
             }
         }
@@ -275,14 +290,13 @@ where
             .and_then(|o| o.self_override())
             .and_then(|s| s.components.as_ref());
 
-        let merged_components = remap_entity_refs(
-            merge_components_with_overrides(
-                &prefab_root.entity.components,
-                &entity.components,
-                self_comp_overrides,
-                &mut root_overridden,
-            ),
-            &id_map,
+        // Only inherited props use IDs relative to the referenced prefab.
+        let source_components = remap_entity_refs(prefab_root.entity.components.clone(), &id_map);
+        let merged_components = merge_components_with_overrides(
+            &source_components,
+            &entity.components,
+            self_comp_overrides,
+            &mut root_overridden,
         );
 
         let root_tags = if !entity.tags.is_empty() {
@@ -373,6 +387,61 @@ where
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn resolves_sparse_instance_props_and_legacy_script_aliases() {
+        use serde_json::json;
+
+        let script = "scripts/Door.ts";
+        let source: SceneDocument = serde_json::from_value(json!({
+            "version": 1, "kind": "prefab", "name": "Gate",
+            "entities": [
+                { "id": "gate", "name": "Gate", "components": [
+                    { "type": "script", "id": "gate_script", "script": script, "props": { "target": "door" } }
+                ] },
+                { "id": "door", "name": "Door", "parentId": "gate", "components": [
+                    { "type": "script", "id": "first", "script": script, "props": { "height": 2 } },
+                    { "type": "script", "id": "second", "script": script, "props": { "height": 3 } }
+                ] }
+            ]
+        }))
+        .unwrap();
+        let scene: SceneDocument = serde_json::from_value(json!({
+            "version": 1, "kind": "scene", "name": "Scene",
+            "entities": [
+                { "id": "gate_a", "name": "Gate A", "prefab": "gate.dprefab.json", "overrides": {
+                    "self": { "components": { "script:gate_script": { "target": "door" } } },
+                    "children": { "door": { "components": {
+                        "scripts/Door.ts": { "height": 8 },
+                        "script:first": { "height": 9 },
+                        "script:second": { "height": 5 }
+                    } } }
+                } },
+                { "id": "gate_b", "name": "Gate B", "prefab": "gate.dprefab.json" },
+                { "id": "door", "name": "External Scene Door" }
+            ]
+        }))
+        .unwrap();
+        let result = resolve_scene_prefabs(&scene, &|path| {
+            (path == "gate.dprefab.json").then(|| source.clone())
+        });
+        assert!(result.issues.is_empty());
+        let components = |id: &str| {
+            &result
+                .entities
+                .iter()
+                .find(|e| e.entity.id == id)
+                .unwrap()
+                .entity
+                .components
+        };
+        assert_eq!(components("gate_a")[0].prop_str("target"), Some("door"));
+        assert_eq!(components("gate_b")[0].prop_str("target"), Some("gate_b/door"));
+        assert_eq!(components("gate_a/door")[0].prop_f32("height", 0.0), 9.0);
+        assert_eq!(components("gate_a/door")[1].prop_f32("height", 0.0), 5.0);
+        assert_eq!(components("gate_b/door")[0].prop_f32("height", 0.0), 2.0);
+        assert_eq!(components("gate_b/door")[1].prop_f32("height", 0.0), 3.0);
+    }
 
     #[test]
     fn resolves_playground_scene_and_prefabs() {

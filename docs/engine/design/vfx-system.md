@@ -233,6 +233,13 @@ Dojo 主体采用 `LFPStyleMaterial` 赛璐璐硬阴影着色与 `LFPStylePipeli
   - `DojoWorld(mode = 'headless')` 下自动跳过 GPU Buffer/材质构建，仅运行确定性时间轴与生命周期状态推进，保障 `npm run verify:scene` 可校验 VFX 触发、时长与销毁行为；
   - **相机源与渲染相机一致**：Billboard / Stretched Billboard / `facing: 'camera'` Ribbon 的朝向依赖传给 `VfxWorldRuntime.update(dt, camera)` 的相机。PIE 带玩家时实际渲染相机是 `SpringArmCamera`（不同于 `DojoWorld.activeCamera`，后者可能停留在编辑器相机），因此 `DojoWorld.vfxCamera` 提供按帧覆盖（缺省回落 `activeCamera`），由 `DojoEngine` 在 PIE 玩家分支每帧指向 `springArm.camera`；否则特效面片会朝错误方向偏转（表现为「不面朝镜头」）。
 
+#### 4.4 Rust / Bevy 的加法面片批次
+
+- **背景**：WASM 初版把每颗粒子同步为一个 Bevy 实体和独立材质。`VFX_DragonKick_Trail` 的 `SpawnPerUnit` 在拖动时会增加活跃粒子，进而放大材质更新与绘制调用。旧版 Three.js 对同类粒子使用实例批次。
+- **方案**：在 `crates/dojo-runtime/src/vfx_bridge.rs` 中，加法混合、无折射的普通 billboard 每层使用一个材质和动态网格；`crates/dojo-render/src/vfx_particle_batch.rs` 复用顶点/索引容量，在顶点属性中传递逐粒子的 HDR 色、透明度、溶解、遮罩和 UV 参数。网格以发射器为原点，每帧写入当前活跃四边形和包围盒；粒子模拟、世界空间拖尾、资产格式和数量上限不变。
+- **取舍与范围**：同一批内的加法混合不要求逐粒子排序；与其他透明对象的排序使用发射器位置作为代表。非加法、折射及其他粒子渲染模式保留原有路径。该优化用于场景、PIE 和资产预览共享的 VFX 渲染，不降低粒子数或分辨率。
+- **验证**：Chromium 离屏 WebGPU 中移动龙腾踢发射器，约 130 颗活跃粒子的火焰和火星由逐粒子调用降为两次批次绘制。该验证测绘制调用，不代表实机 FPS。
+
 ### 取舍与原因
 - 动作/风格化游戏同屏活跃粒子通常在 500~5,000 量级，SoA CPU 更新耗时 `< 0.5ms`，换取了**精确 Seek、Headless 测试、Ribbon 顶点生成、Rapier 物理碰撞、SubEmitter 与 TS 过程化层无缝协作**等远超纯 GPU 粒子的工程收益。
 - 通过 `blitFramebuffer` 解析深度而非增加独立 Depth Prepass，避免了场景几何体绘制开销翻倍，且未开启深度特效时零额外消耗。

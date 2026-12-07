@@ -1,4 +1,4 @@
-use crate::scene::{EntityTransformDoc, LfpStyleSettingsDoc, SceneDocument, Vec3Tuple};
+use crate::scene::{EntityDoc, EntityTransformDoc, LfpStyleSettingsDoc, SceneDocument, Vec3Tuple};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,12 +34,18 @@ pub struct DebugFlagsPatch {
     pub show_sockets: Option<bool>,
     pub show_capsule: Option<bool>,
     pub show_root_motion_trail: Option<bool>,
+    #[serde(rename = "showIKRays", alias = "showIkRays")]
     pub show_ik_rays: Option<bool>,
     pub show_foot_lock_debug: Option<bool>,
+    #[serde(rename = "showMMTrajectory", alias = "showMmTrajectory")]
     pub show_mm_trajectory: Option<bool>,
+    #[serde(rename = "showMMPoseFeatures", alias = "showMmPoseFeatures")]
     pub show_mm_pose_features: Option<bool>,
+    #[serde(rename = "showMMChooserDebug", alias = "showMmChooserDebug")]
     pub show_mm_chooser_debug: Option<bool>,
+    #[serde(rename = "showMMSpeedGraph", alias = "showMmSpeedGraph")]
     pub show_mm_speed_graph: Option<bool>,
+    #[serde(rename = "showMMBlockTransition", alias = "showMmBlockTransition")]
     pub show_mm_block_transition: Option<bool>,
 }
 
@@ -82,21 +88,46 @@ fn default_preview_actor_color() -> String {
     "#3b82f6".to_string()
 }
 
-/// Multi-actor preview descriptor (up to 50 actors for `MotionDbEditor`).
+/// A PSDB entry plays its indexed sample range on the session's preview model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PreviewActorTransformDoc {
+pub struct PreviewActorClipDoc {
     pub id: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub position: Vec3Tuple,
-    #[serde(default)]
-    pub rotation_deg: Vec3Tuple,
+    pub clip_path: String,
+    pub first_sample_time: f32,
+    pub last_sample_time: f32,
     #[serde(default = "default_preview_actor_color")]
     pub color_hex: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_path: Option<String>,
+}
+
+/// Editable single-clip playback settings; the sampled tracks still come from the `.danim` asset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimationPreviewClipDoc {
+    pub clip_path: String,
+    pub duration_sec: f32,
+    pub looping: bool,
+    pub extract_root_motion: bool,
+    pub root_motion_axes: [bool; 3], // XZ, Y, yaw
+    pub hitboxes: Vec<PreviewHitboxDoc>,
+    pub sockets: Vec<PreviewSocketDoc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSocketDoc {
+    pub bone: String,
+    pub offset: Vec3Tuple,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewHitboxDoc {
+    pub start_sec: f32,
+    pub end_sec: f32,
+    pub radius: f32,
+    pub bone: Option<String>,
+    pub offset: Vec3Tuple,
 }
 
 /// 1:1 Rust mirror of TypeScript `RuntimeCommand` in `src/engine/runtime/IDojoRuntimeBridge.ts`.
@@ -114,9 +145,20 @@ pub enum RuntimeCommand {
         id: String,
     },
     #[serde(rename_all = "camelCase")]
-    EnterPlayMode { session_id: String },
+    EnterPlayMode {
+        session_id: String,
+        #[serde(default)]
+        script_run_id: Option<u32>,
+    },
     #[serde(rename_all = "camelCase")]
     ExitPlayMode { session_id: String },
+    #[serde(rename_all = "camelCase")]
+    PieScriptsReady { run_id: u32 },
+    #[serde(rename_all = "camelCase")]
+    ApplyPieScriptTransforms {
+        run_id: u32,
+        transforms: Vec<PieScriptTransform>,
+    },
     #[serde(rename_all = "camelCase")]
     SetPaused { paused: bool },
     #[serde(rename_all = "camelCase")]
@@ -152,11 +194,24 @@ pub enum RuntimeCommand {
     SetDebugFlags { flags: DebugFlagsPatch },
     ResetCamera,
     #[serde(rename_all = "camelCase")]
+    ResetPreviewCamera {
+        owner_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<f32>,
+    },
+    #[serde(rename_all = "camelCase")]
     FocusEntity { entity_id: String },
     #[serde(rename_all = "camelCase")]
     OrbitCamera { delta_yaw: f32, delta_pitch: f32 },
     #[serde(rename_all = "camelCase")]
-    PanCamera { delta_x: f32, delta_y: f32 },
+    PanCamera {
+        delta_x: f32,
+        delta_y: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewport_height: Option<f32>,
+    },
     #[serde(rename_all = "camelCase")]
     ZoomCamera { delta: f32 },
     #[serde(rename_all = "camelCase")]
@@ -176,9 +231,21 @@ pub enum RuntimeCommand {
     #[serde(rename_all = "camelCase")]
     SeekPreview { owner_id: String, time_sec: f32 },
     #[serde(rename_all = "camelCase")]
+    SetPreviewModel {
+        owner_id: String,
+        model_path: Option<String>,
+        root_bone: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetAnimationPreview {
+        owner_id: String,
+        clip: Option<AnimationPreviewClipDoc>,
+    },
+    #[serde(rename_all = "camelCase")]
     SetPreviewActors {
         owner_id: String,
-        actors: Vec<PreviewActorTransformDoc>,
+        actors: Vec<PreviewActorClipDoc>,
+        time_sec: f32,
     },
     #[serde(rename_all = "camelCase")]
     InvalidateAsset { asset_path: String },
@@ -193,11 +260,17 @@ pub struct PickCandidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PieEntityTransformSync {
+pub struct PieScriptTransform {
     pub entity_id: String,
-    pub position: Vec3Tuple,
-    pub quaternion: [f32; 4],
-    pub scale: Vec3Tuple,
+    pub transform: EntityTransformDoc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieScriptTrigger {
+    pub entered: bool,
+    pub trigger_entity_id: String,
+    pub other_entity_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,17 +328,21 @@ pub enum RuntimeEvent {
         grounded: bool,
     },
     #[serde(rename_all = "camelCase")]
-    TriggerOverlap {
-        session_id: String,
-        kind: String,
-        trigger_entity_id: String,
-        other_entity_id: String,
+    PieScriptMount {
+        run_id: u32,
+        entities: Vec<EntityDoc>,
     },
     #[serde(rename_all = "camelCase")]
-    PieEntitiesSync {
-        session_id: String,
+    PieScriptStep {
+        run_id: u32,
+        dt: f32,
         elapsed_time: f32,
-        entities: Vec<PieEntityTransformSync>,
+        move_axis_x: f32,
+        move_axis_y: f32,
+        keys_down_mask: u32,
+        keys_pressed_mask: u32,
+        player: Option<PieScriptTransform>,
+        triggers: Vec<PieScriptTrigger>,
     },
     #[serde(rename_all = "camelCase")]
     MotionMatchingSnapshot { snapshot: serde_json::Value },
@@ -301,3 +378,24 @@ pub const TELEMETRY_VFX_ACTIVE_INSTANCES: usize = 15;
 pub const TELEMETRY_PLAYER_SCREEN_X: usize = 16;
 pub const TELEMETRY_PLAYER_SCREEN_Y: usize = 17;
 pub const TELEMETRY_PLAYER_SCREEN_VISIBLE: usize = 18;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_flags_accept_editor_acronyms_and_partial_updates() {
+        let command = serde_json::from_str::<RuntimeCommand>(
+            r#"{"type":"SetDebugFlags","flags":{"showIKRays":true,"showMMTrajectory":false,"showMMPoseFeatures":false,"showMMChooserDebug":true}}"#,
+        )
+        .unwrap();
+        let RuntimeCommand::SetDebugFlags { flags } = command else {
+            panic!("not debug flags");
+        };
+        assert_eq!(flags.show_ik_rays, Some(true));
+        assert_eq!(flags.show_mm_trajectory, Some(false));
+        assert_eq!(flags.show_mm_pose_features, Some(false));
+        assert_eq!(flags.show_mm_chooser_debug, Some(true));
+        assert_eq!(flags.show_capsule, None);
+    }
+}

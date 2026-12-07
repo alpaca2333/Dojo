@@ -3,9 +3,14 @@ import {
   getDefaultComponentProps,
 } from '../scene/ComponentRegistry';
 import {
+  getPrefabComponentOverrides,
+  indexPrefabComponentTargets,
   PrefabLookup,
   resolveScenePrefabs,
+  revertPrefabOverrideValue,
+  setPrefabOverrideValue,
 } from '../scene/PrefabResolver';
+import { arePropValuesEqual, coercePropValue, type PropSchemaMap } from '../scene/PropSchema';
 import {
   cloneSceneDoc,
   ComponentDoc,
@@ -13,10 +18,20 @@ import {
   EntityDoc,
   EntityTransformDoc,
   generateUniqueEntityId,
+  getPrefabComponentKey,
   SceneDocument,
   Vec3Tuple,
   WorldSettingsDoc,
 } from '../scene/SceneTypes';
+
+interface PrefabComponentPropTarget {
+  /** Authored prefab instance root in this document, not a generated entity ID. */
+  entityId: string;
+  /** Stable child ID relative to the source prefab (omit for the root). */
+  childId?: string;
+  componentKey: string;
+  propKey: string;
+}
 
 export type SceneCommand =
   | {
@@ -104,6 +119,12 @@ export type SceneCommand =
       type: 'prefab.unpack';
       entityId: string;
     }
+  | (PrefabComponentPropTarget & {
+      type: 'prefab.setComponentProp';
+      value: unknown;
+      transactionId?: string;
+    })
+  | (PrefabComponentPropTarget & { type: 'prefab.revertComponentProp' })
   | {
       type: 'prefab.revertOverrides';
       entityId: string;
@@ -428,6 +449,7 @@ export function applySceneCommand(
   currentDoc: SceneDocument,
   cmd: SceneCommand,
   prefabLookup?: PrefabLookup,
+  lookupScriptProps?: (path: string) => PropSchemaMap | undefined,
 ): CommandExecutionResult {
   const doc = cloneSceneDoc(currentDoc);
 
@@ -597,10 +619,10 @@ export function applySceneCommand(
             ? { ...(cmd.props ?? {}) }
             : getDefaultComponentProps(cmd.componentType, cmd.props),
       };
-      if (cmd.componentType === 'script') {
-        comp.id = `script_${Date.now().toString(36)}`;
-        comp.script = cmd.script ?? '';
+      if (def.allowMultiple) {
+        comp.id = `${cmd.componentType}_${Date.now().toString(36)}_${target.components.length}`;
       }
+      if (cmd.componentType === 'script') comp.script = cmd.script ?? '';
       target.components.push(comp);
       return { ok: true, doc, selectedEntityId: target.id };
     }
@@ -741,6 +763,49 @@ export function applySceneCommand(
       return { ok: true, doc, selectedEntityId: concrete[0]?.id ?? null };
     }
 
+    case 'prefab.setComponentProp':
+    case 'prefab.revertComponentProp': {
+      const instance = doc.entities.find((e) => e.id === cmd.entityId);
+      if (!instance?.prefab || !prefabLookup || !prefabLookup(instance.prefab)) {
+        return { ok: false, doc: currentDoc, error: 'Prefab instance or source not found' };
+      }
+      const childId = cmd.childId ?? null;
+      const { entities } = resolveScenePrefabs({ ...doc, entities: [instance] }, prefabLookup);
+      const resolved = childId === null ? entities[0] : entities.find((e) => e.isPrefabChild && e.sourcePrefabEntityId === childId);
+      const components = resolved?.components ?? [];
+      const targets = indexPrefabComponentTargets(components);
+      const component = targets.get(cmd.componentKey);
+      if (!component) {
+        return { ok: false, doc: currentDoc, error: 'Inherited component not found' };
+      }
+      const address = getPrefabComponentKey(component);
+      if (components.some((other) => other !== component && getPrefabComponentKey(other) === address) ||
+          (childId === null && instance.components.some((local) => getPrefabComponentKey(local) === address))) {
+        return { ok: false, doc: currentDoc, error: 'Component is local or does not have a unique prefab address' };
+      }
+      const schema = component.type === 'script'
+        ? (component.script ? lookupScriptProps?.(component.script) : undefined)
+        : getComponentDef(component.type)?.props;
+      const def = schema && Object.hasOwn(schema, cmd.propKey) ? schema[cmd.propKey] : undefined;
+      if (!cmd.propKey || cmd.propKey === '__enabled' || def?.readOnly) {
+        return { ok: false, doc: currentDoc, error: 'Property is not editable on a prefab instance' };
+      }
+      if (cmd.type === 'prefab.revertComponentProp') {
+        const keys = Object.keys(getPrefabComponentOverrides(instance, childId) ?? {})
+          .filter((key) => targets.get(key) === component);
+        if (!revertPrefabOverrideValue(instance, childId, keys, cmd.propKey)) return { ok: true, doc: currentDoc };
+      } else {
+        if (cmd.value === undefined) {
+          return { ok: false, doc: currentDoc, error: 'Property value is required; use revert to remove an override' };
+        }
+        const current = component.props && Object.hasOwn(component.props, cmd.propKey) ? component.props[cmd.propKey] : undefined;
+        const value = def ? coercePropValue(def, cmd.value) : cmd.value;
+        if (arePropValuesEqual(def ? coercePropValue(def, current) : current, value)) return { ok: true, doc: currentDoc };
+        setPrefabOverrideValue(instance, childId, address, cmd.propKey, value);
+      }
+      return { ok: true, doc };
+    }
+
     case 'prefab.revertOverrides': {
       const target = doc.entities.find((e) => e.id === cmd.entityId);
       if (!target || !target.prefab) {
@@ -783,6 +848,11 @@ const MAX_UNDO_HISTORY = 100;
 export class SceneCommandHistory {
   private readonly undoStack: HistoryEntry[] = [];
   private readonly redoStack: HistoryEntry[] = [];
+
+  public finishTransaction(): void {
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (top) top.transactionId = undefined;
+  }
 
   public record(
     before: SceneDocument,

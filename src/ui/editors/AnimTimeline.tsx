@@ -74,7 +74,7 @@ export function AnimTimeline({
   const duration = Math.max(doc.duration, 1e-4);
   const sampleRate = Math.max(1, doc.sampleRate);
   const totalFrames = Math.max(1, doc.frameCount - 1);
-  const currentFrame = Math.round((currentTime / duration) * totalFrames);
+  const currentFrame = Math.min(totalFrames, Math.round(currentTime * sampleRate));
 
   const clampAndSnap = (rawTime: number): number => {
     let t = Math.max(0, Math.min(duration, rawTime));
@@ -587,7 +587,7 @@ export function AnimTimeline({
     if (doc.editor.tracks.length <= 1) return;
     onMutateDoc((prev) => ({
       ...prev,
-      editor: { tracks: prev.editor.tracks.filter((t) => t.id !== trackId) },
+      editor: { ...prev.editor, tracks: prev.editor.tracks.filter((t) => t.id !== trackId) },
       notifies: prev.notifies.filter((n) => n.trackId !== trackId),
       notifyStates: prev.notifyStates.filter((ns) => ns.trackId !== trackId),
     }));

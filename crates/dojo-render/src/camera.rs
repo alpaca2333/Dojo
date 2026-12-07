@@ -8,6 +8,7 @@ use bevy::{
     pbr::{DistanceFog, FogFalloff},
     prelude::*,
     render::view::RenderLayers,
+    transform::TransformSystem,
 };
 use dojo_schema::{parse_hex_color_srgb, SkyPreset, WorldSettingsDoc};
 
@@ -121,6 +122,29 @@ pub fn spawn_dojo_camera(
     clear_color: Color,
     is_active: bool,
 ) -> Entity {
+    spawn_dojo_camera_with_projection(
+        commands,
+        orbit,
+        layers,
+        clear_color,
+        is_active,
+        PerspectiveProjection {
+            fov: 48.0_f32.to_radians(),
+            near: 0.1,
+            far: 500.0,
+            ..default()
+        },
+    )
+}
+
+pub fn spawn_dojo_camera_with_projection(
+    commands: &mut Commands,
+    orbit: DojoOrbitCamera,
+    layers: RenderLayers,
+    clear_color: Color,
+    is_active: bool,
+    projection: PerspectiveProjection,
+) -> Entity {
     let transform = orbit.compute_transform();
     commands
         .spawn((
@@ -134,12 +158,7 @@ pub fn spawn_dojo_camera(
                 clear_color: ClearColorConfig::Custom(clear_color),
                 ..default()
             },
-            Projection::Perspective(PerspectiveProjection {
-                fov: 48.0_f32.to_radians(),
-                near: 0.1,
-                far: 500.0,
-                ..default()
-            }),
+            Projection::Perspective(projection),
             Tonemapping::AcesFitted,
             Bloom {
                 intensity: 0.20,
@@ -161,11 +180,21 @@ pub fn spawn_dojo_camera(
         .id()
 }
 
+/// Publishes orbit changes after simulation and before any viewport copies the camera pose.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrbitCameraTransformSync;
+
 pub struct DojoCameraPlugin;
 
 impl Plugin for DojoCameraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (drive_native_orbit_camera, sync_orbit_camera_transform).chain());
+        app.add_systems(Update, drive_native_orbit_camera)
+            .add_systems(
+                PostUpdate,
+                sync_orbit_camera_transform
+                    .in_set(OrbitCameraTransformSync)
+                    .before(TransformSystem::TransformPropagate),
+            );
     }
 }
 
@@ -199,7 +228,9 @@ fn drive_native_orbit_camera(
     }
 }
 
-fn sync_orbit_camera_transform(mut query: Query<(&DojoOrbitCamera, &mut Transform), Changed<DojoOrbitCamera>>) {
+fn sync_orbit_camera_transform(
+    mut query: Query<(&DojoOrbitCamera, &mut Transform), Changed<DojoOrbitCamera>>,
+) {
     for (orbit, mut tr) in &mut query {
         *tr = orbit.compute_transform();
     }
@@ -209,6 +240,52 @@ fn sync_orbit_camera_transform(mut query: Query<(&DojoOrbitCamera, &mut Transfor
 mod tests {
     use super::*;
     use crate::{lfp_style::LfpEnvironmentLighting, procedural_sky::sky_uniform_for_preset};
+
+    #[test]
+    fn orbit_target_reaches_render_and_overlay_transforms_in_the_same_frame() {
+        #[derive(Component)]
+        struct Overlay;
+
+        let mut app = App::new();
+        app.add_plugins((bevy::transform::TransformPlugin, DojoCameraPlugin))
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_event::<MouseMotion>()
+            .add_event::<MouseWheel>()
+            .add_systems(Update, |mut orbits: Query<&mut DojoOrbitCamera>| {
+                for mut orbit in &mut orbits {
+                    orbit.target += Vec3::new(0.5, 0.25, 1.0);
+                }
+            })
+            .add_systems(
+                PostUpdate,
+                (|source: Query<&Transform, (With<DojoOrbitCamera>, Without<Overlay>)>,
+                  mut overlays: Query<&mut Transform, With<Overlay>>| {
+                    *overlays.single_mut() = *source.single();
+                })
+                .after(OrbitCameraTransformSync)
+                .before(TransformSystem::TransformPropagate),
+            );
+
+        let orbit = DojoOrbitCamera::default();
+        let initial_translation = orbit.compute_transform().translation;
+        let camera = app.world_mut().spawn((orbit, Transform::default())).id();
+        let overlay = app.world_mut().spawn((Overlay, Transform::default())).id();
+        for frame in 1..=3 {
+            app.update();
+            let expected = initial_translation + Vec3::new(0.5, 0.25, 1.0) * frame as f32;
+            for entity in [camera, overlay] {
+                let position = app
+                    .world()
+                    .get::<GlobalTransform>(entity)
+                    .unwrap()
+                    .translation();
+                assert!(
+                    position.abs_diff_eq(expected, 1e-5),
+                    "frame {frame}: {position:?} != {expected:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn aces_pre_exposure_matches_threejs_ratio() {

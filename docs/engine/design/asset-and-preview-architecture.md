@@ -28,7 +28,7 @@
 
 ---
 
-## 2. 独立预览场景决策：`AssetPreviewScene` 与游戏世界隔离
+## 2. 独立预览场景决策：`AssetPreviewScene` 与游戏世界隔离（迁移前）
 
 ### 背景 / 问题
 早期实现将模型/动画编辑器直接复用 Playground 游戏世界的 `THREE.Scene`、`CharacterController` 和 `SpringArmCamera`，导致两类明显缺陷：
@@ -65,11 +65,33 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
 - **PSDB 多角色同屏预览对象池**：为对标 UE `FDatabasePreviewActor` 多选对比能力，`AssetPreviewScene` 内置 `multiActorPool`（上限 `MAX_MULTI_PREVIEW_ACTORS = 50`）。通过 `SkeletonUtils.clone()` 复用主模型的 GPU `BufferGeometry` / `Material` / `Texture`，仅克隆独立 `THREE.Skeleton` 与 `Pose` 缓冲；切换选区时零销毁复用池槽位，仅在切换模型或退出销毁时释放 `skeleton.dispose()`（绝不误释共享几何与材质），同时配合 `65536` 线段容量的零分配 `DebugDraw` 与动态阴影视锥适配。
 
 ### 影响范围
-- `src/engine/preview/AssetPreviewScene.ts`
+- `src/engine/preview/AssetPreviewScene.ts`（迁移前）
+
+### Bevy 资产 Preview 的操作兼容性
+
+迁移后仍按原版资产预览交互，而不复用场景编辑 / PIE 相机的手感：左键或右键拖拽环绕，中键或 Shift+左键拖拽平移（按下时确定模式），滚轮按指数曲线推拉；右键单击打开视口菜单。`F` 与工具栏的 Focus Camera 共用复位操作。动画与 Pose Search DB 预览中，空格暂停 / 继续，左右方向键逐帧；保留文本编辑和系统组合键。
+
+预览使用 42° 垂直视野、原版旋转灵敏度和俯仰范围，默认复位距离为 3.1 m；各资产编辑器可指定初始距离、俯仰。浏览器负责手势和快捷键，Rust 按资产页签 ID 保存镜头，渲染复用同一台 Preview 相机，在同一帧的变换同步前应用当前镜头。切换页签恢复各自的视角，关闭时释放。这些规则不改变场景编辑和 PIE 的相机。触摸沿用一指环绕、双指捏合与按屏幕像素平移；平移后用视线重新定位支点，只考虑该预览的可见模型和舞台，不命中特效或辅助叠层，也不改变当前画面。
 - `src/engine/DojoEngine.ts`
 - `src/engine/camera/SpringArmCamera.ts`（增加 `enabled` 开关）
 - `src/engine/render/LFPStylePipeline.ts`（`render()` 支持动态切换 `debugOverlayObject`）
 - `src/ui/editors/ModelEditorView.tsx`、`src/ui/editors/AnimEditorView.tsx`
+
+### Bevy PSDB 叠播预览
+
+单内核迁移最初把 PSDB 多选变成了网格排列的静态占位人偶，无法比较动画。现在每个 PSDB 页签用 `SetPreviewModel` 指定 `previewModelPath`，用 `SetPreviewActors` 发送有效选中条目的 `.danim` 路径、索引采样区间和轨迹颜色。Bevy 从真实 GLB 场景实例绑定骨骼并按片段采样；同页签角色共享网格和材质资产，骨骼实体、绑定及 Pose 独立。未指定模型时使用与编辑器索引共用绑姿的可动程序人偶；不会从动画文件推断模型或跨骨架重定向。
+
+所有角色按各自采样区间的首帧根姿态对齐到舞台同一原点，相对根运动只应用到角色实例一次。共享播放时间从零开始，到最长的采样区间结束后循环；较短片段保持末帧。拖动、逐帧及 Pose 行跳转使用同一时钟，浏览器读运行时遥测显示播放位置。轨迹按列表颜色叠画，不修改模型原有材质。
+
+全选发送所有可索引条目，不沿用迁移前的 50 个角色上限。新增角色分帧实例化，选区准备好后同步开始；缩小选区时仅保留小型空闲池。切到别的视口时停止该页签采样，返回沿用选区、已加载实例、播放状态与镜头，关闭页签释放实例。资产读盘和索引仍由编辑器生命周期管理，播放不向 WASM 逐帧传送骨骼矩阵；大选区的实际蒙皮开销仍随选中数量增长。
+
+实现入口：`src/ui/editors/MotionDbEditorView.tsx`、`src/engine/DojoEngine.ts`、`crates/dojo-runtime/src/preview_animation.rs`。
+
+### Bevy 单动画编辑器预览
+
+`.danim` 编辑器复用 PSDB 的蒙皮实例、骨名绑定、程序人偶与资产加载器。单片段模式遵循编辑器的 Loop 和 Root Motion 轴向设置，非循环时停在末帧；长距离根运动在工作室范围内按时间归位，让拖动和播放在同一时刻得到相同姿态。时间轴、空格、逐帧和变速都读写 Bevy 的同一个预览时钟。模型在页签加载时解析一次，换模型或返回页签时保留时间、暂停态与镜头位姿。
+
+浏览器只提交 `.danim` 路径和可编辑的预览参数（如 Loop、轴向、HitboxWindow 与模型挂点），不重发动画轨道。未保存的设置立即生效：Bevy 绘制同一帧的骨骼与判定球；时间轴根据同一个时间评估曲线和 NotifyState，拖动不会触发瞬时 Notify。播放数据走独立时间轴订阅，不让静态 Dock 面板随帧重绘。
 
 ---
 

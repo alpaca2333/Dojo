@@ -1,4 +1,5 @@
 export type ScreenMessageSeverity = 'info' | 'warning' | 'error' | 'success';
+export type ScreenMessageProgress = number | 'indeterminate';
 
 export interface ScreenMessageOptions {
   /**
@@ -23,10 +24,10 @@ export interface ScreenMessageOptions {
    */
   detail?: string;
   /**
-   * Optional determinate progress in `[0, 1]`.
+   * Optional progress in `[0, 1]`, or `'indeterminate'` when the total is unknown.
    * When defined, renders an inline progress bar inside the screen message.
    */
-  progress?: number;
+  progress?: ScreenMessageProgress;
 }
 
 export interface ScreenMessageItem {
@@ -36,7 +37,7 @@ export interface ScreenMessageItem {
   readonly severity: ScreenMessageSeverity;
   readonly color?: string;
   readonly detail?: string;
-  readonly progress?: number;
+  readonly progress?: ScreenMessageProgress;
   /** Remaining duration in seconds (`Infinity` for persistent messages). */
   readonly remainingTime: number;
 }
@@ -52,11 +53,12 @@ interface MutableScreenMessage {
   severity: ScreenMessageSeverity;
   color?: string;
   detail?: string;
-  progress?: number;
+  progress?: ScreenMessageProgress;
   remainingTime: number;
 }
 
-function clampProgress(value: number | undefined): number | undefined {
+function clampProgress(value: ScreenMessageProgress | undefined): ScreenMessageProgress | undefined {
+  if (value === 'indeterminate') return value;
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   return Math.max(0, Math.min(1, value));
 }

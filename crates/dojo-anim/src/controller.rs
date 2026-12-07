@@ -918,6 +918,17 @@ impl MotionMatchingController {
         &self.last_query_vector
     }
 
+    /// The last valid match and its owning index, which may differ from the current playback DB.
+    pub fn matched_pose(&self) -> Option<(&PoseSearchIndex, usize)> {
+        let result = self.last_result.as_ref().filter(|result| result.valid)?;
+        let index = self
+            .active_index
+            .as_deref()
+            .filter(|index| index.db_path == result.database_path)
+            .or_else(|| self.indices_by_path.get(&result.database_path).map(Arc::as_ref))?;
+        (result.pose_idx < index.pose_count).then_some((index, result.pose_idx))
+    }
+
     pub fn reset_state(&mut self, char_pos: Option<Vec3>, char_facing: Option<Quat>) {
         self.active_clip = None;
         self.active_anim_path.clear();
