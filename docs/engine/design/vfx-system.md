@@ -230,7 +230,8 @@ Dojo 主体采用 `LFPStyleMaterial` 赛璐璐硬阴影着色与 `LFPStylePipeli
 - **短生命周期世界运行容器（`VfxWorldRuntime`）**：
   - 挂载于 `DojoWorld`（及 `AssetPreviewScene` 的独立实例），遵循「创建即独立、销毁即清空」原则，**绝不挂在 `DojoEngine` 宿主上**；
   - Edit World 中仅运行标记预览的实例；PIE 进入时在 `pieWorld` 全新构建 `VfxWorldRuntime`；Stop 时调用 `vfxRuntime.dispose()` 彻底释放全部 `InstancedBufferAttribute`、动态 Ribbon `BufferGeometry`、克隆材质与点光；
-  - `DojoWorld(mode = 'headless')` 下自动跳过 GPU Buffer/材质构建，仅运行确定性时间轴与生命周期状态推进，保障 `npm run verify:scene` 可校验 VFX 触发、时长与销毁行为。
+  - `DojoWorld(mode = 'headless')` 下自动跳过 GPU Buffer/材质构建，仅运行确定性时间轴与生命周期状态推进，保障 `npm run verify:scene` 可校验 VFX 触发、时长与销毁行为；
+  - **相机源与渲染相机一致**：Billboard / Stretched Billboard / `facing: 'camera'` Ribbon 的朝向依赖传给 `VfxWorldRuntime.update(dt, camera)` 的相机。PIE 带玩家时实际渲染相机是 `SpringArmCamera`（不同于 `DojoWorld.activeCamera`，后者可能停留在编辑器相机），因此 `DojoWorld.vfxCamera` 提供按帧覆盖（缺省回落 `activeCamera`），由 `DojoEngine` 在 PIE 玩家分支每帧指向 `springArm.camera`；否则特效面片会朝错误方向偏转（表现为「不面朝镜头」）。
 
 ### 取舍与原因
 - 动作/风格化游戏同屏活跃粒子通常在 500~5,000 量级，SoA CPU 更新耗时 `< 0.5ms`，换取了**精确 Seek、Headless 测试、Ribbon 顶点生成、Rapier 物理碰撞、SubEmitter 与 TS 过程化层无缝协作**等远超纯 GPU 粒子的工程收益。

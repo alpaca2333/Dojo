@@ -73,6 +73,7 @@ export class ViewportTools {
       if (!this.attachedEntityId || !this.world) return;
       const entity = this.world.getEntity(this.attachedEntityId);
       if (!entity) return;
+      this.world.invalidateEditShadows();
       this.callbacks.onTransformPreview?.(entity.id, entity.transform.toDoc());
     });
 

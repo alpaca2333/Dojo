@@ -1290,7 +1290,17 @@ export class DojoEngine {
     }
   };
 
+  private readonly onViewportContextRestored = () => {
+    for (const session of this.sceneSessions.values()) {
+      session.editWorld.invalidateEditShadows();
+    }
+  };
+
   private bindInputEvents(): void {
+    this.renderer.domElement.addEventListener(
+      'webglcontextrestored',
+      this.onViewportContextRestored,
+    );
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
@@ -1306,6 +1316,10 @@ export class DojoEngine {
     this.modelLoadAbortController = null;
     this.disposeAbortController.abort();
     cancelAnimationFrame(this.rafId);
+    this.renderer.domElement.removeEventListener(
+      'webglcontextrestored',
+      this.onViewportContextRestored,
+    );
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
@@ -2194,16 +2208,18 @@ export class DojoEngine {
     if (this.isInSceneWorldMode()) {
       const session = this.getActiveSceneSession();
       if (session) {
-        const world = session.pieWorld ?? session.editWorld;
-        const cam =
-          session.pieWorld && session.piePlayer
-            ? this.springArm.camera
-            : world.activeCamera;
-        const dbg =
-          session.pieWorld && session.piePlayer
-            ? this.debugDraw.lineSegments
-            : world.debugDraw?.lineSegments ?? this.debugDraw.lineSegments;
-        this.lfpPipeline.render(world.scene, cam, dbg);
+        const pieWorld = session.pieWorld;
+        if (!pieWorld) {
+          this.renderEditWorld(session.editWorld);
+        } else {
+          this.lfpPipeline.render(
+            pieWorld.scene,
+            session.piePlayer ? this.springArm.camera : pieWorld.activeCamera,
+            session.piePlayer
+              ? this.debugDraw.lineSegments
+              : pieWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
+          );
+        }
       }
     } else if (this.isInPreviewMode()) {
       this.lfpPipeline.render(
@@ -2251,17 +2267,29 @@ export class DojoEngine {
     }
   }
 
+  private renderEditWorld(world: DojoWorld): void {
+    const shadowMap = this.renderer.shadowMap;
+    const autoUpdate = shadowMap.autoUpdate;
+    // A camera move doesn't change the light-space depth; skip the extra scene pass.
+    shadowMap.autoUpdate = autoUpdate && world.consumeEditShadowInvalidation();
+    try {
+      this.lfpPipeline.render(
+        world.scene,
+        world.activeCamera,
+        world.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
+      );
+    } finally {
+      shadowMap.autoUpdate = autoUpdate;
+    }
+  }
+
   private tickActiveSceneWorld(rawDt: number): void {
     const session = this.getActiveSceneSession();
     if (!session) return;
 
     if (session.playState === 'edit' || !session.pieWorld) {
       session.editWorld.step(rawDt);
-      this.lfpPipeline.render(
-        session.editWorld.scene,
-        session.editWorld.activeCamera,
-        session.editWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
-      );
+      this.renderEditWorld(session.editWorld);
       return;
     }
 
@@ -2275,6 +2303,9 @@ export class DojoEngine {
     }
 
     if (session.piePlayer && !session.piePlayer.isDisposed && pieWorld.physics) {
+      // PIE with a player renders through the spring-arm camera, so camera-facing VFX
+      // (billboards / camera trails) must orient to that camera instead of `activeCamera`.
+      pieWorld.vfxCamera = this.springArm.camera;
       this.debugDraw.clear();
       this.pieTriggerEventsScratch.length = 0;
 
@@ -2299,6 +2330,7 @@ export class DojoEngine {
         this.debugDraw.lineSegments,
       );
     } else {
+      pieWorld.vfxCamera = null;
       if (pieWorld.activeCamera === pieWorld.editorCamera.camera) {
         pieWorld.editorCamera.update(rawDt);
       }

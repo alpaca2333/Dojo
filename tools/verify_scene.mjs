@@ -12,7 +12,7 @@
  *  5. CommandBus + SceneCommandHistory Undo/Redo round-trip determinism.
  *  6. Consecutive Multi-PIE Motion Matching & AnimPipeline state-isolation determinism
  *     (Cold Run #1 -> Chaos Mid-Air Abort Run #2 -> Clean Run #3 === exact Run #1 match).
- *  7. Edit viewport selects visible entity meshes only and lists overlap candidates in depth order.
+ *  7. Edit viewport picks visible meshes and invalidates cached shadows only on world changes.
  *
  * Usage: npm run verify:scene
  */
@@ -486,6 +486,37 @@ async function main() {
     }
     console.log('PASS: Picking and forward pivot projection use visible surfaces; projection preserves the eye and handles misses and reloads.');
 
+    console.log('--- Edit Viewport Shadow Invalidation ---');
+    const shadowDoc = createEmptySceneDoc('ShadowTest');
+    const shadowCaster = pickBox('caster', [0, 1, 0]);
+    shadowCaster.components.push({ type: 'modelMesh', props: { asset: 'fixture.glb' } });
+    shadowDoc.entities.push(shadowCaster);
+    let finishModelLoad;
+    const pendingModel = new Promise((resolve) => { finishModelLoad = resolve; });
+    const shadowWorld = new DojoWorld({ mode: 'edit', modelLoader: () => pendingModel });
+    try {
+      const loaded = shadowWorld.loadScene(shadowDoc);
+      assert.ok(shadowWorld.consumeEditShadowInvalidation(), 'Clearing the world invalidates even before rebuild');
+      await loaded;
+      assert.ok(shadowWorld.consumeEditShadowInvalidation(), 'Rebuilt scene invalidates after async physics init');
+      shadowWorld.editorCamera.orbitByPixels(12, 10);
+      shadowWorld.step(1 / 60);
+      assert.ok(!shadowWorld.consumeEditShadowInvalidation(), 'View motion does not change light-space depth');
+
+      shadowWorld.applyEntityTransform('caster', { ...shadowCaster.transform, position: [2, 1, 0] });
+      assert.ok(shadowWorld.consumeEditShadowInvalidation(), 'Moving a caster invalidates the cache');
+      assert.ok(!shadowWorld.consumeEditShadowInvalidation(), 'Invalidation is consumed once');
+
+      const modelAttached = new Promise((resolve) => { shadowWorld.onEntityModelLoaded = resolve; });
+      finishModelLoad({ rootObject: new THREE.Group() });
+      const attached = await modelAttached;
+      assert.equal(attached.id, 'caster');
+      assert.ok(shadowWorld.consumeEditShadowInvalidation(), 'Async model attachment invalidates the cache');
+    } finally {
+      shadowWorld.dispose();
+    }
+    console.log('PASS: Orbit reuses shadows; rebuild, transforms and async models invalidate them.');
+
     // --- 3. Script Diagnostics & Fault Sandbox Isolation ---
     console.log('--- 3. Script Diagnostics & Fault Sandbox Isolation ---');
     dojoConsole.clear();
@@ -916,6 +947,7 @@ async function main() {
       getKnownVfxModuleSets,
       getKnownProceduralVfxLayerTypes,
       listBuiltinVfxUris,
+      dojoVfxAssetCache,
       VfxWorldRuntime,
     } = await vite.ssrLoadModule('/src/engine/vfx/index.ts');
 
@@ -984,8 +1016,9 @@ async function main() {
       return { midState, endState };
     };
 
-    const vfxRunA = runVfxDeterminism('vfx/VFX_FireSlash.dvfx.json');
-    const vfxRunB = runVfxDeterminism('vfx/VFX_FireSlash.dvfx.json');
+    const fireSlashPath = 'vfx/VFX_FireSlash.dvfx.json';
+    const vfxRunA = runVfxDeterminism(fireSlashPath);
+    const vfxRunB = runVfxDeterminism(fireSlashPath);
     assert.ok(vfxRunA.midState.activeParticles > 0, 'VFX_FireSlash must spawn active sparks at t=0.24s');
     assert.deepEqual(vfxRunB, vfxRunA, 'Headless VFX simulation must be bit-for-bit deterministic');
 
@@ -995,6 +1028,138 @@ async function main() {
     console.log(
       `PASS: All ${vfxFiles.length} VFX assets valid; headless particle & ribbon simulation matched bit-for-bit (mid sparks=${vfxRunA.midState.activeParticles}, digest=${vfxRunA.midState.particleDigest}).`,
     );
+
+    console.log('--- DragonKick Billboard Orientation at 0.25x ---');
+    const dragonKickPath = 'vfx/VFX_DragonKick_Trail.dvfx.json';
+    const dragonKickDoc = structuredClone(loadedVfxDocs.get(dragonKickPath));
+    const flameLayer = dragonKickDoc.layers.find((layer) => layer.id === 'flames');
+    const rotation = flameLayer.init.find((module) => module.type === 'rotation');
+    // An unused material channel tags each card so the test can follow it through swap-removal.
+    flameLayer.init.push({ type: 'customData1', w: { range: [0, 1] } });
+    const dragonKickRt = new VfxWorldRuntime(null);
+    try {
+      const handle = dragonKickRt.spawnFromDoc(dragonKickDoc, dragonKickPath, {
+        seed: 1337, playbackSpeed: 0.25, loop: false,
+      });
+      const inst = dragonKickRt.getInstance(handle.id);
+      inst.enablePreviewKickArc(true);
+      const flames = inst.group.getObjectByName('VfxParticles:flames');
+      assert.ok(flames?.isInstancedMesh);
+      const cameraParent = new THREE.Group();
+      cameraParent.rotation.y = 0.4;
+      const camera = new THREE.PerspectiveCamera();
+      camera.rotation.set(-0.8, 0.25, 0.1);
+      cameraParent.add(camera);
+      const zAxis = new THREE.Vector3(0, 0, 1);
+      const cameraNormal = zAxis.clone().applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
+
+      const maxSpin = Math.max(...rotation.angularVelDeg.range.map(Math.abs));
+      const dt = 1 / 60;
+      const maxStepDeg = maxSpin * dt * 0.25 + 0.002;
+      const instanceMatrix = new THREE.Matrix4();
+      const position = new THREE.Vector3();
+      const scale = new THREE.Vector3();
+      const worldQuat = new THREE.Quaternion();
+      const normal = new THREE.Vector3();
+      const tag = flames.geometry.getAttribute('aCustom1');
+      let previous = new Map();
+      let sawMovedSlot = false;
+      let worstStepDeg = 0;
+      let worstFacingError = 0;
+      for (let frame = 0; frame < 160; frame++) {
+        dragonKickRt.update(dt, camera);
+        const current = new Map();
+        for (let i = 0; i < flames.count; i++) {
+          const id = tag.getW(i);
+          flames.getMatrixAt(i, instanceMatrix);
+          instanceMatrix.decompose(position, worldQuat, scale);
+          worldQuat.premultiply(inst.group.quaternion).normalize();
+          worstFacingError = Math.max(worstFacingError,
+            normal.copy(zAxis).applyQuaternion(worldQuat).distanceTo(cameraNormal));
+          const last = previous.get(id);
+          if (last) {
+            sawMovedSlot ||= last.index !== i;
+            worstStepDeg = Math.max(worstStepDeg, worldQuat.angleTo(last.quat) * 180 / Math.PI);
+          }
+          current.set(id, { index: i, quat: worldQuat.clone() });
+        }
+        previous = current;
+      }
+      assert.ok(sawMovedSlot, 'The test must cover surviving fire cards moved by swap-removal');
+      assert.ok(worstStepDeg <= maxStepDeg,
+        `Billboard roll jumped ${worstStepDeg.toFixed(3)}° in a 0.25x frame (limit ${maxStepDeg.toFixed(3)}°)`);
+      assert.ok(worstFacingError < 1e-5, 'Flame cards must face the camera in world space');
+      console.log(`PASS: DragonKick flame cards face the camera; largest step ${worstStepDeg.toFixed(3)}° at 0.25x.`);
+    } finally {
+      dragonKickRt.dispose();
+    }
+
+    console.log('--- Edit Viewport VFX Picking ---');
+    const slashDoc = loadedVfxDocs.get(fireSlashPath);
+    dojoVfxAssetCache.prime(fireSlashPath, slashDoc);
+    const vfxPickDoc = createEmptySceneDoc('VfxPickingTest');
+    const backdrop = pickBox('backdrop', [0, 0, 0]);
+    backdrop.components[0].props.size = [12, 8, 0.4];
+    const container = { ...pickBox('container', [0, 0, 0]), components: [] };
+    const vfxEntity = (id, position, props, enabled = true) => ({
+      ...pickBox(id, position, container.id),
+      components: [{ type: 'vfxPlayer', props: { vfx: fireSlashPath, ...props }, enabled }],
+    });
+    vfxPickDoc.entities = [
+      backdrop, container,
+      vfxEntity('slash', [0, 0, 2.5], { loop: false }),
+      vfxEntity('no_preview', [2, 0, 2.5], { previewInEdit: false }),
+      vfxEntity('disabled_component', [-2, 0, 2.5], {}, false),
+    ];
+    const vfxPickWorld = new DojoWorld({ mode: 'edit' });
+    try {
+      await vfxPickWorld.loadScene(vfxPickDoc);
+      const camera = vfxPickWorld.activeCamera;
+      camera.position.set(0, 0.8, 8);
+      camera.lookAt(0, 0.8, 0);
+      camera.updateWorldMatrix(true, false);
+      const instance = vfxPickWorld.vfx.getInstance(1);
+      assert.ok(instance, 'Component must start a preview in the edit world');
+      instance.seek(0.08, camera);
+      const arc = instance.group.getObjectByName('VfxMesh:slash_arc_main');
+      assert.ok(arc?.visible);
+      arc.updateWorldMatrix(true, false);
+      const vertices = arc.geometry.getAttribute('position');
+      const indices = arc.geometry.index;
+      const triangle = Math.floor(indices.count / 6) * 3;
+      const arcNdc = new THREE.Vector3();
+      for (let i = 0; i < 3; i++) {
+        arcNdc.add(new THREE.Vector3().fromBufferAttribute(vertices, indices.getX(triangle + i)));
+      }
+      arcNdc.multiplyScalar(1 / 3).applyMatrix4(arc.matrixWorld).project(camera);
+      assert.equal(vfxPickWorld.pickEntityAtNdc(arcNdc.x, arcNdc.y)?.id, 'slash');
+      assert.deepEqual(vfxPickWorld.pickEntitiesAtNdc(arcNdc.x, arcNdc.y).map((e) => e.id), ['slash', 'backdrop']);
+      assert.ok(Math.abs(vfxPickWorld.raycastWorldDropPoint(arcNdc.x, arcNdc.y).z - 0.2) < 1e-6,
+        'VFX geometry cannot act as a drop surface');
+
+      instance.seek(1.1, camera);
+      assert.ok(!instance.isAlive);
+      assert.equal(vfxPickWorld.pickEntityAtNdc(arcNdc.x, arcNdc.y)?.id, 'backdrop');
+      const marker = new THREE.Vector3(0, 0.23, 2.5).project(camera);
+      const noPreview = new THREE.Vector3(2, 0.23, 2.5).project(camera);
+      const disabledComponent = new THREE.Vector3(-2, 0.23, 2.5).project(camera);
+      assert.equal(vfxPickWorld.pickEntityAtNdc(marker.x, marker.y)?.id, 'slash', 'Finished effect remains selectable');
+      assert.equal(vfxPickWorld.pickEntityAtNdc(noPreview.x, noPreview.y)?.id, 'no_preview');
+      assert.equal(vfxPickWorld.pickEntityAtNdc(disabledComponent.x, disabledComponent.y)?.id, 'backdrop');
+      assert.ok(Math.abs(vfxPickWorld.raycastWorldDropPoint(marker.x, marker.y).z - 0.2) < 1e-6,
+        'The selection marker cannot act as a drop surface');
+
+      instance.seek(0.08, camera);
+      vfxPickWorld.getEntity('container').setEnabled(false);
+      assert.equal(vfxPickWorld.pickEntityAtNdc(arcNdc.x, arcNdc.y)?.id, 'backdrop');
+      assert.equal(vfxPickWorld.pickEntityAtNdc(marker.x, marker.y)?.id, 'backdrop');
+      await vfxPickWorld.loadScene({ ...createEmptySceneDoc('NoEffects'), entities: [] });
+      assert.deepEqual(vfxPickWorld.pickEntitiesAtNdc(marker.x, marker.y).map((e) => e.id), []);
+    } finally {
+      vfxPickWorld.dispose();
+      dojoVfxAssetCache.invalidate(fireSlashPath);
+    }
+    console.log('PASS: Scene VFX mesh and idle markers select their owner without becoming drop surfaces.');
 
     console.log('\nALL SCENE / PREFAB / SCRIPT / VFX VERIFICATION CHECKS PASSED!');
   } finally {

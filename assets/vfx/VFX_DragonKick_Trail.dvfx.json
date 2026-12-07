@@ -4,22 +4,22 @@
   "description": "Translated from UE /Game/Niagara/Fire/NS_DragonKick_Trail (Projectile_Mesh + SpawnPerUnit Flames + Sparkles). Disabled emitters (Trail, Fake_Glow, Projectile) omitted.",
   "duration": 1.2,
   "loop": true,
-  "playbackSpeed": 1.0,
+  "playbackSpeed": 1,
   "steppedFps": 0,
   "params": {
     "scale": {
       "type": "number",
-      "default": 1.0,
+      "default": 1,
       "min": 0.1,
-      "max": 5.0,
+      "max": 5,
       "step": 0.05,
       "label": "Scale"
     },
     "intensity": {
       "type": "number",
-      "default": 1.0,
+      "default": 1,
       "min": 0.1,
-      "max": 5.0,
+      "max": 5,
       "step": 0.05,
       "label": "Intensity"
     }
@@ -31,12 +31,16 @@
       "kind": "mesh",
       "enabled": true,
       "timing": {
-        "delay": 0.0,
+        "delay": 0,
         "duration": 1.2
       },
       "mesh": "builtin://mesh/projectileBullet",
       "transform": {
-        "position": [0, 0.55, 0],
+        "position": [
+          0,
+          0.55,
+          0
+        ],
         "scale": "$param.scale"
       },
       "material": {
@@ -57,11 +61,15 @@
       "maxParticles": 384,
       "space": "world",
       "timing": {
-        "delay": 0.0,
+        "delay": 0,
         "duration": 1.2
       },
       "transform": {
-        "position": [0, 0.55, 0]
+        "position": [
+          0,
+          0.55,
+          0
+        ]
       },
       "spawn": {
         "rate": 80,
@@ -72,26 +80,54 @@
           "type": "shapeSphere",
           "radius": 0.2,
           "surfaceOnly": false,
-          "nonUniformScale": [1, 0.5, 0.5]
+          "nonUniformScale": [
+            1,
+            0.5,
+            0.5
+          ]
         },
         {
           "type": "velocityDirectional",
-          "direction": [-1, 0, 0],
-          "speed": 4.0,
+          "direction": [
+            -1,
+            0,
+            0
+          ],
+          "speed": 4,
           "spreadDeg": 0
         },
         {
           "type": "lifetime",
-          "value": { "range": [0.3, 0.6] }
+          "value": {
+            "range": [
+              0.3,
+              0.6
+            ]
+          }
         },
         {
           "type": "size",
-          "value": { "range": [0.2, 0.5] }
+          "value": {
+            "range": [
+              0.2,
+              0.5
+            ]
+          }
         },
         {
           "type": "rotation",
-          "angleDeg": { "range": [0, 360] },
-          "angularVelDeg": { "range": [-100, 100] }
+          "angleDeg": {
+            "range": [
+              0,
+              360
+            ]
+          },
+          "angularVelDeg": {
+            "range": [
+              -30,
+              30
+            ]
+          }
         },
         {
           "type": "uvFlip",
@@ -103,34 +139,78 @@
         {
           "type": "scaleVelocity",
           "curve": [
-            [0.0, 1.0],
-            [0.5, 0.3],
-            [1.0, 0.2]
+            [
+              0,
+              1
+            ],
+            [
+              0.5,
+              0.3
+            ],
+            [
+              1,
+              0.2
+            ]
           ]
         },
         {
           "type": "sizeOverLife",
           "curve": [
-            [0.0, 0.5],
-            [1.0, 1.0]
+            [
+              0,
+              0.5
+            ],
+            [
+              1,
+              1
+            ]
           ]
         },
         {
           "type": "customDataOverLife",
           "slot": "custom1.x",
           "curve": [
-            [0.0, 2.0],
-            [0.15, 0.0],
-            [1.0, 2.0]
+            [
+              0,
+              2
+            ],
+            [
+              0.3,
+              0
+            ],
+            [
+              1,
+              2
+            ]
           ]
         },
         {
           "type": "colorOverLife",
           "gradient": [
-            [0.0, "#ff5200", 1.0, 20.0],
-            [0.2457, "#ff5200", 1.0, 20.0],
-            [0.6681, "#ff0052", 1.0, 1.0],
-            [1.0, "#ff0052", 1.0, 1.0]
+            [
+              0,
+              "#ff5200",
+              1,
+              20
+            ],
+            [
+              0.2457,
+              "#ff5200",
+              1,
+              20
+            ],
+            [
+              0.6681,
+              "#ff0052",
+              1,
+              1
+            ],
+            [
+              1,
+              "#ff0052",
+              1,
+              1
+            ]
           ]
         }
       ],
@@ -143,13 +223,13 @@
           "depthWrite": false,
           "mainTex": "builtin://mask/fireBlob",
           "subtractMask": {
-            "gain": 2.0,
+            "gain": 2,
             "useCustomData1X": true
           },
           "stylizedOpacity": {
             "steps": 10,
             "contrast": 2.5,
-            "softness": 0.0
+            "softness": 0
           }
         }
       }
@@ -162,11 +242,15 @@
       "maxParticles": 96,
       "space": "world",
       "timing": {
-        "delay": 0.0,
+        "delay": 0,
         "duration": 1.2
       },
       "transform": {
-        "position": [0, 0.55, 0]
+        "position": [
+          0,
+          0.55,
+          0
+        ]
       },
       "spawn": {
         "rate": 30
@@ -177,45 +261,101 @@
           "radius": 0.15,
           "surfaceOnly": false,
           "hemisphere": "-x",
-          "offset": [-0.4, 0, 0]
+          "offset": [
+            -0.4,
+            0,
+            0
+          ]
         },
         {
           "type": "velocityBox",
-          "min": [-8.0, -3.0, -3.0],
-          "max": [-6.0, 3.0, 3.0]
+          "min": [
+            -8,
+            -3,
+            -3
+          ],
+          "max": [
+            -6,
+            3,
+            3
+          ]
         },
         {
           "type": "lifetime",
-          "value": { "range": [0.6, 0.8] }
+          "value": {
+            "range": [
+              0.6,
+              0.8
+            ]
+          }
         },
         {
           "type": "size",
-          "value": { "range": [0.3, 0.4] }
+          "value": {
+            "range": [
+              0.3,
+              0.4
+            ]
+          }
         }
       ],
       "update": [
         {
           "type": "scaleVelocity",
           "curve": [
-            [0.0, 1.0],
-            [0.6, 0.1],
-            [1.0, 0.1]
+            [
+              0,
+              1
+            ],
+            [
+              0.6,
+              0.1
+            ],
+            [
+              1,
+              0.1
+            ]
           ]
         },
         {
           "type": "curlNoise",
-          "strength": 30.0,
-          "frequency": 8.0,
-          "scrollSpeed": 0.0
+          "strength": 30,
+          "frequency": 8,
+          "scrollSpeed": 0
         },
         {
           "type": "colorOverLife",
           "gradient": [
-            [0.0, "#ff6000", 1.0, 5.0],
-            [0.2505, "#ff6000", 1.0, 5.0],
-            [0.5664, "#ff2300", 1.0, 5.0],
-            [0.6, "#ff2300", 1.0, 4.69],
-            [1.0, "#ff2300", 0.0, 1.0]
+            [
+              0,
+              "#ff6000",
+              1,
+              5
+            ],
+            [
+              0.2505,
+              "#ff6000",
+              1,
+              5
+            ],
+            [
+              0.5664,
+              "#ff2300",
+              1,
+              5
+            ],
+            [
+              0.6,
+              "#ff2300",
+              1,
+              4.69
+            ],
+            [
+              1,
+              "#ff2300",
+              0,
+              1
+            ]
           ]
         }
       ],
@@ -230,7 +370,7 @@
           "stylizedOpacity": {
             "steps": 20,
             "contrast": 2.5,
-            "softness": 0.0
+            "softness": 0
           }
         }
       }

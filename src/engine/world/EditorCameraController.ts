@@ -210,8 +210,7 @@ export class EditorCameraController {
     if (this.dragMode === 'orbit') {
       this.orbitByPixels(dx, dy);
     } else if (this.dragMode === 'fly') {
-      // Rotate camera in place around eye position
-      const eye = this.camera.position.clone();
+      // Rotate in place: the eye stays fixed; only the look target moves.
       this.yaw -= dx * 0.0045;
       this.pitch = THREE.MathUtils.clamp(
         this.pitch + dy * 0.0045,
@@ -224,8 +223,7 @@ export class EditorCameraController {
         -Math.sin(this.pitch),
         -Math.cos(this.yaw) * cosP,
       );
-      this.target.copy(eye).addScaledVector(_forward, this.distance);
-      this.camera.position.copy(eye);
+      this.target.copy(this.camera.position).addScaledVector(_forward, this.distance);
       this.camera.lookAt(this.target);
     } else if (this.dragMode === 'pan') {
       this.panByPixels(dx, dy);

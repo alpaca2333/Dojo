@@ -31,6 +31,7 @@ const DEG2RAD = Math.PI / 180;
 const _mat4 = new THREE.Matrix4();
 const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
+const _localCamQuat = new THREE.Quaternion();
 const _rollQuat = new THREE.Quaternion();
 const _baseQuat = new THREE.Quaternion();
 const _euler = new THREE.Euler();
@@ -722,14 +723,19 @@ export class ParticleEmitterRuntime {
     _invWorldQuat.copy(_worldQuat).invert();
     _invWorldMat.copy(ownerGroup.matrixWorld).invert();
 
-    const camQuat = camera ? camera.quaternion : _quat.identity();
-    const localCamQuat = _quat.copy(_invWorldQuat).multiply(camQuat);
+    if (this.renderMode === 'billboard') {
+      if (camera) camera.getWorldQuaternion(_localCamQuat);
+      else _localCamQuat.identity();
+      // Keep the facing base separate from the per-particle roll result. If
+      // they alias, rolls accumulate across slots and jump when one is recycled.
+      _localCamQuat.premultiply(_invWorldQuat);
+    }
 
     // Camera position in emitter local space (for stretched billboard facing)
     let camLocalX = 0;
     let camLocalY = 0;
     let camLocalZ = 5;
-    if (camera) {
+    if (camera && this.renderMode === 'stretchedBillboard') {
       camera.getWorldPosition(_tmpVec);
       if (this.space === 'local') {
         _tmpVec.applyMatrix4(_invWorldMat);
@@ -759,7 +765,7 @@ export class ParticleEmitterRuntime {
 
       if (this.renderMode === 'billboard') {
         _rollQuat.setFromAxisAngle(_zAxis, this.rot[idx]);
-        _quat.copy(localCamQuat).multiply(_rollQuat);
+        _quat.copy(_localCamQuat).multiply(_rollQuat);
         _scale.set(sz, sz, sz);
         _mat4.compose(_pos, _quat, _scale);
       } else if (this.renderMode === 'horizontalBillboard') {

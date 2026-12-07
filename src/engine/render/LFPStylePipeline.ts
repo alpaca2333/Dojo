@@ -143,12 +143,9 @@ export class LFPStylePipeline {
   private readonly compositeMaterial: THREE.ShaderMaterial;
   private readonly compositeQuad: FullScreenQuad;
   private readonly debugOverlayScene = new THREE.Scene();
-  private activeDebugOverlay: THREE.Object3D | null = null;
+  private activeDebugOverlay: THREE.LineSegments;
 
-  constructor(
-    renderer: THREE.WebGLRenderer,
-    debugOverlayObject: THREE.Object3D,
-  ) {
+  constructor(renderer: THREE.WebGLRenderer, debugOverlayObject: THREE.LineSegments) {
     this.renderer = renderer;
     this.activeDebugOverlay = debugOverlayObject;
     this.debugOverlayScene.add(debugOverlayObject);
@@ -162,6 +159,8 @@ export class LFPStylePipeline {
       type: THREE.HalfFloatType,
       samples: 4,
       depthBuffer: true,
+      // Depth is needed for rasterization, but no subsequent pass samples it.
+      resolveDepthBuffer: false,
     });
 
     // Progressive 4-mip HDR Bloom pyramid (1/2, 1/4, 1/8, 1/16 resolution)
@@ -266,12 +265,9 @@ export class LFPStylePipeline {
 
   private renderBloom(): void {
     const renderer = this.renderer;
-    const prevAutoClear = renderer.autoClear;
-
+    // The opaque, fullscreen downsample passes overwrite each mip before the upsample blends into it.
     // 1) Karis-weighted HDR prefilter -> mip 0 (1/2 res)
-    renderer.autoClear = true;
-    this.bloomPrefilterMat.uniforms.tInput.value =
-      this.sceneColorTarget.texture;
+    this.bloomPrefilterMat.uniforms.tInput.value = this.sceneColorTarget.texture;
     renderer.setRenderTarget(this.bloomMips[0]);
     this.bloomPrefilterQuad.render(renderer);
 
@@ -289,7 +285,6 @@ export class LFPStylePipeline {
     }
 
     // 3) Additive 9-tap tent upsample chain (mip 3 -> 2 -> 1 -> 0)
-    renderer.autoClear = false;
     for (let i = this.bloomMips.length - 1; i >= 1; i--) {
       const src = this.bloomMips[i];
       const dst = this.bloomMips[i - 1];
@@ -301,48 +296,46 @@ export class LFPStylePipeline {
       renderer.setRenderTarget(dst);
       this.bloomUpsampleQuad.render(renderer);
     }
-
-    renderer.autoClear = prevAutoClear;
   }
 
   public render(
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
-    debugOverlayObject?: THREE.Object3D,
+    debugOverlayObject = this.activeDebugOverlay,
   ): void {
     const renderer = this.renderer;
-    const u = this.compositeMaterial.uniforms;
+    const prevAutoClear = renderer.autoClear;
 
-    if (debugOverlayObject && debugOverlayObject !== this.activeDebugOverlay) {
-      if (this.activeDebugOverlay) {
-        this.debugOverlayScene.remove(this.activeDebugOverlay);
-      }
+    if (debugOverlayObject !== this.activeDebugOverlay) {
+      this.debugOverlayScene.remove(this.activeDebugOverlay);
       this.debugOverlayScene.add(debugOverlayObject);
       this.activeDebugOverlay = debugOverlayObject;
     }
 
-    // 1) Pass 1: Render 4x MSAA Linear HDR Lit Scene (Layer 0)
-    camera.layers.set(0);
-    renderer.setRenderTarget(this.sceneColorTarget);
-    renderer.clear(true, true, false);
-    renderer.render(scene, camera);
+    try {
+      // 1) 4x MSAA Linear HDR Lit Scene (Layer 0). Let Three clear it once with the scene background.
+      camera.layers.set(0);
+      renderer.autoClear = true;
+      renderer.setRenderTarget(this.sceneColorTarget);
+      renderer.render(scene, camera);
 
-    // 2) Selective HDR Progressive Bloom (only HDR emissives like lightning glow)
-    if (u.uBloomIntensity.value > 0.001) {
-      this.renderBloom();
+      // 2) Selective HDR Progressive Bloom; all subsequent passes manage their own coverage.
+      renderer.autoClear = false;
+      if (this.compositeMaterial.uniforms.uBloomIntensity.value > 0.001) {
+        this.renderBloom();
+      }
+
+      // 3) Present by overwriting the whole canvas, never clearing the visible framebuffer first.
+      renderer.setRenderTarget(null);
+      this.compositeQuad.render(renderer);
+
+      // 4) DebugDraw lines do not test depth. Skip the entire pass when there are none.
+      if (debugOverlayObject.visible && debugOverlayObject.geometry.drawRange.count > 0) {
+        renderer.render(this.debugOverlayScene, camera);
+      }
+    } finally {
+      renderer.autoClear = prevAutoClear;
     }
-
-    // 3) Pass 2: Composite Scene HDR + HDR Bloom + ACES Filmic Tonemapping -> Screen
-    renderer.setRenderTarget(null);
-    renderer.clear(true, true, false);
-    this.compositeQuad.render(renderer);
-
-    // 4) Pass 3: Render crisp sRGB 3D Debug Draw overlay on top without tonemap desaturation
-    const prevAutoClear = renderer.autoClear;
-    renderer.autoClear = false;
-    renderer.clearDepth();
-    renderer.render(this.debugOverlayScene, camera);
-    renderer.autoClear = prevAutoClear;
   }
 
   public dispose(): void {

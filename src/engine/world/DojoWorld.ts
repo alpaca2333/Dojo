@@ -39,7 +39,7 @@ import {
   createDojoLightningShowcase,
   LightningSystem,
 } from '../vfx/LightningEffect';
-import { VfxWorldRuntime } from '../vfx/VfxWorldRuntime';
+import { VfxHandle, VfxWorldRuntime } from '../vfx/VfxWorldRuntime';
 import { EditorCameraController } from './EditorCameraController';
 import { Entity } from './Entity';
 
@@ -112,6 +112,18 @@ function tagEntityHierarchy(root: THREE.Object3D, entityId: string): void {
   });
 }
 
+interface EditVfxSelection {
+  marker: THREE.Mesh;
+  previews: VfxHandle[];
+}
+
+function isVisibleInHierarchy(object: THREE.Object3D): boolean {
+  for (let node: THREE.Object3D | null = object; node; node = node.parent) {
+    if (!node.visible) return false;
+  }
+  return true;
+}
+
 export class DojoWorld {
   public readonly mode: DojoWorldMode;
   public readonly scene = new THREE.Scene();
@@ -120,6 +132,14 @@ export class DojoWorld {
   public readonly debugDraw: DebugDraw | null;
   public readonly editorCamera: EditorCameraController;
   public activeCamera: THREE.PerspectiveCamera;
+
+  /**
+   * Camera used for camera-facing VFX (billboard / stretched billboard / camera-trail ribbons).
+   * Defaults to `activeCamera`. PIE with a player renders through the gameplay spring-arm
+   * camera, so `DojoEngine` overrides this each frame; otherwise billboards would face
+   * whichever camera `activeCamera` happens to be (usually the idle editor camera).
+   */
+  public vfxCamera: THREE.Camera | null = null;
 
   public physics: PhysicsWorld | null = null;
   public scriptRunner: ScriptRunner;
@@ -141,6 +161,9 @@ export class DojoWorld {
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndcVec = new THREE.Vector2();
   private readonly orbitSurfaces: OrbitSurfaceIndex | null;
+  private readonly editVfxSelections = new Map<Entity, EditVfxSelection>();
+  private editVfxMarkerGeometry: THREE.OctahedronGeometry | null = null;
+  private editVfxMarkerMaterial: THREE.MeshBasicMaterial | null = null;
 
   private skyRig: ProceduralSkyRig | null = null;
   private studioGroup: THREE.Group | null = null;
@@ -148,6 +171,7 @@ export class DojoWorld {
   private sourceDoc: SceneDocument | null = null;
   private disposed = false;
   private loadGeneration = 0;
+  private editShadowsDirty = true;
 
   /** Optional selected entity id highlighted in Edit Mode. */
   public selectedEntityId: string | null = null;
@@ -312,7 +336,10 @@ export class DojoWorld {
         isEditMode,
       );
     }
-    if (this.mode === 'play' || this.mode === 'headless') {
+    if (isEditMode) {
+      // The viewport may have rendered the empty world while physics was initializing.
+      this.invalidateEditShadows();
+    } else {
       this.scriptRunner.startAll();
     }
 
@@ -375,6 +402,17 @@ export class DojoWorld {
     }
   }
 
+  /** Edit-world shadow maps only depend on the lights and casters, not the viewport camera. */
+  public invalidateEditShadows(): void {
+    this.editShadowsDirty = true;
+  }
+
+  public consumeEditShadowInvalidation(): boolean {
+    const dirty = this.editShadowsDirty;
+    this.editShadowsDirty = false;
+    return dirty;
+  }
+
   public applyEntityTransform(
     entityId: string,
     transform: EntityTransformDoc,
@@ -382,6 +420,7 @@ export class DojoWorld {
     const entity = this.entityMap.get(entityId);
     if (!entity) return;
     entity.transform.applyDoc(transform);
+    this.invalidateEditShadows();
     entity.object3d.updateWorldMatrix(true, true);
     this.syncSingleEntityPhysicsFromTransform(entity);
   }
@@ -466,7 +505,9 @@ export class DojoWorld {
       );
     }
     this.physics?.flushQueryPipeline();
-    if (!isEditMode) {
+    if (isEditMode) {
+      this.invalidateEditShadows();
+    } else {
       this.scriptRunner.startAll();
     }
     return rootEntity;
@@ -551,7 +592,7 @@ export class DojoWorld {
         sys.update(dt);
       }
 
-      this.vfx.update(dt, this.activeCamera);
+      this.vfx.update(dt, this.vfxCamera ?? this.activeCamera);
     }
 
     this.updateSkyFollowCamera();
@@ -567,7 +608,7 @@ export class DojoWorld {
 
     if (this.mode === 'edit') {
       this.editorCamera.update(dt);
-      this.vfx.update(dt, this.activeCamera);
+      this.vfx.update(dt, this.vfxCamera ?? this.activeCamera);
       this.renderEditOverlays();
       this.updateSkyFollowCamera();
       return;
@@ -606,7 +647,9 @@ export class DojoWorld {
     }
   }
 
-  private raycastVisibleEntityMeshes(ndcX: number, ndcY: number): THREE.Intersection<THREE.Mesh>[] {
+  private raycastVisibleEntityMeshes(
+    ndcX: number, ndcY: number, vfxOwners?: Map<THREE.Mesh, Entity>,
+  ): THREE.Intersection<THREE.Mesh>[] {
     this.scene.updateMatrixWorld();
     this.activeCamera.updateWorldMatrix(true, false);
     this.ndcVec.set(ndcX, ndcY);
@@ -622,27 +665,59 @@ export class DojoWorld {
         meshes.push(mesh);
       }
     });
+    // Preview instances live outside the entity hierarchy. Only registered component
+    // previews and their editor markers participate, never transient gameplay VFX.
+    if (vfxOwners) {
+      for (const [entity, selection] of this.editVfxSelections) {
+        if (!isVisibleInHierarchy(selection.marker)) continue;
+        meshes.push(selection.marker);
+        vfxOwners.set(selection.marker, entity);
+        for (const handle of selection.previews) {
+          const instance = this.vfx.getInstance(handle.id);
+          if (!instance?.isAlive) continue;
+          instance.group.traverseVisible((object) => {
+            if (!(object instanceof THREE.Mesh) || object instanceof THREE.InstancedMesh ||
+                !object.layers.test(this.raycaster.layers)) return;
+            // CPU ribbons deform between clicks; refresh their bounds only on demand.
+            const positions = object.geometry.getAttribute('position');
+            if (positions instanceof THREE.BufferAttribute && positions.usage === THREE.DynamicDrawUsage) {
+              object.geometry.computeBoundingSphere();
+            }
+            meshes.push(object);
+            vfxOwners.set(object, entity);
+          });
+        }
+      }
+    }
     return this.raycaster.intersectObjects<THREE.Mesh>(meshes, false).filter((hit) => {
       const materials = hit.object.material;
       const material = Array.isArray(materials)
         ? materials[hit.face?.materialIndex ?? 0]
         : materials;
-      return material?.visible && material.colorWrite &&
-        !(material.transparent && material.opacity <= 0);
+      if (!material?.visible || !material.colorWrite || (material.transparent && material.opacity <= 0)) {
+        return false;
+      }
+      if (vfxOwners?.has(hit.object) && material instanceof THREE.ShaderMaterial) {
+        return (material.uniforms.uOpacity?.value ?? 1) > 0;
+      }
+      return true;
     });
   }
 
   public pickEntityAtNdc(ndcX: number, ndcY: number): Entity | null {
-    const [hit] = this.raycastVisibleEntityMeshes(ndcX, ndcY);
-    return hit ? this.entityMap.get(hit.object.userData.dojoEntityId) ?? null : null;
+    const vfxOwners = new Map<THREE.Mesh, Entity>();
+    const [hit] = this.raycastVisibleEntityMeshes(ndcX, ndcY, vfxOwners);
+    if (!hit) return null;
+    return vfxOwners.get(hit.object) ?? this.entityMap.get(hit.object.userData.dojoEntityId) ?? null;
   }
 
   /** Near-to-far, once per entity (for editor selection through overlapping meshes). */
   public pickEntitiesAtNdc(ndcX: number, ndcY: number): Entity[] {
     const seen = new Set<string>();
     const entities: Entity[] = [];
-    for (const hit of this.raycastVisibleEntityMeshes(ndcX, ndcY)) {
-      const entity = this.entityMap.get(hit.object.userData.dojoEntityId);
+    const vfxOwners = new Map<THREE.Mesh, Entity>();
+    for (const hit of this.raycastVisibleEntityMeshes(ndcX, ndcY, vfxOwners)) {
+      const entity = vfxOwners.get(hit.object) ?? this.entityMap.get(hit.object.userData.dojoEntityId);
       if (!entity || seen.has(entity.id)) continue;
       seen.add(entity.id);
       entities.push(entity);
@@ -703,14 +778,19 @@ export class DojoWorld {
       this.debugDraw.dispose();
     }
     this.vfx.dispose();
+    this.editVfxMarkerGeometry?.dispose();
+    this.editVfxMarkerMaterial?.dispose();
     this.signals.clear();
   }
 
   // ==================== Internal Builders ====================
 
   private clearEntities(): void {
+    this.invalidateEditShadows();
     this.scriptRunner.dispose();
     this.vfx.clear();
+    for (const { marker } of this.editVfxSelections.values()) marker.removeFromParent();
+    this.editVfxSelections.clear();
     for (const sys of this.lightningSystems.values()) {
       sys.dispose();
     }
@@ -739,6 +819,24 @@ export class DojoWorld {
     }
     this.entityMap.clear();
     this.entityOrder.length = 0;
+  }
+
+  private getEditVfxSelection(entity: Entity): EditVfxSelection {
+    const existing = this.editVfxSelections.get(entity);
+    if (existing) return existing;
+    this.editVfxMarkerGeometry ??= new THREE.OctahedronGeometry(0.22);
+    this.editVfxMarkerMaterial ??= new THREE.MeshBasicMaterial({
+      color: DOJO_PALETTE.orange300,
+      wireframe: true,
+      depthWrite: false,
+    });
+    const marker = new THREE.Mesh(this.editVfxMarkerGeometry, this.editVfxMarkerMaterial);
+    marker.name = 'VFX Selection Marker';
+    marker.position.y = 0.23;
+    entity.object3d.add(marker);
+    const selection: EditVfxSelection = { marker, previews: [] };
+    this.editVfxSelections.set(entity, selection);
+    return selection;
   }
 
   private buildEntityComponents(
@@ -797,6 +895,7 @@ export class DojoWorld {
             tagEntityHierarchy(asset.rootObject, entity.id);
             entity.visualGroup.add(asset.rootObject);
             this.orbitSurfaces?.add(asset.rootObject);
+            this.invalidateEditShadows();
             this.onEntityModelLoaded?.(entity, asset);
           })
           .catch((err) => {
@@ -835,11 +934,15 @@ export class DojoWorld {
     const vfxComp = entity.getComponent('lightningVfx');
     if (vfxComp && this.mode !== 'headless') {
       this.buildLightningVfxComponent(entity, vfxComp.props ?? {});
+      if (this.mode === 'edit' && vfxComp.props?.enabled !== false) {
+        this.getEditVfxSelection(entity);
+      }
     }
 
     for (const comp of entity.components) {
       if (comp.type !== 'vfxPlayer' || comp.enabled === false) continue;
       const p = comp.props ?? {};
+      const selection = this.mode === 'edit' ? this.getEditVfxSelection(entity) : null;
       const vfxPath = typeof p.vfx === 'string' ? p.vfx.trim() : '';
       if (!vfxPath) continue;
       const autoPlay = p.autoPlay !== false;
@@ -851,7 +954,7 @@ export class DojoWorld {
       if (typeof p.accentColor === 'string' && p.accentColor.trim()) {
         paramOverrides.accentColor = p.accentColor.trim();
       }
-      this.vfx.spawn(vfxPath, {
+      const handle = this.vfx.spawn(vfxPath, {
         parent: entity.object3d,
         loop: typeof p.loop === 'boolean' ? p.loop : undefined,
         playbackSpeed: Number(p.playbackSpeed ?? 1.0),
@@ -861,6 +964,7 @@ export class DojoWorld {
         autoDestroy: false,
         params: paramOverrides,
       });
+      selection?.previews.push(handle);
     }
 
     // Physics body / collider
