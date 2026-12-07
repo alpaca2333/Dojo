@@ -31,7 +31,7 @@ import {
   WorldSettingsDoc,
 } from '../../../engine/scene/SceneTypes';
 import { scriptRegistry } from '../../../engine/scripting/ScriptRegistry';
-import type { GizmoMode, GizmoSpace } from '../../../engine/world/ViewportTools';
+import type { GizmoMode, GizmoSpace } from '../../../engine/world/ViewportToolTypes';
 import { DEFAULT_LFP_STYLE_SETTINGS } from '../../../engine/render/LFPStyleSettings';
 import { DOJO_ASSET_DRAG_MIME } from '../../browser/AssetBrowser';
 import { DockPanelDef, DojoDockWorkspace } from '../../dock/DojoDockWorkspace';
@@ -107,8 +107,6 @@ interface OutlinerRow {
   hasChildren: boolean;
   expanded: boolean;
 }
-
-const MAX_VIEWPORT_PICK_ITEMS = 20;
 
 function getViewportNdc(point: { clientX: number; clientY: number }, host: HTMLElement) {
   const rect = host.getBoundingClientRect();
@@ -248,12 +246,13 @@ export function WorldEditorCore({
       const session = engine.getSceneSession(asset.path);
       if (session) {
         if (res.transformOnly) {
-          session.editWorld.applyEntityTransform(
+          engine.applySceneEntityTransform(
+            asset.path,
             res.transformOnly.entityId,
             res.transformOnly.transform,
           );
         } else if (res.worldSettingsOnly) {
-          session.editWorld.setWorldSettings(res.worldSettingsOnly);
+          engine.applySceneWorldSettings(asset.path, res.worldSettingsOnly);
           if (res.worldSettingsOnly.lfpStyle) {
             engine.setLFPStyleSettings(res.worldSettingsOnly.lfpStyle);
           }
@@ -367,9 +366,7 @@ export function WorldEditorCore({
           setHistoryVersion((v) => v + 1);
           docRef.current = afterDoc;
           setDoc(afterDoc);
-          engine
-            .getSceneSession(asset.path)
-            ?.editWorld.applyEntityTransform(entityId, after);
+          engine.applySceneEntityTransform(asset.path, entityId, after);
         },
       });
       if (signal.cancelled) return;
@@ -495,8 +492,7 @@ export function WorldEditorCore({
       }
 
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const session = engine.getSceneSession(asset.path);
-      if (session?.editWorld.editorCamera.isInteracting) return;
+      if (engine.isEditorCameraInteracting()) return;
 
       if (e.code === 'KeyQ') changeGizmoMode('select');
       else if (e.code === 'KeyW') changeGizmoMode('translate');
@@ -764,68 +760,69 @@ export function WorldEditorCore({
     (point: { clientX: number; clientY: number }, hostEl: HTMLDivElement) => {
       if (isPlaying) return;
       const session = engine.getSceneSession(asset.path);
-      if (!session || session.viewportTools.isDragging()) return;
+      if (!session) return;
 
       const ndc = getViewportNdc(point, hostEl);
       if (!ndc) return;
-      const hit = session.editWorld.pickEntityAtNdc(ndc.x, ndc.y);
-      selectEntity(hit ? getViewportSelectionId(hit) : null);
+      void engine.pickSceneEntity(asset.path, ndc.x, ndc.y).then((hitId) => {
+        if (!hitId) {
+          selectEntity(null);
+          return;
+        }
+        const ent = session.entities.find((e) => e.id === hitId);
+        selectEntity(
+          ent
+            ? getViewportSelectionId(ent)
+            : getViewportSelectionId({ id: hitId }),
+        );
+      });
     },
     [isPlaying, asset.path, engine, getViewportSelectionId, selectEntity],
   );
 
   const handleViewportPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (isPlaying || e.pointerType === 'touch' || e.button !== 0 || e.altKey) return;
+      if (
+        isPlaying ||
+        e.pointerType === 'touch' ||
+        e.button !== 0 ||
+        e.altKey ||
+        engine.isGizmoDragging()
+      ) {
+        pointerDownPosRef.current = null;
+        return;
+      }
       pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
     },
-    [isPlaying],
+    [isPlaying, engine],
   );
 
   const handleViewportPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>, hostEl: HTMLDivElement) => {
-      if (isPlaying || e.pointerType === 'touch' || e.button !== 0 || e.altKey) return;
+      if (
+        isPlaying ||
+        e.pointerType === 'touch' ||
+        e.button !== 0 ||
+        e.altKey ||
+        engine.isGizmoDragging()
+      ) {
+        pointerDownPosRef.current = null;
+        return;
+      }
       const start = pointerDownPosRef.current;
       pointerDownPosRef.current = null;
       if (!start) return;
       if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) return;
       pickViewportEntity(e, hostEl);
     },
-    [isPlaying, pickViewportEntity],
+    [isPlaying, engine, pickViewportEntity],
   );
 
   const getViewportSelectionMenu = useCallback(
-    (e: PointerEvent, hostEl: HTMLDivElement): PopoverMenuSection | null => {
-      if (isPlaying) return null;
-      const session = engine.getSceneSession(asset.path);
-      if (!session || session.viewportTools.isDragging()) return null;
-      const ndc = getViewportNdc(e, hostEl);
-      if (!ndc) return null;
-
-      const seen = new Set<string>();
-      const items: PopoverMenuSection['items'] = [];
-      for (const hit of session.editWorld.pickEntitiesAtNdc(ndc.x, ndc.y)) {
-        const id = getViewportSelectionId(hit);
-        if (seen.has(id)) continue;
-        seen.add(id);
-        if (items.length >= MAX_VIEWPORT_PICK_ITEMS) continue;
-        items.push({
-          id,
-          label: entityById.get(id)?.name ?? hit.name,
-          checked: id === selectedIdRef.current,
-          onSelect: () => selectEntity(id),
-        });
-      }
-      const remaining = seen.size - items.length;
-      if (remaining > 0) {
-        items.push({
-          id: 'more-results', label: `${remaining} more · use Outliner`, disabled: true,
-          onSelect: () => {},
-        });
-      }
-      return items.length ? { title: 'Select at Cursor', items } : null;
+    (_e: PointerEvent, _hostEl: HTMLDivElement): PopoverMenuSection | null => {
+      return null;
     },
-    [isPlaying, engine, asset.path, entityById, getViewportSelectionId, selectEntity],
+    [],
   );
 
   const handleViewportDragOver = useCallback(
@@ -863,7 +860,7 @@ export function WorldEditorCore({
       if (!ndc) return;
 
       if (payload.kind === 'model') {
-        const pt = session.editWorld.raycastWorldDropPoint(ndc.x, ndc.y);
+        const pt = engine.raycastSceneDropPoint(asset.path, ndc.x, ndc.y);
         executeCommand({
           type: 'scene.createEntity',
           name: payload.name,
@@ -880,7 +877,7 @@ export function WorldEditorCore({
           onToast('Cannot drop a prefab inside itself', 'error');
           return;
         }
-        const pt = session.editWorld.raycastWorldDropPoint(ndc.x, ndc.y);
+        const pt = engine.raycastSceneDropPoint(asset.path, ndc.x, ndc.y);
         executeCommand({
           type: 'scene.createEntity',
           name: payload.name,
@@ -893,7 +890,7 @@ export function WorldEditorCore({
         });
         onToast(`Instantiated prefab ${payload.name}`, 'success');
       } else if (payload.kind === 'vfx') {
-        const pt = session.editWorld.raycastWorldDropPoint(ndc.x, ndc.y);
+        const pt = engine.raycastSceneDropPoint(asset.path, ndc.x, ndc.y);
         executeCommand({
           type: 'scene.createEntity',
           name: payload.name,
@@ -906,19 +903,27 @@ export function WorldEditorCore({
         });
         onToast(`Placed VFX ${payload.name}`, 'success');
       } else if (payload.kind === 'script') {
-        const hit = session.editWorld.pickEntityAtNdc(ndc.x, ndc.y);
-        const targetId = hit ? getViewportSelectionId(hit) : selectedIdRef.current;
-        if (!targetId) {
-          onToast('Drop a script onto an entity in the viewport or select an entity first', 'info');
-          return;
-        }
-        void scriptRegistry.load(payload.path, false).then(() => {
-          executeCommand({
-            type: 'entity.attachScript',
-            entityId: targetId,
-            scriptPath: payload.path!,
+        void engine.pickSceneEntity(asset.path, ndc.x, ndc.y).then((hitId) => {
+          const ent = hitId
+            ? session.entities.find((item) => item.id === hitId)
+            : undefined;
+          const targetId = ent
+            ? getViewportSelectionId(ent)
+            : hitId
+              ? getViewportSelectionId({ id: hitId })
+              : selectedIdRef.current;
+          if (!targetId) {
+            onToast('Drop a script onto an entity in the viewport or select an entity first', 'info');
+            return;
+          }
+          void scriptRegistry.load(payload.path!, false).then(() => {
+            executeCommand({
+              type: 'entity.attachScript',
+              entityId: targetId,
+              scriptPath: payload.path!,
+            });
+            onToast(`Attached ${payload.name} to #${targetId}`, 'success');
           });
-          onToast(`Attached ${payload.name} to #${targetId}`, 'success');
         });
       }
     },
@@ -1974,6 +1979,19 @@ export function WorldEditorCore({
           <PropertyRow label="Active State">
             <TelemetryValue value={snap.activeStateLabel} tone="blue" />
           </PropertyRow>
+          {snap.motionMatching.active && (
+            <>
+              <PropertyRow label="Chooser">
+                <TelemetryValue
+                  value={`${snap.motionMatching.chooserName || snap.motionMatching.databaseName} (${snap.motionMatching.totalPoses.toLocaleString()} poses)`}
+                  tone="green"
+                />
+              </PropertyRow>
+              <PropertyRow label="Active Clip">
+                <TelemetryValue value={snap.motionMatching.currentClipName} />
+              </PropertyRow>
+            </>
+          )}
           <PropertyRow label="Speed (2D)">
             <TelemetryValue value={`${snap.speedHorizontal.toFixed(2)} m/s`} />
           </PropertyRow>

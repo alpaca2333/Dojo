@@ -20,7 +20,7 @@ import {
   PoseBlendNodeParams,
   compileAnimBlueprint,
   generateBlueprintId,
-} from '../../engine/anim/pipeline';
+} from '../../engine/anim/pipeline/schema';
 import { DockPanelDef, DojoDockWorkspace } from '../dock/DojoDockWorkspace';
 import { ViewportPanel } from '../viewport/ViewportPanel';
 import {
@@ -245,7 +245,7 @@ export function AnimBlueprintEditorView({
     ) => {
       if (modelPath) {
         try {
-          const loaded = await dojoAssetManager.loadModel(modelPath);
+          const loaded = await engine.loadModel(modelPath);
           if (signal.cancelled) return;
           engine.mountPreviewCharacter(loaded, false);
         } catch {

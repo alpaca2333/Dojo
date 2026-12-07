@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import {
   VfxColorExpr,
   VfxCurveInterp,
@@ -9,6 +8,72 @@ import {
   VfxVec3CurveKey,
   VfxVec3Expr,
 } from './VfxTypes';
+
+export interface VfxVec3Like {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface VfxRgbColorLike {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function srgbChannelToLinear(c: number): number {
+  return c < 0.04045
+    ? c * 0.0773993808
+    : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4);
+}
+
+function setHexLinear<T extends VfxRgbColorLike>(out: T, hex: number): T {
+  const h = Math.floor(hex);
+  out.r = srgbChannelToLinear(((h >> 16) & 255) / 255);
+  out.g = srgbChannelToLinear(((h >> 8) & 255) / 255);
+  out.b = srgbChannelToLinear((h & 255) / 255);
+  return out;
+}
+
+function parseColorStringToHex(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if (s.startsWith('#')) {
+    const body = s.slice(1);
+    if (body.length === 3 && /^[0-9a-fA-F]{3}$/.test(body)) {
+      const r = Number.parseInt(body[0], 16) * 17;
+      const g = Number.parseInt(body[1], 16) * 17;
+      const b = Number.parseInt(body[2], 16) * 17;
+      return (r << 16) | (g << 8) | b;
+    }
+    if ((body.length === 6 || body.length === 8) && /^[0-9a-fA-F]+$/.test(body)) {
+      const hex = Number.parseInt(body.slice(0, 6), 16);
+      return Number.isFinite(hex) ? hex : null;
+    }
+    const hex = Number.parseInt(body, 16);
+    return Number.isFinite(hex) ? hex : null;
+  }
+  if (s.startsWith('0x') || s.startsWith('0X')) {
+    const hex = Number.parseInt(s.slice(2), 16);
+    return Number.isFinite(hex) ? hex : null;
+  }
+  const rgbMatch =
+    /^rgba?\(\s*([0-9.]+)(%?)\s*,\s*([0-9.]+)(%?)\s*,\s*([0-9.]+)(%?)(?:\s*,\s*[0-9.]+%?)?\s*\)$/i.exec(
+      s,
+    );
+  if (rgbMatch) {
+    const parseChannel = (val: string, pct: string): number => {
+      const n = Number(val);
+      const scaled = pct === '%' ? (n / 100) * 255 : n;
+      return Math.max(0, Math.min(255, Math.round(scaled)));
+    };
+    const r = parseChannel(rgbMatch[1], rgbMatch[2]);
+    const g = parseChannel(rgbMatch[3], rgbMatch[4]);
+    const b = parseChannel(rgbMatch[5], rgbMatch[6]);
+    return (r << 16) | (g << 8) | b;
+  }
+  return null;
+}
 
 /**
  * Deterministic 32-bit PRNG (Mulberry32) for reproducible VFX simulation,
@@ -79,26 +144,19 @@ export function extractParamRef(raw: unknown): string | null {
   return null;
 }
 
-export function parseHexColorInto(
+export function parseHexColorInto<T extends VfxRgbColorLike>(
   raw: string | undefined,
   fallbackHex: number,
-  out: THREE.Color,
-): THREE.Color {
+  out: T,
+): T {
   if (!raw || typeof raw !== 'string') {
-    return out.setHex(fallbackHex);
+    return setHexLinear(out, fallbackHex);
   }
-  const s = raw.trim();
-  if (s.startsWith('#')) {
-    const hex = Number.parseInt(s.slice(1), 16);
-    if (Number.isFinite(hex)) {
-      return out.setHex(hex);
-    }
+  const parsed = parseColorStringToHex(raw);
+  if (parsed !== null) {
+    return setHexLinear(out, parsed);
   }
-  try {
-    return out.set(s);
-  } catch {
-    return out.setHex(fallbackHex);
-  }
+  return setHexLinear(out, fallbackHex);
 }
 
 const LUT_SIZE = 65;
@@ -389,35 +447,49 @@ export function compileVec3Expr(
   };
 }
 
-export function evalVec3Expr(
+export function evalVec3Expr<T extends VfxVec3Like>(
   compiled: CompiledVec3Expr,
   t: number,
-  out: THREE.Vector3,
+  out: T,
   params?: VfxParamValues,
   prng?: VfxPrng,
-): THREE.Vector3 {
+): T {
   switch (compiled.kind) {
     case 'const':
-      return out.set(compiled.constVal[0], compiled.constVal[1], compiled.constVal[2]);
+      out.x = compiled.constVal[0];
+      out.y = compiled.constVal[1];
+      out.z = compiled.constVal[2];
+      return out;
     case 'param': {
       const v = compiled.paramKey && params ? params[compiled.paramKey] : undefined;
       if (typeof v === 'number' && Number.isFinite(v)) {
-        return out.set(v, v, v);
+        out.x = v;
+        out.y = v;
+        out.z = v;
+        return out;
       }
       if (Array.isArray(v) && v.length >= 3) {
-        return out.set(Number(v[0] ?? 0), Number(v[1] ?? 0), Number(v[2] ?? 0));
+        out.x = Number(v[0] ?? 0);
+        out.y = Number(v[1] ?? 0);
+        out.z = Number(v[2] ?? 0);
+        return out;
       }
-      return out.set(compiled.constVal[0], compiled.constVal[1], compiled.constVal[2]);
+      out.x = compiled.constVal[0];
+      out.y = compiled.constVal[1];
+      out.z = compiled.constVal[2];
+      return out;
     }
     case 'range':
       if (prng) {
-        return out.set(
-          prng.range(compiled.minVal[0], compiled.maxVal[0]),
-          prng.range(compiled.minVal[1], compiled.maxVal[1]),
-          prng.range(compiled.minVal[2], compiled.maxVal[2]),
-        );
+        out.x = prng.range(compiled.minVal[0], compiled.maxVal[0]);
+        out.y = prng.range(compiled.minVal[1], compiled.maxVal[1]);
+        out.z = prng.range(compiled.minVal[2], compiled.maxVal[2]);
+        return out;
       }
-      return out.set(compiled.constVal[0], compiled.constVal[1], compiled.constVal[2]);
+      out.x = compiled.constVal[0];
+      out.y = compiled.constVal[1];
+      out.z = compiled.constVal[2];
+      return out;
     case 'curve': {
       const clamped = t <= 0 ? 0 : t >= 1 ? 1 : t;
       const f = clamped * (LUT_SIZE - 1);
@@ -427,16 +499,15 @@ export function evalVec3Expr(
       const lx = compiled.lutX!;
       const ly = compiled.lutY!;
       const lz = compiled.lutZ!;
-      return out.set(
-        lx[i0] + (lx[i1] - lx[i0]) * frac,
-        ly[i0] + (ly[i1] - ly[i0]) * frac,
-        lz[i0] + (lz[i1] - lz[i0]) * frac,
-      );
+      out.x = lx[i0] + (lx[i1] - lx[i0]) * frac;
+      out.y = ly[i0] + (ly[i1] - ly[i0]) * frac;
+      out.z = lz[i0] + (lz[i1] - lz[i0]) * frac;
+      return out;
     }
   }
 }
 
-const _tmpColor = new THREE.Color();
+const _tmpColor: VfxRgbColorLike = { r: 1, g: 1, b: 1 };
 
 export function compileColorExpr(
   expr: VfxColorExpr | undefined,
@@ -444,7 +515,7 @@ export function compileColorExpr(
 ): CompiledColorExpr {
   const paramKey = extractParamRef(expr);
   if (paramKey) {
-    _tmpColor.setHex(fallbackHex);
+    setHexLinear(_tmpColor, fallbackHex);
     return {
       kind: 'param',
       r: _tmpColor.r,
@@ -524,7 +595,7 @@ export function compileColorExpr(
     };
   }
 
-  _tmpColor.setHex(fallbackHex);
+  setHexLinear(_tmpColor, fallbackHex);
   return {
     kind: 'const',
     r: _tmpColor.r,
@@ -591,12 +662,12 @@ export function evalColorExpr(
   }
 }
 
-export function resolveColorParamString(
+export function resolveColorParamString<T extends VfxRgbColorLike>(
   raw: string | undefined,
   fallbackHex: number,
   params: VfxParamValues | undefined,
-  out: THREE.Color,
-): THREE.Color {
+  out: T,
+): T {
   const ref = extractParamRef(raw);
   if (ref && params && typeof params[ref] === 'string') {
     return parseHexColorInto(params[ref] as string, fallbackHex, out);

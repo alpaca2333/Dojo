@@ -69,7 +69,7 @@ export const MobileViewportShell = memo(function MobileViewportShell({
   const hasPlayer =
     snap.activeSceneSessionId === MOBILE_SCENE_SESSION_ID &&
     snap.playState !== 'edit' &&
-    Boolean(engine.getSceneSession(MOBILE_SCENE_SESSION_ID)?.piePlayer);
+    Boolean(engine.getSceneSession(MOBILE_SCENE_SESSION_ID)?.hasPlayer);
 
   return (
     <div className="dojo-mobile-shell">

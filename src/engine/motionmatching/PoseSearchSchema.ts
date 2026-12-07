@@ -1,7 +1,7 @@
-import * as THREE from 'three';
 import {
   CompiledFeatureChannel,
   CompiledSchema,
+  MotionVec3Like,
   PoseChannelDef,
   PoseSearchSchemaDoc,
   TrajectoryChannelDef,
@@ -346,7 +346,7 @@ export function compilePoseSearchSchema(
 export function encodeFeatureVector3(
   out: Float32Array,
   offset: number,
-  v: THREE.Vector3,
+  v: MotionVec3Like,
   stripY: boolean,
   normalize: boolean | 'clamp_unit',
 ): void {
@@ -400,20 +400,26 @@ export function encodeFeatureVector3(
   }
 }
 
-export function decodeFeatureVector3(
+export function decodeFeatureVector3<T extends MotionVec3Like>(
   vec: Float32Array,
   offset: number,
   stripY: boolean,
-  out: THREE.Vector3,
-): THREE.Vector3 {
+  out: T,
+): T {
   if (stripY) {
-    return out.set(vec[offset], 0, vec[offset + 1]);
+    out.x = vec[offset];
+    out.y = 0;
+    out.z = vec[offset + 1];
+    return out;
   }
-  return out.set(vec[offset], vec[offset + 1], vec[offset + 2]);
+  out.x = vec[offset];
+  out.y = vec[offset + 1];
+  out.z = vec[offset + 2];
+  return out;
 }
 
-const _qVel = new THREE.Vector3();
-const _pVel = new THREE.Vector3();
+const _qVel: MotionVec3Like = { x: 0, y: 0, z: 0 };
+const _pVel: MotionVec3Like = { x: 0, y: 0, z: 0 };
 
 /**
  * Estimates speed ratio between query and matched pose using trajectory velocity channels.
@@ -431,8 +437,8 @@ export function estimateTrajectorySpeedRatio(
     const ch = schema.channels[chIdx];
     decodeFeatureVector3(queryVec, ch.offset, ch.stripY, _qVel);
     decodeFeatureVector3(poseVec, poseOffset + ch.offset, ch.stripY, _pVel);
-    querySpeedSum += _qVel.length();
-    poseSpeedSum += _pVel.length();
+    querySpeedSum += Math.hypot(_qVel.x, _qVel.y, _qVel.z);
+    poseSpeedSum += Math.hypot(_pVel.x, _pVel.y, _pVel.z);
   }
   if (poseSpeedSum > 0.15) {
     return querySpeedSum / poseSpeedSum;

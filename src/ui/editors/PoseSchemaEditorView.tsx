@@ -18,7 +18,7 @@ import {
   drawFeatureVectorDebug,
   extractClipFeatureVectorAtTime,
   generateMotionId,
-} from '../../engine/motionmatching';
+} from '../../engine/motionmatching/schema';
 import {
   DockPanelDef,
   DojoDockWorkspace,
@@ -200,7 +200,7 @@ export function PoseSchemaEditorView({
       const currentPreviewPath = engine.getPreviewAssetPath() ?? '';
       if (currentPreviewPath !== previewModelPathRef.current) {
         if (previewModelPathRef.current) {
-          const m = await dojoAssetManager.loadModel(previewModelPathRef.current);
+          const m = await engine.loadModel(previewModelPathRef.current);
           if (signal.cancelled) return;
           engine.mountPreviewCharacter(m, false);
         } else {
@@ -237,7 +237,7 @@ export function PoseSchemaEditorView({
         if (wantedModel !== mountedModel) {
           if (wantedModel) {
             try {
-              const m = await dojoAssetManager.loadModel(wantedModel);
+              const m = await engine.loadModel(wantedModel);
               if (signal.cancelled) return;
               engine.mountPreviewCharacter(m, false);
             } catch {
@@ -280,7 +280,7 @@ export function PoseSchemaEditorView({
         return;
       }
       try {
-        const model = await dojoAssetManager.loadModel(path);
+        const model = await engine.loadModel(path);
         engine.mountPreviewCharacter(model, true);
       } catch (err) {
         onToast(

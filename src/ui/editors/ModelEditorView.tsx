@@ -137,7 +137,7 @@ export function ModelEditorView({
     loadAsset: async (signal) => {
       previewClipRef.current = null;
       setPreviewAnimPath('');
-      const loaded = await dojoAssetManager.loadModel(asset.path);
+      const loaded = await engine.loadModel(asset.path);
       if (signal.cancelled) return;
       engine.mountPreviewCharacter(loaded, false);
       engine.setEditorClip(null);
@@ -153,7 +153,7 @@ export function ModelEditorView({
       if (ctx.resumed) return;
       if (!ctx.isInitialActivation) {
         if (engine.getPreviewAssetPath() !== asset.path) {
-          const loaded = await dojoAssetManager.loadModel(asset.path);
+          const loaded = await engine.loadModel(asset.path);
           if (signal.cancelled) return;
           engine.mountPreviewCharacter(loaded, false);
         }

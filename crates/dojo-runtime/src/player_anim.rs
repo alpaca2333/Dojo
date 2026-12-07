@@ -1,0 +1,1583 @@
+//! Live per-PIE Full 35-DB / 717-Clip GASP Dense Chooser Motion Matching & Skeletal Animation
+//! driver (`PlayerMotionMatchingRuntime`) + readonly asset bank (`MotionAssetBank`) +
+//! incremental WASM / parallel Native index builder (`step_motion_bank_build_system`).
+//!
+//! PIE State Isolation Invariant:
+//! - `MotionAssetBank` & `MotionMatchingCacheRes` store strictly immutable decoded clips and
+//!   `Arc<ReadonlyMotionMatchingBundle>` indices shared read-only across PIE runs.
+//! - `PlayerMotionMatchingRuntime` lives strictly inside `PieRuntimeState` (created fresh on
+//!   `EnterPlayMode`, dropped on `ExitPlayMode`).
+
+use crate::{preview::MotionMatchingCacheRes, EditWorldState, PieWorldSlot, RuntimeEventQueue};
+use bevy::prelude::*;
+use dojo_anim::{
+    apply_leg_ik_pass, collect_chooser_database_paths, compile_pose_search_schema,
+    extract_database_raw_features, CompiledSchema, DanimClip, DojoBone, DojoSkeleton,
+    ExtractedDatabaseRawFeatures, FootIkTarget, FootLockEvalContext, FootLockState,
+    GroundFootIkEvalContext, GroundFootIkState, GroundProbeHit, LegIkSolverParams, MotionGait,
+    MotionMatchingController, MotionMatchingDebugSnapshot, MotionMatchingQueryContext,
+    MotionMovementMode, MotionMovementState, MotionStance, Pose, PoseSearchChooserDoc,
+    PoseSearchDatabaseDoc, PoseSearchIndex, PoseSearchNormalizationSetDoc, PoseSearchSchemaDoc,
+    ReadonlyMotionMatchingBundle, RootMotionSteerInput, RootMotionSteerer, TwoBoneIkChain,
+};
+#[cfg(target_arch = "wasm32")]
+use dojo_anim::{
+    assemble_pose_search_index_from_raw, build_override_devs,
+    compute_shared_normalization_deviations, NormalizationSource,
+};
+use dojo_physics::{
+    CharacterController, CharacterControllerWorldMotionOverride, PhysicsWorld, RootMotionDelta,
+    TriggerOverlapEvent,
+};
+use dojo_schema::{ResolvedEntityDoc, RuntimeEvent};
+use glam::{Mat4 as GlamMat4, Quat as GlamQuat, Vec3 as GlamVec3};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::Path,
+    sync::Arc,
+};
+
+/// Default GASP Dense 35-DB / 717-clip Chooser source path matching `Player_Mannequin.dprefab.json`.
+pub const DEFAULT_MOTION_CHOOSER_PATH: &str = "motion/gasp_dense/CHT_GASP_Dense.dchooser.json";
+
+/// Default GASP PoseSearchSchema matching `SKM_UEFN_Mannequin.glb` (93 bones, +Z forward).
+pub const DEFAULT_LOCOMOTION_SCHEMA: &str =
+    "motion/gasp_dense/schemas/PSS_GASP_Default.dschema.json";
+
+/// Legacy fallback clip list retained for single-DB / minimal test environments.
+pub const DEFAULT_LOCOMOTION_CLIPS: &[&str] = &[
+    "animations/GASP/Idle/M_Neutral_Stand_Idle_Loop.danim",
+    "animations/GASP/Idle/M_Neutral_Stand_Turn_090_L.danim",
+    "animations/GASP/Idle/M_Neutral_Stand_Turn_090_R.danim",
+    "animations/GASP/Walk/M_Neutral_Walk_Loop_F.danim",
+    "animations/GASP/Walk/M_Neutral_Walk_Start_F_Lfoot.danim",
+    "animations/GASP/Walk/M_Neutral_Walk_Stop_F_Lfoot.danim",
+    "animations/GASP/Run/M_Neutral_Run_Loop_F.danim",
+    "animations/GASP/Run/M_Neutral_Run_Loop_F_L_20.danim",
+    "animations/GASP/Run/M_Neutral_Run_Loop_F_R_20.danim",
+    "animations/GASP/Run/M_Neutral_Run_Start_F_Lfoot.danim",
+    "animations/GASP/Run/M_Neutral_Run_Stop_F_Lfoot.danim",
+    "animations/GASP/Sprint/M_Neutral_Sprint_Loop_F.danim",
+];
+
+pub fn normalize_motion_rel(p: &str) -> String {
+    let s = p
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string();
+    s.strip_prefix("assets/").unwrap_or(&s).to_string()
+}
+
+/// Scans a resolved scene for the player's `animPipeline.props.motionAsset` path.
+pub fn extract_scene_motion_source(resolved: &[ResolvedEntityDoc]) -> Option<String> {
+    for r in resolved {
+        if !r.entity.enabled {
+            continue;
+        }
+        for comp in &r.entity.components {
+            if !comp.enabled || comp.kind != "animPipeline" {
+                continue;
+            }
+            if let Some(p) = comp.prop_str("motionAsset") {
+                let norm = normalize_motion_rel(p);
+                if !norm.is_empty() {
+                    return Some(norm);
+                }
+            }
+        }
+    }
+    None
+}
+
+// ===========================================================================
+// Incremental Frame-Sliced Chooser Build State (Smooth WASM + Parallel Native)
+// ===========================================================================
+
+enum PendingBuildPhase {
+    WaitingSkeleton {
+        waited_frames: u32,
+    },
+    #[cfg(target_arch = "wasm32")]
+    Extracting {
+        skeleton: Arc<DojoSkeleton>,
+        compiled_schemas: HashMap<String, CompiledSchema>,
+        pending_dbs: VecDeque<(String, PoseSearchDatabaseDoc)>,
+        raw_entries: Vec<ExtractedDatabaseRawFeatures>,
+        total_dbs: usize,
+    },
+    #[cfg(target_arch = "wasm32")]
+    Assembling {
+        skeleton: Arc<DojoSkeleton>,
+        shared_devs: HashMap<String, f32>,
+        pending_raw: VecDeque<ExtractedDatabaseRawFeatures>,
+        indices_by_path: HashMap<String, Arc<PoseSearchIndex>>,
+        total_dbs: usize,
+        total_poses: usize,
+    },
+}
+
+pub struct PendingMotionBuild {
+    source_path: String,
+    phase: PendingBuildPhase,
+}
+
+/// Readonly decoded Motion Matching asset bank (Choosers, 35 Databases, NormalizationSets,
+/// 4 Schemas, 717 `.danim` clips) shared immutably across PIE sessions.
+#[derive(Resource, Default)]
+pub struct MotionAssetBank {
+    pub choosers: HashMap<String, PoseSearchChooserDoc>,
+    pub databases: HashMap<String, PoseSearchDatabaseDoc>,
+    pub normalization_sets: HashMap<String, PoseSearchNormalizationSetDoc>,
+    pub schemas: HashMap<String, PoseSearchSchemaDoc>,
+    pub clips: HashMap<String, Arc<DanimClip>>,
+    pub active_motion_source: Option<String>,
+    /// Incremented ONLY when a full motion source finishes loading & indexing (prevents rebuild churn
+    /// while 717 `.danim` clips stream in on WASM).
+    pub bundle_commit_seq: u64,
+    /// Hierarchical 93-bone glTF skeleton captured automatically from Edit/PIE `SKM_UEFN_Mannequin.glb`.
+    pub captured_skeleton: Option<Arc<DojoSkeleton>>,
+    pub pending_build: Option<PendingMotionBuild>,
+    pub last_total_poses: usize,
+}
+
+impl MotionAssetBank {
+    pub fn register_chooser_json(&mut self, rel_path: &str, json: &str) -> Result<(), String> {
+        let key = normalize_motion_rel(rel_path);
+        let doc: PoseSearchChooserDoc = serde_json::from_str(json)
+            .map_err(|e| format!("Failed parsing chooser {key}: {e}"))?;
+        self.choosers.insert(key, doc);
+        Ok(())
+    }
+
+    pub fn register_database_json(&mut self, rel_path: &str, json: &str) -> Result<(), String> {
+        let key = normalize_motion_rel(rel_path);
+        let doc: PoseSearchDatabaseDoc = serde_json::from_str(json)
+            .map_err(|e| format!("Failed parsing database {key}: {e}"))?;
+        self.databases.insert(key, doc);
+        Ok(())
+    }
+
+    pub fn register_norm_set_json(&mut self, rel_path: &str, json: &str) -> Result<(), String> {
+        let key = normalize_motion_rel(rel_path);
+        let doc: PoseSearchNormalizationSetDoc = serde_json::from_str(json)
+            .map_err(|e| format!("Failed parsing norm set {key}: {e}"))?;
+        self.normalization_sets.insert(key, doc);
+        Ok(())
+    }
+
+    pub fn register_schema_json(&mut self, rel_path: &str, json: &str) -> Result<(), String> {
+        let key = normalize_motion_rel(rel_path);
+        let doc: PoseSearchSchemaDoc = serde_json::from_str(json)
+            .map_err(|e| format!("Failed parsing schema {key}: {e}"))?;
+        self.schemas.insert(key, doc);
+        Ok(())
+    }
+
+    pub fn register_danim_bytes(&mut self, rel_path: &str, bytes: &[u8]) -> Result<(), String> {
+        let key = normalize_motion_rel(rel_path);
+        let clip = DanimClip::decode(bytes).map_err(|e| format!("Failed decoding {key}: {e}"))?;
+        self.clips.insert(key, Arc::new(clip));
+        Ok(())
+    }
+
+    pub fn register_danim_clip(&mut self, rel_path: &str, clip: Arc<DanimClip>) {
+        let key = normalize_motion_rel(rel_path);
+        self.clips.insert(key, clip);
+    }
+
+    /// Commits a fully-uploaded motion source (`.dchooser.json` or `.dmm.json`) and schedules
+    /// index compilation (parallel on Native, frame-sliced 2-3 DBs/frame on WASM).
+    pub fn commit_motion_source(&mut self, source_path: &str) {
+        let norm = normalize_motion_rel(source_path);
+        if norm.is_empty() {
+            return;
+        }
+        self.active_motion_source = Some(norm.clone());
+        self.pending_build = Some(PendingMotionBuild {
+            source_path: norm,
+            phase: PendingBuildPhase::WaitingSkeleton { waited_frames: 0 },
+        });
+    }
+
+    /// Loads an entire Motion Matching source from disk (`CHT_GASP_Dense.dchooser.json` ->
+    /// all 35 `.dmm.json` + `PSN_GASP_Dense_All.dnorm.json` + 4 `.dschema.json` + all 717 unique
+    /// `.danim` clips, parallel-decoded via `std::thread::scope` on Native).
+    pub fn load_motion_source_from_dir(
+        &mut self,
+        assets_dir: &Path,
+        motion_source_path: &str,
+    ) -> Result<usize, String> {
+        let source_norm = normalize_motion_rel(motion_source_path);
+        let mut db_paths_ordered: Vec<String> = Vec::new();
+        let mut db_paths_seen: HashSet<String> = HashSet::new();
+
+        if source_norm.ends_with(".dchooser.json") {
+            let raw = std::fs::read_to_string(assets_dir.join(&source_norm))
+                .map_err(|e| format!("Failed reading chooser {source_norm}: {e}"))?;
+            let chooser_doc: PoseSearchChooserDoc = serde_json::from_str(&raw)
+                .map_err(|e| format!("Failed parsing chooser {source_norm}: {e}"))?;
+            for p in collect_chooser_database_paths(&chooser_doc) {
+                let norm = normalize_motion_rel(&p);
+                if db_paths_seen.insert(norm.clone()) {
+                    db_paths_ordered.push(norm);
+                }
+            }
+            self.choosers.insert(source_norm.clone(), chooser_doc);
+        } else if source_norm.ends_with(".dmm.json") {
+            if db_paths_seen.insert(source_norm.clone()) {
+                db_paths_ordered.push(source_norm.clone());
+            }
+        } else {
+            return Err(format!("Unsupported motion source extension: {source_norm}"));
+        }
+
+        // Load initial databases and discover NormalizationSet + Schemas
+        let mut norm_set_paths: HashSet<String> = HashSet::new();
+        let mut idx = 0usize;
+        while idx < db_paths_ordered.len() {
+            let db_rel = db_paths_ordered[idx].clone();
+            idx += 1;
+            if !self.databases.contains_key(&db_rel) {
+                let raw = std::fs::read_to_string(assets_dir.join(&db_rel))
+                    .map_err(|e| format!("Failed reading database {db_rel}: {e}"))?;
+                let doc: PoseSearchDatabaseDoc = serde_json::from_str(&raw)
+                    .map_err(|e| format!("Failed parsing database {db_rel}: {e}"))?;
+                if let Some(ref np) = doc.normalization_set_path {
+                    let norm_np = normalize_motion_rel(np);
+                    if !norm_np.is_empty() && norm_set_paths.insert(norm_np.clone()) {
+                        if let Ok(nraw) = std::fs::read_to_string(assets_dir.join(&norm_np)) {
+                            if let Ok(ndoc) =
+                                serde_json::from_str::<PoseSearchNormalizationSetDoc>(&nraw)
+                            {
+                                for extra_db in &ndoc.databases {
+                                    let norm_extra = normalize_motion_rel(extra_db);
+                                    if db_paths_seen.insert(norm_extra.clone()) {
+                                        db_paths_ordered.push(norm_extra);
+                                    }
+                                }
+                                self.normalization_sets.insert(norm_np, ndoc);
+                            }
+                        }
+                    }
+                }
+                self.databases.insert(db_rel, doc);
+            }
+        }
+
+        // Collect all unique schemas and enabled .danim clip paths
+        let mut schema_paths: HashSet<String> = HashSet::new();
+        let mut anim_paths: Vec<String> = Vec::new();
+        let mut anim_seen: HashSet<String> = HashSet::new();
+
+        for db_rel in &db_paths_ordered {
+            if let Some(doc) = self.databases.get(db_rel) {
+                let sp = normalize_motion_rel(&doc.schema_path);
+                if !sp.is_empty() {
+                    schema_paths.insert(sp);
+                }
+                for a in &doc.assets {
+                    if !a.enabled {
+                        continue;
+                    }
+                    let ap = normalize_motion_rel(&a.anim_path);
+                    if !ap.is_empty()
+                        && !self.clips.contains_key(&ap)
+                        && anim_seen.insert(ap.clone())
+                    {
+                        anim_paths.push(ap);
+                    }
+                }
+            }
+        }
+
+        for sp in &schema_paths {
+            if !self.schemas.contains_key(sp) {
+                let raw = std::fs::read_to_string(assets_dir.join(sp))
+                    .map_err(|e| format!("Failed reading schema {sp}: {e}"))?;
+                self.register_schema_json(sp, &raw)?;
+            }
+        }
+
+        // Decode all unique .danim clips (parallel on Native via std::thread::scope)
+        #[cfg(not(target_arch = "wasm32"))]
+        let decoded: Vec<(String, Arc<DanimClip>)> = if anim_paths.len() > 8 {
+            let num_threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .min(anim_paths.len());
+            let chunk_size = anim_paths.len().div_ceil(num_threads);
+            std::thread::scope(|s| {
+                let handles: Vec<_> = anim_paths
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        s.spawn(move || {
+                            let mut out = Vec::with_capacity(chunk.len());
+                            for rel in chunk {
+                                if let Ok(bytes) = std::fs::read(assets_dir.join(rel)) {
+                                    if let Ok(clip) = DanimClip::decode(&bytes) {
+                                        out.push((rel.clone(), Arc::new(clip)));
+                                    }
+                                }
+                            }
+                            out
+                        })
+                    })
+                    .collect();
+                let mut all = Vec::with_capacity(anim_paths.len());
+                for h in handles {
+                    if let Ok(part) = h.join() {
+                        all.extend(part);
+                    }
+                }
+                all
+            })
+        } else {
+            let mut out = Vec::with_capacity(anim_paths.len());
+            for rel in &anim_paths {
+                if let Ok(bytes) = std::fs::read(assets_dir.join(rel)) {
+                    if let Ok(clip) = DanimClip::decode(&bytes) {
+                        out.push((rel.clone(), Arc::new(clip)));
+                    }
+                }
+            }
+            out
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        let decoded: Vec<(String, Arc<DanimClip>)> = Vec::new();
+
+        let newly_decoded = decoded.len();
+        for (p, clip) in decoded {
+            self.clips.insert(p, clip);
+        }
+
+        info!(
+            "Dojo MotionAssetBank: loaded motion source '{}' ({} DBs, {} schemas, {} norm sets, {} unique .danim clips)",
+            source_norm,
+            db_paths_ordered.len(),
+            self.schemas.len(),
+            self.normalization_sets.len(),
+            self.clips.len(),
+        );
+
+        self.commit_motion_source(&source_norm);
+        Ok(newly_decoded)
+    }
+
+    pub fn load_default_locomotion_from_dir(&mut self, assets_dir: &Path) {
+        if assets_dir.join(DEFAULT_MOTION_CHOOSER_PATH).is_file() {
+            if let Err(e) =
+                self.load_motion_source_from_dir(assets_dir, DEFAULT_MOTION_CHOOSER_PATH)
+            {
+                warn!("Dojo MotionAssetBank: failed loading full GASP chooser: {e}");
+            } else {
+                return;
+            }
+        }
+        // Fallback if full chooser is absent
+        let schema_path = assets_dir.join(DEFAULT_LOCOMOTION_SCHEMA);
+        if let Ok(raw) = std::fs::read_to_string(&schema_path) {
+            let _ = self.register_schema_json(DEFAULT_LOCOMOTION_SCHEMA, &raw);
+        }
+        for &rel in DEFAULT_LOCOMOTION_CLIPS {
+            if let Ok(bytes) = std::fs::read(assets_dir.join(rel)) {
+                let _ = self.register_danim_bytes(rel, &bytes);
+            }
+        }
+        self.bundle_commit_seq = self.bundle_commit_seq.wrapping_add(1);
+    }
+
+    /// Collects ordered `(db_path, PoseSearchDatabaseDoc)` entries needed for `source_path`.
+    fn collect_source_databases(&self, source_path: &str) -> Vec<(String, PoseSearchDatabaseDoc)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+
+        if let Some(chooser) = self.choosers.get(source_path) {
+            for p in collect_chooser_database_paths(chooser) {
+                let norm = normalize_motion_rel(&p);
+                if seen.insert(norm.clone()) {
+                    if let Some(doc) = self.databases.get(&norm) {
+                        out.push((norm, doc.clone()));
+                    }
+                }
+            }
+        } else if let Some(doc) = self.databases.get(source_path) {
+            if seen.insert(source_path.to_string()) {
+                out.push((source_path.to_string(), doc.clone()));
+            }
+        }
+
+        // Also include any sibling databases referenced by shared NormalizationSet
+        let mut norm_paths = Vec::new();
+        for (_, db_doc) in &out {
+            if let Some(ref np) = db_doc.normalization_set_path {
+                let norm_np = normalize_motion_rel(np);
+                if !norm_np.is_empty() {
+                    norm_paths.push(norm_np);
+                }
+            }
+        }
+        for np in norm_paths {
+            if let Some(ndoc) = self.normalization_sets.get(&np) {
+                for extra in &ndoc.databases {
+                    let norm = normalize_motion_rel(extra);
+                    if seen.insert(norm.clone()) {
+                        if let Some(doc) = self.databases.get(&norm) {
+                            out.push((norm, doc.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn compile_schemas_for_dbs(
+        &self,
+        dbs: &[(String, PoseSearchDatabaseDoc)],
+    ) -> HashMap<String, CompiledSchema> {
+        let mut compiled = HashMap::new();
+        for (_, doc) in dbs {
+            let sp = normalize_motion_rel(&doc.schema_path);
+            if compiled.contains_key(&sp) {
+                continue;
+            }
+            if let Some(sdoc) = self.schemas.get(&sp) {
+                compiled.insert(sp, compile_pose_search_schema(sdoc));
+            }
+        }
+        compiled
+    }
+
+    fn finalize_bundle(
+        &mut self,
+        source_path: &str,
+        skeleton: &DojoSkeleton,
+        indices_by_path: HashMap<String, Arc<PoseSearchIndex>>,
+        mm_cache: &mut MotionMatchingCacheRes,
+    ) -> Option<(Arc<ReadonlyMotionMatchingBundle>, usize)> {
+        if indices_by_path.is_empty() {
+            return None;
+        }
+        let total_poses: usize = indices_by_path.values().map(|i| i.pose_count).sum();
+
+        let bundle = if let Some(chooser_doc) = self.choosers.get(source_path).cloned() {
+            let primary_db = chooser_doc
+                .fallback_database_path
+                .as_deref()
+                .map(normalize_motion_rel)
+                .filter(|p| indices_by_path.contains_key(p))
+                .or_else(|| indices_by_path.keys().next().cloned())
+                .unwrap_or_default();
+            ReadonlyMotionMatchingBundle::from_chooser(
+                source_path.to_string(),
+                skeleton.signature.clone(),
+                chooser_doc,
+                indices_by_path,
+                primary_db,
+                self.clips.clone(),
+                self.normalization_sets.clone(),
+            )?
+        } else {
+            let idx_arc = indices_by_path
+                .get(source_path)
+                .or_else(|| indices_by_path.values().next())?
+                .clone();
+            let clips: Vec<Arc<DanimClip>> = idx_arc.clips_by_anim_path.values().cloned().collect();
+            ReadonlyMotionMatchingBundle::from_single_index(
+                source_path.to_string(),
+                skeleton.signature.clone(),
+                clips,
+                (*idx_arc).clone(),
+            )
+        };
+
+        let bundle_arc = Arc::new(bundle);
+        mm_cache.0.insert(bundle_arc.clone());
+        self.last_total_poses = total_poses;
+        self.bundle_commit_seq = self.bundle_commit_seq.wrapping_add(1);
+        Some((bundle_arc, total_poses))
+    }
+}
+
+/// Captures a topologically ordered hierarchical `DojoSkeleton` + Bevy `Entity` handles
+/// from any spawned glTF `SceneRoot` beneath `root_search_entity` (matching bone `"root"`).
+pub fn capture_gltf_skeleton_from_entity(
+    root_search_entity: Entity,
+    children_q: &Query<&Children>,
+    names_q: &Query<&Name>,
+    bone_transforms: &Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
+) -> Option<(Arc<DojoSkeleton>, Vec<Option<Entity>>)> {
+    let mut queue = VecDeque::new();
+    queue.push_back(root_search_entity);
+    let mut root_bone_ent: Option<Entity> = None;
+
+    while let Some(node) = queue.pop_front() {
+        if let Ok(name) = names_q.get(node) {
+            if name.as_str().eq_ignore_ascii_case("root") {
+                root_bone_ent = Some(node);
+                break;
+            }
+        }
+        if let Ok(children) = children_q.get(node) {
+            for &c in children.iter() {
+                queue.push_back(c);
+            }
+        }
+    }
+
+    let root_ent = root_bone_ent?;
+
+    let mut bones: Vec<DojoBone> = Vec::new();
+    let mut ents: Vec<Option<Entity>> = Vec::new();
+    let mut traverse = VecDeque::new();
+    traverse.push_back((root_ent, None::<usize>));
+
+    while let Some((ent, parent_idx)) = traverse.pop_front() {
+        let name = names_q
+            .get(ent)
+            .map(|n| n.as_str().to_string())
+            .unwrap_or_else(|_| format!("bone_{}", bones.len()));
+        let (bp, br, bs) = bone_transforms
+            .get(ent)
+            .map(|tr| {
+                (
+                    GlamVec3::new(tr.translation.x, tr.translation.y, tr.translation.z),
+                    GlamQuat::from_xyzw(
+                        tr.rotation.x,
+                        tr.rotation.y,
+                        tr.rotation.z,
+                        tr.rotation.w,
+                    ),
+                    GlamVec3::new(tr.scale.x, tr.scale.y, tr.scale.z),
+                )
+            })
+            .unwrap_or((GlamVec3::ZERO, GlamQuat::IDENTITY, GlamVec3::ONE));
+
+        let my_idx = bones.len();
+        bones.push(DojoBone {
+            index: my_idx,
+            name,
+            parent_index: parent_idx,
+            bind_pos: bp,
+            bind_rot: br,
+            bind_scale: bs,
+        });
+        ents.push(Some(ent));
+
+        if let Ok(children) = children_q.get(ent) {
+            for &c in children.iter() {
+                if names_q.get(c).is_ok() {
+                    traverse.push_back((c, Some(my_idx)));
+                }
+            }
+        }
+    }
+
+    if bones.len() < 8 {
+        return None;
+    }
+    Some((Arc::new(DojoSkeleton::new(bones)), ents))
+}
+
+/// Bevy Update system that:
+/// 1) Captures the true 93-bone hierarchical glTF skeleton from Edit/PIE `SKM_UEFN_Mannequin.glb`
+/// 2) Drives `MotionAssetBank::pending_build` (parallel in-one-shot on Native; frame-sliced
+///    2–3 DBs/frame on WASM so the browser stays 60fps responsive while reporting `[3/4]` -> `[4/4]`).
+#[allow(clippy::too_many_arguments)]
+pub fn step_motion_bank_build_system(
+    mut motion_bank: ResMut<MotionAssetBank>,
+    mut mm_cache: ResMut<MotionMatchingCacheRes>,
+    mut ev_queue: ResMut<RuntimeEventQueue>,
+    edit_world: Res<EditWorldState>,
+    pie_slot: Res<PieWorldSlot>,
+    children_q: Query<&Children>,
+    names_q: Query<&Name>,
+    bone_transforms: Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
+) {
+    // 1. Capture hierarchical glTF skeleton automatically from PIE or Edit world if not yet known
+    if motion_bank.captured_skeleton.is_none() {
+        let candidate_roots = [
+            pie_slot
+                .active
+                .as_ref()
+                .and_then(|p| p.player_anim.as_ref().map(|a| a.player_root_entity)),
+            edit_world.entity_map.get("player_spawn").copied(),
+            edit_world.root_entity,
+        ];
+        for root_opt in candidate_roots {
+            if let Some(root_ent) = root_opt {
+                if let Some((skel, _)) = capture_gltf_skeleton_from_entity(
+                    root_ent,
+                    &children_q,
+                    &names_q,
+                    &bone_transforms,
+                ) {
+                    info!(
+                        "Dojo MotionAssetBank: captured hierarchical glTF skeleton ({} bones)",
+                        skel.bone_count()
+                    );
+                    motion_bank.captured_skeleton = Some(skel);
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Advance pending Chooser / Database index compilation
+    let Some(build) = motion_bank.pending_build.take() else {
+        return;
+    };
+
+    let source_path = build.source_path;
+    let mut next_phase: Option<PendingBuildPhase> = None;
+
+    match build.phase {
+        PendingBuildPhase::WaitingSkeleton { waited_frames } => {
+            let skeleton = if let Some(ref skel) = motion_bank.captured_skeleton {
+                Some(skel.clone())
+            } else if waited_frames < 90 {
+                next_phase = Some(PendingBuildPhase::WaitingSkeleton {
+                    waited_frames: waited_frames + 1,
+                });
+                None
+            } else {
+                motion_bank
+                    .clips
+                    .values()
+                    .next()
+                    .map(|c| Arc::new(DojoSkeleton::from_danim(c)))
+            };
+
+            if let Some(skel) = skeleton {
+                // Fast path: already cached in MotionMatchingCacheRes for this exact skeleton signature
+                if let Some(cached) = mm_cache.0.get(&source_path, &skel.signature) {
+                    let total_poses: usize =
+                        cached.indices_by_path.values().map(|i| i.pose_count).sum();
+                    let db_count = cached.indices_by_path.len().max(1);
+                    motion_bank.last_total_poses = total_poses;
+                    motion_bank.bundle_commit_seq = motion_bank.bundle_commit_seq.wrapping_add(1);
+                    ev_queue.outgoing.push_back(RuntimeEvent::MotionMatchingProgress {
+                        phase: "ready".to_string(),
+                        progress: 1.0,
+                        completed: db_count,
+                        total: db_count,
+                        loaded_bytes: 0,
+                        label: format!("[4/4] Ready ({} poses)", total_poses),
+                    });
+                    return;
+                }
+
+                let dbs = motion_bank.collect_source_databases(&source_path);
+                if dbs.is_empty() {
+                    warn!("Dojo MotionAssetBank: no databases found for '{source_path}'");
+                    return;
+                }
+                let compiled_schemas = motion_bank.compile_schemas_for_dbs(&dbs);
+
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let t0 = std::time::Instant::now();
+                    let total_dbs = dbs.len();
+                    let num_threads = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(4)
+                        .min(total_dbs.max(1));
+                    let chunk_size = total_dbs.div_ceil(num_threads);
+                    let raw_entries: Vec<ExtractedDatabaseRawFeatures> = std::thread::scope(|s| {
+                        let handles: Vec<_> = dbs
+                            .chunks(chunk_size)
+                            .map(|chunk| {
+                                let schemas_ref = &compiled_schemas;
+                                let skel_ref = skel.as_ref();
+                                let clips_ref = &motion_bank.clips;
+                                s.spawn(move || {
+                                    let mut out = Vec::with_capacity(chunk.len());
+                                    for (db_path, db_doc) in chunk {
+                                        let sp = normalize_motion_rel(&db_doc.schema_path);
+                                        if let Some(schema) = schemas_ref.get(&sp) {
+                                            out.push(extract_database_raw_features(
+                                                db_doc.clone(),
+                                                schema.clone(),
+                                                skel_ref,
+                                                clips_ref,
+                                                db_path.clone(),
+                                                sp,
+                                            ));
+                                        }
+                                    }
+                                    out
+                                })
+                            })
+                            .collect();
+                        let mut all = Vec::with_capacity(total_dbs);
+                        for h in handles {
+                            if let Ok(part) = h.join() {
+                                all.extend(part);
+                            }
+                        }
+                        all
+                    });
+
+                    let norm_res = dojo_anim::build_normalized_pose_search_indices(raw_entries);
+                    let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    if let Some((_, total_poses)) = motion_bank.finalize_bundle(
+                        &source_path,
+                        &skel,
+                        norm_res.indices_by_path,
+                        &mut mm_cache,
+                    ) {
+                        info!(
+                            "Dojo MotionMatching: compiled '{}' ({} DBs, {} poses, {:.1} ms parallel)",
+                            source_path, total_dbs, total_poses, total_ms
+                        );
+                        ev_queue.outgoing.push_back(RuntimeEvent::MotionMatchingProgress {
+                            phase: "ready".to_string(),
+                            progress: 1.0,
+                            completed: total_dbs,
+                            total: total_dbs,
+                            loaded_bytes: 0,
+                            label: format!("[4/4] Ready ({} poses)", total_poses),
+                        });
+                    }
+                    return;
+                }
+
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let total_dbs = dbs.len();
+                    next_phase = Some(PendingBuildPhase::Extracting {
+                        skeleton: skel,
+                        compiled_schemas,
+                        pending_dbs: VecDeque::from(dbs),
+                        raw_entries: Vec::with_capacity(total_dbs),
+                        total_dbs,
+                    });
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        PendingBuildPhase::Extracting {
+            skeleton,
+            compiled_schemas,
+            mut pending_dbs,
+            mut raw_entries,
+            total_dbs,
+        } => {
+            // Process up to 2 databases per frame on WASM so the browser viewport stays smooth
+            let batch_size = 2usize;
+            for _ in 0..batch_size {
+                let Some((db_path, db_doc)) = pending_dbs.pop_front() else {
+                    break;
+                };
+                let sp = normalize_motion_rel(&db_doc.schema_path);
+                if let Some(schema) = compiled_schemas.get(&sp) {
+                    let raw = extract_database_raw_features(
+                        db_doc,
+                        schema.clone(),
+                        skeleton.as_ref(),
+                        &motion_bank.clips,
+                        db_path,
+                        sp,
+                    );
+                    raw_entries.push(raw);
+                }
+            }
+
+            let completed = total_dbs.saturating_sub(pending_dbs.len());
+            let frac = completed as f32 / total_dbs.max(1) as f32;
+            ev_queue.outgoing.push_back(RuntimeEvent::MotionMatchingProgress {
+                phase: "extracting".to_string(),
+                progress: 0.55 + frac * 0.30,
+                completed,
+                total: total_dbs,
+                loaded_bytes: 0,
+                label: format!("[3/4] Extracting Features {completed}/{total_dbs} DBs"),
+            });
+
+            if pending_dbs.is_empty() {
+                let (shared_devs, _, total_poses) =
+                    compute_shared_normalization_deviations(&raw_entries);
+                next_phase = Some(PendingBuildPhase::Assembling {
+                    skeleton,
+                    shared_devs,
+                    pending_raw: VecDeque::from(raw_entries),
+                    indices_by_path: HashMap::with_capacity(total_dbs),
+                    total_dbs,
+                    total_poses,
+                });
+            } else {
+                next_phase = Some(PendingBuildPhase::Extracting {
+                    skeleton,
+                    compiled_schemas,
+                    pending_dbs,
+                    raw_entries,
+                    total_dbs,
+                });
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        PendingBuildPhase::Assembling {
+            skeleton,
+            shared_devs,
+            mut pending_raw,
+            mut indices_by_path,
+            total_dbs,
+            total_poses,
+        } => {
+            let batch_size = 3usize;
+            for _ in 0..batch_size {
+                let Some(raw) = pending_raw.pop_front() else {
+                    break;
+                };
+                let key = if !raw.db_path.is_empty() {
+                    raw.db_path.clone()
+                } else {
+                    raw.db_doc.name.clone()
+                };
+                let override_devs = build_override_devs(&raw, &shared_devs);
+                let idx = assemble_pose_search_index_from_raw(
+                    raw,
+                    override_devs.as_deref(),
+                    NormalizationSource::NormalizationSet,
+                );
+                indices_by_path.insert(key, Arc::new(idx));
+            }
+
+            let completed = total_dbs.saturating_sub(pending_raw.len());
+            if pending_raw.is_empty() {
+                if let Some((_, actual_poses)) = motion_bank.finalize_bundle(
+                    &source_path,
+                    &skeleton,
+                    indices_by_path,
+                    &mut mm_cache,
+                ) {
+                    info!(
+                        "Dojo MotionMatching (WASM): ready '{}' ({} DBs, {} poses)",
+                        source_path, total_dbs, actual_poses
+                    );
+                    ev_queue.outgoing.push_back(RuntimeEvent::MotionMatchingProgress {
+                        phase: "ready".to_string(),
+                        progress: 1.0,
+                        completed: total_dbs,
+                        total: total_dbs,
+                        loaded_bytes: 0,
+                        label: format!("[4/4] Ready ({} poses)", actual_poses),
+                    });
+                }
+            } else {
+                let frac = completed as f32 / total_dbs.max(1) as f32;
+                ev_queue.outgoing.push_back(RuntimeEvent::MotionMatchingProgress {
+                    phase: "indexing".to_string(),
+                    progress: 0.85 + frac * 0.14,
+                    completed,
+                    total: total_dbs,
+                    loaded_bytes: 0,
+                    label: format!(
+                        "[4/4] Indexing KD-Trees {completed}/{total_dbs} DBs ({total_poses} poses)"
+                    ),
+                });
+                next_phase = Some(PendingBuildPhase::Assembling {
+                    skeleton,
+                    shared_devs,
+                    pending_raw,
+                    indices_by_path,
+                    total_dbs,
+                    total_poses,
+                });
+            }
+        }
+    }
+
+    if let Some(phase) = next_phase {
+        motion_bank.pending_build = Some(PendingMotionBuild { source_path, phase });
+    }
+}
+
+// ===========================================================================
+// Ephemeral Per-PIE PlayerMotionMatchingRuntime (35-DB Chooser + Steerer + IK)
+// ===========================================================================
+
+/// Telemetry returned by `PlayerMotionMatchingRuntime::step_pie_character`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlayerAnimTelemetry {
+    pub active_clip_time: f32,
+    pub active_clip_duration: f32,
+    pub pose_index: usize,
+    pub best_cost: f32,
+    pub search_time_us: f32,
+}
+
+pub struct PlayerAnimStepResult {
+    pub telemetry: PlayerAnimTelemetry,
+    pub debug_snapshot: Option<MotionMatchingDebugSnapshot>,
+}
+
+/// Normalized per-frame player input passed into the two-phase PIE loop.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlayerControlInput {
+    pub move_dir: GlamVec3,
+    pub cam_yaw: f32,
+    pub walk_held: bool,
+    pub sprint_held: bool,
+    pub jump_pressed: bool,
+    pub crouch_toggled: bool,
+    pub strafe_toggled: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LegBoneIndices {
+    pelvis: Option<usize>,
+    left_chain: TwoBoneIkChain,
+    right_chain: TwoBoneIkChain,
+    ball_l: Option<usize>,
+    ball_r: Option<usize>,
+}
+
+fn find_leg_bone_indices(skeleton: &DojoSkeleton) -> Option<LegBoneIndices> {
+    let thigh_l = skeleton.find_bone_index("thigh_l")?;
+    let calf_l = skeleton.find_bone_index("calf_l")?;
+    let foot_l = skeleton.find_bone_index("foot_l")?;
+    let thigh_r = skeleton.find_bone_index("thigh_r")?;
+    let calf_r = skeleton.find_bone_index("calf_r")?;
+    let foot_r = skeleton.find_bone_index("foot_r")?;
+    let pelvis = skeleton.find_bone_index("pelvis");
+    let ball_l = skeleton.find_bone_index("ball_l");
+    let ball_r = skeleton.find_bone_index("ball_r");
+    Some(LegBoneIndices {
+        pelvis,
+        left_chain: TwoBoneIkChain {
+            upper_idx: thigh_l,
+            mid_idx: calf_l,
+            end_idx: foot_l,
+        },
+        right_chain: TwoBoneIkChain {
+            upper_idx: thigh_r,
+            mid_idx: calf_r,
+            end_idx: foot_r,
+        },
+        ball_l,
+        ball_r,
+    })
+}
+
+/// Ephemeral per-PIE Motion Matching & Skeletal Animation controller (strictly inside `PieRuntimeState`).
+pub struct PlayerMotionMatchingRuntime {
+    pub player_root_entity: Entity,
+    pub walk_speed: f32,
+    pub run_speed: f32,
+    pub sprint_speed: f32,
+
+    /// Pristine glTF bind skeleton + bone entities captured once for this PIE instance.
+    captured_skeleton: Option<(Arc<DojoSkeleton>, Vec<Option<Entity>>)>,
+    leg_bones: Option<LegBoneIndices>,
+
+    controller: Option<MotionMatchingController>,
+    bound_commit_seq: u64,
+
+    steerer: RootMotionSteerer,
+    foot_lock: FootLockState,
+    ground_ik: GroundFootIkState,
+    left_target: FootIkTarget,
+    right_target: FootIkTarget,
+    current_pose: Pose,
+
+    // Ephemeral locomotion state (1:1 port of PlayerSimulationRuntime.ts)
+    pub is_crouching: bool,
+    pub strafe_mode: bool,
+    was_grounded: bool,
+    air_time: f32,
+    last_air_vertical_speed: f32,
+    land_light_timer: f32,
+    land_heavy_timer: f32,
+    pivot_hold_timer: f32,
+    smoothed_char_vel: GlamVec3,
+    did_teleport: bool,
+
+    // Throttled ~15Hz debug snapshot timer
+    snapshot_emit_timer: f32,
+}
+
+impl PlayerMotionMatchingRuntime {
+    pub fn new(
+        player_root_entity: Entity,
+        walk_speed: f32,
+        run_speed: f32,
+        sprint_speed: f32,
+    ) -> Self {
+        Self {
+            player_root_entity,
+            walk_speed: walk_speed.max(0.5),
+            run_speed: run_speed.max(1.5),
+            sprint_speed: sprint_speed.max(run_speed.max(1.5)),
+            captured_skeleton: None,
+            leg_bones: None,
+            controller: None,
+            bound_commit_seq: 0,
+            steerer: RootMotionSteerer::new(),
+            foot_lock: FootLockState::default(),
+            ground_ik: GroundFootIkState::default(),
+            left_target: FootIkTarget::default(),
+            right_target: FootIkTarget::default(),
+            current_pose: Pose::new(1),
+            is_crouching: false,
+            strafe_mode: false,
+            was_grounded: true,
+            air_time: 0.0,
+            last_air_vertical_speed: 0.0,
+            land_light_timer: 0.0,
+            land_heavy_timer: 0.0,
+            pivot_hold_timer: 0.0,
+            smoothed_char_vel: GlamVec3::ZERO,
+            did_teleport: true,
+            snapshot_emit_timer: 1.0,
+        }
+    }
+
+    fn ensure_bound(
+        &mut self,
+        cc: &CharacterController,
+        asset_bank: &MotionAssetBank,
+        mm_cache: &MotionMatchingCacheRes,
+        children_q: &Query<&Children>,
+        names_q: &Query<&Name>,
+        bone_transforms: &Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
+    ) {
+        if self.captured_skeleton.is_none() {
+            if let Some((skel, ents)) = capture_gltf_skeleton_from_entity(
+                self.player_root_entity,
+                children_q,
+                names_q,
+                bone_transforms,
+            ) {
+                self.current_pose = Pose::new(skel.bone_count());
+                self.current_pose.reset_to_bind_pose(&skel);
+                self.current_pose.compute_component_space(&skel);
+                self.leg_bones = find_leg_bone_indices(&skel);
+                self.captured_skeleton = Some((skel, ents));
+            }
+        }
+
+        let Some((ref skel, _)) = self.captured_skeleton else {
+            return;
+        };
+
+        let needs_bind = self.controller.is_none()
+            || (asset_bank.bundle_commit_seq != 0
+                && self.bound_commit_seq != asset_bank.bundle_commit_seq);
+        if !needs_bind {
+            return;
+        }
+
+        let Some(ref source_path) = asset_bank.active_motion_source else {
+            return;
+        };
+        let Some(bundle) = mm_cache.0.get(source_path, &skel.signature) else {
+            return;
+        };
+
+        let mut ctrl = MotionMatchingController::new(skel.clone());
+        ctrl.set_bundle(&bundle);
+        ctrl.reset_state(Some(cc.position), Some(cc.quaternion));
+        self.steerer.sync_world_velocity(cc.velocity);
+        self.did_teleport = true;
+        self.controller = Some(ctrl);
+        self.bound_commit_seq = asset_bank.bundle_commit_seq;
+        self.snapshot_emit_timer = 1.0;
+
+        info!(
+            "Dojo PIE PlayerMotionMatchingRuntime: bound to '{}' ({} DBs, {} poses)",
+            source_path,
+            bundle.indices_by_path.len(),
+            bundle
+                .indices_by_path
+                .values()
+                .map(|i| i.pose_count)
+                .sum::<usize>(),
+        );
+    }
+
+    /// Executes the full two-phase PIE loop (1:1 port of `PlayerSimulationRuntime.ts`):
+    /// - Airborne / takeoff frames: Physics-First (`RootMotionSteerer` -> `CharacterController` -> `physics.step`)
+    /// - Grounded frames: Pre-Physics `MotionMatchingController` (35-DB Chooser, 13 context fields)
+    ///   -> `RootMotionSteerer` -> `CharacterController::update(..., Some(world_motion_override))`
+    ///   -> `physics.step`
+    /// - Post-Physics: `FootLockState` + `GroundFootIkState` (Rapier floor raycasts) + `apply_leg_ik_pass` (Soft-IK)
+    ///   -> write animated bone `Transform`s onto all 93 Bevy glTF bone entities!
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_pie_character(
+        &mut self,
+        dt: f32,
+        input: PlayerControlInput,
+        cc: &mut CharacterController,
+        physics: &mut PhysicsWorld,
+        trigger_events: &mut Vec<TriggerOverlapEvent>,
+        asset_bank: &MotionAssetBank,
+        mm_cache: &MotionMatchingCacheRes,
+        children_q: &Query<&Children>,
+        names_q: &Query<&Name>,
+        bone_transforms: &mut Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
+    ) -> PlayerAnimStepResult {
+        self.ensure_bound(
+            cc,
+            asset_bank,
+            mm_cache,
+            children_q,
+            names_q,
+            bone_transforms,
+        );
+
+        if input.crouch_toggled {
+            self.is_crouching = !self.is_crouching;
+        }
+        if input.strafe_toggled {
+            self.strafe_mode = !self.strafe_mode;
+        }
+        if input.jump_pressed && self.is_crouching {
+            self.is_crouching = false;
+        }
+
+        let move_len = input.move_dir.x.hypot(input.move_dir.z);
+        let has_move_input = move_len > 0.05;
+        let move_dir_norm = if has_move_input {
+            GlamVec3::new(input.move_dir.x / move_len, 0.0, input.move_dir.z / move_len)
+        } else {
+            GlamVec3::ZERO
+        };
+
+        let camera_forward_yaw = (-input.cam_yaw.sin()).atan2(-input.cam_yaw.cos());
+        let desired_facing_yaw = if self.strafe_mode {
+            Some(camera_forward_yaw)
+        } else {
+            None
+        };
+
+        let move_forward_dot = if has_move_input {
+            move_dir_norm.x * -input.cam_yaw.sin() + move_dir_norm.z * -input.cam_yaw.cos()
+        } else {
+            1.0
+        };
+        let sprint_allowed = !self.strafe_mode || move_forward_dot >= 0.5;
+        let is_sprinting = input.sprint_held && sprint_allowed;
+        let is_walking = input.walk_held && !is_sprinting;
+
+        if is_sprinting && self.is_crouching && has_move_input {
+            self.is_crouching = false;
+        }
+        let effective_crouching = self.is_crouching && !(is_sprinting && has_move_input);
+
+        let active_gait = if is_sprinting {
+            MotionGait::Sprint
+        } else if is_walking {
+            MotionGait::Walk
+        } else {
+            MotionGait::Run
+        };
+        let target_max_speed = if effective_crouching {
+            if active_gait == MotionGait::Walk {
+                1.5_f32.min(self.walk_speed)
+            } else {
+                2.1_f32.min(self.run_speed)
+            }
+        } else {
+            match active_gait {
+                MotionGait::Walk => self.walk_speed,
+                MotionGait::Run => self.run_speed,
+                MotionGait::Sprint => self.sprint_speed,
+            }
+        };
+
+        // Fallback when 35-DB Chooser hasn't finished streaming yet: standard kinematic CC + physics
+        if self.controller.is_none() {
+            cc.update(
+                physics,
+                dt,
+                move_dir_norm,
+                is_sprinting,
+                input.jump_pressed,
+                false,
+                RootMotionDelta::default(),
+                false,
+                Some(target_max_speed),
+                None,
+                None,
+                desired_facing_yaw,
+            );
+            trigger_events.clear();
+            physics.step(dt, Some(trigger_events));
+            return PlayerAnimStepResult {
+                telemetry: PlayerAnimTelemetry::default(),
+                debug_snapshot: None,
+            };
+        }
+
+        // Phase 0: Physics-first on airborne / takeoff frames so Jump & Land route on exact frame
+        let physics_first = !cc.is_grounded || input.jump_pressed;
+        if physics_first {
+            let jump_blend_time = self
+                .controller
+                .as_ref()
+                .map(|c| c.last_transition_blend_time)
+                .unwrap_or(0.2);
+            let steer_out = self.steerer.step(&RootMotionSteerInput {
+                dt,
+                raw_delta_pos: self.current_pose.root_motion_delta.delta_pos,
+                raw_delta_rot: self.current_pose.root_motion_delta.delta_rot,
+                char_quat: cc.quaternion,
+                move_input_dir: move_dir_norm,
+                is_grounded: false,
+                is_pivoting: false,
+                did_jump: false,
+                jump_blend_time,
+                target_max_speed,
+                desired_facing_yaw,
+            });
+            cc.update(
+                physics,
+                dt,
+                move_dir_norm,
+                is_sprinting,
+                input.jump_pressed,
+                true,
+                RootMotionDelta {
+                    delta_pos: self.current_pose.root_motion_delta.delta_pos,
+                    delta_rot: self.current_pose.root_motion_delta.delta_rot,
+                },
+                false,
+                Some(target_max_speed),
+                None,
+                Some(CharacterControllerWorldMotionOverride {
+                    velocity_xz: steer_out.world_vel,
+                    facing_quat: steer_out.facing_quat,
+                }),
+                desired_facing_yaw,
+            );
+            self.steerer.sync_world_velocity(cc.velocity);
+            trigger_events.clear();
+            physics.step(dt, Some(trigger_events));
+        }
+
+        // Track landing edge, air time, and timers
+        let grounded_now = cc.is_grounded;
+        if !grounded_now {
+            self.air_time += dt;
+            self.last_air_vertical_speed = self.last_air_vertical_speed.min(cc.vertical_speed());
+        } else {
+            if !self.was_grounded && self.air_time >= 0.16 && self.last_air_vertical_speed <= -1.2 {
+                if self.last_air_vertical_speed.abs() >= 7.0 {
+                    self.land_heavy_timer = 0.12;
+                    self.land_light_timer = 0.0;
+                } else {
+                    self.land_light_timer = 0.12;
+                    self.land_heavy_timer = 0.0;
+                }
+            }
+            self.air_time = 0.0;
+            self.last_air_vertical_speed = 0.0;
+        }
+        self.was_grounded = grounded_now;
+
+        if self.land_light_timer > 0.0 {
+            self.land_light_timer = (self.land_light_timer - dt).max(0.0);
+        }
+        if self.land_heavy_timer > 0.0 {
+            self.land_heavy_timer = (self.land_heavy_timer - dt).max(0.0);
+        }
+        if self.pivot_hold_timer > 0.0 {
+            self.pivot_hold_timer = (self.pivot_hold_timer - dt).max(0.0);
+        }
+
+        self.smoothed_char_vel = cc.velocity;
+        if self.smoothed_char_vel.length_squared() < 1e-4 {
+            self.smoothed_char_vel = GlamVec3::ZERO;
+        }
+
+        // Assemble all 13 MotionMatchingQueryContext fields (1:1 parity with PlayerSimulationRuntime.ts)
+        let speed_2d = self.smoothed_char_vel.x.hypot(self.smoothed_char_vel.z);
+        if has_move_input && speed_2d > 1.2 && grounded_now {
+            let inv_spd = 1.0 / speed_2d;
+            let dot = (self.smoothed_char_vel.x * inv_spd) * move_dir_norm.x
+                + (self.smoothed_char_vel.z * inv_spd) * move_dir_norm.z;
+            if dot <= -0.45 {
+                self.pivot_hold_timer = 0.22;
+            }
+        } else if !has_move_input {
+            self.pivot_hold_timer = 0.0;
+        }
+        let is_pivoting = self.pivot_hold_timer > 0.0;
+
+        let (future_vel, active_tags, cam_yaw_rate) = {
+            let ctrl = self.controller.as_ref().unwrap();
+            (
+                ctrl.trajectory_predictor.get_velocity_at_time(0.5, 0.05),
+                ctrl.active_database_tags().to_vec(),
+                ctrl.trajectory_predictor.get_controller_yaw_rate().abs(),
+            )
+        };
+        let future_speed = future_vel
+            .x
+            .hypot(future_vel.z)
+            .max(if has_move_input { target_max_speed } else { 0.0 });
+        let in_pivot_db = active_tags.iter().any(|t| t == "Pivots");
+        let is_pivoting_now = is_pivoting || in_pivot_db;
+        let is_starting = grounded_now
+            && has_move_input
+            && !is_pivoting
+            && !in_pivot_db
+            && (future_speed - speed_2d) >= 1.0;
+
+        let v_speed = cc.vertical_speed();
+        let time_to_land = if !grounded_now && v_speed < -0.2 {
+            (cc.position.y.max(0.0) / (-v_speed).max(0.5)).clamp(0.0, 2.0)
+        } else if !grounded_now {
+            0.8
+        } else {
+            0.0
+        };
+
+        let mut should_turn_in_place = false;
+        if self.strafe_mode && grounded_now && !has_move_input && speed_2d < 0.25 {
+            let fwd = cc.quaternion * GlamVec3::Z;
+            let char_yaw = fwd.x.atan2(fwd.z);
+            let mut yaw_diff = camera_forward_yaw - char_yaw;
+            while yaw_diff > std::f32::consts::PI {
+                yaw_diff -= std::f32::consts::TAU;
+            }
+            while yaw_diff < -std::f32::consts::PI {
+                yaw_diff += std::f32::consts::TAU;
+            }
+            should_turn_in_place = yaw_diff.abs() > 0.35 || cam_yaw_rate > 0.85;
+        }
+
+        let ctx = MotionMatchingQueryContext {
+            movement_mode: if grounded_now {
+                MotionMovementMode::OnGround
+            } else {
+                MotionMovementMode::InAir
+            },
+            stance: if effective_crouching {
+                MotionStance::Crouch
+            } else {
+                MotionStance::Stand
+            },
+            movement_state: if has_move_input {
+                MotionMovementState::Moving
+            } else {
+                MotionMovementState::Idle
+            },
+            gait: active_gait,
+            speed_2d,
+            time_to_land,
+            is_starting,
+            is_pivoting,
+            should_turn_in_place,
+            should_spin_transition: false,
+            just_landed_light: self.land_light_timer > 0.0,
+            just_landed_heavy: self.land_heavy_timer > 0.0,
+            just_traversed: false,
+            current_database_tags: active_tags,
+        };
+
+        // Phase 1 (Pre-Physics): Step 35-DB Chooser MotionMatchingController
+        let (did_jump_frame, jump_blend_time, active_curves) = {
+            let ctrl = self.controller.as_mut().unwrap();
+            ctrl.update(
+                dt,
+                cc.position,
+                cc.quaternion,
+                self.smoothed_char_vel,
+                move_dir_norm,
+                is_sprinting,
+                true,
+                &mut self.current_pose,
+                Some(&ctx),
+                Some(target_max_speed),
+                Some(input.cam_yaw),
+                grounded_now,
+                desired_facing_yaw,
+            );
+            if (self.land_light_timer > 0.0 || self.land_heavy_timer > 0.0)
+                && ctrl.active_database_tags().iter().any(|t| t == "Lands")
+            {
+                self.land_light_timer = 0.0;
+                self.land_heavy_timer = 0.0;
+            }
+
+            let t = ctrl.active_time();
+            let curves = if let Some(clip) = ctrl.active_clip() {
+                (
+                    clip.evaluate_curve_opt("contact_l", t),
+                    clip.evaluate_curve_opt("contact_r", t),
+                    clip.evaluate_curve_opt("disableleftfootik", t),
+                    clip.evaluate_curve_opt("disablerightfootik", t),
+                    clip.evaluate_curve_opt("disablepelvisadjustment", t),
+                )
+            } else {
+                (None, None, None, None, None)
+            };
+            (ctrl.did_jump_this_frame, ctrl.last_transition_blend_time, curves)
+        };
+
+        // Grounded Physics Step via RootMotionSteerer -> CharacterController -> physics.step
+        if !physics_first {
+            let steer_out = self.steerer.step(&RootMotionSteerInput {
+                dt,
+                raw_delta_pos: self.current_pose.root_motion_delta.delta_pos,
+                raw_delta_rot: self.current_pose.root_motion_delta.delta_rot,
+                char_quat: cc.quaternion,
+                move_input_dir: move_dir_norm,
+                is_grounded: grounded_now,
+                is_pivoting: is_pivoting_now,
+                did_jump: did_jump_frame,
+                jump_blend_time,
+                target_max_speed,
+                desired_facing_yaw,
+            });
+            cc.update(
+                physics,
+                dt,
+                move_dir_norm,
+                is_sprinting,
+                input.jump_pressed,
+                true,
+                RootMotionDelta {
+                    delta_pos: self.current_pose.root_motion_delta.delta_pos,
+                    delta_rot: self.current_pose.root_motion_delta.delta_rot,
+                },
+                false,
+                Some(target_max_speed),
+                None,
+                Some(CharacterControllerWorldMotionOverride {
+                    velocity_xz: steer_out.world_vel,
+                    facing_quat: steer_out.facing_quat,
+                }),
+                desired_facing_yaw,
+            );
+            self.steerer.sync_world_velocity(cc.velocity);
+            trigger_events.clear();
+            physics.step(dt, Some(trigger_events));
+        }
+
+        // Phase 2 (Post-Physics): FootLock -> GroundFootIK (Rapier floor raycasts) -> Soft-IK Leg Solver
+        if let (Some((ref skel, ref bone_entities)), Some(legs)) =
+            (&self.captured_skeleton, self.leg_bones)
+        {
+            self.left_target.reset_frame();
+            self.right_target.reset_frame();
+
+            let (contact_l, contact_r, disable_l, disable_r, disable_pelvis) = active_curves;
+            let did_tp = self.did_teleport;
+            self.did_teleport = false;
+
+            self.foot_lock.evaluate(
+                &self.current_pose,
+                &FootLockEvalContext {
+                    dt,
+                    char_world_pos: cc.position,
+                    char_world_quat: cc.quaternion,
+                    is_grounded: cc.is_grounded,
+                    allow_foot_lock: true,
+                    did_teleport: did_tp,
+                    sole_height: 0.08,
+                    foot_l: legs.left_chain.end_idx,
+                    ball_l: legs.ball_l,
+                    foot_r: legs.right_chain.end_idx,
+                    ball_r: legs.ball_r,
+                    left_contact_curve: contact_l,
+                    right_contact_curve: contact_r,
+                    left_disable_curve: disable_l,
+                    right_disable_curve: disable_r,
+                },
+                &mut self.left_target,
+                &mut self.right_target,
+            );
+
+            let player_collider = Some(cc.collider);
+            let pelvis_drop = self.ground_ik.evaluate(
+                &self.current_pose,
+                &GroundFootIkEvalContext {
+                    dt,
+                    char_world_pos: cc.position,
+                    char_world_quat: cc.quaternion,
+                    is_grounded: cc.is_grounded,
+                    allow_foot_ik: true,
+                    sole_height: 0.08,
+                    foot_l: legs.left_chain.end_idx,
+                    foot_r: legs.right_chain.end_idx,
+                    disable_pelvis_curve: disable_pelvis,
+                    left_weight_curve: None,
+                    right_weight_curve: None,
+                    left_disable_curve: disable_l,
+                    right_disable_curve: disable_r,
+                },
+                &mut self.left_target,
+                &mut self.right_target,
+                |origin, ray_len| {
+                    physics
+                        .cast_solid_ray(origin, GlamVec3::NEG_Y, ray_len, player_collider)
+                        .map(|h| GroundProbeHit {
+                            hit_point: h.point,
+                            hit_normal: h.normal,
+                        })
+                },
+            );
+
+            let char_mat = GlamMat4::from_rotation_translation(cc.quaternion, cc.position);
+            let inv_char_mat = char_mat.inverse();
+            apply_leg_ik_pass(
+                &mut self.current_pose,
+                skel,
+                legs.pelvis,
+                pelvis_drop,
+                legs.left_chain,
+                legs.right_chain,
+                &mut self.left_target,
+                &mut self.right_target,
+                &inv_char_mat,
+                &LegIkSolverParams::default(),
+            );
+
+            // Write final animated local bone Transforms onto all 93 Bevy glTF bone entities
+            for (bi, ent_opt) in bone_entities.iter().enumerate() {
+                let Some(ent) = *ent_opt else {
+                    continue;
+                };
+                if let Ok(mut tr) = bone_transforms.get_mut(ent) {
+                    let p = self.current_pose.local_pos[bi];
+                    let q = self.current_pose.local_rot[bi];
+                    let s = self.current_pose.local_scale[bi];
+                    tr.translation = Vec3::new(p.x, p.y, p.z);
+                    tr.rotation = Quat::from_xyzw(q.x, q.y, q.z, q.w).normalize();
+                    tr.scale = Vec3::new(s.x, s.y, s.z);
+                }
+            }
+        }
+
+        // Collect telemetry + throttled (~15 Hz) MotionMatchingDebugSnapshot
+        let ctrl = self.controller.as_ref().unwrap();
+        let active_dur = ctrl.active_clip().map(|c| c.duration()).unwrap_or(0.0);
+        let res = ctrl.last_result.as_ref();
+        let telemetry = PlayerAnimTelemetry {
+            active_clip_time: ctrl.active_time(),
+            active_clip_duration: active_dur,
+            pose_index: res.map(|r| r.pose_idx).unwrap_or(0),
+            best_cost: res.map(|r| r.cost.total_cost).unwrap_or(0.0),
+            search_time_us: res.map(|r| (r.search_time_ms * 1000.0) as f32).unwrap_or(0.0),
+        };
+
+        self.snapshot_emit_timer += dt;
+        let debug_snapshot = if self.snapshot_emit_timer >= 0.066 {
+            self.snapshot_emit_timer = 0.0;
+            Some(ctrl.get_debug_snapshot(true))
+        } else {
+            None
+        };
+
+        PlayerAnimStepResult {
+            telemetry,
+            debug_snapshot,
+        }
+    }
+}

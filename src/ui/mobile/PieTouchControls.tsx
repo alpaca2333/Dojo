@@ -30,7 +30,8 @@ export const PieTouchControls = memo(function PieTouchControls({
       if (e.pointerType === 'touch') {
         if (usingTouch || !(e.target instanceof Node) || !host.contains(e.target)) return;
         usingTouch = true;
-        if (document.pointerLockElement === engine.getCanvasElement()) {
+        const canvas = engine.getCanvasElement();
+        if (canvas && document.pointerLockElement === canvas) {
           document.exitPointerLock();
         }
         setVisible(true);

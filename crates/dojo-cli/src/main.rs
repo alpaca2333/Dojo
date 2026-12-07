@@ -1,0 +1,916 @@
+//! Dojo CLI:
+//!  - `dojo-cli verify [--assets <dir>]` : Headless native determinism + real TS script QuickJS E2E
+//!  - `dojo-cli pack --entry <scene> --out <dir> [--assets <dir>] [--name <AppName>]` : Standalone native game bundler
+
+use anyhow::{bail, Context, Result};
+use dojo_anim::{
+    build_normalized_pose_search_indices, collect_chooser_database_paths,
+    compile_pose_search_schema, extract_database_raw_features, DanimClip, DojoSkeleton,
+    ExtractedDatabaseRawFeatures, MotionGait, MotionMatchingController, MotionMatchingQueryContext,
+    MotionMovementMode, MotionMovementState, MotionStance, Pose, PoseInertializer,
+    PoseSearchChooserDoc, PoseSearchDatabaseDoc, PoseSearchNormalizationSetDoc,
+    PoseSearchSchemaDoc, ReadonlyMotionMatchingBundle, TrajectoryPredictor,
+};
+use dojo_physics::{
+    CharacterController, CharacterControllerConfig, PhysicsWorld, RootMotionDelta,
+    TriggerEventKind,
+};
+use dojo_schema::{resolve_scene_prefabs, ResolvedEntityDoc, SceneDocument};
+use dojo_script_abi::{
+    MountedScriptSpec, ScriptEntitySnapshot, ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm,
+    ScriptWorldMutation,
+};
+use dojo_script_qjs::QuickJsScriptVm;
+use dojo_vfs::{normalize_rel_path, DpakWriter};
+use dojo_vfx_sim::{generate_lightning_arc, VfxDocument, VfxInstanceSim};
+use glam::Vec3;
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
+
+fn load_scene_and_resolve(
+    assets_dir: &Path,
+    scene_rel: &str,
+) -> Result<(SceneDocument, Vec<ResolvedEntityDoc>)> {
+    let raw = std::fs::read_to_string(assets_dir.join(scene_rel))
+        .with_context(|| format!("Failed to read scene {scene_rel}"))?;
+    let doc: SceneDocument =
+        serde_json::from_str(&raw).with_context(|| format!("Failed to parse {scene_rel}"))?;
+    let res = resolve_scene_prefabs(&doc, &|rel| {
+        let s = std::fs::read_to_string(assets_dir.join(rel)).ok()?;
+        serde_json::from_str(&s).ok()
+    });
+    if !res.issues.is_empty() {
+        bail!("Prefab resolution issues: {:?}", res.issues);
+    }
+    Ok((doc, res.entities))
+}
+
+/// Scans the dependency closure reachable from `entry_scene` (prefabs, models, VFX, scripts).
+fn collect_dependency_closure(
+    assets_dir: &Path,
+    entry_scene: &str,
+) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+    let mut asset_files = BTreeSet::new();
+    let mut script_files = BTreeSet::new();
+    let clean_entry = normalize_rel_path(entry_scene);
+    asset_files.insert(clean_entry.clone());
+
+    let (doc, resolved) = load_scene_and_resolve(assets_dir, &clean_entry)?;
+
+    // Collect direct prefab references recursively
+    fn walk_prefabs(assets_dir: &Path, doc: &SceneDocument, out: &mut BTreeSet<String>) {
+        for e in &doc.entities {
+            if let Some(ref p) = e.prefab {
+                let cp = normalize_rel_path(p);
+                if out.insert(cp.clone()) {
+                    if let Ok(raw) = std::fs::read_to_string(assets_dir.join(&cp)) {
+                        if let Ok(pdoc) = serde_json::from_str::<SceneDocument>(&raw) {
+                            walk_prefabs(assets_dir, &pdoc, out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    walk_prefabs(assets_dir, &doc, &mut asset_files);
+
+    for r in &resolved {
+        for comp in &r.entity.components {
+            if !comp.enabled {
+                continue;
+            }
+            match comp.kind.as_str() {
+                "modelMesh" => {
+                    if let Some(m) = comp.prop_str("asset").or_else(|| comp.prop_str("model")) {
+                        let cm = normalize_rel_path(m);
+                        if !cm.is_empty() && assets_dir.join(&cm).is_file() {
+                            asset_files.insert(cm.clone());
+                            let meta = cm.replace(".glb", ".dmesh.json");
+                            if assets_dir.join(&meta).is_file() {
+                                asset_files.insert(meta);
+                            }
+                        }
+                    }
+                }
+                "vfxPlayer" => {
+                    if let Some(v) = comp.prop_str("vfx") {
+                        let cv = normalize_rel_path(v);
+                        if !cv.is_empty() && assets_dir.join(&cv).is_file() {
+                            asset_files.insert(cv);
+                        }
+                    }
+                }
+                "animPipeline" => {
+                    for key in ["blueprintAsset", "blueprint", "motionAsset"] {
+                        if let Some(abp) = comp.prop_str(key) {
+                            let ca = normalize_rel_path(abp);
+                            if !ca.is_empty() && assets_dir.join(&ca).is_file() {
+                                asset_files.insert(ca.clone());
+                                if ca.ends_with(".dchooser.json") || ca.ends_with(".dmm.json") {
+                                    collect_motion_asset_closure(assets_dir, &ca, &mut asset_files);
+                                }
+                            }
+                        }
+                    }
+                }
+                "script" => {
+                    if let Some(ref s) = comp.script {
+                        let cs = normalize_rel_path(s);
+                        if !cs.is_empty() && assets_dir.join(&cs).is_file() {
+                            script_files.insert(cs);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok((asset_files, script_files))
+}
+
+/// Recursively collects a Motion Matching source's full dependency closure:
+/// `.dchooser.json` -> all `.dmm.json` -> `.dnorm.json` -> all `.dschema.json` -> all `.danim` clips.
+fn collect_motion_asset_closure(
+    assets_dir: &Path,
+    motion_rel: &str,
+    out: &mut BTreeSet<String>,
+) {
+    let mut db_queue: Vec<String> = Vec::new();
+    let mut db_seen: BTreeSet<String> = BTreeSet::new();
+
+    if motion_rel.ends_with(".dchooser.json") {
+        if let Ok(raw) = std::fs::read_to_string(assets_dir.join(motion_rel)) {
+            if let Ok(chooser) = serde_json::from_str::<PoseSearchChooserDoc>(&raw) {
+                for p in collect_chooser_database_paths(&chooser) {
+                    let norm = normalize_rel_path(&p);
+                    if !norm.is_empty() && db_seen.insert(norm.clone()) {
+                        db_queue.push(norm);
+                    }
+                }
+            }
+        }
+    } else if motion_rel.ends_with(".dmm.json") && db_seen.insert(motion_rel.to_string()) {
+        db_queue.push(motion_rel.to_string());
+    }
+
+    let mut idx = 0usize;
+    while idx < db_queue.len() {
+        let db_rel = db_queue[idx].clone();
+        idx += 1;
+        if !assets_dir.join(&db_rel).is_file() {
+            continue;
+        }
+        out.insert(db_rel.clone());
+        let Ok(raw) = std::fs::read_to_string(assets_dir.join(&db_rel)) else {
+            continue;
+        };
+        let Ok(db_doc) = serde_json::from_str::<PoseSearchDatabaseDoc>(&raw) else {
+            continue;
+        };
+        let sp = normalize_rel_path(&db_doc.schema_path);
+        if !sp.is_empty() && assets_dir.join(&sp).is_file() {
+            out.insert(sp);
+        }
+        if let Some(ref np) = db_doc.normalization_set_path {
+            let norm_np = normalize_rel_path(np);
+            if !norm_np.is_empty() && assets_dir.join(&norm_np).is_file() && out.insert(norm_np.clone()) {
+                if let Ok(nraw) = std::fs::read_to_string(assets_dir.join(&norm_np)) {
+                    if let Ok(ndoc) = serde_json::from_str::<PoseSearchNormalizationSetDoc>(&nraw) {
+                        for extra_db in &ndoc.databases {
+                            let norm_extra = normalize_rel_path(extra_db);
+                            if !norm_extra.is_empty() && db_seen.insert(norm_extra.clone()) {
+                                db_queue.push(norm_extra);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for a in &db_doc.assets {
+            if !a.enabled {
+                continue;
+            }
+            let ap = normalize_rel_path(&a.anim_path);
+            if !ap.is_empty() && assets_dir.join(&ap).is_file() {
+                out.insert(ap);
+            }
+        }
+    }
+}
+
+/// Bundles all referenced TypeScript gameplay scripts into a single self-contained ES2020 JS IIFE
+/// via local `esbuild` so QuickJS-NG / V8 executes the exact TS scripts with zero Node/browser runtime.
+fn bundle_ts_scripts_with_esbuild(
+    project_root: &Path,
+    assets_dir: &Path,
+    script_rel_paths: &BTreeSet<String>,
+) -> Result<String> {
+    if script_rel_paths.is_empty() {
+        return Ok(String::new());
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!("dojo_esbuild_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir)?;
+
+    let shim_sdk = tmp_dir.join("dojo_sdk_shim.js");
+    std::fs::write(
+        &shim_sdk,
+        "export const defineScript = globalThis.__DOJO_SDK__.defineScript;\n\
+         export const prop = globalThis.__DOJO_SDK__.prop;\n\
+         export const signal = globalThis.__DOJO_SDK__.signal;\n",
+    )?;
+
+    let mut entry_src = String::new();
+    for (idx, rel) in script_rel_paths.iter().enumerate() {
+        let abs = std::fs::canonicalize(assets_dir.join(rel))
+            .with_context(|| format!("Missing script {rel}"))?;
+        let abs_str = abs.to_string_lossy().replace('\\', "/");
+        entry_src.push_str(&format!("import s_{idx} from '{abs_str}';\n"));
+        entry_src.push_str(&format!(
+            "globalThis.__DOJO_SCRIPTS__['{rel}'] = s_{idx};\n"
+        ));
+    }
+    let entry_file = tmp_dir.join("entry.ts");
+    std::fs::write(&entry_file, entry_src)?;
+
+    let out_file = tmp_dir.join("bundle.js");
+    let esbuild_bin = project_root.join("node_modules/.bin/esbuild");
+    let esbuild_cmd = if esbuild_bin.is_file() {
+        esbuild_bin
+    } else {
+        PathBuf::from("esbuild")
+    };
+
+    let output = Command::new(&esbuild_cmd)
+        .arg(&entry_file)
+        .arg("--bundle")
+        .arg("--format=iife")
+        .arg("--target=es2020")
+        .arg(format!("--alias:dojo/script={}", shim_sdk.display()))
+        .arg(format!("--outfile={}", out_file.display()))
+        .output()
+        .with_context(|| format!("Failed to invoke esbuild at {}", esbuild_cmd.display()))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!("esbuild failed:\n{stderr}");
+    }
+
+    let bundled = std::fs::read_to_string(&out_file)?;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    Ok(bundled)
+}
+
+fn run_pie_determinism_trial(
+    assets_dir: &Path,
+    scene_rel: &str,
+    frames: u32,
+    chaos_mid_air: bool,
+) -> Result<(Vec3, bool)> {
+    let (doc, resolved) = load_scene_and_resolve(assets_dir, scene_rel)?;
+    let gravity = doc
+        .world_settings
+        .as_ref()
+        .map(|w| w.gravity)
+        .unwrap_or([0.0, -16.0, 0.0]);
+    let mut physics = PhysicsWorld::new(gravity);
+    physics.build_from_resolved_scene(&resolved);
+
+    let mut cc = CharacterController::new(
+        &mut physics,
+        Some("player_spawn".to_string()),
+        CharacterControllerConfig::default(),
+    );
+    cc.teleport(&mut physics, 4.5, 0.0, 0.2);
+
+    let dt = 1.0 / 60.0;
+    for f in 0..frames {
+        let jump = chaos_mid_air && (f == 10 || f == 35);
+        let dir = if chaos_mid_air && f > 20 {
+            Vec3::new(-0.7, 0.0, 0.7).normalize()
+        } else {
+            Vec3::Z
+        };
+        cc.update(
+            &mut physics,
+            dt,
+            dir,
+            true,
+            jump,
+            false,
+            RootMotionDelta::default(),
+            false,
+            None,
+            None,
+            None,
+            None,
+        );
+        physics.step(dt, None);
+    }
+    Ok((cc.position, cc.is_grounded))
+}
+
+fn cmd_verify(assets_dir: &Path) -> Result<()> {
+    let project_root = std::env::current_dir()?;
+    println!("--- 1. Native Scene & Prefab Validation ---");
+    let (doc, resolved) = load_scene_and_resolve(assets_dir, "scenes/Playground.dscene.json")?;
+    println!(
+        "PASS: Playground.dscene.json resolved cleanly ({} entities).",
+        resolved.len()
+    );
+
+    println!("--- 2. Native CharacterController Multi-Hz Parity (60/90/120/144/240Hz) ---");
+    const DECK_TOP: f32 = 8.0 * 0.18;
+    for hz in [60u32, 90, 120, 144, 240] {
+        let gravity = doc
+            .world_settings
+            .as_ref()
+            .map(|w| w.gravity)
+            .unwrap_or([0.0, -16.0, 0.0]);
+        let mut physics = PhysicsWorld::new(gravity);
+        physics.build_from_resolved_scene(&resolved);
+        let mut cc = CharacterController::new(
+            &mut physics,
+            Some("player_spawn".to_string()),
+            CharacterControllerConfig::default(),
+        );
+        cc.teleport(&mut physics, 4.5, 0.0, 0.2);
+        let dt = 1.0 / hz as f32;
+        let frames = hz * 3;
+        let mut grounded = 0u32;
+        for _ in 0..frames {
+            cc.update(
+                &mut physics,
+                dt,
+                Vec3::Z,
+                false,
+                false,
+                false,
+                RootMotionDelta::default(),
+                false,
+                None,
+                None,
+                None,
+                None,
+            );
+            physics.step(dt, None);
+            if cc.is_grounded {
+                grounded += 1;
+            }
+        }
+        let ratio = grounded as f32 / frames as f32;
+        if cc.position.y <= DECK_TOP - 0.05 || ratio <= 0.99 {
+            bail!(
+                "Stairs climb failed at {hz}Hz: y={:.3}, grounded={:.1}%",
+                cc.position.y,
+                ratio * 100.0
+            );
+        }
+        println!(
+            "  {:>3}Hz  y={:.2}  z={:.2}  grounded={:.0}%",
+            hz,
+            cc.position.y,
+            cc.position.z,
+            ratio * 100.0
+        );
+    }
+    println!("PASS: Native CharacterController matches verify:cc invariants.");
+
+    println!("--- 3. Multi-PIE Ephemeral Container Determinism (Run #1 -> Chaos #2 -> Clean #3) ---");
+    let run1 = run_pie_determinism_trial(assets_dir, "scenes/Playground.dscene.json", 90, false)?;
+    let _chaos = run_pie_determinism_trial(assets_dir, "scenes/Playground.dscene.json", 45, true)?;
+    let run3 = run_pie_determinism_trial(assets_dir, "scenes/Playground.dscene.json", 90, false)?;
+    if run1.0.to_array() != run3.0.to_array() || run1.1 != run3.1 {
+        bail!(
+            "Multi-PIE determinism mismatch! Run #1={:?}, Run #3={:?}",
+            run1,
+            run3
+        );
+    }
+    println!(
+        "PASS: Run #1 and Run #3 matched bit-for-bit (pos=[{:.3}, {:.3}, {:.3}], grounded={}).",
+        run1.0.x, run1.0.y, run1.0.z, run1.1
+    );
+
+    println!("--- 4. End-to-End Embedded QuickJS-NG Gameplay Script Execution (Real TS Assets) ---");
+    let (_, script_files) =
+        collect_dependency_closure(assets_dir, "scenes/Playground.dscene.json")?;
+    let bundle_js = bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &script_files)?;
+    let mut vm = QuickJsScriptVm::new()?;
+    vm.load_bundle(&bundle_js)?;
+
+    let mut physics = PhysicsWorld::new(
+        doc.world_settings
+            .as_ref()
+            .map(|w| w.gravity)
+            .unwrap_or([0.0, -16.0, 0.0]),
+    );
+    physics.build_from_resolved_scene(&resolved);
+    let mut cc = CharacterController::new(
+        &mut physics,
+        Some("player_spawn".to_string()),
+        CharacterControllerConfig::default(),
+    );
+    cc.teleport(&mut physics, 7.5, 0.0, -7.0);
+
+    let mut entity_snaps = Vec::new();
+    let mut idx_by_id = HashMap::new();
+    let mut mounts = Vec::new();
+    for r in &resolved {
+        let e = &r.entity;
+        idx_by_id.insert(e.id.clone(), entity_snaps.len());
+        entity_snaps.push(ScriptEntitySnapshot {
+            id: e.id.clone(),
+            name: e.name.clone(),
+            parent_id: e.parent_id.clone(),
+            enabled: e.enabled,
+            tags: e.tags.clone(),
+            position: e.transform.position,
+            rotation_deg: e.transform.rotation,
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+            scale: e.transform.scale,
+        });
+        for c in &e.components {
+            if c.kind == "script" && c.enabled {
+                if let Some(ref sp) = c.script {
+                    mounts.push(MountedScriptSpec {
+                        entity_id: e.id.clone(),
+                        script_path: sp.clone(),
+                        props: serde_json::to_value(&c.props)?,
+                    });
+                }
+            }
+        }
+    }
+
+    vm.mount_scripts(&entity_snaps, &mounts)?;
+    vm.start_all()?;
+
+    let mut beacon_yaw_rad = 0.0_f32;
+    let door_idx = idx_by_id["demo_sliding_gate/door_panel"];
+    let initial_door_y = entity_snaps[door_idx].position[1];
+    let mut peak_door_y = initial_door_y;
+    let mut raw_triggers = Vec::new();
+    let input = ScriptInputSnapshot::default();
+    let dt = 1.0 / 60.0;
+
+    for f in 0..240 {
+        let script_trigs: Vec<ScriptTriggerEvent> = raw_triggers
+            .drain(..)
+            .map(|ev: dojo_physics::TriggerOverlapEvent| ScriptTriggerEvent {
+                kind: match ev.kind {
+                    TriggerEventKind::Enter => "enter".to_string(),
+                    TriggerEventKind::Exit => "exit".to_string(),
+                },
+                trigger_entity_id: ev.trigger_entity_id,
+                other_entity_id: ev.other_entity_id,
+            })
+            .collect();
+
+        let muts = vm.fixed_update(dt, f as f32 * dt, &entity_snaps, &input, &script_trigs)?;
+        for m in muts {
+            match m {
+                ScriptWorldMutation::RotateY { entity_id, rad } => {
+                    if entity_id == "demo_beacon" {
+                        beacon_yaw_rad += rad;
+                    }
+                }
+                ScriptWorldMutation::SetPositionY { entity_id, y } => {
+                    if let Some(&idx) = idx_by_id.get(&entity_id) {
+                        entity_snaps[idx].position[1] = y;
+                        if entity_id == "demo_sliding_gate/door_panel" {
+                            peak_door_y = peak_door_y.max(y);
+                            physics.set_kinematic_target(
+                                &entity_id,
+                                Vec3::new(7.5, y, -4.0),
+                                glam::Quat::IDENTITY,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        cc.update(
+            &mut physics,
+            dt,
+            Vec3::Z,
+            true,
+            false,
+            false,
+            RootMotionDelta::default(),
+            false,
+            None,
+            None,
+            None,
+            None,
+        );
+        physics.step(dt, Some(&mut raw_triggers));
+    }
+
+    let beacon_deg = beacon_yaw_rad.to_degrees();
+    if (beacon_deg - 300.0).abs() > 2.0 {
+        bail!("Expected beacon ~300 deg after 4s, got {beacon_deg:.2}");
+    }
+    if peak_door_y < initial_door_y + 2.0 {
+        bail!(
+            "SlidingDoor.ts did not open on real Rapier trigger overlap (peak_y={peak_door_y:.2})"
+        );
+    }
+    if cc.position.z < -1.0 {
+        bail!(
+            "Player did not walk through opened SlidingGate (z={:.2})",
+            cc.position.z
+        );
+    }
+    println!(
+        "PASS: Real TS scripts (Rotator.ts + SlidingDoor.ts) ran in embedded QuickJS-NG: beacon={beacon_deg:.1} deg, door peak Y={peak_door_y:.2}m, player crossed to z={:.2}m!",
+        cc.position.z
+    );
+    vm.dispose();
+
+    println!("--- 5. Native Full 35-DB / 717-Clip GASP Dense Chooser Motion Matching ---");
+    let t_mm = std::time::Instant::now();
+    let chooser_rel = "motion/gasp_dense/CHT_GASP_Dense.dchooser.json";
+    let chooser_doc: PoseSearchChooserDoc =
+        serde_json::from_str(&std::fs::read_to_string(assets_dir.join(chooser_rel))?)?;
+    let norm_rel = "motion/gasp_dense/PSN_GASP_Dense_All.dnorm.json";
+    let norm_doc: PoseSearchNormalizationSetDoc =
+        serde_json::from_str(&std::fs::read_to_string(assets_dir.join(norm_rel))?)?;
+    let chooser_dbs = collect_chooser_database_paths(&chooser_doc);
+    if chooser_dbs.len() != 35 || norm_doc.databases.len() != 35 {
+        bail!(
+            "Expected 35 GASP Dense DBs, got chooser={} norm={}",
+            chooser_dbs.len(),
+            norm_doc.databases.len()
+        );
+    }
+
+    let mut db_docs = Vec::with_capacity(35);
+    let mut schema_paths = BTreeSet::new();
+    let mut anim_paths_set = BTreeSet::new();
+    for db_rel in &norm_doc.databases {
+        let ddoc: PoseSearchDatabaseDoc =
+            serde_json::from_str(&std::fs::read_to_string(assets_dir.join(db_rel))?)?;
+        schema_paths.insert(ddoc.schema_path.clone());
+        for a in &ddoc.assets {
+            if a.enabled {
+                anim_paths_set.insert(a.anim_path.clone());
+            }
+        }
+        db_docs.push((db_rel.clone(), ddoc));
+    }
+    let unique_anims: Vec<String> = anim_paths_set.into_iter().collect();
+    if unique_anims.len() != 717 || schema_paths.len() != 4 {
+        bail!(
+            "Expected 717 unique .danim clips and 4 schemas, got {} clips / {} schemas",
+            unique_anims.len(),
+            schema_paths.len()
+        );
+    }
+
+    let mut compiled_schemas = HashMap::new();
+    for sp in &schema_paths {
+        let sdoc: PoseSearchSchemaDoc =
+            serde_json::from_str(&std::fs::read_to_string(assets_dir.join(sp))?)?;
+        compiled_schemas.insert(sp.clone(), compile_pose_search_schema(&sdoc));
+    }
+
+    let num_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let clip_chunk = unique_anims.len().div_ceil(num_threads);
+    let decoded_clips: Vec<(String, Arc<DanimClip>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = unique_anims
+            .chunks(clip_chunk)
+            .map(|chunk| {
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|rel| {
+                            let bytes = std::fs::read(assets_dir.join(rel))
+                                .expect("read .danim during verify");
+                            let clip = DanimClip::decode(&bytes).expect("decode .danim");
+                            (rel.clone(), Arc::new(clip))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(unique_anims.len());
+        for h in handles {
+            out.extend(h.join().expect("clip worker panicked"));
+        }
+        out
+    });
+    let clips_by_path: HashMap<String, Arc<DanimClip>> = decoded_clips.into_iter().collect();
+    let sample_clip = clips_by_path
+        .get("animations/GASP/Run/M_Neutral_Run_Loop_F.danim")
+        .context("Missing M_Neutral_Run_Loop_F.danim")?;
+    let skeleton = Arc::new(DojoSkeleton::from_danim(sample_clip));
+
+    let db_chunk = db_docs.len().div_ceil(num_threads);
+    let raw_entries: Vec<ExtractedDatabaseRawFeatures> = std::thread::scope(|s| {
+        let handles: Vec<_> = db_docs
+            .chunks(db_chunk)
+            .map(|chunk| {
+                let schemas_ref = &compiled_schemas;
+                let skel_ref = skeleton.as_ref();
+                let clips_ref = &clips_by_path;
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|(db_path, db_doc)| {
+                            extract_database_raw_features(
+                                db_doc.clone(),
+                                schemas_ref[&db_doc.schema_path].clone(),
+                                skel_ref,
+                                clips_ref,
+                                db_path.clone(),
+                                db_doc.schema_path.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(db_docs.len());
+        for h in handles {
+            out.extend(h.join().expect("extract worker panicked"));
+        }
+        out
+    });
+
+    let norm_res = build_normalized_pose_search_indices(raw_entries);
+    let mut norm_sets = HashMap::new();
+    norm_sets.insert(norm_rel.to_string(), norm_doc);
+    let primary_db = chooser_doc
+        .fallback_database_path
+        .clone()
+        .unwrap_or_else(|| "motion/gasp_dense/databases/PSD_Dense_Stand_Idles.dmm.json".to_string());
+    let bundle = ReadonlyMotionMatchingBundle::from_chooser(
+        chooser_rel.to_string(),
+        skeleton.signature.clone(),
+        chooser_doc,
+        norm_res.indices_by_path,
+        primary_db,
+        clips_by_path,
+        norm_sets,
+    )
+    .context("Failed building chooser bundle")?;
+
+    let mut ctrl = MotionMatchingController::new(skeleton.clone());
+    ctrl.set_bundle(&bundle);
+    let mut pose = Pose::new(skeleton.bone_count());
+    let run_ctx = MotionMatchingQueryContext {
+        movement_mode: MotionMovementMode::OnGround,
+        stance: MotionStance::Stand,
+        movement_state: MotionMovementState::Moving,
+        gait: MotionGait::Run,
+        speed_2d: 4.8,
+        ..Default::default()
+    };
+    ctrl.update(
+        1.0 / 60.0,
+        Vec3::ZERO,
+        glam::Quat::IDENTITY,
+        Vec3::new(0.0, 0.0, 4.8),
+        Vec3::Z,
+        true,
+        true,
+        &mut pose,
+        Some(&run_ctx),
+        Some(5.0),
+        Some(0.0),
+        true,
+        None,
+    );
+    let mm_snap = ctrl.get_debug_snapshot(true);
+
+    let pred = TrajectoryPredictor::default();
+    let (pred_pos, _) = pred.predict_point(Vec3::ZERO, Vec3::Z, 4.4, 0.7);
+    let mut inert = PoseInertializer::new(skeleton.bone_count());
+    let p_a = Pose::new(skeleton.bone_count());
+    let mut p_b = Pose::new(skeleton.bone_count());
+    inert.request_transition(&p_a, &p_b, 0.2);
+    inert.apply(&mut p_b, 0.25);
+
+    if norm_res.total_poses < 60_000
+        || !mm_snap.winning_database_name.contains("Stand_Run")
+        || pred_pos.z <= 1.0
+        || inert.is_active()
+    {
+        bail!(
+            "Motion Matching native suite failed (poses={}, winner={})",
+            norm_res.total_poses,
+            mm_snap.winning_database_name
+        );
+    }
+    println!(
+        "PASS: Full GASP Dense Chooser verified — 35 DBs, 4 schemas, 717 clips, {} poses in {:.1} ms (Run winner={}, clip={}).",
+        norm_res.total_poses,
+        t_mm.elapsed().as_secs_f64() * 1000.0,
+        mm_snap.winning_database_name,
+        mm_snap.current_clip_name,
+    );
+
+    println!("--- 6. Native VFX Determinism (All .dvfx.json seek(t) + Lightning) ---");
+    let mut vfx_count = 0usize;
+    for entry in std::fs::read_dir(assets_dir.join("vfx"))? {
+        let p = entry?.path();
+        if p.file_name()
+            .and_then(|s| s.to_str())
+            .map(|n| n.ends_with(".dvfx.json"))
+            .unwrap_or(false)
+        {
+            let vdoc: VfxDocument = serde_json::from_str(&std::fs::read_to_string(&p)?)?;
+            let mut a = VfxInstanceSim::new(vdoc.clone(), 1337);
+            let mut b = VfxInstanceSim::new(vdoc, 1337);
+            a.seek(0.45);
+            b.seek(0.90);
+            b.seek(0.10);
+            b.seek(0.45);
+            if a.compute_digest().to_bits() != b.compute_digest().to_bits() {
+                bail!("VFX seek(0.45) determinism mismatch on {:?}", p);
+            }
+            vfx_count += 1;
+        }
+    }
+    let arc = generate_lightning_arc(Vec3::ZERO, Vec3::new(0.0, 3.0, 2.0), 4, 0.35, 42);
+    if vfx_count < 6 || arc.len() != 17 {
+        bail!("VFX native suite failed (vfx_count={vfx_count})");
+    }
+    println!("PASS: Verified all {vfx_count} .dvfx.json assets bit-for-bit seek(t) + 17-point procedural lightning.");
+
+    println!("\nALL NATIVE DOJO-CLI VERIFICATION CHECKS PASSED!");
+    Ok(())
+}
+
+fn cmd_pack(
+    assets_dir: &Path,
+    entry_scene: &str,
+    out_dir: &Path,
+    app_name: &str,
+) -> Result<()> {
+    let project_root = std::env::current_dir()?;
+    println!("=== Dojo Native Packager ===");
+    println!("  Entry scene : {entry_scene}");
+    println!("  Output dir  : {}", out_dir.display());
+
+    // 1. Dependency closure
+    let (asset_files, script_files) = collect_dependency_closure(assets_dir, entry_scene)?;
+    println!(
+        "  [1/4] Closure scanned: {} assets, {} TS scripts",
+        asset_files.len(),
+        script_files.len()
+    );
+
+    // 2. Bundle TS scripts via esbuild
+    let bundle_js = bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &script_files)?;
+    println!(
+        "  [2/4] Bundled gameplay scripts via esbuild ({} bytes)",
+        bundle_js.len()
+    );
+
+    // 3. Build Zstd-compressed .dpak archive
+    let mut writer = DpakWriter::new(entry_scene);
+    for rel in &asset_files {
+        let bytes = std::fs::read(assets_dir.join(rel))
+            .with_context(|| format!("Failed reading asset {rel}"))?;
+        writer.add_bytes(rel, bytes);
+    }
+    if !bundle_js.is_empty() {
+        writer.add_bytes("__dojo_scripts.bundle.js", bundle_js.into_bytes());
+    }
+
+    // 4. Assemble standalone native application bundle (zero Electron / WebView)
+    std::fs::create_dir_all(out_dir)?;
+
+    // Locate compiled dojo-player binary (prefer release, fall back to debug)
+    let release_bin = project_root.join("target/release/dojo-player");
+    let debug_bin = project_root.join("target/debug/dojo-player");
+    let player_bin = if release_bin.is_file() {
+        release_bin
+    } else if debug_bin.is_file() {
+        debug_bin
+    } else {
+        bail!(
+            "Prebuilt dojo-player binary not found in target/release or target/debug. Build it first with `cargo build -p dojo-player --release`."
+        );
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        let app_bundle = out_dir.join(format!("{app_name}.app"));
+        let macos_dir = app_bundle.join("Contents/MacOS");
+        let res_dir = app_bundle.join("Contents/Resources");
+        std::fs::create_dir_all(&macos_dir)?;
+        std::fs::create_dir_all(&res_dir)?;
+
+        let dpak_path = res_dir.join("game.dpak");
+        let idx = writer.write_to_file(&dpak_path)?;
+        let pak_size = std::fs::metadata(&dpak_path)?.len();
+        println!(
+            "  [3/4] Wrote game.dpak ({} entries, {:.2} MB compressed)",
+            idx.entries.len(),
+            pak_size as f64 / (1024.0 * 1024.0)
+        );
+
+        let dest_bin = macos_dir.join(app_name);
+        std::fs::copy(&player_bin, &dest_bin)?;
+
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>{app_name}</string>
+    <key>CFBundleExecutable</key><string>{app_name}</string>
+    <key>CFBundleIdentifier</key><string>com.dojo.game.{app_name}</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"#
+        );
+        std::fs::write(app_bundle.join("Contents/Info.plist"), plist)?;
+        let bin_size = std::fs::metadata(&dest_bin)?.len();
+        println!(
+            "  [4/4] Packaged standalone macOS Metal app: {} (binary {:.2} MB, total {:.2} MB)",
+            app_bundle.display(),
+            bin_size as f64 / (1024.0 * 1024.0),
+            (bin_size + pak_size) as f64 / (1024.0 * 1024.0),
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let dpak_path = out_dir.join("game.dpak");
+        let idx = writer.write_to_file(&dpak_path)?;
+        let dest_bin = out_dir.join(if cfg!(windows) {
+            format!("{app_name}.exe")
+        } else {
+            app_name.to_string()
+        });
+        std::fs::copy(&player_bin, &dest_bin)?;
+        println!(
+            "  [4/4] Packaged standalone native build in {} ({} assets)",
+            out_dir.display(),
+            idx.entries.len()
+        );
+    }
+
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let sub = args.get(1).map(|s| s.as_str()).unwrap_or("help");
+    match sub {
+        "verify" => {
+            let assets = args
+                .windows(2)
+                .find(|w| w[0] == "--assets")
+                .map(|w| PathBuf::from(&w[1]))
+                .unwrap_or_else(|| PathBuf::from("assets"));
+            cmd_verify(&assets)
+        }
+        "pack" => {
+            let assets = args
+                .windows(2)
+                .find(|w| w[0] == "--assets")
+                .map(|w| PathBuf::from(&w[1]))
+                .unwrap_or_else(|| PathBuf::from("assets"));
+            let entry = args
+                .windows(2)
+                .find(|w| w[0] == "--entry")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| "scenes/Playground.dscene.json".to_string());
+            let out = args
+                .windows(2)
+                .find(|w| w[0] == "--out")
+                .map(|w| PathBuf::from(&w[1]))
+                .unwrap_or_else(|| PathBuf::from("dist-native"));
+            let name = args
+                .windows(2)
+                .find(|w| w[0] == "--name")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| "DojoGame".to_string());
+            cmd_pack(&assets, &entry, &out, &name)
+        }
+        _ => {
+            println!("dojo-cli v{}", env!("CARGO_PKG_VERSION"));
+            println!("Usage:");
+            println!("  dojo-cli verify [--assets <dir>]");
+            println!("  dojo-cli pack --entry <scene> --out <dir> [--assets <dir>] [--name <AppName>]");
+            Ok(())
+        }
+    }
+}

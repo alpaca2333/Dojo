@@ -1,0 +1,425 @@
+use crate::scene::{
+    ComponentDoc, EntityDoc, EntityOverridePatch, EntityTransformDoc, EntityTransformPatch,
+    SceneDocument,
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueSeverity {
+    Error,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneValidationIssue {
+    pub severity: IssueSeverity,
+    pub code: String,
+    pub message: String,
+    pub entity_id: Option<String>,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedEntityDoc {
+    pub entity: EntityDoc,
+    pub source_prefab_path: Option<String>,
+    pub prefab_instance_root_id: Option<String>,
+    pub source_prefab_entity_id: Option<String>,
+    pub is_prefab_child: bool,
+    pub overridden_fields: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PrefabResolveResult {
+    pub entities: Vec<ResolvedEntityDoc>,
+    pub issues: Vec<SceneValidationIssue>,
+}
+
+fn apply_transform_patch(
+    base: &EntityTransformDoc,
+    patch: Option<&EntityTransformPatch>,
+    overridden: &mut HashSet<String>,
+) -> EntityTransformDoc {
+    let mut out = base.clone();
+    if let Some(p) = patch {
+        if let Some(pos) = p.position {
+            out.position = pos;
+            overridden.insert("transform.position".to_string());
+        }
+        if let Some(rot) = p.rotation {
+            out.rotation = rot;
+            overridden.insert("transform.rotation".to_string());
+        }
+        if let Some(scale) = p.scale {
+            out.scale = scale;
+            overridden.insert("transform.scale".to_string());
+        }
+    }
+    out
+}
+
+fn merge_components_with_overrides(
+    base_components: &[ComponentDoc],
+    extra_components: &[ComponentDoc],
+    component_overrides: Option<&BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
+    overridden: &mut HashSet<String>,
+) -> Vec<ComponentDoc> {
+    let mut result = base_components.to_vec();
+
+    for extra in extra_components {
+        let key = extra.override_key();
+        if let Some(target) = result.iter_mut().find(|c| c.override_key() == key) {
+            target.enabled = extra.enabled;
+            for (pk, pv) in &extra.props {
+                target.props.insert(pk.clone(), pv.clone());
+                overridden.insert(format!("comp.{key}.{pk}"));
+            }
+        } else {
+            result.push(extra.clone());
+            overridden.insert(format!("comp.{key}"));
+        }
+    }
+
+    if let Some(ov_map) = component_overrides {
+        for (comp_key, prop_patch) in ov_map {
+            if let Some(target) = result
+                .iter_mut()
+                .find(|c| c.override_key() == *comp_key || c.kind == *comp_key)
+            {
+                let resolved_key = target.override_key();
+                for (pk, pv) in prop_patch {
+                    if pk == "__enabled" {
+                        target.enabled = pv.as_bool().unwrap_or(true);
+                    } else {
+                        target.props.insert(pk.clone(), pv.clone());
+                    }
+                    overridden.insert(format!("comp.{resolved_key}.{pk}"));
+                }
+            }
+        }
+    }
+
+    result
+}
+
+fn apply_override_patch(resolved: &mut ResolvedEntityDoc, patch: &EntityOverridePatch) {
+    if let Some(ref name) = patch.name {
+        resolved.entity.name = name.clone();
+        resolved.overridden_fields.insert("name".to_string());
+    }
+    if let Some(enabled) = patch.enabled {
+        resolved.entity.enabled = enabled;
+        resolved.overridden_fields.insert("enabled".to_string());
+    }
+    if let Some(ref tags) = patch.tags {
+        resolved.entity.tags = tags.clone();
+        resolved.overridden_fields.insert("tags".to_string());
+    }
+    if let Some(ref t_patch) = patch.transform {
+        resolved.entity.transform = apply_transform_patch(
+            &resolved.entity.transform,
+            Some(t_patch),
+            &mut resolved.overridden_fields,
+        );
+    }
+    if let Some(ref comp_ov) = patch.components {
+        resolved.entity.components = merge_components_with_overrides(
+            &resolved.entity.components,
+            &[],
+            Some(comp_ov),
+            &mut resolved.overridden_fields,
+        );
+    }
+}
+
+fn remap_entity_refs(
+    components: Vec<ComponentDoc>,
+    id_map: &HashMap<String, String>,
+) -> Vec<ComponentDoc> {
+    components
+        .into_iter()
+        .map(|mut c| {
+            for val in c.props.values_mut() {
+                if let Some(s) = val.as_str() {
+                    if let Some(mapped) = id_map.get(s) {
+                        *val = serde_json::Value::String(mapped.clone());
+                    }
+                }
+            }
+            c
+        })
+        .collect()
+}
+
+/// Recursively expands all `prefab` references in a `SceneDocument`, applying sparse overrides
+/// and remapping internal child entity IDs identically to `src/engine/scene/PrefabResolver.ts`.
+pub fn resolve_scene_prefabs<'a, F>(
+    doc: &SceneDocument,
+    lookup_prefab: &F,
+) -> PrefabResolveResult
+where
+    F: Fn(&str) -> Option<SceneDocument>,
+{
+    resolve_scene_prefabs_inner(doc, lookup_prefab, &[])
+}
+
+fn resolve_scene_prefabs_inner<F>(
+    doc: &SceneDocument,
+    lookup_prefab: &F,
+    stack: &[String],
+) -> PrefabResolveResult
+where
+    F: Fn(&str) -> Option<SceneDocument>,
+{
+    let mut resolved = Vec::new();
+    let mut issues = Vec::new();
+
+    for entity in &doc.entities {
+        let Some(ref prefab_path) = entity.prefab else {
+            resolved.push(ResolvedEntityDoc {
+                entity: entity.clone(),
+                source_prefab_path: None,
+                prefab_instance_root_id: None,
+                source_prefab_entity_id: None,
+                is_prefab_child: false,
+                overridden_fields: HashSet::new(),
+            });
+            continue;
+        };
+
+        if stack.iter().any(|p| p == prefab_path) {
+            issues.push(SceneValidationIssue {
+                severity: IssueSeverity::Error,
+                code: "PREFAB_CYCLE".to_string(),
+                message: format!(
+                    "Circular prefab reference detected: {} -> {}",
+                    stack.join(" -> "),
+                    prefab_path
+                ),
+                entity_id: Some(entity.id.clone()),
+                path: Some(prefab_path.clone()),
+            });
+            resolved.push(ResolvedEntityDoc {
+                entity: entity.clone(),
+                source_prefab_path: None,
+                prefab_instance_root_id: None,
+                source_prefab_entity_id: None,
+                is_prefab_child: false,
+                overridden_fields: HashSet::new(),
+            });
+            continue;
+        }
+
+        let Some(prefab_doc) = lookup_prefab(prefab_path) else {
+            issues.push(SceneValidationIssue {
+                severity: IssueSeverity::Error,
+                code: "MISSING_PREFAB".to_string(),
+                message: format!(
+                    "Prefab \"{}\" referenced by entity \"{}\" was not found",
+                    prefab_path, entity.id
+                ),
+                entity_id: Some(entity.id.clone()),
+                path: Some(prefab_path.clone()),
+            });
+            resolved.push(ResolvedEntityDoc {
+                entity: entity.clone(),
+                source_prefab_path: None,
+                prefab_instance_root_id: None,
+                source_prefab_entity_id: None,
+                is_prefab_child: false,
+                overridden_fields: HashSet::new(),
+            });
+            continue;
+        };
+
+        let mut next_stack = stack.to_vec();
+        next_stack.push(prefab_path.clone());
+        let nested = resolve_scene_prefabs_inner(&prefab_doc, lookup_prefab, &next_stack);
+        issues.extend(nested.issues);
+
+        if nested.entities.is_empty() {
+            resolved.push(ResolvedEntityDoc {
+                entity: entity.clone(),
+                source_prefab_path: Some(prefab_path.clone()),
+                prefab_instance_root_id: Some(entity.id.clone()),
+                source_prefab_entity_id: None,
+                is_prefab_child: false,
+                overridden_fields: HashSet::new(),
+            });
+            continue;
+        }
+
+        let prefab_root_idx = nested
+            .entities
+            .iter()
+            .position(|e| e.entity.parent_id.is_none())
+            .unwrap_or(0);
+        let prefab_root = &nested.entities[prefab_root_idx];
+
+        let mut id_map = HashMap::new();
+        id_map.insert(prefab_root.entity.id.clone(), entity.id.clone());
+        for (idx, child) in nested.entities.iter().enumerate() {
+            if idx == prefab_root_idx {
+                continue;
+            }
+            id_map.insert(
+                child.entity.id.clone(),
+                format!("{}/{}", entity.id, child.entity.id),
+            );
+        }
+
+        let mut root_overridden = HashSet::new();
+        let self_comp_overrides = entity
+            .overrides
+            .as_ref()
+            .and_then(|o| o.self_override())
+            .and_then(|s| s.components.as_ref());
+
+        let merged_components = remap_entity_refs(
+            merge_components_with_overrides(
+                &prefab_root.entity.components,
+                &entity.components,
+                self_comp_overrides,
+                &mut root_overridden,
+            ),
+            &id_map,
+        );
+
+        let root_tags = if !entity.tags.is_empty() {
+            entity.tags.clone()
+        } else {
+            prefab_root.entity.tags.clone()
+        };
+
+        let mut root_resolved = ResolvedEntityDoc {
+            entity: EntityDoc {
+                id: entity.id.clone(),
+                name: if entity.name.is_empty() {
+                    prefab_root.entity.name.clone()
+                } else {
+                    entity.name.clone()
+                },
+                parent_id: entity.parent_id.clone(),
+                enabled: entity.enabled && prefab_root.entity.enabled,
+                tags: root_tags,
+                transform: entity.transform.clone(),
+                prefab: Some(prefab_path.clone()),
+                overrides: entity.overrides.clone(),
+                components: merged_components,
+            },
+            source_prefab_path: Some(prefab_path.clone()),
+            prefab_instance_root_id: Some(entity.id.clone()),
+            source_prefab_entity_id: Some(prefab_root.entity.id.clone()),
+            is_prefab_child: false,
+            overridden_fields: root_overridden,
+        };
+
+        if let Some(self_patch) = entity.overrides.as_ref().and_then(|o| o.self_override()) {
+            let mut non_comp = self_patch.clone();
+            non_comp.components = None;
+            apply_override_patch(&mut root_resolved, &non_comp);
+        }
+        resolved.push(root_resolved);
+
+        for (idx, child) in nested.entities.iter().enumerate() {
+            if idx == prefab_root_idx {
+                continue;
+            }
+            let scoped_id = id_map
+                .get(&child.entity.id)
+                .cloned()
+                .unwrap_or_else(|| format!("{}/{}", entity.id, child.entity.id));
+            let scoped_parent = match &child.entity.parent_id {
+                Some(pid) => id_map
+                    .get(pid)
+                    .cloned()
+                    .unwrap_or_else(|| entity.id.clone()),
+                None => entity.id.clone(),
+            };
+
+            let mut child_ent = child.entity.clone();
+            child_ent.id = scoped_id;
+            child_ent.parent_id = Some(scoped_parent);
+            child_ent.components = remap_entity_refs(child_ent.components, &id_map);
+
+            let mut child_resolved = ResolvedEntityDoc {
+                entity: child_ent,
+                source_prefab_path: Some(prefab_path.clone()),
+                prefab_instance_root_id: Some(entity.id.clone()),
+                source_prefab_entity_id: Some(child.entity.id.clone()),
+                is_prefab_child: true,
+                overridden_fields: HashSet::new(),
+            };
+
+            if let Some(child_patch) = entity
+                .overrides
+                .as_ref()
+                .and_then(|o| o.children.as_ref())
+                .and_then(|m| m.get(&child.entity.id))
+            {
+                apply_override_patch(&mut child_resolved, child_patch);
+            }
+            resolved.push(child_resolved);
+        }
+    }
+
+    PrefabResolveResult {
+        entities: resolved,
+        issues,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn resolves_playground_scene_and_prefabs() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_dir = manifest_dir.join("../../assets");
+        let playground_path = assets_dir.join("scenes/Playground.dscene.json");
+        let raw = std::fs::read_to_string(&playground_path)
+            .expect("Playground.dscene.json should be readable");
+        let doc: SceneDocument =
+            serde_json::from_str(&raw).expect("Playground.dscene.json should parse cleanly");
+
+        let result = resolve_scene_prefabs(&doc, &|rel| {
+            let p = assets_dir.join(rel);
+            let s = std::fs::read_to_string(p).ok()?;
+            serde_json::from_str(&s).ok()
+        });
+
+        assert!(
+            result.issues.is_empty(),
+            "Expected zero prefab resolution issues, got {:?}",
+            result.issues
+        );
+        let ids: HashSet<&str> = result
+            .entities
+            .iter()
+            .map(|e| e.entity.id.as_str())
+            .collect();
+        assert!(ids.contains("demo_sliding_gate/door_panel"));
+        assert!(ids.contains("demo_sliding_gate/trigger_zone"));
+        assert!(ids.contains("player_spawn"));
+        assert!(ids.contains("gym_floor"));
+
+        // Verify internal prefab entity reference remapping (`triggerEntity: "trigger_zone"` -> `"demo_sliding_gate/trigger_zone"`)
+        let door = result
+            .entities
+            .iter()
+            .find(|e| e.entity.id == "demo_sliding_gate/door_panel")
+            .expect("door_panel exists");
+        let script_comp = door
+            .entity
+            .components
+            .iter()
+            .find(|c| c.kind == "script")
+            .expect("door_panel has script");
+        assert_eq!(
+            script_comp.prop_str("triggerEntity"),
+            Some("demo_sliding_gate/trigger_zone")
+        );
+    }
+}

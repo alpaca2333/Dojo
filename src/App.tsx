@@ -892,6 +892,51 @@ export function App() {
         </div>
 
         <div className="dojo-studio-right">
+          <RichTooltip simpleText="Export Standalone Native Build (Vulkan / Metal / DX12)">
+            <button
+              type="button"
+              className="dojo-viewport-pill-btn"
+              onClick={() => {
+                const activeTab = openTabs.find((t) => t.path === activeTabId);
+                const entry =
+                  activeTab?.kind === 'scene'
+                    ? activeTab.path
+                    : DEFAULT_SCENE_PATH;
+                const appName =
+                  activeTab?.kind === 'scene'
+                    ? activeTab.name.replace(/[^a-zA-Z0-9_-]/g, '') || 'DojoGame'
+                    : 'DojoGame';
+                showToast(`Packaging native build (${appName})...`, 'info');
+                void fetch(`${import.meta.env.BASE_URL}__dojo_assets/export-native`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ entry, name: appName }),
+                })
+                  .then((r) => r.json())
+                  .then((res: { ok?: boolean; outDir?: string; error?: string }) => {
+                    if (res.ok) {
+                      showToast(
+                        `Native build exported to ${res.outDir}/${appName}`,
+                        'success',
+                      );
+                    } else {
+                      showToast(
+                        `Native export failed: ${res.error ?? 'Unknown error'}`,
+                        'error',
+                      );
+                    }
+                  })
+                  .catch((err) => {
+                    showToast(
+                      `Native export error: ${err instanceof Error ? err.message : String(err)}`,
+                      'error',
+                    );
+                  });
+              }}
+            >
+              <span>Export Native</span>
+            </button>
+          </RichTooltip>
           <ReloadButton />
           <FullscreenToggle />
         </div>

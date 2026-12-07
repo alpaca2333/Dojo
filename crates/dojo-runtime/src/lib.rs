@@ -1,0 +1,1670 @@
+//! Multi-world runtime orchestration (Edit / PIE / AssetPreview / Headless),
+//! readonly asset caches, short-lived PieRuntimeState container, ScriptVm execution,
+//! VFX render system, and CommandBus consumer.
+
+pub mod player_anim;
+pub mod preview;
+pub mod vfx_bridge;
+
+use bevy::{
+    ecs::system::SystemParam,
+    prelude::*,
+    render::{
+        camera::CameraProjection,
+        primitives::Aabb,
+        view::RenderLayers,
+    },
+    transform::TransformSystem,
+};
+use dojo_physics::{
+    CharacterController, CharacterControllerConfig, PhysicsWorld, RootMotionDelta,
+    TriggerEventKind, TriggerOverlapEvent,
+};
+use dojo_render::{
+    apply_world_fog_to_camera, begin_gizmo_drag_session, doc_from_transform, evaluate_gizmo_drag,
+    hit_test_gizmo as render_hit_test_gizmo, pick_entities_along_ray_in_domain, spawn_dojo_camera,
+    spawn_resolved_scene, srgb_to_aces_pre_exposed_color, transform_from_doc, DebugDrawBuffer,
+    DojoEntityMarker, DojoOrbitCamera, DojoRenderPlugin, GizmoState, LfpStyleGlobalSettings,
+    LfpStyleMaterial, ProceduralSkyMaterial,
+};
+pub use dojo_render::{hit_test_gizmo, GizmoAxis, GizmoHitSnapshot, GizmoState as RuntimeGizmoState};
+use dojo_schema::{
+    parse_hex_color_srgb, resolve_scene_prefabs, PieEntityTransformSync, RuntimeCommand,
+    RuntimeEvent, SceneDocument, ViewportInputFrame, ViewportTargetKind, WorldSettingsDoc,
+    INPUT_KEY_CROUCH, INPUT_KEY_JUMP, INPUT_KEY_SPRINT, INPUT_KEY_STRAFE_TOGGLE, INPUT_KEY_WALK,
+    TELEMETRY_ACTIVE_CLIP_DURATION, TELEMETRY_ACTIVE_CLIP_TIME, TELEMETRY_ENTITY_COUNT,
+    TELEMETRY_FPS, TELEMETRY_FRAME_TIME_MS, TELEMETRY_MM_BEST_COST, TELEMETRY_MM_POSE_INDEX,
+    TELEMETRY_MM_SEARCH_TIME_US, TELEMETRY_PIE_ELAPSED_TIME, TELEMETRY_PLAYER_GROUNDED,
+    TELEMETRY_PLAYER_POS_X, TELEMETRY_PLAYER_POS_Y, TELEMETRY_PLAYER_POS_Z,
+    TELEMETRY_PLAYER_SCREEN_VISIBLE, TELEMETRY_PLAYER_SCREEN_X, TELEMETRY_PLAYER_SCREEN_Y,
+    TELEMETRY_PLAYER_SPEED_H, TELEMETRY_SLOT_COUNT,
+};
+use dojo_script_abi::{
+    MountedScriptSpec, ScriptEntitySnapshot, ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm,
+    ScriptWorldMutation,
+};
+pub use player_anim::{
+    extract_scene_motion_source, step_motion_bank_build_system, MotionAssetBank,
+    PlayerAnimStepResult, PlayerAnimTelemetry, PlayerControlInput, PlayerMotionMatchingRuntime,
+    DEFAULT_LOCOMOTION_CLIPS, DEFAULT_LOCOMOTION_SCHEMA, DEFAULT_MOTION_CHOOSER_PATH,
+};
+pub use preview::{
+    AssetPreviewWorld, MotionMatchingCacheRes, PreviewAssetMode, MULTI_PREVIEW_POOL_CAPACITY,
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+};
+pub use vfx_bridge::{
+    step_vfx_render_system, AnimNotifyVfxBridge, SceneLightningEntry, SceneVfxPlayerEntry,
+    VfxRenderSystemState,
+};
+
+pub const LAYER_EDIT_WORLD: usize = 0;
+pub const LAYER_PIE_WORLD: usize = 1;
+pub const LAYER_PREVIEW_WORLD: usize = 2;
+pub const LAYER_EDIT_OVERLAY: usize = 3;
+pub const LAYER_PIE_OVERLAY: usize = 4;
+pub const LAYER_PREVIEW_OVERLAY: usize = 5;
+
+pub type ScriptVmFactoryFn = Arc<dyn Fn() -> Option<Box<dyn ScriptVm>> + Send + Sync>;
+
+#[derive(Resource, Debug, Clone)]
+pub struct ActiveViewportState {
+    pub target: ViewportTargetKind,
+    pub id: String,
+}
+
+impl Default for ActiveViewportState {
+    fn default() -> Self {
+        Self {
+            target: ViewportTargetKind::Edit,
+            id: "default".to_string(),
+        }
+    }
+}
+
+/// Normalized browser/external viewport input merged with native Bevy `ButtonInput<KeyCode>`.
+/// Edge-triggered `keys_pressed_mask` and camera deltas are latched until consumed by `step_pie_world`.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct WebInputState {
+    pub frame: ViewportInputFrame,
+    pending_keys_pressed_mask: u32,
+    pending_orbit_yaw: f32,
+    pending_orbit_pitch: f32,
+    pending_zoom: f32,
+}
+
+impl WebInputState {
+    pub fn apply_frame(&mut self, frame: ViewportInputFrame) {
+        self.pending_keys_pressed_mask |= frame.keys_pressed_mask;
+        self.pending_orbit_yaw += frame.orbit_delta_yaw;
+        self.pending_orbit_pitch += frame.orbit_delta_pitch;
+        self.pending_zoom += frame.zoom_delta;
+        self.frame = frame;
+    }
+
+    pub fn take_pressed_mask(&mut self) -> u32 {
+        let mask = self.pending_keys_pressed_mask;
+        self.pending_keys_pressed_mask = 0;
+        mask
+    }
+
+    pub fn take_camera_deltas(&mut self) -> (f32, f32, f32) {
+        let out = (
+            self.pending_orbit_yaw,
+            self.pending_orbit_pitch,
+            self.pending_zoom,
+        );
+        self.pending_orbit_yaw = 0.0;
+        self.pending_orbit_pitch = 0.0;
+        self.pending_zoom = 0.0;
+        out
+    }
+
+    pub fn clear(&mut self) {
+        self.frame = ViewportInputFrame::default();
+        self.pending_keys_pressed_mask = 0;
+        self.pending_orbit_yaw = 0.0;
+        self.pending_orbit_pitch = 0.0;
+        self.pending_zoom = 0.0;
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct PrefabDocCache {
+    pub docs: HashMap<String, SceneDocument>,
+}
+
+#[derive(Resource, Default)]
+pub struct RuntimeCommandQueue {
+    pub pending: VecDeque<RuntimeCommand>,
+}
+
+#[derive(Resource, Default)]
+pub struct RuntimeEventQueue {
+    pub outgoing: VecDeque<RuntimeEvent>,
+}
+
+#[derive(Resource, Debug, Clone)]
+pub struct RuntimeDebugFlags {
+    pub show_capsule: bool,
+    pub show_skeleton: bool,
+    pub show_sockets: bool,
+    pub show_mm_trajectory: bool,
+}
+
+impl Default for RuntimeDebugFlags {
+    fn default() -> Self {
+        Self {
+            show_capsule: false,
+            show_skeleton: false,
+            show_sockets: true,
+            show_mm_trajectory: true,
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct TelemetryBuffer {
+    pub slots: [f32; TELEMETRY_SLOT_COUNT],
+    frame_accum_sec: f32,
+    frame_count: u32,
+}
+
+impl Default for TelemetryBuffer {
+    fn default() -> Self {
+        Self {
+            slots: [0.0; TELEMETRY_SLOT_COUNT],
+            frame_accum_sec: 0.0,
+            frame_count: 0,
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct EditWorldState {
+    pub session_id: String,
+    pub root_entity: Option<Entity>,
+    pub camera_entity: Option<Entity>,
+    pub overlay_camera_entity: Option<Entity>,
+    pub entity_map: HashMap<String, Entity>,
+    pub source_doc: Option<SceneDocument>,
+    pub selected_entity_id: Option<String>,
+}
+
+/// Strictly ephemeral PIE state container: created fresh on EnterPlayMode, dropped on ExitPlayMode.
+/// Zero mutable simulation state is allowed outside this container.
+pub struct PieRuntimeState {
+    pub session_id: String,
+    pub root_entity: Entity,
+    pub camera_entity: Entity,
+    pub entity_map: HashMap<String, Entity>,
+    pub entity_meta: Vec<ScriptEntitySnapshot>,
+    pub physics: PhysicsWorld,
+    pub player_entity_id: Option<String>,
+    pub player_cc: Option<CharacterController>,
+    pub player_anim: Option<PlayerMotionMatchingRuntime>,
+    pub script_vm: Option<Mutex<Box<dyn ScriptVm>>>,
+    pub trigger_events_scratch: Vec<TriggerOverlapEvent>,
+    pub elapsed_time: f32,
+    pub paused: bool,
+    pub time_scale: f32,
+}
+
+impl Drop for PieRuntimeState {
+    fn drop(&mut self) {
+        if let Some(ref vm_lock) = self.script_vm {
+            if let Ok(mut vm) = vm_lock.lock() {
+                vm.dispose();
+            }
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct PieWorldSlot {
+    pub active: Option<PieRuntimeState>,
+}
+
+#[derive(Resource, Clone)]
+pub struct DojoRuntimeConfig {
+    pub accept_native_camera_input: bool,
+    pub initial_scene: Option<SceneDocument>,
+    pub auto_enter_play_mode: bool,
+    pub script_bundle_js: Option<String>,
+    pub script_vm_factory: Option<ScriptVmFactoryFn>,
+}
+
+impl Default for DojoRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            accept_native_camera_input: true,
+            initial_scene: None,
+            auto_enter_play_mode: false,
+            script_bundle_js: None,
+            script_vm_factory: None,
+        }
+    }
+}
+
+pub struct DojoRuntimePlugin {
+    pub config: DojoRuntimeConfig,
+}
+
+impl Default for DojoRuntimePlugin {
+    fn default() -> Self {
+        Self {
+            config: DojoRuntimeConfig::default(),
+        }
+    }
+}
+
+impl Plugin for DojoRuntimePlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(self.config.clone())
+            .init_resource::<ActiveViewportState>()
+            .init_resource::<WebInputState>()
+            .init_resource::<PrefabDocCache>()
+            .init_resource::<RuntimeCommandQueue>()
+            .init_resource::<RuntimeEventQueue>()
+            .init_resource::<RuntimeDebugFlags>()
+            .init_resource::<TelemetryBuffer>()
+            .init_resource::<EditWorldState>()
+            .init_resource::<PieWorldSlot>()
+            .init_resource::<AssetPreviewWorld>()
+            .init_resource::<MotionMatchingCacheRes>()
+            .init_resource::<MotionAssetBank>()
+            .init_resource::<VfxRenderSystemState>()
+            .add_plugins(DojoRenderPlugin)
+            .add_systems(Startup, setup_initial_world)
+            .add_systems(
+                Update,
+                (
+                    process_runtime_commands,
+                    step_motion_bank_build_system,
+                    step_pie_world,
+                    step_vfx_render_system,
+                    sync_editor_gizmo_target,
+                    update_telemetry,
+                )
+                    .chain(),
+            )
+            .add_systems(
+                PostUpdate,
+                reconcile_active_viewport_cameras.before(TransformSystem::TransformPropagate),
+            );
+    }
+}
+
+fn setup_initial_world(
+    mut commands: Commands,
+    config: Res<DojoRuntimeConfig>,
+    mut edit_world: ResMut<EditWorldState>,
+    mut cmd_queue: ResMut<RuntimeCommandQueue>,
+) {
+    let mut orbit = DojoOrbitCamera::default();
+    orbit.accept_native_input = config.accept_native_camera_input;
+    let initial_cam_tr = orbit.compute_transform();
+
+    // Main Edit camera renders ONLY LAYER_EDIT_WORLD; LAYER_EDIT_OVERLAY is rendered by the
+    // paired always-on-top EditOverlayCamera (order 1, ClearColorConfig::None).
+    let cam = spawn_dojo_camera(
+        &mut commands,
+        orbit,
+        RenderLayers::layer(LAYER_EDIT_WORLD),
+        srgb_to_aces_pre_exposed_color([0.72, 0.82, 0.92]),
+        true,
+    );
+    edit_world.camera_entity = Some(cam);
+
+    let overlay_cam = commands
+        .spawn((
+            Name::new("DojoEditOverlayCamera"),
+            Camera3d::default(),
+            Camera {
+                order: 1,
+                hdr: true,
+                is_active: true,
+                clear_color: ClearColorConfig::None,
+                ..default()
+            },
+            bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
+            Projection::Perspective(PerspectiveProjection {
+                fov: 48.0_f32.to_radians(),
+                near: 0.1,
+                far: 500.0,
+                ..default()
+            }),
+            initial_cam_tr,
+            RenderLayers::layer(LAYER_EDIT_OVERLAY),
+        ))
+        .id();
+    edit_world.overlay_camera_entity = Some(overlay_cam);
+
+    if let Some(ref doc) = config.initial_scene {
+        cmd_queue.pending.push_back(RuntimeCommand::LoadScene {
+            session_id: "default".to_string(),
+            doc: doc.clone(),
+        });
+        if config.auto_enter_play_mode {
+            cmd_queue.pending.push_back(RuntimeCommand::EnterPlayMode {
+                session_id: "default".to_string(),
+            });
+        }
+    }
+}
+
+/// Authoritative post-command camera activation & EditOverlayCamera transform/projection sync.
+/// Runs in `PostUpdate` after deferred entity spawns flush so newly created Preview/PIE cameras
+/// are never left inactive (preventing grey-screen zero-active-camera frames).
+fn reconcile_active_viewport_cameras(
+    active_viewport: Res<ActiveViewportState>,
+    edit_world: Res<EditWorldState>,
+    pie_slot: Res<PieWorldSlot>,
+    preview_world: Res<AssetPreviewWorld>,
+    mut cam_q: Query<(&mut Camera, &mut Transform, &mut Projection)>,
+) {
+    let edit_active = active_viewport.target == ViewportTargetKind::Edit;
+    let pie_active = active_viewport.target == ViewportTargetKind::Pie;
+    let preview_active = active_viewport.target == ViewportTargetKind::Preview;
+
+    let mut edit_sync: Option<(Transform, Projection)> = None;
+    if let Some(c) = edit_world.camera_entity {
+        if let Ok((mut cam, tr, proj)) = cam_q.get_mut(c) {
+            cam.is_active = edit_active;
+            edit_sync = Some((*tr, proj.clone()));
+        }
+    }
+    if let Some(oc) = edit_world.overlay_camera_entity {
+        if let Ok((mut cam, mut tr, mut proj)) = cam_q.get_mut(oc) {
+            cam.is_active = edit_active;
+            if let Some((e_tr, e_proj)) = edit_sync {
+                *tr = e_tr;
+                *proj = e_proj;
+            }
+        }
+    }
+    if let Some(ref pie) = pie_slot.active {
+        if let Ok((mut cam, _, _)) = cam_q.get_mut(pie.camera_entity) {
+            cam.is_active = pie_active;
+        }
+    }
+    if let Some(c) = preview_world.camera_entity {
+        if let Ok((mut cam, _, _)) = cam_q.get_mut(c) {
+            cam.is_active = preview_active;
+        }
+    }
+}
+
+fn active_camera_entity(
+    active_viewport: &ActiveViewportState,
+    edit_world: &EditWorldState,
+    pie_slot: &PieWorldSlot,
+    preview_world: &AssetPreviewWorld,
+) -> Option<Entity> {
+    match active_viewport.target {
+        ViewportTargetKind::Preview => preview_world
+            .camera_entity
+            .or(edit_world.camera_entity),
+        ViewportTargetKind::Pie => pie_slot
+            .active
+            .as_ref()
+            .map(|p| p.camera_entity)
+            .or(edit_world.camera_entity),
+        ViewportTargetKind::Edit => edit_world.camera_entity,
+    }
+}
+
+#[derive(SystemParam)]
+struct SceneSpawnAssets<'w> {
+    asset_server: Res<'w, AssetServer>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
+    std_mats: ResMut<'w, Assets<StandardMaterial>>,
+    lfp_mats: ResMut<'w, Assets<LfpStyleMaterial>>,
+    sky_mats: ResMut<'w, Assets<ProceduralSkyMaterial>>,
+    lfp_global: ResMut<'w, LfpStyleGlobalSettings>,
+    ambient: ResMut<'w, AmbientLight>,
+    prefab_cache: Res<'w, PrefabDocCache>,
+    config: Res<'w, DojoRuntimeConfig>,
+    preview_world: ResMut<'w, AssetPreviewWorld>,
+    mm_cache: ResMut<'w, MotionMatchingCacheRes>,
+    vfx_state: ResMut<'w, VfxRenderSystemState>,
+}
+
+#[derive(SystemParam)]
+struct PickQueries<'w, 's> {
+    mesh_query: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Mesh3d,
+            &'static GlobalTransform,
+            &'static ViewVisibility,
+            Option<&'static Aabb>,
+        ),
+    >,
+    parents: Query<'w, 's, &'static Parent>,
+    globals: Query<'w, 's, &'static GlobalTransform>,
+    markers: Query<'w, 's, &'static DojoEntityMarker>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_runtime_commands(
+    mut commands: Commands,
+    mut assets: SceneSpawnAssets,
+    mut cmd_queue: ResMut<RuntimeCommandQueue>,
+    mut ev_queue: ResMut<RuntimeEventQueue>,
+    mut active_viewport: ResMut<ActiveViewportState>,
+    mut debug_flags: ResMut<RuntimeDebugFlags>,
+    mut gizmo_state: ResMut<GizmoState>,
+    mut edit_world: ResMut<EditWorldState>,
+    mut pie_slot: ResMut<PieWorldSlot>,
+    mut web_input: ResMut<WebInputState>,
+    mut telemetry: ResMut<TelemetryBuffer>,
+    mut cameras: Query<(&mut Camera, &mut DojoOrbitCamera, &GlobalTransform)>,
+    mut transforms: Query<&mut Transform, With<DojoEntityMarker>>,
+    pick_queries: PickQueries,
+) {
+    while let Some(cmd) = cmd_queue.pending.pop_front() {
+        match cmd {
+            RuntimeCommand::LoadScene { session_id, doc } => {
+                if let Some(old_root) = edit_world.root_entity.take() {
+                    commands.entity(old_root).despawn_recursive();
+                }
+                edit_world.entity_map.clear();
+
+                let resolved = resolve_scene_prefabs(&doc, &|path| {
+                    assets.prefab_cache.docs.get(path).cloned()
+                });
+                let ws = doc
+                    .world_settings
+                    .clone()
+                    .unwrap_or_else(WorldSettingsDoc::default);
+
+                let bg_rgb = parse_hex_color_srgb(&ws.background_color, [0.72, 0.82, 0.92]);
+                if let Some(cam_ent) = edit_world.camera_entity {
+                    if let Ok((mut cam, _, _)) = cameras.get_mut(cam_ent) {
+                        cam.clear_color =
+                            ClearColorConfig::Custom(srgb_to_aces_pre_exposed_color(bg_rgb));
+                    }
+                    apply_world_fog_to_camera(&mut commands, cam_ent, &ws);
+                }
+
+                let summary = spawn_resolved_scene(
+                    &mut commands,
+                    &assets.asset_server,
+                    &mut assets.meshes,
+                    &mut assets.images,
+                    &mut assets.std_mats,
+                    &mut assets.lfp_mats,
+                    &mut assets.sky_mats,
+                    &mut assets.lfp_global,
+                    &mut assets.ambient,
+                    &session_id,
+                    &resolved.entities,
+                    &ws,
+                    RenderLayers::layer(LAYER_EDIT_WORLD),
+                );
+
+                assets
+                    .vfx_state
+                    .rebuild_world_vfx(false, &resolved.entities, &summary.entity_map);
+
+                info!(
+                    "Dojo LoadScene [{session_id}]: {} entities, fog={}, vfxPlayers={}, lightningVfx={}",
+                    summary.entity_map.len(),
+                    ws.fog_enabled,
+                    assets.vfx_state.edit_players.len(),
+                    assets.vfx_state.edit_lightnings.len(),
+                );
+
+                let entity_count = summary.entity_map.len();
+                edit_world.session_id = session_id.clone();
+                edit_world.root_entity = Some(summary.root_entity);
+                edit_world.entity_map = summary.entity_map;
+                edit_world.source_doc = Some(doc);
+                telemetry.slots[TELEMETRY_ENTITY_COUNT] = entity_count as f32;
+
+                ev_queue.outgoing.push_back(RuntimeEvent::SceneLoaded {
+                    session_id,
+                    entity_count,
+                });
+            }
+            RuntimeCommand::EnterPlayMode { session_id } => {
+                if let Some(old_pie) = pie_slot.active.take() {
+                    commands.entity(old_pie.root_entity).despawn_recursive();
+                    commands.entity(old_pie.camera_entity).despawn_recursive();
+                }
+                assets.vfx_state.clear_pie_vfx();
+                web_input.clear();
+
+                let Some(doc) = edit_world.source_doc.clone() else {
+                    continue;
+                };
+                let resolved = resolve_scene_prefabs(&doc, &|path| {
+                    assets.prefab_cache.docs.get(path).cloned()
+                });
+                let ws = doc
+                    .world_settings
+                    .clone()
+                    .unwrap_or_else(WorldSettingsDoc::default);
+
+                let mut physics = PhysicsWorld::new(ws.gravity);
+                physics.build_from_resolved_scene(&resolved.entities);
+
+                let mut player_entity_id = None;
+                let mut player_cc = None;
+                let mut player_sprint_speed = 7.0_f32;
+                let mut entity_meta = Vec::with_capacity(resolved.entities.len());
+                let mut mounts = Vec::new();
+
+                for r in &resolved.entities {
+                    let e = &r.entity;
+                    let tr = transform_from_doc(&e.transform);
+                    entity_meta.push(ScriptEntitySnapshot {
+                        id: e.id.clone(),
+                        name: e.name.clone(),
+                        parent_id: e.parent_id.clone(),
+                        enabled: e.enabled,
+                        tags: e.tags.clone(),
+                        position: e.transform.position,
+                        rotation_deg: e.transform.rotation,
+                        quaternion: tr.rotation.to_array(),
+                        scale: e.transform.scale,
+                    });
+
+                    for comp in &e.components {
+                        if !comp.enabled {
+                            continue;
+                        }
+                        if comp.kind == "characterController" && player_cc.is_none() {
+                            let cfg = CharacterControllerConfig {
+                                capsule_radius: comp.prop_f32("capsuleRadius", 0.32),
+                                capsule_half_height: comp.prop_f32("capsuleHalfHeight", 0.56),
+                                walk_speed: comp.prop_f32("walkSpeed", 2.0),
+                                run_speed: comp.prop_f32("runSpeed", 5.0),
+                                jump_speed: comp.prop_f32("jumpSpeed", 6.8),
+                                turn_speed: comp.prop_f32("turnSpeed", 12.0),
+                            };
+                            player_sprint_speed = comp.prop_f32("sprintSpeed", 7.0);
+                            let mut cc =
+                                CharacterController::new(&mut physics, Some(e.id.clone()), cfg);
+                            let p = e.transform.position;
+                            cc.teleport(&mut physics, p[0], p[1], p[2]);
+                            player_entity_id = Some(e.id.clone());
+                            player_cc = Some(cc);
+                        } else if comp.kind == "script" {
+                            if let Some(ref sp) = comp.script {
+                                if !sp.is_empty() {
+                                    mounts.push(MountedScriptSpec {
+                                        entity_id: e.id.clone(),
+                                        script_path: sp.clone(),
+                                        props: serde_json::to_value(&comp.props)
+                                            .unwrap_or_else(|_| serde_json::json!({})),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Spin up embedded native ScriptVm if bundle & factory are provided
+                let mut script_vm = None;
+                if let (Some(ref factory), Some(ref bundle)) = (
+                    &assets.config.script_vm_factory,
+                    &assets.config.script_bundle_js,
+                ) {
+                    if let Some(mut vm) = factory() {
+                        if vm.load_bundle(bundle).is_ok()
+                            && vm.mount_scripts(&entity_meta, &mounts).is_ok()
+                        {
+                            let _ = vm.start_all();
+                            script_vm = Some(Mutex::new(vm));
+                        }
+                    }
+                }
+
+                let summary = spawn_resolved_scene(
+                    &mut commands,
+                    &assets.asset_server,
+                    &mut assets.meshes,
+                    &mut assets.images,
+                    &mut assets.std_mats,
+                    &mut assets.lfp_mats,
+                    &mut assets.sky_mats,
+                    &mut assets.lfp_global,
+                    &mut assets.ambient,
+                    &format!("pie:{session_id}"),
+                    &resolved.entities,
+                    &ws,
+                    RenderLayers::layer(LAYER_PIE_WORLD),
+                );
+
+                assets
+                    .vfx_state
+                    .rebuild_world_vfx(true, &resolved.entities, &summary.entity_map);
+
+                info!(
+                    "Dojo EnterPlayMode [{session_id}]: {} entities, fog={}, vfxPlayers={}, lightningVfx={}",
+                    summary.entity_map.len(),
+                    ws.fog_enabled,
+                    assets.vfx_state.pie_players.len(),
+                    assets.vfx_state.pie_lightnings.len(),
+                );
+
+                if let Some(edit_cam) = edit_world.camera_entity {
+                    if let Ok((mut cam, _, _)) = cameras.get_mut(edit_cam) {
+                        cam.is_active = false;
+                    }
+                }
+                if let Some(prev_cam) = assets.preview_world.camera_entity {
+                    if let Ok((mut cam, _, _)) = cameras.get_mut(prev_cam) {
+                        cam.is_active = false;
+                    }
+                }
+                let bg_rgb = parse_hex_color_srgb(&ws.background_color, [0.72, 0.82, 0.92]);
+                let mut pie_orbit = DojoOrbitCamera {
+                    target: player_cc
+                        .as_ref()
+                        .map(|cc| Vec3::new(cc.position.x, cc.position.y + 1.2, cc.position.z))
+                        .unwrap_or(Vec3::new(0.0, 1.2, 0.0)),
+                    yaw: std::f32::consts::PI,
+                    pitch: 0.32,
+                    distance: 4.8,
+                    accept_native_input: assets.config.accept_native_camera_input,
+                    ..default()
+                };
+                pie_orbit.min_distance = 1.8;
+                let pie_cam = spawn_dojo_camera(
+                    &mut commands,
+                    pie_orbit,
+                    RenderLayers::from_layers(&[LAYER_PIE_WORLD, LAYER_PIE_OVERLAY]),
+                    srgb_to_aces_pre_exposed_color(bg_rgb),
+                    true,
+                );
+                apply_world_fog_to_camera(&mut commands, pie_cam, &ws);
+
+                let player_anim = player_entity_id.as_ref().and_then(|pid| {
+                    let &ent = summary.entity_map.get(pid)?;
+                    let (walk_spd, run_spd) = player_cc
+                        .as_ref()
+                        .map(|cc| (cc.walk_speed, cc.run_speed))
+                        .unwrap_or((2.0, 5.0));
+                    Some(PlayerMotionMatchingRuntime::new(
+                        ent,
+                        walk_spd,
+                        run_spd,
+                        player_sprint_speed,
+                    ))
+                });
+
+                pie_slot.active = Some(PieRuntimeState {
+                    session_id: session_id.clone(),
+                    root_entity: summary.root_entity,
+                    camera_entity: pie_cam,
+                    entity_map: summary.entity_map,
+                    entity_meta,
+                    physics,
+                    player_entity_id,
+                    player_cc,
+                    player_anim,
+                    script_vm,
+                    trigger_events_scratch: Vec::with_capacity(16),
+                    elapsed_time: 0.0,
+                    paused: false,
+                    time_scale: 1.0,
+                });
+
+                active_viewport.target = ViewportTargetKind::Pie;
+                active_viewport.id = session_id.clone();
+
+                ev_queue.outgoing.push_back(RuntimeEvent::PlayStateChanged {
+                    session_id,
+                    play_state: "playing".to_string(),
+                });
+            }
+            RuntimeCommand::ExitPlayMode { session_id } => {
+                if let Some(pie) = pie_slot.active.take() {
+                    commands.entity(pie.root_entity).despawn_recursive();
+                    commands.entity(pie.camera_entity).despawn_recursive();
+                }
+                assets.vfx_state.clear_pie_vfx();
+                web_input.clear();
+                if let Some(edit_cam) = edit_world.camera_entity {
+                    if let Ok((mut cam, _, _)) = cameras.get_mut(edit_cam) {
+                        cam.is_active = true;
+                    }
+                }
+                if let Some(prev_cam) = assets.preview_world.camera_entity {
+                    if let Ok((mut cam, _, _)) = cameras.get_mut(prev_cam) {
+                        cam.is_active = false;
+                    }
+                }
+                active_viewport.target = ViewportTargetKind::Edit;
+                active_viewport.id = session_id.clone();
+                telemetry.slots[TELEMETRY_PIE_ELAPSED_TIME] = 0.0;
+                telemetry.slots[TELEMETRY_PLAYER_SCREEN_VISIBLE] = 0.0;
+
+                ev_queue.outgoing.push_back(RuntimeEvent::PlayStateChanged {
+                    session_id,
+                    play_state: "edit".to_string(),
+                });
+            }
+            RuntimeCommand::SetPaused { paused } => {
+                if let Some(ref mut pie) = pie_slot.active {
+                    pie.paused = paused;
+                }
+                assets.preview_world.paused = paused;
+            }
+            RuntimeCommand::SetTimeScale { scale } => {
+                let clamped = scale.clamp(0.0, 4.0);
+                if let Some(ref mut pie) = pie_slot.active {
+                    pie.time_scale = clamped;
+                }
+                assets.preview_world.time_scale = clamped;
+            }
+            RuntimeCommand::SetLfpStyle { settings } => {
+                assets.lfp_global.settings = settings;
+                assets.lfp_global.dirty = true;
+            }
+            RuntimeCommand::SetDebugFlags { flags } => {
+                if let Some(v) = flags.show_capsule {
+                    debug_flags.show_capsule = v;
+                }
+                if let Some(v) = flags.show_skeleton {
+                    debug_flags.show_skeleton = v;
+                }
+                if let Some(v) = flags.show_sockets {
+                    debug_flags.show_sockets = v;
+                }
+                if let Some(v) = flags.show_mm_trajectory {
+                    debug_flags.show_mm_trajectory = v;
+                }
+            }
+            RuntimeCommand::SetGizmoMode { mode } => {
+                gizmo_state.mode = mode;
+                gizmo_state.drag = None;
+                gizmo_state.active_axis = None;
+                gizmo_state.hovered_axis = None;
+            }
+            RuntimeCommand::SetGizmoSpace { space } => {
+                gizmo_state.space = space;
+                gizmo_state.drag = None;
+                gizmo_state.active_axis = None;
+            }
+            RuntimeCommand::SetGizmoSnap { enabled } => {
+                gizmo_state.snap_enabled = enabled;
+            }
+            RuntimeCommand::GizmoPointerHover { ndc_x, ndc_y } => {
+                if gizmo_state.drag.is_none()
+                    && active_viewport.target == ViewportTargetKind::Edit
+                {
+                    let hit = render_hit_test_gizmo(&gizmo_state.hit_snapshot, ndc_x, ndc_y);
+                    if hit != gizmo_state.hovered_axis {
+                        gizmo_state.hovered_axis = hit;
+                        ev_queue.outgoing.push_back(RuntimeEvent::GizmoHoverChanged {
+                            axis: hit.map(|a| a.as_str().to_string()),
+                        });
+                    }
+                }
+            }
+            RuntimeCommand::GizmoPointerDown { ndc_x, ndc_y } => {
+                if active_viewport.target == ViewportTargetKind::Edit {
+                    let hit = render_hit_test_gizmo(&gizmo_state.hit_snapshot, ndc_x, ndc_y);
+                    if let (Some(axis), Some(sel_id)) =
+                        (hit, edit_world.selected_entity_id.clone())
+                    {
+                        if let Some(&ent) = edit_world.entity_map.get(&sel_id) {
+                            if let (Ok(local_tr), Ok(gtr)) =
+                                (transforms.get(ent), pick_queries.globals.get(ent))
+                            {
+                                let (_, world_rot, world_pos) =
+                                    gtr.to_scale_rotation_translation();
+                                let (parent_inv_matrix, parent_world_rot) = pick_queries
+                                    .parents
+                                    .get(ent)
+                                    .ok()
+                                    .and_then(|p| pick_queries.globals.get(p.get()).ok())
+                                    .map(|pg| {
+                                        let m = pg.compute_matrix();
+                                        let (_, pr, _) = pg.to_scale_rotation_translation();
+                                        (m.inverse(), pr)
+                                    })
+                                    .unwrap_or((Mat4::IDENTITY, Quat::IDENTITY));
+                                let before_doc = doc_from_transform(local_tr);
+                                let drag = begin_gizmo_drag_session(
+                                    sel_id,
+                                    ent,
+                                    &gizmo_state.hit_snapshot,
+                                    axis,
+                                    world_pos,
+                                    world_rot,
+                                    *local_tr,
+                                    before_doc,
+                                    parent_inv_matrix,
+                                    parent_world_rot,
+                                    ndc_x,
+                                    ndc_y,
+                                );
+                                gizmo_state.drag = Some(drag);
+                                gizmo_state.active_axis = Some(axis);
+                                gizmo_state.hovered_axis = Some(axis);
+                            }
+                        }
+                    }
+                }
+            }
+            RuntimeCommand::GizmoPointerMove { ndc_x, ndc_y } => {
+                let snap_enabled = gizmo_state.snap_enabled;
+                if let Some(ref mut drag) = gizmo_state.drag {
+                    let (next_local, world_pos, world_rot) =
+                        evaluate_gizmo_drag(drag, ndc_x, ndc_y, snap_enabled);
+                    let ent = drag.bevy_entity;
+                    let ent_id = drag.entity_id.clone();
+                    if let Ok(mut tr) = transforms.get_mut(ent) {
+                        *tr = next_local;
+                    }
+                    gizmo_state.target_world_pos = Some(world_pos);
+                    gizmo_state.target_world_rot = world_rot;
+                    ev_queue.outgoing.push_back(RuntimeEvent::EntityTransformPreview {
+                        session_id: edit_world.session_id.clone(),
+                        entity_id: ent_id,
+                        transform: doc_from_transform(&next_local),
+                    });
+                }
+            }
+            RuntimeCommand::GizmoPointerUp => {
+                if let Some(drag) = gizmo_state.drag.take() {
+                    gizmo_state.active_axis = None;
+                    if drag.has_moved {
+                        let final_doc = transforms
+                            .get(drag.bevy_entity)
+                            .map(doc_from_transform)
+                            .unwrap_or_else(|_| drag.before_doc.clone());
+                        ev_queue.outgoing.push_back(
+                            RuntimeEvent::EntityTransformCommitted {
+                                session_id: edit_world.session_id.clone(),
+                                entity_id: drag.entity_id.clone(),
+                                before: drag.before_doc,
+                                transform: final_doc,
+                                transaction_id: format!("gizmo:{}", drag.entity_id),
+                            },
+                        );
+                    }
+                }
+            }
+            RuntimeCommand::GizmoPointerCancel => {
+                if let Some(drag) = gizmo_state.drag.take() {
+                    gizmo_state.active_axis = None;
+                    if let Ok(mut tr) = transforms.get_mut(drag.bevy_entity) {
+                        *tr = drag.start_local_transform;
+                    }
+                    gizmo_state.target_world_pos = Some(drag.start_world_pos);
+                    gizmo_state.target_world_rot = drag.start_world_rot;
+                    ev_queue.outgoing.push_back(RuntimeEvent::EntityTransformPreview {
+                        session_id: edit_world.session_id.clone(),
+                        entity_id: drag.entity_id,
+                        transform: drag.before_doc,
+                    });
+                }
+            }
+            RuntimeCommand::ApplyEntityTransform {
+                entity_id,
+                transform,
+                ..
+            } => {
+                let next_tr = transform_from_doc(&transform);
+                // Update PIE entity + Rapier kinematic collider when PIE is active (browser HMR ScriptRunner sync)
+                if let Some(ref mut pie) = pie_slot.active {
+                    if let Some(&pie_ent) = pie.entity_map.get(&entity_id) {
+                        if let Ok(mut tr) = transforms.get_mut(pie_ent) {
+                            *tr = next_tr;
+                        }
+                        pie.physics.set_kinematic_target(
+                            &entity_id,
+                            next_tr.translation,
+                            next_tr.rotation,
+                        );
+                    }
+                }
+                // Update Edit world entity when in Edit mode (or when PIE isn't active)
+                if pie_slot.active.is_none() {
+                    if let Some(&ent) = edit_world.entity_map.get(&entity_id) {
+                        if let Ok(mut tr) = transforms.get_mut(ent) {
+                            *tr = next_tr;
+                        }
+                    }
+                }
+            }
+            RuntimeCommand::SelectEntity { entity_id, .. } => {
+                if edit_world.selected_entity_id != entity_id {
+                    gizmo_state.drag = None;
+                    gizmo_state.active_axis = None;
+                    gizmo_state.hovered_axis = None;
+                }
+                edit_world.selected_entity_id = entity_id;
+            }
+            RuntimeCommand::FocusEntity { entity_id } => {
+                if let Some(&ent) = edit_world.entity_map.get(&entity_id) {
+                    if let Ok(tr) = transforms.get(ent) {
+                        if let Some(cam_ent) = edit_world.camera_entity {
+                            if let Ok((_, mut orbit, _)) = cameras.get_mut(cam_ent) {
+                                orbit.target = tr.translation;
+                            }
+                        }
+                    }
+                }
+            }
+            RuntimeCommand::OrbitCamera {
+                delta_yaw,
+                delta_pitch,
+            } => {
+                if let Some(ce) = active_camera_entity(
+                    &active_viewport,
+                    &edit_world,
+                    &pie_slot,
+                    &assets.preview_world,
+                ) {
+                    if let Ok((_, mut orbit, _)) = cameras.get_mut(ce) {
+                        orbit.orbit(delta_yaw, delta_pitch);
+                    }
+                }
+            }
+            RuntimeCommand::PanCamera { delta_x, delta_y } => {
+                if let Some(ce) = active_camera_entity(
+                    &active_viewport,
+                    &edit_world,
+                    &pie_slot,
+                    &assets.preview_world,
+                ) {
+                    if let Ok((_, mut orbit, _)) = cameras.get_mut(ce) {
+                        orbit.pan(delta_x, delta_y);
+                    }
+                }
+            }
+            RuntimeCommand::ZoomCamera { delta } => {
+                if let Some(ce) = active_camera_entity(
+                    &active_viewport,
+                    &edit_world,
+                    &pie_slot,
+                    &assets.preview_world,
+                ) {
+                    if let Ok((_, mut orbit, _)) = cameras.get_mut(ce) {
+                        orbit.zoom(delta);
+                    }
+                }
+            }
+            RuntimeCommand::ResetCamera => {
+                if let Some(ce) = active_camera_entity(
+                    &active_viewport,
+                    &edit_world,
+                    &pie_slot,
+                    &assets.preview_world,
+                ) {
+                    if let Ok((_, mut orbit, _)) = cameras.get_mut(ce) {
+                        if active_viewport.target == ViewportTargetKind::Preview {
+                            orbit.target = Vec3::new(0.0, 0.9, 0.0);
+                            orbit.yaw = 0.55;
+                            orbit.pitch = 0.32;
+                            orbit.distance = 5.0;
+                        } else {
+                            orbit.reset();
+                        }
+                    }
+                }
+            }
+            RuntimeCommand::PickEntityAt {
+                ndc_x,
+                ndc_y,
+                request_id,
+            } => {
+                let mut candidates = Vec::new();
+                let cam_ent = active_camera_entity(
+                    &active_viewport,
+                    &edit_world,
+                    &pie_slot,
+                    &assets.preview_world,
+                );
+                let domain_filter = match active_viewport.target {
+                    ViewportTargetKind::Edit if !edit_world.session_id.is_empty() => {
+                        Some(edit_world.session_id.clone())
+                    }
+                    ViewportTargetKind::Pie => pie_slot
+                        .active
+                        .as_ref()
+                        .map(|p| format!("pie:{}", p.session_id)),
+                    _ => None,
+                };
+                if let Some(ce) = cam_ent {
+                    if let Ok((cam, _, cam_gtr)) = cameras.get(ce) {
+                        if let Some(vp_size) = cam.logical_viewport_size() {
+                            let screen_pos = Vec2::new(
+                                (ndc_x * 0.5 + 0.5) * vp_size.x,
+                                (0.5 - ndc_y * 0.5) * vp_size.y,
+                            );
+                            if let Ok(ray) = cam.viewport_to_world(cam_gtr, screen_pos) {
+                                candidates = pick_entities_along_ray_in_domain(
+                                    ray,
+                                    &assets.meshes,
+                                    &pick_queries.mesh_query,
+                                    &pick_queries.parents,
+                                    &pick_queries.markers,
+                                    domain_filter.as_deref(),
+                                );
+                            }
+                        }
+                    }
+                }
+                ev_queue.outgoing.push_back(RuntimeEvent::PickResult {
+                    request_id,
+                    candidates,
+                });
+            }
+            RuntimeCommand::SpawnPreview {
+                owner_id,
+                asset_kind,
+                asset_path,
+            } => {
+                let accept_native = assets.config.accept_native_camera_input;
+                let init_active = active_viewport.target == ViewportTargetKind::Preview;
+                assets.preview_world.ensure_initialized(
+                    &mut commands,
+                    &mut assets.meshes,
+                    &mut assets.images,
+                    &mut assets.lfp_mats,
+                    &assets.lfp_global,
+                    accept_native,
+                    init_active,
+                );
+                assets.preview_world.spawn_or_resume(
+                    &mut commands,
+                    &assets.asset_server,
+                    &mut assets.meshes,
+                    &mut assets.lfp_mats,
+                    &assets.lfp_global,
+                    &assets.vfx_state.bridge.doc_cache,
+                    owner_id,
+                    asset_kind,
+                    asset_path,
+                );
+            }
+            RuntimeCommand::ReleasePreview { owner_id } => {
+                assets.preview_world.release(&mut commands, &owner_id);
+            }
+            RuntimeCommand::SeekPreview { owner_id, time_sec } => {
+                if let Some((t, dur)) = assets.preview_world.seek(&owner_id, time_sec) {
+                    telemetry.slots[TELEMETRY_ACTIVE_CLIP_TIME] = t;
+                    telemetry.slots[TELEMETRY_ACTIVE_CLIP_DURATION] = dur;
+                }
+            }
+            RuntimeCommand::SetPreviewActors { owner_id, actors } => {
+                let accept_native = assets.config.accept_native_camera_input;
+                let init_active = active_viewport.target == ViewportTargetKind::Preview;
+                assets.preview_world.ensure_initialized(
+                    &mut commands,
+                    &mut assets.meshes,
+                    &mut assets.images,
+                    &mut assets.lfp_mats,
+                    &assets.lfp_global,
+                    accept_native,
+                    init_active,
+                );
+                assets.preview_world.set_preview_actors(
+                    &mut commands,
+                    &mut assets.meshes,
+                    &mut assets.lfp_mats,
+                    &assets.lfp_global,
+                    &owner_id,
+                    actors,
+                );
+            }
+            RuntimeCommand::SetActiveViewport { target, id } => {
+                if target == ViewportTargetKind::Preview {
+                    let accept_native = assets.config.accept_native_camera_input;
+                    assets.preview_world.ensure_initialized(
+                        &mut commands,
+                        &mut assets.meshes,
+                        &mut assets.images,
+                        &mut assets.lfp_mats,
+                        &assets.lfp_global,
+                        accept_native,
+                        true,
+                    );
+                }
+                active_viewport.target = target;
+                active_viewport.id = id;
+                let edit_active = target == ViewportTargetKind::Edit;
+                let pie_active = target == ViewportTargetKind::Pie;
+                let preview_active = target == ViewportTargetKind::Preview;
+                if let Some(c) = edit_world.camera_entity {
+                    if let Ok((mut cam, _, _)) = cameras.get_mut(c) {
+                        cam.is_active = edit_active;
+                    }
+                }
+                if let Some(ref pie) = pie_slot.active {
+                    if let Ok((mut cam, _, _)) = cameras.get_mut(pie.camera_entity) {
+                        cam.is_active = pie_active;
+                    }
+                }
+                if let Some(c) = assets.preview_world.camera_entity {
+                    if let Ok((mut cam, _, _)) = cameras.get_mut(c) {
+                        cam.is_active = preview_active;
+                    }
+                }
+            }
+            RuntimeCommand::InvalidateAsset { asset_path } => {
+                assets.mm_cache.0.invalidate_path(&asset_path);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_pie_world(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    debug_flags: Res<RuntimeDebugFlags>,
+    motion_bank: Res<MotionAssetBank>,
+    mm_cache: Res<MotionMatchingCacheRes>,
+    mut web_input: ResMut<WebInputState>,
+    mut pie_slot: ResMut<PieWorldSlot>,
+    mut ev_queue: ResMut<RuntimeEventQueue>,
+    mut telemetry: ResMut<TelemetryBuffer>,
+    mut debug_draw: ResMut<DebugDrawBuffer>,
+    mut cameras: Query<(&Camera, &mut DojoOrbitCamera, &GlobalTransform)>,
+    mut transforms: Query<&mut Transform, With<DojoEntityMarker>>,
+    mut bone_transforms: Query<&mut Transform, Without<DojoEntityMarker>>,
+    children_q: Query<&Children>,
+    names_q: Query<&Name>,
+) {
+    let Some(ref mut pie) = pie_slot.active else {
+        return;
+    };
+    if pie.paused {
+        return;
+    }
+
+    let dt = (time.delta_secs() * pie.time_scale).min(1.0 / 20.0);
+    if dt <= 0.0 {
+        return;
+    }
+    pie.elapsed_time += dt;
+    telemetry.slots[TELEMETRY_PIE_ELAPSED_TIME] = pie.elapsed_time;
+
+    // Merge native Bevy keyboard state with browser WASM `WebInputState`
+    let web_pressed = web_input.take_pressed_mask();
+    let (web_orbit_yaw, web_orbit_pitch, web_zoom) = web_input.take_camera_deltas();
+    if web_orbit_yaw != 0.0 || web_orbit_pitch != 0.0 || web_zoom != 0.0 {
+        if let Ok((_, mut orbit, _)) = cameras.get_mut(pie.camera_entity) {
+            if web_orbit_yaw != 0.0 || web_orbit_pitch != 0.0 {
+                orbit.orbit(web_orbit_yaw, web_orbit_pitch);
+            }
+            if web_zoom != 0.0 {
+                orbit.zoom(web_zoom);
+            }
+        }
+    }
+
+    let mut axis_x = web_input.frame.move_axis_x;
+    let mut axis_z = web_input.frame.move_axis_y;
+    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+        axis_z += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+        axis_z -= 1.0;
+    }
+    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
+        axis_x += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
+        axis_x -= 1.0;
+    }
+    axis_x = axis_x.clamp(-1.0, 1.0);
+    axis_z = axis_z.clamp(-1.0, 1.0);
+
+    let sprint = keys.pressed(KeyCode::ShiftLeft)
+        || keys.pressed(KeyCode::ShiftRight)
+        || (web_input.frame.keys_down_mask & INPUT_KEY_SPRINT) != 0;
+    let walk = keys.pressed(KeyCode::AltLeft)
+        || keys.pressed(KeyCode::AltRight)
+        || keys.pressed(KeyCode::ControlLeft)
+        || keys.pressed(KeyCode::ControlRight)
+        || (web_input.frame.keys_down_mask & INPUT_KEY_WALK) != 0;
+    let jump = keys.just_pressed(KeyCode::Space) || (web_pressed & INPUT_KEY_JUMP) != 0;
+    let crouch_toggled =
+        keys.just_pressed(KeyCode::KeyC) || (web_pressed & INPUT_KEY_CROUCH) != 0;
+    let strafe_toggled = keys.just_pressed(KeyCode::Tab)
+        || keys.just_pressed(KeyCode::KeyT)
+        || (web_pressed & INPUT_KEY_STRAFE_TOGGLE) != 0;
+
+    let cam_yaw = cameras
+        .get(pie.camera_entity)
+        .map(|(_, c, _)| c.yaw)
+        .unwrap_or(std::f32::consts::PI);
+
+    let fwd = Vec3::new(-cam_yaw.sin(), 0.0, -cam_yaw.cos());
+    let right = Vec3::new(cam_yaw.cos(), 0.0, -cam_yaw.sin());
+    let mut move_dir = fwd * axis_z + right * axis_x;
+    if move_dir.length_squared() > 1.0 {
+        move_dir = move_dir.normalize();
+    }
+
+    // 1. Step embedded native ScriptVm with latest entity snapshots & trigger events
+    if let Some(ref vm_lock) = pie.script_vm {
+        if let Ok(mut vm) = vm_lock.lock() {
+            for snap in &mut pie.entity_meta {
+                if let Some(&ent) = pie.entity_map.get(&snap.id) {
+                    if let Ok(tr) = transforms.get(ent) {
+                        snap.position = tr.translation.to_array();
+                        snap.quaternion = tr.rotation.to_array();
+                        snap.scale = tr.scale.to_array();
+                    }
+                }
+            }
+            let script_triggers: Vec<ScriptTriggerEvent> = pie
+                .trigger_events_scratch
+                .iter()
+                .map(|ev| ScriptTriggerEvent {
+                    kind: match ev.kind {
+                        TriggerEventKind::Enter => "enter".to_string(),
+                        TriggerEventKind::Exit => "exit".to_string(),
+                    },
+                    trigger_entity_id: ev.trigger_entity_id.clone(),
+                    other_entity_id: ev.other_entity_id.clone(),
+                })
+                .collect();
+            let script_input = ScriptInputSnapshot {
+                move_x: axis_x,
+                move_y: axis_z,
+                keys_down: vec![],
+                keys_pressed: vec![],
+            };
+
+            if let Ok(muts) = vm.fixed_update(
+                dt,
+                pie.elapsed_time,
+                &pie.entity_meta,
+                &script_input,
+                &script_triggers,
+            ) {
+                for m in muts {
+                    match m {
+                        ScriptWorldMutation::SetPosition { entity_id, x, y, z } => {
+                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                                if let Ok(mut tr) = transforms.get_mut(ent) {
+                                    tr.translation = Vec3::new(x, y, z);
+                                    pie.physics.set_kinematic_target(
+                                        &entity_id,
+                                        tr.translation,
+                                        tr.rotation,
+                                    );
+                                }
+                            }
+                        }
+                        ScriptWorldMutation::SetPositionY { entity_id, y } => {
+                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                                if let Ok(mut tr) = transforms.get_mut(ent) {
+                                    tr.translation.y = y;
+                                    pie.physics.set_kinematic_target(
+                                        &entity_id,
+                                        tr.translation,
+                                        tr.rotation,
+                                    );
+                                }
+                            }
+                        }
+                        ScriptWorldMutation::Translate {
+                            entity_id,
+                            dx,
+                            dy,
+                            dz,
+                        } => {
+                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                                if let Ok(mut tr) = transforms.get_mut(ent) {
+                                    tr.translation += Vec3::new(dx, dy, dz);
+                                    pie.physics.set_kinematic_target(
+                                        &entity_id,
+                                        tr.translation,
+                                        tr.rotation,
+                                    );
+                                }
+                            }
+                        }
+                        ScriptWorldMutation::RotateY { entity_id, rad } => {
+                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                                if let Ok(mut tr) = transforms.get_mut(ent) {
+                                    tr.rotate_y(rad);
+                                    pie.physics.set_kinematic_target(
+                                        &entity_id,
+                                        tr.translation,
+                                        tr.rotation,
+                                    );
+                                }
+                            }
+                        }
+                        ScriptWorldMutation::SetRotationDeg { entity_id, x, y, z } => {
+                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                                if let Ok(mut tr) = transforms.get_mut(ent) {
+                                    tr.rotation = Quat::from_euler(
+                                        EulerRot::XYZ,
+                                        x.to_radians(),
+                                        y.to_radians(),
+                                        z.to_radians(),
+                                    );
+                                    pie.physics.set_kinematic_target(
+                                        &entity_id,
+                                        tr.translation,
+                                        tr.rotation,
+                                    );
+                                }
+                            }
+                        }
+                        ScriptWorldMutation::SetScale { entity_id, x, y, z } => {
+                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                                if let Ok(mut tr) = transforms.get_mut(ent) {
+                                    tr.scale = Vec3::new(x, y, z);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Two-phase PIE CharacterController + 35-DB Chooser Motion Matching + FootLock/GroundIK + Rapier step
+    let mut stepped_physics = false;
+    if let Some(ref mut cc) = pie.player_cc {
+        if let Some(ref mut anim) = pie.player_anim {
+            let step_res = anim.step_pie_character(
+                dt,
+                PlayerControlInput {
+                    move_dir: glam::Vec3::new(move_dir.x, move_dir.y, move_dir.z),
+                    cam_yaw,
+                    walk_held: walk,
+                    sprint_held: sprint,
+                    jump_pressed: jump,
+                    crouch_toggled,
+                    strafe_toggled,
+                },
+                cc,
+                &mut pie.physics,
+                &mut pie.trigger_events_scratch,
+                &motion_bank,
+                &mm_cache,
+                &children_q,
+                &names_q,
+                &mut bone_transforms,
+            );
+            stepped_physics = true;
+
+            let anim_tel = step_res.telemetry;
+            telemetry.slots[TELEMETRY_ACTIVE_CLIP_TIME] = anim_tel.active_clip_time;
+            telemetry.slots[TELEMETRY_ACTIVE_CLIP_DURATION] = anim_tel.active_clip_duration;
+            telemetry.slots[TELEMETRY_MM_POSE_INDEX] = anim_tel.pose_index as f32;
+            telemetry.slots[TELEMETRY_MM_BEST_COST] = anim_tel.best_cost;
+            telemetry.slots[TELEMETRY_MM_SEARCH_TIME_US] = anim_tel.search_time_us;
+
+            if let Some(mm_snap) = step_res.debug_snapshot {
+                if let Ok(val) = serde_json::to_value(&mm_snap) {
+                    ev_queue
+                        .outgoing
+                        .push_back(RuntimeEvent::MotionMatchingSnapshot { snapshot: val });
+                }
+            }
+        } else {
+            cc.update(
+                &mut pie.physics,
+                dt,
+                move_dir,
+                sprint,
+                jump,
+                false,
+                RootMotionDelta::default(),
+                false,
+                None,
+                None,
+                None,
+                None,
+            );
+        }
+
+        let p = cc.position;
+        let q = cc.quaternion;
+        let spd_h = cc.velocity.x.hypot(cc.velocity.z);
+        telemetry.slots[TELEMETRY_PLAYER_POS_X] = p.x;
+        telemetry.slots[TELEMETRY_PLAYER_POS_Y] = p.y;
+        telemetry.slots[TELEMETRY_PLAYER_POS_Z] = p.z;
+        telemetry.slots[TELEMETRY_PLAYER_SPEED_H] = spd_h;
+        telemetry.slots[TELEMETRY_PLAYER_GROUNDED] = if cc.is_grounded { 1.0 } else { 0.0 };
+
+        if let Some(ref player_id) = pie.player_entity_id {
+            if let Some(&ent) = pie.entity_map.get(player_id) {
+                if let Ok(mut tr) = transforms.get_mut(ent) {
+                    tr.translation = p;
+                    tr.rotation = q;
+                }
+            }
+        }
+
+        if let Ok((cam, mut orbit, cam_gtr)) = cameras.get_mut(pie.camera_entity) {
+            let desired_target = Vec3::new(p.x, p.y + 1.25, p.z);
+            orbit.target = orbit.target.lerp(desired_target, 1.0 - (-12.0 * dt).exp());
+
+            // Project player chest anchor to normalized [0..1] viewport coordinates for CharacterChooserDebugOverlay
+            let anchor_world = Vec3::new(p.x, p.y + 1.38, p.z);
+            if let (Ok(vp_pos), Some(vp_size)) = (
+                cam.world_to_viewport(cam_gtr, anchor_world),
+                cam.logical_viewport_size(),
+            ) {
+                if vp_size.x > 1.0 && vp_size.y > 1.0 {
+                    telemetry.slots[TELEMETRY_PLAYER_SCREEN_X] = vp_pos.x / vp_size.x;
+                    telemetry.slots[TELEMETRY_PLAYER_SCREEN_Y] = vp_pos.y / vp_size.y;
+                    telemetry.slots[TELEMETRY_PLAYER_SCREEN_VISIBLE] = 1.0;
+                } else {
+                    telemetry.slots[TELEMETRY_PLAYER_SCREEN_VISIBLE] = 0.0;
+                }
+            } else {
+                telemetry.slots[TELEMETRY_PLAYER_SCREEN_VISIBLE] = 0.0;
+            }
+        }
+
+        if debug_flags.show_capsule {
+            let col = if cc.is_grounded {
+                Color::srgb(0.25, 0.92, 0.45)
+            } else {
+                Color::srgb(0.98, 0.65, 0.18)
+            };
+            debug_draw.wire_capsule(p, cc.capsule_radius, cc.capsule_half_height, col);
+        }
+    }
+
+    if !stepped_physics {
+        pie.trigger_events_scratch.clear();
+        pie.physics
+            .step(dt, Some(&mut pie.trigger_events_scratch));
+    }
+
+    // 3. Emit TriggerOverlap & PieEntitiesSync events so browser-side HMR ScriptRunner stays in sync
+    for ev in &pie.trigger_events_scratch {
+        ev_queue.outgoing.push_back(RuntimeEvent::TriggerOverlap {
+            session_id: pie.session_id.clone(),
+            kind: match ev.kind {
+                TriggerEventKind::Enter => "enter".to_string(),
+                TriggerEventKind::Exit => "exit".to_string(),
+            },
+            trigger_entity_id: ev.trigger_entity_id.clone(),
+            other_entity_id: ev.other_entity_id.clone(),
+        });
+    }
+
+    if pie.script_vm.is_none() {
+        let mut changed = Vec::new();
+        for snap in &mut pie.entity_meta {
+            if let Some(&ent) = pie.entity_map.get(&snap.id) {
+                if let Ok(tr) = transforms.get(ent) {
+                    let pos = tr.translation.to_array();
+                    let quat = tr.rotation.to_array();
+                    let scale = tr.scale.to_array();
+                    let moved = (pos[0] - snap.position[0]).abs() > 1e-4
+                        || (pos[1] - snap.position[1]).abs() > 1e-4
+                        || (pos[2] - snap.position[2]).abs() > 1e-4
+                        || (quat[0] - snap.quaternion[0]).abs() > 1e-4
+                        || (quat[1] - snap.quaternion[1]).abs() > 1e-4
+                        || (quat[2] - snap.quaternion[2]).abs() > 1e-4
+                        || (quat[3] - snap.quaternion[3]).abs() > 1e-4;
+                    if moved {
+                        snap.position = pos;
+                        snap.quaternion = quat;
+                        snap.scale = scale;
+                        changed.push(PieEntityTransformSync {
+                            entity_id: snap.id.clone(),
+                            position: pos,
+                            quaternion: quat,
+                            scale,
+                        });
+                    }
+                }
+            }
+        }
+        if !changed.is_empty() {
+            ev_queue.outgoing.push_back(RuntimeEvent::PieEntitiesSync {
+                session_id: pie.session_id.clone(),
+                elapsed_time: pie.elapsed_time,
+                entities: changed,
+            });
+        }
+    }
+}
+
+fn sync_editor_gizmo_target(
+    active_viewport: Res<ActiveViewportState>,
+    edit_world: Res<EditWorldState>,
+    pie_slot: Res<PieWorldSlot>,
+    mut gizmo_state: ResMut<GizmoState>,
+    cam_q: Query<(&DojoOrbitCamera, &Projection)>,
+    globals: Query<&GlobalTransform>,
+) {
+    if let Some(cam_ent) = edit_world.camera_entity {
+        if let Ok((orbit, proj)) = cam_q.get(cam_ent) {
+            let cam_tr = orbit.compute_transform();
+            let view_proj = proj.get_clip_from_view() * cam_tr.compute_matrix().inverse();
+            gizmo_state.cam_world_pos = cam_tr.translation;
+            gizmo_state.cam_world_rot = cam_tr.rotation;
+            gizmo_state.cam_fov_rad = match proj {
+                Projection::Perspective(p) => p.fov,
+                _ => 48.0_f32.to_radians(),
+            };
+            gizmo_state.cam_inv_view_proj = view_proj.inverse();
+        }
+    }
+
+    if active_viewport.target != ViewportTargetKind::Edit || pie_slot.active.is_some() {
+        gizmo_state.target_world_pos = None;
+        gizmo_state.drag = None;
+        gizmo_state.active_axis = None;
+        gizmo_state.hit_snapshot = gizmo_state.build_hit_snapshot();
+        return;
+    }
+
+    if gizmo_state.drag.is_none() {
+        if let Some(ref sel_id) = edit_world.selected_entity_id {
+            if let Some(&ent) = edit_world.entity_map.get(sel_id) {
+                if let Ok(gtr) = globals.get(ent) {
+                    let (_, rot, pos) = gtr.to_scale_rotation_translation();
+                    gizmo_state.target_world_pos = Some(pos);
+                    gizmo_state.target_world_rot = rot;
+                    gizmo_state.hit_snapshot = gizmo_state.build_hit_snapshot();
+                    return;
+                }
+            }
+        }
+        gizmo_state.target_world_pos = None;
+    }
+    gizmo_state.hit_snapshot = gizmo_state.build_hit_snapshot();
+}
+
+fn update_telemetry(time: Res<Time>, mut telemetry: ResMut<TelemetryBuffer>) {
+    let dt = time.delta_secs();
+    telemetry.slots[TELEMETRY_FRAME_TIME_MS] = dt * 1000.0;
+    telemetry.frame_accum_sec += dt;
+    telemetry.frame_count += 1;
+    if telemetry.frame_accum_sec >= 0.25 {
+        telemetry.slots[TELEMETRY_FPS] = telemetry.frame_count as f32 / telemetry.frame_accum_sec;
+        telemetry.frame_accum_sec = 0.0;
+        telemetry.frame_count = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dojo_schema::INPUT_KEY_JUMP;
+
+    #[test]
+    fn web_input_latches_edge_pressed_keys_and_camera_deltas() {
+        let mut input = WebInputState::default();
+        input.apply_frame(ViewportInputFrame {
+            move_axis_x: 0.5,
+            move_axis_y: 1.0,
+            keys_down_mask: INPUT_KEY_SPRINT,
+            keys_pressed_mask: INPUT_KEY_JUMP,
+            orbit_delta_yaw: 0.1,
+            orbit_delta_pitch: -0.05,
+            zoom_delta: 12.0,
+            ..Default::default()
+        });
+        input.apply_frame(ViewportInputFrame {
+            move_axis_x: 0.5,
+            move_axis_y: 1.0,
+            keys_down_mask: INPUT_KEY_SPRINT,
+            keys_pressed_mask: 0,
+            orbit_delta_yaw: 0.2,
+            orbit_delta_pitch: 0.05,
+            zoom_delta: -2.0,
+            ..Default::default()
+        });
+        assert_eq!(input.take_pressed_mask(), INPUT_KEY_JUMP);
+        assert_eq!(input.take_pressed_mask(), 0);
+        let (dyaw, dpitch, dzoom) = input.take_camera_deltas();
+        assert!((dyaw - 0.3).abs() < 1e-5);
+        assert!(dpitch.abs() < 1e-5);
+        assert!((dzoom - 10.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn preview_asset_mode_classifies_all_supported_asset_types() {
+        assert_eq!(
+            PreviewAssetMode::classify("model", "models/Mannequin.glb"),
+            PreviewAssetMode::Model
+        );
+        assert_eq!(
+            PreviewAssetMode::classify("animation", "animations/Run.danim"),
+            PreviewAssetMode::Animation
+        );
+        assert_eq!(
+            PreviewAssetMode::classify("vfx", "vfx/VFX_Qi_AAAAA.dvfx.json"),
+            PreviewAssetMode::Vfx
+        );
+        assert_eq!(
+            PreviewAssetMode::classify("motion_db", "motion/DB.dmm.json"),
+            PreviewAssetMode::MotionDb
+        );
+        assert_eq!(
+            PreviewAssetMode::classify("chooser", "motion/Chooser.dchooser.json"),
+            PreviewAssetMode::Chooser
+        );
+        assert_eq!(
+            PreviewAssetMode::classify("anim_blueprint", "motion/ABP.dabp.json"),
+            PreviewAssetMode::AnimBlueprint
+        );
+        assert_eq!(
+            PreviewAssetMode::classify("pose_schema", "motion/Schema.dschema.json"),
+            PreviewAssetMode::PoseSchema
+        );
+    }
+}

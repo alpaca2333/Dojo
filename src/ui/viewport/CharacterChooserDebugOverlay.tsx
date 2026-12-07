@@ -4,7 +4,7 @@ import type {
   CharacterScreenAnchor,
   DojoEngine,
 } from '../../engine/DojoEngine';
-import type { MotionMatchingDebugSnapshot } from '../../engine/motionmatching';
+import type { MotionMatchingDebugSnapshot } from '../../engine/motionmatching/schema';
 
 export interface CharacterChooserDebugOverlayProps {
   engine: DojoEngine;

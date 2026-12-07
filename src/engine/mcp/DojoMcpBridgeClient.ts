@@ -46,20 +46,24 @@ export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
       switch (msg.method) {
         case 'get_scene_graph': {
           const target = dojoCommandHub.getActiveTarget();
-          const world = engine.getActiveWorld();
-          const doc = target?.getDoc() ?? world?.getSourceDoc() ?? null;
+          const session = engine.getActiveSceneSession();
+          const doc = target?.getDoc() ?? session?.doc ?? null;
           result = {
             sessionId: target?.sessionId ?? engine.getSnapshot().activeSceneSessionId,
             playState: engine.getSnapshot().playState,
             worldSettings: doc?.worldSettings ?? null,
-            entities: (world?.getEntities() ?? []).map((e) => ({
+            entities: (session?.entities ?? []).map((e) => ({
               id: e.id,
               name: e.name,
               parentId: e.parentId,
               enabled: e.enabled,
               tags: e.tags,
               sourcePrefabPath: e.sourcePrefabPath ?? null,
-              worldPose: e.getWorldPoseSummary(),
+              worldPose: {
+                position: e.transform.position,
+                rotationDeg: e.transform.rotation,
+                scale: e.transform.scale,
+              },
               components: e.components.map((c) => ({
                 type: c.type,
                 enabled: c.enabled !== false,
@@ -72,31 +76,25 @@ export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
 
         case 'inspect_entity': {
           const entityId = String(params.entityId ?? '');
-          const world = engine.getActiveWorld();
-          const entity = world?.getEntity(entityId);
+          const session = engine.getActiveSceneSession();
+          const entity = session?.entities.find((e) => e.id === entityId);
           if (!entity) {
-            throw new Error(`Entity "${entityId}" not found in active world`);
+            throw new Error(`Entity "${entityId}" not found in active scene session`);
           }
-          const scriptStates = world?.scriptRunner
-            .getEntityScripts(entityId)
-            .map((s) => ({
-              scriptPath: s.scriptPath,
-              started: s.started,
-              faulted: s.faulted,
-              faultMessage: s.faultMessage,
-              props: s.props,
-              state: s.state,
-            }));
           result = {
             id: entity.id,
             name: entity.name,
             parentId: entity.parentId,
             enabled: entity.enabled,
             tags: entity.tags,
-            localTransform: entity.transform.toDoc(),
-            worldPose: entity.getWorldPoseSummary(),
+            localTransform: entity.transform,
+            worldPose: {
+              position: entity.transform.position,
+              rotationDeg: entity.transform.rotation,
+              scale: entity.transform.scale,
+            },
             components: entity.components,
-            runtimeScripts: scriptStates ?? [],
+            runtimeScripts: [],
           };
           break;
         }

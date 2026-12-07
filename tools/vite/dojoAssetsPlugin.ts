@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { transformWithEsbuild, type Plugin } from 'vite';
 import ts from 'typescript';
@@ -957,6 +957,69 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
               editor: result.editor,
               error: result.error,
               path: abs,
+            });
+            return;
+          }
+
+          if (
+            pathname === '/__dojo_assets/export-native' &&
+            req.method === 'POST'
+          ) {
+            const body = JSON.parse(
+              (await readBodyBuffer(req)).toString('utf8') || '{}',
+            ) as { entry?: string; name?: string; outDir?: string };
+            const entry = (body.entry || 'scenes/Playground.dscene.json')
+              .replace(/\\/g, '/')
+              .replace(/^\/+/, '');
+            const appName = (body.name || 'DojoGame').replace(/[^a-zA-Z0-9_-]/g, '');
+            const outRel = body.outDir || 'dist-native';
+
+            const relCli = path.join(projectRoot, 'target/release/dojo-cli');
+            const dbgCli = path.join(projectRoot, 'target/debug/dojo-cli');
+            const usePrebuilt = fs.existsSync(relCli)
+              ? relCli
+              : fs.existsSync(dbgCli)
+                ? dbgCli
+                : null;
+
+            const cmd = usePrebuilt ?? 'cargo';
+            const args = usePrebuilt
+              ? ['pack', '--entry', entry, '--out', outRel, '--name', appName]
+              : [
+                  'run',
+                  '-p',
+                  'dojo-cli',
+                  '--',
+                  'pack',
+                  '--entry',
+                  entry,
+                  '--out',
+                  outRel,
+                  '--name',
+                  appName,
+                ];
+
+            const proc = spawnSync(cmd, args, {
+              cwd: projectRoot,
+              encoding: 'utf8',
+              env: {
+                ...process.env,
+                PATH: `${process.env.HOME ?? ''}/.cargo/bin:${process.env.PATH ?? ''}`,
+              },
+            });
+
+            if (proc.status !== 0) {
+              sendJson(res, 500, {
+                ok: false,
+                error: (proc.stderr || proc.stdout || 'Native export failed').trim(),
+              });
+              return;
+            }
+            sendJson(res, 200, {
+              ok: true,
+              outDir: outRel,
+              appName,
+              output: (proc.stdout || '').trim(),
             });
             return;
           }

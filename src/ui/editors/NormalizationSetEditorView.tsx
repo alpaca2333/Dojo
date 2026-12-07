@@ -11,7 +11,7 @@ import {
   NormalizationSetBuildResult,
   PoseSearchNormalizationSetDoc,
   createDefaultPoseSearchNormalizationSet,
-} from '../../engine/motionmatching';
+} from '../../engine/motionmatching/schema';
 import {
   DockPanelDef,
   DojoDockWorkspace,
@@ -137,7 +137,7 @@ export function NormalizationSetEditorView({
         // Use Playground's active skeleton if available, else load default mannequin skeleton
         let skel = engine.getCurrentSkeleton?.() ?? null;
         if (!skel) {
-          const charAsset = await dojoAssetManager.loadModel(
+          const charAsset = await engine.loadModel(
             DEFAULT_PLAYGROUND_MODEL_PATH,
           );
           skel = charAsset.skeleton;

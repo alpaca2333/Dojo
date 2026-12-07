@@ -22,6 +22,7 @@ import { PieTouchControls } from '../mobile/PieTouchControls';
 import { CharacterChooserDebugOverlay } from './CharacterChooserDebugOverlay';
 import { ScreenMessageOverlay } from './ScreenMessageOverlay';
 import { useEditorViewportTouch } from './useEditorViewportTouch';
+import { useNativeWasmViewport } from './useNativeWasmViewport';
 
 export interface ViewportPanelProps {
   engine: DojoEngine;
@@ -80,6 +81,15 @@ export function ViewportPanel({
   const touchEnabled =
     effectiveActive && !chromeless && mode !== 'playground' && !isPieViewport;
   const touchHandlers = useEditorViewportTouch(engine, touchEnabled, hostRef, isWorldEditor, onCanvasTap);
+  useNativeWasmViewport(
+    hostRef,
+    engine,
+    mode,
+    effectiveActive,
+    snap.lfpStyle,
+    snap.playState,
+    snap.activeSceneSessionId,
+  );
 
   useEffect(() => {
     const el = hostRef.current;

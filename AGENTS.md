@@ -33,6 +33,7 @@ docs/
 ### 开发文档速查入口
 
 - **世界、场景/预制体、脚本与 MCP 架构**：`docs/engine/design/world-scene-and-scripting-architecture.md`（前期演进调研见 `research/dojo-game-engine-architecture.md`）
+- **原生单内核运行时与双端打包架构（Rust + Bevy + WASM + Native）**：`docs/engine/design/native-single-kernel-runtime.md`（完整演进方案见 `research/native-runtime-architecture.md`）
 - **资产规范、Content Drawer 与专属编辑器（含 Scene / Prefab / Script）**：`docs/engine/design/asset-browser-and-editors.md`、`docs/engine/design/asset-and-preview-architecture.md`
 - **UI 视觉语言与 Docking 控件规范**：`docs/engine/design/ui-design-language.md`、`docs/engine/design/context-menu.md`
 - **本地资产读写管线、Vite 插件、TS 诊断与 MCP 桥接**：`docs/engine/tech/local-asset-pipeline.md`
@@ -50,7 +51,7 @@ docs/
 
 ## 性能与渲染编码准则
 
-Dojo 的 React 编辑器与 Three.js WebGL 视口共享主线程，以下准则为强制红线（详细设计与取舍见 `docs/engine/tech/ui-performance-and-rendering-guidelines.md`）：
+Dojo 的 React 编辑器与 Rust/Bevy WebGPU WASM 视口共享主线程，以下准则为强制红线（详细设计与取舍见 `docs/engine/tech/ui-performance-and-rendering-guidelines.md`）：
 
 - **长列表强制虚拟化**：凡可能超过 50 项的数据集合（动画列表、Pose 表、资产选择器、日志等），禁止全量 `.map()` 渲染 DOM，必须使用 `src/ui/primitives/VirtualList.tsx` 或窗口化网格。
 - **禁止渲染期 `O(N²)` 与裸派生计算**：禁止在 `.map()` 内执行 `.find()` / `.filter()` 扫描其他数组，必须预先构建 `Map` / `Set` 实现 `O(1)` 查找；下拉选项与过滤数组必须在顶层 `useMemo`。

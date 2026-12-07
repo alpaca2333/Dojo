@@ -1,6 +1,6 @@
 import { useEffect, useRef, type PointerEvent, type RefObject } from 'react';
 import type { DojoEngine } from '../../engine/DojoEngine';
-import type { TouchGizmoDrag } from '../../engine/world/ViewportTools';
+import type { TouchGizmoDrag } from '../../engine/world/ViewportToolTypes';
 
 const TAP_SLOP_PX = 4;
 type Point = { clientX: number; clientY: number };
@@ -66,7 +66,7 @@ export function useEditorViewportTouch(
   const flushPair = (host: HTMLDivElement) => {
     if (gesture.pairFrame === null) return;
     cancelPairFrame(gesture);
-    if (gesture.points.size !== 2 || engine.getCanvasElement().parentElement !== host) return;
+    if (gesture.points.size !== 2 || engine.getCanvasElement()?.parentElement !== host) return;
     const { pairX, pairY, span } = gesture;
     rebasePair(gesture);
     const factor = span >= 1 && gesture.span >= 1 ? span / gesture.span : 1;
@@ -108,7 +108,8 @@ export function useEditorViewportTouch(
 
   return {
     onPointerDownCapture(e: CanvasEvent) {
-      if (!enabled || e.target !== engine.getCanvasElement()) return;
+      const canvas = engine.getCanvasElement();
+      if (!enabled || !canvas || e.target !== canvas) return;
       if (e.pointerType !== 'touch') {
         if (gesture.gizmo) e.stopPropagation();
         return;
@@ -123,7 +124,7 @@ export function useEditorViewportTouch(
       if (first && useGizmo) {
         const session = engine.getActiveSceneSession();
         if (session?.playState === 'edit') {
-          const drag = session.viewportTools.beginTouchTransform(e.clientX, e.clientY);
+          const drag = engine.beginTouchGizmoTransform(e.clientX, e.clientY);
           if (drag) gesture.gizmo = { pointerId: e.pointerId, drag };
         }
       }

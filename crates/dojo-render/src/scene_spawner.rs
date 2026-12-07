@@ -1,0 +1,975 @@
+use crate::{
+    lfp_style::{
+        KeepStandardMaterial, LfpEnvironmentLighting, LfpStyleExtension, LfpStyleGlobalSettings,
+        LfpStyleMaterial,
+    },
+    primitives::{build_primitive_mesh, create_metric_grid_texture},
+    procedural_sky::{sky_uniform_for_preset, ProceduralSkyMaterial},
+};
+use bevy::{
+    pbr::{CascadeShadowConfigBuilder, ExtendedMaterial, NotShadowCaster, NotShadowReceiver},
+    prelude::*,
+    render::{
+        camera::Exposure,
+        mesh::{skinning::SkinnedMesh, VertexAttributeValues},
+        view::RenderLayers,
+    },
+};
+use dojo_schema::{
+    parse_hex_color_srgb, EntityTransformDoc, ResolvedEntityDoc, SkyPreset, WorldSettingsDoc,
+};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Component, Debug, Clone)]
+pub struct DojoEntityMarker {
+    pub entity_id: String,
+    pub domain_id: String,
+}
+
+#[derive(Component, Debug)]
+pub struct DojoWorldRoot {
+    pub domain_id: String,
+}
+
+/// Marker attached to spawned glTF `SceneRoot` wrappers so we can apply shadow flags and log load status.
+#[derive(Component, Debug, Clone)]
+pub struct ModelMeshMeta {
+    pub asset_path: String,
+    pub cast_shadow: bool,
+    pub receive_shadow: bool,
+}
+
+pub fn transform_from_doc(doc: &EntityTransformDoc) -> Transform {
+    let translation = Vec3::from_array(doc.position);
+    let rx = doc.rotation[0].to_radians();
+    let ry = doc.rotation[1].to_radians();
+    let rz = doc.rotation[2].to_radians();
+    let rotation = Quat::from_euler(EulerRot::XYZ, rx, ry, rz);
+    let scale = Vec3::from_array(doc.scale);
+    Transform {
+        translation,
+        rotation,
+        scale,
+    }
+}
+
+pub fn doc_from_transform(tr: &Transform) -> EntityTransformDoc {
+    let (rx, ry, rz) = tr.rotation.to_euler(EulerRot::XYZ);
+    let round4 = |v: f32| (v * 10_000.0).round() / 10_000.0;
+    let round2 = |v: f32| (v * 100.0).round() / 100.0;
+    EntityTransformDoc {
+        position: [
+            round4(tr.translation.x),
+            round4(tr.translation.y),
+            round4(tr.translation.z),
+        ],
+        rotation: [
+            round2(rx.to_degrees()),
+            round2(ry.to_degrees()),
+            round2(rz.to_degrees()),
+        ],
+        scale: [round4(tr.scale.x), round4(tr.scale.y), round4(tr.scale.z)],
+    }
+}
+
+pub struct SpawnedSceneSummary {
+    pub root_entity: Entity,
+    pub entity_map: HashMap<String, Entity>,
+}
+
+fn hex_u32_to_srgb(hex: u32) -> Color {
+    let r = ((hex >> 16) & 0xff) as f32 / 255.0;
+    let g = ((hex >> 8) & 0xff) as f32 / 255.0;
+    let b = (hex & 0xff) as f32 / 255.0;
+    Color::srgb(r, g, b)
+}
+
+fn hex_u32_to_hdr_emissive(hex: u32, boost: f32) -> LinearRgba {
+    let lin = hex_u32_to_srgb(hex).to_linear();
+    LinearRgba::rgb(lin.red * boost, lin.green * boost, lin.blue * boost)
+}
+
+/// Spawns a single industrial Tesla conductor pylon matching `buildConductorPylon` in `LightningEffect.ts`.
+#[allow(clippy::too_many_arguments)]
+fn spawn_conductor_pylon(
+    commands: &mut Commands,
+    parent: Entity,
+    meshes: &mut Assets<Mesh>,
+    std_mats: &mut Assets<StandardMaterial>,
+    dark_mat: &Handle<LfpStyleMaterial>,
+    metal_mat: &Handle<LfpStyleMaterial>,
+    tip_pos: [f32; 3],
+    base_y: f32,
+    accent_hex: u32,
+    intensity: f32,
+    render_layers: &RenderLayers,
+) {
+    let [x, tip_y, z] = tip_pos;
+    let total_h = (tip_y - base_y).max(0.28);
+    let base_h = 0.08_f32;
+
+    // Base plinth
+    let plinth_mesh = meshes.add(
+        ConicalFrustum {
+            radius_top: 0.18,
+            radius_bottom: 0.22,
+            height: base_h,
+        }
+        .mesh()
+        .resolution(8)
+        .build(),
+    );
+    let plinth = commands
+        .spawn((
+            Mesh3d(plinth_mesh),
+            MeshMaterial3d(dark_mat.clone()),
+            Transform::from_xyz(x, base_y + base_h * 0.5, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    // Tapered dark conductor shaft
+    let shaft_h = (total_h - base_h - 0.14).max(0.12);
+    let shaft_mesh = meshes.add(
+        ConicalFrustum {
+            radius_top: 0.036,
+            radius_bottom: 0.068,
+            height: shaft_h,
+        }
+        .mesh()
+        .resolution(8)
+        .build(),
+    );
+    let shaft = commands
+        .spawn((
+            Mesh3d(shaft_mesh),
+            MeshMaterial3d(dark_mat.clone()),
+            Transform::from_xyz(x, base_y + base_h + shaft_h * 0.5, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    // Brushed metallic insulator collar
+    let collar_mesh = meshes.add(
+        ConicalFrustum {
+            radius_top: 0.085,
+            radius_bottom: 0.062,
+            height: 0.08,
+        }
+        .mesh()
+        .resolution(12)
+        .build(),
+    );
+    let collar = commands
+        .spawn((
+            Mesh3d(collar_mesh),
+            MeshMaterial3d(metal_mat.clone()),
+            Transform::from_xyz(x, tip_y - 0.11, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    // HDR Emissive accent coil ring + emitter orb (unlit: false so Bevy 0.15 preserves HDR emissive for Bloom)
+    // Scaled by 1.65× to match Bloom threshold 2.35 under DOJO_ACES_PRE_EXPOSURE (1.80)
+    let emissive_boost = (3.2 * 1.65 * intensity.clamp(0.4, 3.0)).max(2.2 * 1.65);
+    let glow_mat = std_mats.add(StandardMaterial {
+        base_color: hex_u32_to_srgb(accent_hex),
+        emissive: hex_u32_to_hdr_emissive(accent_hex, emissive_boost),
+        perceptual_roughness: 0.25,
+        metallic: 0.2,
+        unlit: false,
+        ..default()
+    });
+
+    let ring_mesh = meshes.add(Torus::new(0.095 - 0.015, 0.095 + 0.015));
+    let ring = commands
+        .spawn((
+            Mesh3d(ring_mesh),
+            MeshMaterial3d(glow_mat.clone()),
+            KeepStandardMaterial,
+            NotShadowCaster,
+            Transform::from_xyz(x, tip_y - 0.06, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    let orb_mesh = meshes.add(Sphere::new(0.06).mesh().ico(2).unwrap());
+    let orb = commands
+        .spawn((
+            Mesh3d(orb_mesh),
+            MeshMaterial3d(glow_mat),
+            KeepStandardMaterial,
+            NotShadowCaster,
+            Transform::from_xyz(x, tip_y, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    commands
+        .entity(parent)
+        .add_children(&[plinth, shaft, collar, ring, orb]);
+}
+
+/// Spawns the cantilevered overhead Tesla column rig matching `buildVerticalColumnRig` in `LightningEffect.ts`.
+#[allow(clippy::too_many_arguments)]
+fn spawn_vertical_column_rig(
+    commands: &mut Commands,
+    parent: Entity,
+    meshes: &mut Assets<Mesh>,
+    std_mats: &mut Assets<StandardMaterial>,
+    dark_mat: &Handle<LfpStyleMaterial>,
+    metal_mat: &Handle<LfpStyleMaterial>,
+    x: f32,
+    z: f32,
+    bottom_y: f32,
+    top_y: f32,
+    base_y: f32,
+    accent_hex: u32,
+    intensity: f32,
+    render_layers: &RenderLayers,
+) {
+    spawn_conductor_pylon(
+        commands,
+        parent,
+        meshes,
+        std_mats,
+        dark_mat,
+        metal_mat,
+        [x, bottom_y, z],
+        base_y,
+        accent_hex,
+        intensity,
+        render_layers,
+    );
+
+    let mast_offset_x = -0.36_f32;
+    let spine_h = top_y + 0.16 - base_y;
+    let spine = commands
+        .spawn((
+            Mesh3d(
+                meshes.add(
+                    ConicalFrustum {
+                        radius_top: 0.032,
+                        radius_bottom: 0.052,
+                        height: spine_h,
+                    }
+                    .mesh()
+                    .resolution(8)
+                    .build(),
+                ),
+            ),
+            MeshMaterial3d(dark_mat.clone()),
+            Transform::from_xyz(x + mast_offset_x, base_y + spine_h * 0.5, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    let spine_base = commands
+        .spawn((
+            Mesh3d(
+                meshes.add(
+                    ConicalFrustum {
+                        radius_top: 0.12,
+                        radius_bottom: 0.15,
+                        height: 0.08,
+                    }
+                    .mesh()
+                    .resolution(8)
+                    .build(),
+                ),
+            ),
+            MeshMaterial3d(dark_mat.clone()),
+            Transform::from_xyz(x + mast_offset_x, base_y + 0.04, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    let arm_len = mast_offset_x.abs() + 0.04;
+    let arm = commands
+        .spawn((
+            Mesh3d(meshes.add(Cuboid::new(arm_len, 0.055, 0.065))),
+            MeshMaterial3d(metal_mat.clone()),
+            Transform::from_xyz(x + mast_offset_x * 0.5, top_y + 0.13, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    let emissive_boost = (3.2 * 1.65 * intensity.clamp(0.4, 3.0)).max(2.2 * 1.65);
+    let glow_mat = std_mats.add(StandardMaterial {
+        base_color: hex_u32_to_srgb(accent_hex),
+        emissive: hex_u32_to_hdr_emissive(accent_hex, emissive_boost),
+        perceptual_roughness: 0.25,
+        metallic: 0.2,
+        unlit: false,
+        ..default()
+    });
+
+    let top_ring = commands
+        .spawn((
+            Mesh3d(meshes.add(Torus::new(0.11 - 0.015, 0.11 + 0.015))),
+            MeshMaterial3d(glow_mat.clone()),
+            KeepStandardMaterial,
+            NotShadowCaster,
+            Transform::from_xyz(x, top_y + 0.05, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    let top_orb = commands
+        .spawn((
+            Mesh3d(meshes.add(Sphere::new(0.055).mesh().ico(2).unwrap())),
+            MeshMaterial3d(glow_mat),
+            KeepStandardMaterial,
+            NotShadowCaster,
+            Transform::from_xyz(x, top_y, z),
+            render_layers.clone(),
+        ))
+        .id();
+
+    commands
+        .entity(parent)
+        .add_children(&[spine, spine_base, arm, top_ring, top_orb]);
+}
+
+/// Spawns all 5 curated Dojo Showcase Tesla Pylon rigs matching `createDojoLightningShowcase`.
+#[allow(clippy::too_many_arguments)]
+fn spawn_lightning_showcase_pylons(
+    commands: &mut Commands,
+    parent: Entity,
+    meshes: &mut Assets<Mesh>,
+    std_mats: &mut Assets<StandardMaterial>,
+    lfp_mats: &mut Assets<LfpStyleMaterial>,
+    lfp_uniform: crate::lfp_style::LfpStyleUniform,
+    intensity: f32,
+    render_layers: &RenderLayers,
+) {
+    let dark_mat = lfp_mats.add(ExtendedMaterial {
+        base: StandardMaterial {
+            base_color: hex_u32_to_srgb(0x222227),
+            perceptual_roughness: 0.6,
+            metallic: 0.22,
+            ..default()
+        },
+        extension: LfpStyleExtension {
+            uniform: lfp_uniform,
+        },
+    });
+    let metal_mat = lfp_mats.add(ExtendedMaterial {
+        base: StandardMaterial {
+            base_color: hex_u32_to_srgb(0x45454f),
+            perceptual_roughness: 0.45,
+            metallic: 0.48,
+            ..default()
+        },
+        extension: LfpStyleExtension {
+            uniform: lfp_uniform,
+        },
+    });
+
+    let deck_y = 1.44_f32;
+    let pylon_pairs: &[([f32; 3], [f32; 3], f32, u32)] = &[
+        // 1) Azure Cyan — Elevated Deck Left Arch
+        ([2.95, 2.72, 5.25], [0.6, 2.96, 5.25], deck_y, 0x45dcff),
+        // 2) Amethyst Violet — Elevated Deck Right Arch
+        ([-0.6, 2.96, 5.25], [-2.95, 2.72, 5.25], deck_y, 0xc268ff),
+        // 3) Solar Gold — High Panoramic Crown Arch above Rear Deck
+        ([2.15, 3.45, 7.15], [-2.15, 3.45, 7.15], deck_y, 0xffc947),
+        // 4) Jade Emerald — Foreground Left Rising Diagonal Conduit
+        ([2.15, 0.52, 2.35], [2.55, 2.28, 3.95], 0.0, 0x2ef2b4),
+    ];
+
+    for &(start, end, base_y, accent) in pylon_pairs {
+        spawn_conductor_pylon(
+            commands,
+            parent,
+            meshes,
+            std_mats,
+            &dark_mat,
+            &metal_mat,
+            start,
+            base_y,
+            accent,
+            intensity,
+            render_layers,
+        );
+        spawn_conductor_pylon(
+            commands,
+            parent,
+            meshes,
+            std_mats,
+            &dark_mat,
+            &metal_mat,
+            end,
+            base_y,
+            accent,
+            intensity,
+            render_layers,
+        );
+    }
+
+    // 5) Crimson Sakura — Foreground Right Vertical Tesla Column
+    spawn_vertical_column_rig(
+        commands,
+        parent,
+        meshes,
+        std_mats,
+        &dark_mat,
+        &metal_mat,
+        -3.55,
+        3.65,
+        0.48,
+        2.82,
+        0.0,
+        0xff3b78,
+        intensity,
+        render_layers,
+    );
+}
+
+/// Spawns a resolved Dojo scene into a dedicated Bevy entity subtree tagged with `render_layers`.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_resolved_scene(
+    commands: &mut Commands,
+    asset_server: &AssetServer,
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+    std_mats: &mut Assets<StandardMaterial>,
+    lfp_mats: &mut Assets<LfpStyleMaterial>,
+    sky_mats: &mut Assets<ProceduralSkyMaterial>,
+    lfp_global: &mut LfpStyleGlobalSettings,
+    ambient: &mut AmbientLight,
+    domain_id: &str,
+    resolved: &[ResolvedEntityDoc],
+    world_settings: &WorldSettingsDoc,
+    render_layers: RenderLayers,
+) -> SpawnedSceneSummary {
+    // 0. Pre-scan scene hemisphere light & world sky preset so every LfpStyleMaterial receives
+    //    the exact hemisphere sky/ground colors & sky IBL intensity from frame 0.
+    let mut env = LfpEnvironmentLighting::default();
+    env.apply_sky_preset(world_settings.sky_preset, world_settings.environment_intensity);
+    let mut has_hemisphere = false;
+
+    for rdoc in resolved {
+        if !rdoc.entity.enabled {
+            continue;
+        }
+        for comp in &rdoc.entity.components {
+            if !comp.enabled || comp.kind != "light" {
+                continue;
+            }
+            if comp.prop_str("lightType") == Some("hemisphere") {
+                has_hemisphere = true;
+                let sky_rgb = parse_hex_color_srgb(
+                    comp.prop_str("color").unwrap_or("#c9e0ff"),
+                    [0.788, 0.878, 1.0],
+                );
+                let ground_rgb = parse_hex_color_srgb(
+                    comp.prop_str("groundColor").unwrap_or("#5f6876"),
+                    [0.373, 0.408, 0.463],
+                );
+                let sky_lin = Color::srgb(sky_rgb[0], sky_rgb[1], sky_rgb[2]).to_linear();
+                let gnd_lin = Color::srgb(ground_rgb[0], ground_rgb[1], ground_rgb[2]).to_linear();
+                let hemi_intensity = comp.prop_f32("intensity", 0.75).max(0.0);
+
+                env.hemi_sky_linear = Vec3::new(sky_lin.red, sky_lin.green, sky_lin.blue);
+                env.hemi_ground_linear = Vec3::new(gnd_lin.red, gnd_lin.green, gnd_lin.blue);
+                env.hemi_intensity = hemi_intensity;
+
+                // Keep Bevy AmbientLight calibrated for PBR fallback mode (`lfp.enabled == false`)
+                ambient.color = Color::srgb(sky_rgb[0], sky_rgb[1], sky_rgb[2]);
+                ambient.brightness = hemi_intensity * 480.0;
+                break;
+            }
+        }
+    }
+
+    if !has_hemisphere {
+        env.hemi_intensity = 0.65 * world_settings.environment_intensity;
+        ambient.color = Color::srgb(0.84, 0.91, 1.0);
+        ambient.brightness = 340.0 * world_settings.environment_intensity;
+    }
+
+    lfp_global.settings = world_settings.lfp_style.clone();
+    lfp_global.env = env;
+    lfp_global.dirty = true;
+    let lfp_uniform = lfp_global.build_uniform();
+
+    let root_entity = commands
+        .spawn((
+            Name::new(format!("DojoWorldRoot:{domain_id}")),
+            DojoWorldRoot {
+                domain_id: domain_id.to_string(),
+            },
+            Transform::default(),
+            Visibility::Visible,
+            render_layers.clone(),
+        ))
+        .id();
+
+    // Procedural atmospheric sky dome
+    if world_settings.sky_preset != SkyPreset::Studio {
+        let sky_mesh = meshes.add(Sphere::new(220.0).mesh().uv(32, 20));
+        let sky_mat = sky_mats.add(ProceduralSkyMaterial {
+            uniform: sky_uniform_for_preset(world_settings.sky_preset),
+        });
+        let sky_entity = commands
+            .spawn((
+                Name::new("DojoSkyDome"),
+                Mesh3d(sky_mesh),
+                MeshMaterial3d(sky_mat),
+                NotShadowCaster,
+                NotShadowReceiver,
+                Transform::default(),
+                render_layers.clone(),
+            ))
+            .id();
+        commands.entity(root_entity).add_child(sky_entity);
+    }
+
+    let mut entity_map = HashMap::with_capacity(resolved.len());
+
+    // 1. Spawn entity nodes
+    for rdoc in resolved {
+        let ent_doc = &rdoc.entity;
+        let vis = if ent_doc.enabled {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        let e = commands
+            .spawn((
+                Name::new(ent_doc.name.clone()),
+                DojoEntityMarker {
+                    entity_id: ent_doc.id.clone(),
+                    domain_id: domain_id.to_string(),
+                },
+                transform_from_doc(&ent_doc.transform),
+                vis,
+                render_layers.clone(),
+            ))
+            .id();
+        entity_map.insert(ent_doc.id.clone(), e);
+    }
+
+    // 2. Wire parent-child hierarchy
+    for rdoc in resolved {
+        let ent_doc = &rdoc.entity;
+        let child = entity_map[&ent_doc.id];
+        let parent = ent_doc
+            .parent_id
+            .as_ref()
+            .and_then(|pid| entity_map.get(pid).copied())
+            .unwrap_or(root_entity);
+        commands.entity(parent).add_child(child);
+    }
+
+    // Conversion factors calibrated to Exposure::BLENDER so Three.js light intensities match 1:1
+    let dir_lux_per_unit = 1.0 / Exposure::BLENDER.exposure();
+    let point_lumens_per_unit = 4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
+
+    // 3. Attach visual components (primitiveMesh, modelMesh, light, lightningVfx, vfxPlayer)
+    for rdoc in resolved {
+        let ent_doc = &rdoc.entity;
+        let entity = entity_map[&ent_doc.id];
+
+        for comp in &ent_doc.components {
+            if !comp.enabled {
+                continue;
+            }
+            match comp.kind.as_str() {
+                "primitiveMesh" => {
+                    let shape = comp.prop_str("shape").unwrap_or("box");
+                    let color_hex = comp.prop_str("color").unwrap_or("#9aa3b0");
+                    let rgb = parse_hex_color_srgb(color_hex, [0.6, 0.64, 0.69]);
+                    let roughness = comp.prop_f32("roughness", 0.6).clamp(0.05, 1.0);
+                    let metallic = comp.prop_f32("metalness", 0.04).clamp(0.0, 1.0);
+                    let cast_shadow = comp.prop_bool("castShadow", true);
+                    let receive_shadow = comp.prop_bool("receiveShadow", true);
+                    let mesh_handle = meshes.add(build_primitive_mesh(comp));
+
+                    let base_color_texture = if shape == "metricGrid" {
+                        let grid_divs = comp.prop_f32("gridDivisions", 60.0).max(2.0);
+                        let major_divs = comp.prop_f32("majorDivisions", 12.0).max(1.0);
+                        let sub = (grid_divs / major_divs).round().clamp(1.0, 16.0) as u32;
+                        Some(images.add(create_metric_grid_texture(color_hex, 512, sub)))
+                    } else {
+                        None
+                    };
+                    let base_color = if shape == "metricGrid" {
+                        Color::WHITE
+                    } else {
+                        Color::srgb(rgb[0], rgb[1], rgb[2])
+                    };
+
+                    let mat_handle = lfp_mats.add(ExtendedMaterial {
+                        base: StandardMaterial {
+                            base_color,
+                            base_color_texture,
+                            perceptual_roughness: roughness,
+                            metallic,
+                            ..default()
+                        },
+                        extension: LfpStyleExtension {
+                            uniform: lfp_uniform,
+                        },
+                    });
+
+                    let mut visual_cmd = commands.spawn((
+                        Mesh3d(mesh_handle),
+                        MeshMaterial3d(mat_handle),
+                        Transform::default(),
+                        render_layers.clone(),
+                    ));
+                    if !cast_shadow {
+                        visual_cmd.insert(NotShadowCaster);
+                    }
+                    if !receive_shadow {
+                        visual_cmd.insert(NotShadowReceiver);
+                    }
+                    let visual = visual_cmd.id();
+                    commands.entity(entity).add_child(visual);
+                }
+                "modelMesh" => {
+                    // Support all schema aliases: ComponentRegistry uses `asset`; also accept `modelPath`, `path`, `model`.
+                    let model_path = comp
+                        .prop_str("asset")
+                        .or_else(|| comp.prop_str("modelPath"))
+                        .or_else(|| comp.prop_str("path"))
+                        .or_else(|| comp.prop_str("model"));
+                    if let Some(raw_path) = model_path {
+                        let clean = raw_path
+                            .trim()
+                            .trim_start_matches("./")
+                            .trim_start_matches('/');
+                        if !clean.is_empty() {
+                            let cast_shadow = comp.prop_bool("castShadow", true);
+                            let receive_shadow = comp.prop_bool("receiveShadow", true);
+                            let visible = comp.prop_bool("visible", true);
+                            let offset = comp.prop_vec3("offset", [0.0, 0.0, 0.0]);
+                            let rot_deg = comp.prop_vec3("rotation", [0.0, 0.0, 0.0]);
+                            let scale = if comp.props.get("scale").and_then(|v| v.as_f64()).is_some()
+                            {
+                                let s = comp.prop_f32("scale", 1.0);
+                                [s, s, s]
+                            } else {
+                                comp.prop_vec3("scale", [1.0, 1.0, 1.0])
+                            };
+                            let local_tr = Transform {
+                                translation: Vec3::from_array(offset),
+                                rotation: Quat::from_euler(
+                                    EulerRot::XYZ,
+                                    rot_deg[0].to_radians(),
+                                    rot_deg[1].to_radians(),
+                                    rot_deg[2].to_radians(),
+                                ),
+                                scale: Vec3::from_array(scale),
+                            };
+
+                            let scene_uri = format!("{clean}#Scene0");
+                            info!(
+                                "Dojo SceneSpawner [{domain_id}]: loading modelMesh '{}' on entity '{}'",
+                                scene_uri, ent_doc.id
+                            );
+                            let scene_handle: Handle<Scene> = asset_server.load(scene_uri);
+                            let model_child = commands
+                                .spawn((
+                                    Name::new(format!("ModelMesh:{}", ent_doc.id)),
+                                    SceneRoot(scene_handle),
+                                    ModelMeshMeta {
+                                        asset_path: clean.to_string(),
+                                        cast_shadow,
+                                        receive_shadow,
+                                    },
+                                    local_tr,
+                                    if visible {
+                                        Visibility::Inherited
+                                    } else {
+                                        Visibility::Hidden
+                                    },
+                                    render_layers.clone(),
+                                ))
+                                .id();
+                            commands.entity(entity).add_child(model_child);
+                        }
+                    }
+                }
+                "light" => {
+                    let light_type = comp.prop_str("lightType").unwrap_or("directional");
+                    let color_hex = comp.prop_str("color").unwrap_or("#ffffff");
+                    let rgb = parse_hex_color_srgb(color_hex, [1.0, 1.0, 1.0]);
+                    let color = Color::srgb(rgb[0], rgb[1], rgb[2]);
+                    let intensity = comp.prop_f32("intensity", 1.0).max(0.0);
+                    let cast_shadow = comp.prop_bool("castShadow", false);
+
+                    match light_type {
+                        "directional" => {
+                            let shadow_range = comp.prop_f32("shadowRange", 26.0).max(4.0);
+                            // Match Three.js DirectionalLight: shines from entity position toward world origin (0,0,0)
+                            let ent_tr = transform_from_doc(&ent_doc.transform);
+                            let child_tr = if ent_tr.translation.length_squared() > 1e-4 {
+                                let world_look = Transform::from_translation(ent_tr.translation)
+                                    .looking_at(Vec3::ZERO, Vec3::Y)
+                                    .rotation;
+                                Transform::from_rotation(ent_tr.rotation.inverse() * world_look)
+                            } else {
+                                Transform::default()
+                            };
+
+                            let light_child = commands
+                                .spawn((
+                                    DirectionalLight {
+                                        color,
+                                        illuminance: intensity * dir_lux_per_unit,
+                                        shadows_enabled: cast_shadow,
+                                        shadow_depth_bias: 0.015,
+                                        shadow_normal_bias: 0.6,
+                                        ..default()
+                                    },
+                                    CascadeShadowConfigBuilder {
+                                        num_cascades: 3,
+                                        first_cascade_far_bound: 14.0,
+                                        maximum_distance: shadow_range * 2.5,
+                                        ..default()
+                                    }
+                                    .build(),
+                                    child_tr,
+                                    render_layers.clone(),
+                                ))
+                                .id();
+                            commands.entity(entity).add_child(light_child);
+                        }
+                        "hemisphere" => {
+                            // Handled in pre-scan above & propagated into LfpStyleUniform
+                        }
+                        "point" => {
+                            let range = comp.prop_f32("distance", 16.0).max(1.0);
+                            let light_child = commands
+                                .spawn((
+                                    PointLight {
+                                        color,
+                                        intensity: intensity * point_lumens_per_unit,
+                                        range,
+                                        shadows_enabled: cast_shadow,
+                                        ..default()
+                                    },
+                                    Transform::default(),
+                                    render_layers.clone(),
+                                ))
+                                .id();
+                            commands.entity(entity).add_child(light_child);
+                        }
+                        "spot" => {
+                            let range = comp.prop_f32("distance", 20.0).max(1.0);
+                            let outer = comp
+                                .prop_f32("angleDeg", comp.prop_f32("angle", 35.0))
+                                .to_radians();
+                            let light_child = commands
+                                .spawn((
+                                    SpotLight {
+                                        color,
+                                        intensity: intensity * point_lumens_per_unit,
+                                        range,
+                                        outer_angle: outer,
+                                        inner_angle: outer * 0.7,
+                                        shadows_enabled: cast_shadow,
+                                        ..default()
+                                    },
+                                    Transform::default(),
+                                    render_layers.clone(),
+                                ))
+                                .id();
+                            commands.entity(entity).add_child(light_child);
+                        }
+                        _ => {}
+                    }
+                }
+                "lightningVfx" => {
+                    let enabled = comp.prop_bool("enabled", true);
+                    let intensity = comp.prop_f32("intensity", 1.0).max(0.0);
+                    let preset = comp.prop_str("preset").unwrap_or("dojo_showcase");
+                    if enabled && preset == "dojo_showcase" {
+                        spawn_lightning_showcase_pylons(
+                            commands,
+                            entity,
+                            meshes,
+                            std_mats,
+                            lfp_mats,
+                            lfp_uniform,
+                            intensity,
+                            &render_layers,
+                        );
+                    }
+                }
+                "vfxPlayer" => {
+                    // Subtle orange picking diamond at base of VFX anchor (only when in Edit layer 0)
+                    if render_layers.intersects(&RenderLayers::layer(0)) {
+                        let marker_mesh = meshes.add(Sphere::new(0.11).mesh().ico(0).unwrap());
+                        let marker_mat = std_mats.add(StandardMaterial {
+                            base_color: Color::srgb(1.0, 0.56, 0.16),
+                            emissive: LinearRgba::rgb(1.4, 0.55, 0.12),
+                            unlit: true,
+                            ..default()
+                        });
+                        let marker = commands
+                            .spawn((
+                                Mesh3d(marker_mesh),
+                                MeshMaterial3d(marker_mat),
+                                KeepStandardMaterial,
+                                NotShadowCaster,
+                                Transform::from_xyz(0.0, 0.16, 0.0),
+                                render_layers.clone(),
+                            ))
+                            .id();
+                        commands.entity(entity).add_child(marker);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    SpawnedSceneSummary {
+        root_entity,
+        entity_map,
+    }
+}
+
+/// Recursively propagates `RenderLayers` (and optional `ModelMeshMeta` shadow flags) from parent
+/// entities down through ALL descendants of asynchronously spawned glTF `SceneRoot` hierarchies
+/// in a single frame so skinned meshes immediately render in their exact Edit / PIE / Preview layer.
+pub fn propagate_render_layers_to_children(
+    mut commands: Commands,
+    parents: Query<(&RenderLayers, &Children, Option<&ModelMeshMeta>)>,
+    all_children: Query<&Children>,
+    without_layers: Query<Entity, Without<RenderLayers>>,
+    meshes: Query<(), With<Mesh3d>>,
+) {
+    let mut stack: Vec<Entity> = Vec::new();
+    for (layers, children, model_meta) in &parents {
+        let mut tagged_total = 0usize;
+        let mut tagged_meshes = 0usize;
+
+        for &child in children.iter() {
+            if without_layers.contains(child) {
+                stack.push(child);
+            }
+        }
+
+        while let Some(node) = stack.pop() {
+            let mut ec = commands.entity(node);
+            ec.insert(layers.clone());
+            if let Some(meta) = model_meta {
+                if !meta.cast_shadow {
+                    ec.insert(NotShadowCaster);
+                }
+                if !meta.receive_shadow {
+                    ec.insert(NotShadowReceiver);
+                }
+            }
+            tagged_total += 1;
+            if meshes.contains(node) {
+                tagged_meshes += 1;
+            }
+            if let Ok(grand_children) = all_children.get(node) {
+                for &gc in grand_children.iter() {
+                    if without_layers.contains(gc) {
+                        stack.push(gc);
+                    }
+                }
+            }
+        }
+
+        if tagged_total > 0 {
+            if let Some(meta) = model_meta {
+                info!(
+                    "Dojo glTF ready '{}': propagated RenderLayers to {} descendant node(s) ({} mesh(es))",
+                    meta.asset_path, tagged_total, tagged_meshes
+                );
+            }
+        }
+    }
+}
+
+/// Marker attached to `SkinnedMesh` entities once their `ATTRIBUTE_JOINT_WEIGHT` and
+/// `ATTRIBUTE_JOINT_INDEX` attributes have been validated & normalized.
+#[derive(Component)]
+pub struct NormalizedSkinWeights;
+
+/// Normalizes `Mesh::ATTRIBUTE_JOINT_WEIGHT` (`Float32x4`) so every skinned vertex sums to `1.0`
+/// and clamps `Mesh::ATTRIBUTE_JOINT_INDEX` (`Uint16x4`) to `[0, joints.len() - 1]`.
+///
+/// Fixes glTF models exported with >4 bone influences per vertex (such as `SKM_UEFN_Mannequin.glb`,
+/// which stores weights 5..12 in `WEIGHTS_1` / `WEIGHTS_2` that Bevy's 4-bone skinning ignores,
+/// leaving `sum(WEIGHTS_0) < 1.0` and pulling vertices toward the world origin `(0,0,0)`).
+pub fn normalize_skinned_mesh_weights(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut normalized_mesh_ids: Local<HashSet<AssetId<Mesh>>>,
+    query: Query<(Entity, &Mesh3d, &SkinnedMesh), Without<NormalizedSkinWeights>>,
+) {
+    for (entity, mesh3d, skinned) in &query {
+        let asset_id = mesh3d.0.id();
+        if normalized_mesh_ids.contains(&asset_id) {
+            commands.entity(entity).insert(NormalizedSkinWeights);
+            continue;
+        }
+        let Some(mesh) = meshes.get_mut(asset_id) else {
+            continue;
+        };
+
+        let mut normalized_verts = 0usize;
+        let mut clamped_joints = 0usize;
+        let max_joint = skinned.joints.len().saturating_sub(1) as u16;
+
+        if let Some(VertexAttributeValues::Float32x4(weights)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        {
+            for w in weights.iter_mut() {
+                for c in w.iter_mut() {
+                    if !c.is_finite() || *c < 0.0 {
+                        *c = 0.0;
+                    }
+                }
+                let sum = w[0] + w[1] + w[2] + w[3];
+                if sum > 1e-6 {
+                    if (sum - 1.0).abs() > 1e-4 {
+                        let inv = 1.0 / sum;
+                        w[0] *= inv;
+                        w[1] *= inv;
+                        w[2] *= inv;
+                        w[3] *= inv;
+                        normalized_verts += 1;
+                    }
+                } else {
+                    *w = [1.0, 0.0, 0.0, 0.0];
+                    normalized_verts += 1;
+                }
+            }
+        }
+
+        if let Some(VertexAttributeValues::Uint16x4(indices)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_JOINT_INDEX)
+        {
+            for idx in indices.iter_mut() {
+                for j in idx.iter_mut() {
+                    if *j > max_joint {
+                        *j = max_joint;
+                        clamped_joints += 1;
+                    }
+                }
+            }
+        }
+
+        normalized_mesh_ids.insert(asset_id);
+        commands.entity(entity).insert(NormalizedSkinWeights);
+
+        if normalized_verts > 0 || clamped_joints > 0 {
+            info!(
+                "Dojo SkinFix: normalized {} skinned vertex weight(s) (clamped {} joint index(es), {} joints)",
+                normalized_verts,
+                clamped_joints,
+                skinned.joints.len()
+            );
+        }
+    }
+}

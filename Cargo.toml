@@ -1,0 +1,99 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/dojo-schema",
+  "crates/dojo-anim",
+  "crates/dojo-physics",
+  "crates/dojo-vfx-sim",
+  "crates/dojo-script-abi",
+  "crates/dojo-script-v8",
+  "crates/dojo-script-qjs",
+  "crates/dojo-vfs",
+  "crates/dojo-render",
+  "crates/dojo-runtime",
+  "crates/dojo-web",
+  "crates/dojo-player",
+  "crates/dojo-cli",
+]
+default-members = [
+  "crates/dojo-schema",
+  "crates/dojo-anim",
+  "crates/dojo-physics",
+  "crates/dojo-vfx-sim",
+  "crates/dojo-script-abi",
+  "crates/dojo-vfs",
+  "crates/dojo-render",
+  "crates/dojo-runtime",
+  "crates/dojo-player",
+  "crates/dojo-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Core pure-Rust math & serialization (locked to Bevy 0.15.3 compatible versions)
+glam = { version = "0.29", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+bytemuck = { version = "1.19", features = ["derive"] }
+zstd = "0.13"
+
+# Native physics (exact match with @dimforge/rapier3d-compat 0.14)
+rapier3d = { version = "0.22.0", features = ["enhanced-determinism"] }
+
+# Bevy engine core (strictly encapsulated inside dojo-render / dojo-runtime / dojo-web / dojo-player)
+# Platform-specific features (multi_threaded, webgpu, x11) are enabled in dojo-player / dojo-web.
+bevy = { version = "0.15.3", default-features = false, features = [
+  "bevy_asset",
+  "bevy_core_pipeline",
+  "bevy_gltf",
+  "bevy_pbr",
+  "bevy_render",
+  "bevy_scene",
+  "bevy_state",
+  "bevy_winit",
+  "bevy_gizmos",
+  "tonemapping_luts",
+  "png",
+  "jpeg",
+  "smaa_luts",
+] }
+
+# WASM bridge
+wasm-bindgen = "0.2"
+console_error_panic_hook = "0.1"
+
+# Workspace internal crates
+dojo-schema = { path = "crates/dojo-schema" }
+dojo-anim = { path = "crates/dojo-anim" }
+dojo-physics = { path = "crates/dojo-physics" }
+dojo-vfx-sim = { path = "crates/dojo-vfx-sim" }
+dojo-script-abi = { path = "crates/dojo-script-abi" }
+dojo-script-qjs = { path = "crates/dojo-script-qjs" }
+dojo-vfs = { path = "crates/dojo-vfs" }
+dojo-render = { path = "crates/dojo-render" }
+dojo-runtime = { path = "crates/dojo-runtime" }
+
+# Fast incremental dev builds with optimized third-party dependencies (Bevy/Rapier 60fps in dev)
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,76 @@
+//! Bevy + wgpu + WGSL rendering layer for Dojo:
+//! LFPStyleExtension (WGSL), HDR Bloom + ACES, DepthPrepass, ProceduralSky,
+//! primitive meshes, builtin VFX textures & meshes, camera controller, DebugDraw, Gizmo,
+//! ray picking, and scene spawner.
+
+pub mod camera;
+pub mod debug_draw;
+pub mod fire_magic_flame_mask;
+pub mod gizmo;
+pub mod lfp_style;
+pub mod lightning_material;
+pub mod picking;
+pub mod primitives;
+pub mod procedural_sky;
+pub mod scene_spawner;
+pub mod vfx_builtins;
+pub mod vfx_material;
+
+use bevy::prelude::*;
+
+pub use camera::{
+    apply_world_fog_to_camera, spawn_dojo_camera, srgb_to_aces_pre_exposed_color,
+    DojoCameraPlugin, DojoOrbitCamera, DOJO_ACES_PRE_EXPOSURE,
+};
+pub use debug_draw::{DebugDrawBuffer, DebugDrawPlugin};
+pub use gizmo::{
+    begin_gizmo_drag_session, evaluate_gizmo_drag, hit_test_gizmo, DojoGizmoPlugin, GizmoAxis,
+    GizmoDragSession, GizmoHitSnapshot, GizmoState,
+};
+pub use lfp_style::{
+    KeepStandardMaterial, LfpEnvironmentLighting, LfpStyleExtension, LfpStyleGlobalSettings,
+    LfpStyleMaterial, LfpStylePlugin,
+};
+pub use lightning_material::{
+    LightningArcMaterial, LightningArcUniform, LightningFlareMaterial, LightningFlareUniform,
+    LightningMaterialPlugin,
+};
+pub use picking::{
+    find_orbit_surface_pivot, pick_entities_along_ray, pick_entities_along_ray_in_domain,
+};
+pub use primitives::{build_primitive_mesh, create_metric_grid_texture};
+pub use procedural_sky::{ProceduralSkyMaterial, ProceduralSkyPlugin};
+pub use scene_spawner::{
+    doc_from_transform, spawn_resolved_scene, transform_from_doc, DojoEntityMarker, DojoWorldRoot,
+    ModelMeshMeta, NormalizedSkinWeights, SpawnedSceneSummary,
+};
+pub use vfx_builtins::VfxBuiltinAssets;
+pub use vfx_material::{
+    VfxBlendMode, VfxUberMaterial, VfxUberPlugin, VfxUberUniform, VFX_FLAG_DISTORTION,
+    VFX_FLAG_REFRACTION, VFX_FLAG_STYLIZED_OPACITY, VFX_FLAG_SUBTRACT_MASK,
+    VFX_FLAG_USE_COLOR_RAMP, VFX_FLAG_USE_DISSOLVE,
+};
+
+pub struct DojoRenderPlugin;
+
+impl Plugin for DojoRenderPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<VfxBuiltinAssets>()
+            .add_plugins((
+                LfpStylePlugin,
+                ProceduralSkyPlugin,
+                DojoCameraPlugin,
+                DebugDrawPlugin,
+                DojoGizmoPlugin,
+                VfxUberPlugin,
+                LightningMaterialPlugin,
+            ))
+            .add_systems(
+                Update,
+                (
+                    scene_spawner::propagate_render_layers_to_children,
+                    scene_spawner::normalize_skinned_mesh_weights,
+                ),
+            );
+    }
+}

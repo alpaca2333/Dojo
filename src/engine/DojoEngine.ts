@@ -1,97 +1,93 @@
-import * as THREE from 'three';
-import { PhysicsWorld, TriggerOverlapEvent } from './physics/PhysicsWorld';
-import { CharacterController } from './physics/CharacterController';
-import { SpringArmCamera } from './camera/SpringArmCamera';
-import { DebugDraw } from './debug/DebugDraw';
-import { describeConsoleError, dojoConsole } from './ConsoleStore';
-import type { SceneDocument } from './scene/SceneTypes';
-import { scriptRegistry } from './scripting/ScriptRegistry';
-import type { ScriptInputAPI } from './scripting/sdk';
-import { DojoWorld } from './world/DojoWorld';
-import { dojoVfxAssetCache } from './vfx/VfxAssetCache';
-import type { VfxDocument } from './vfx/VfxTypes';
 import {
-  GizmoMode,
-  GizmoSpace,
-  ViewportTools,
-  ViewportToolsCallbacks,
-} from './world/ViewportTools';
-import {
-  DojoAssetLoader,
-  DojoCharacterAsset,
-  MeshPartSummary,
-  disposeCharacterAsset,
-} from './assets/DojoAssetLoader';
-import { DojoModelMeta } from './assets/ModelMeta';
-import { createProceduralMannequin } from './procedural/ProceduralMannequin';
-import { AnimGraphMode } from './anim/AnimPlayer';
+  AnimQuat,
+  AnimVec3,
+  createIdentityMat4,
+} from './anim/AnimMath';
 import { DojoAnimClip, SkeletonMatchReport } from './anim/AnimClip';
-import {
+import { AnimGraphMode } from './anim/AnimPlayer';
+import type {
   ActiveNotifyStateSnapshot,
   FiredNotifyLog,
-  AnimNotifyCallbacks,
 } from './anim/AnimNotifyRunner';
+import {
+  BoneDef,
+  BoneRetargetingMode,
+  DojoSkeleton,
+} from './anim/Skeleton';
+import {
+  AnimBlueprintDebugSnapshot,
+  AnimBlueprintDoc,
+  EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
+  FootLockNodeParams,
+  compileAnimBlueprint,
+  createDefaultAnimBlueprintDoc,
+} from './anim/pipeline/schema';
+import {
+  ByteDownloadProgress,
+  dojoAssetManager,
+  isAbortError,
+} from './assets/DojoAssetManager';
+import { parseGlbForImport } from './assets/GlbPureParser';
+import {
+  DojoModelMeta,
+  createDefaultModelMeta,
+  normalizeModelMeta,
+} from './assets/ModelMeta';
+import { dojoConsole } from './ConsoleStore';
+import {
+  CharacterRotationMode,
+  MotionGait,
+  MotionMatchingDebugSnapshot,
+  MotionMatchingRuntimeOverrides,
+  dojoMotionAssetCache,
+} from './motionmatching/schema';
+import type {
+  MultiPreviewActorSpec,
+  PreviewCustomDebugOverlay,
+  PreviewMultiDebugOverlay,
+} from './preview/PreviewTypes';
+import {
+  DEFAULT_LFP_STYLE_SETTINGS,
+  LFPStyleSettings,
+} from './render/LFPStyleSettings';
+import {
+  IDojoRuntimeBridge,
+  InputKeyMask,
+  PickCandidate,
+  PreviewActorTransformDoc,
+  RuntimeBackendKind,
+  RuntimeEvent,
+  TelemetrySlot,
+} from './runtime/IDojoRuntimeBridge';
+import {
+  NativeWasmViewportHost,
+  ensureSharedNativeWasmHost,
+} from './runtime/NativeWasmRuntimeBridge';
+import { resolveScenePrefabs } from './scene/PrefabResolver';
+import {
+  ComponentDoc,
+  EntityTransformDoc,
+  SceneDocument,
+  WorldSettingsDoc,
+  cloneSceneDoc,
+  createDefaultWorldSettings,
+} from './scene/SceneTypes';
 import {
   ScreenMessageItem,
   ScreenMessageManager,
   ScreenMessageOptions,
 } from './ScreenMessageManager';
 import {
-  AnimBlueprintDebugSnapshot,
-  AnimBlueprintDoc,
-  EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
-  FootLockNodeParams,
-  createDefaultAnimBlueprintDoc,
-} from './anim/pipeline';
-import { BoneRetargetingMode, DojoSkeleton } from './anim/Skeleton';
-import {
-  AssetPreviewScene,
-  MultiPreviewActorSpec,
-  PreviewCameraState,
-  PreviewCustomDebugOverlay,
-  PreviewMultiDebugOverlay,
-} from './preview/AssetPreviewScene';
-import {
-  ByteDownloadProgress,
-  MotionLoadProgress,
-  dojoAssetManager,
-  isAbortError,
-} from './assets/DojoAssetManager';
-import {
-  CharacterRotationMode,
-  MotionGait,
-  MotionMatchingDebugSnapshot,
-  MotionMatchingRuntimeOverrides,
-  ReadonlyMotionMatchingRuntimeBundle,
-  dojoMotionAssetCache,
-} from './motionmatching';
+  VfxDocument,
+  dojoVfxDocCache,
+} from './vfx/schema';
+import type {
+  GizmoMode,
+  GizmoSpace,
+  TouchGizmoDrag,
+} from './world/ViewportToolTypes';
+
 export type { CharacterRotationMode, MotionGait };
-import {
-  PlayerSimulationRuntime,
-  PlayerStepInput,
-} from './runtime/PlayerSimulationRuntime';
-import { DOJO_PALETTE } from '../theme/palette';
-import {
-  LFPStyleSettings,
-  DEFAULT_LFP_STYLE_SETTINGS,
-} from './render/LFPStyleSettings';
-import {
-  createLFPStyleSharedUniforms,
-  syncLFPStyleSharedUniforms,
-  applyLFPStyleToHierarchy,
-  LFPStyleSharedUniforms,
-} from './render/LFPStyleMaterial';
-import { LFPStylePipeline } from './render/LFPStylePipeline';
-import {
-  createProceduralSkyRig,
-  ProceduralSkyRig,
-} from './render/ProceduralSky';
-import {
-  LightningSystem,
-  LightningArc,
-  LightningArcOptions,
-  createDojoLightningShowcase,
-} from './vfx/LightningEffect';
 
 export const DEFAULT_SCENE_PATH = 'scenes/Playground.dscene.json';
 export const DEFAULT_PLAYGROUND_MODEL_PATH = 'models/SKM_UEFN_Mannequin.glb';
@@ -99,24 +95,6 @@ export const DEFAULT_ANIM_BLUEPRINT_PATH =
   'motion/ABP_GASP_Locomotion.dabp.json';
 export const DEFAULT_MOTION_MATCHING_DB_PATH =
   'motion/gasp_dense/CHT_GASP_Dense.dchooser.json';
-const FALLBACK_MOTION_MATCHING_DB_PATH = 'motion/PSD_GASP_DenseAll.dmm.json';
-const SECONDARY_FALLBACK_MM_PATH = 'motion/PSD_Locomotion.dmm.json';
-
-function formatByteSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes >= 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  if (bytes >= 1024) {
-    return `${(bytes / 1024).toFixed(0)} KB`;
-  }
-  return `${Math.round(bytes)} B`;
-}
-
-function formatMotionAssetLabel(assetPath: string): string {
-  const file = assetPath.split('/').pop() ?? assetPath;
-  return file.replace(/\.(dchooser|dmm)\.json$/i, '');
-}
 
 export type WorkspaceMode =
   | 'playground'
@@ -134,18 +112,50 @@ export type WorkspaceMode =
 
 export type PlayState = 'edit' | 'playing' | 'paused';
 
+export interface MeshPartSummary {
+  name: string;
+  vertices: number;
+  triangles: number;
+}
+
+export interface DojoCharacterAsset {
+  name: string;
+  assetPath?: string;
+  skeleton: DojoSkeleton;
+  clips: DojoAnimClip[];
+  meta?: DojoModelMeta;
+  meshSummaries?: MeshPartSummary[];
+  materialNames?: string[];
+}
+
+export interface SceneSessionEntitySummary {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly enabled: boolean;
+  readonly tags: readonly string[];
+  readonly sourcePrefabPath?: string | null;
+  readonly prefabInstanceRootId?: string;
+  transform: EntityTransformDoc;
+  readonly components: readonly ComponentDoc[];
+}
+
 export interface SceneSession {
   readonly id: string;
   readonly kind: 'scene' | 'prefab';
-  readonly editWorld: DojoWorld;
-  pieWorld: DojoWorld | null;
-  /** Ephemeral per-PIE character runtime: instantiated on Play and destroyed on Stop. */
-  piePlayer: PlayerSimulationRuntime | null;
-  readonly viewportTools: ViewportTools;
+  doc: SceneDocument;
+  entities: SceneSessionEntitySummary[];
   playState: PlayState;
   selectedEntityId: string | null;
-  pieTransitionSeq: number;
-  pieInitAbortController: AbortController | null;
+  hasPlayer: boolean;
+  pieElapsedTime: number;
+  lfpStyle: LFPStyleSettings;
+  onTransformPreview?: (entityId: string, transform: EntityTransformDoc) => void;
+  onTransformCommit?: (
+    entityId: string,
+    before: EntityTransformDoc,
+    after: EntityTransformDoc,
+  ) => void;
 }
 
 export interface DebugFlags {
@@ -299,6 +309,7 @@ const EMPTY_STRINGS: string[] = [];
 const EMPTY_NOTIFY_STATES: ActiveNotifyStateSnapshot[] = [];
 const EMPTY_NOTIFY_LOGS: FiredNotifyLog[] = [];
 const EMPTY_CURVE_VALUES: Record<string, number> = Object.freeze({});
+const ZERO_VEC3: [number, number, number] = [0, 0, 0];
 
 function tuplesEqual3(
   a: [number, number, number],
@@ -307,27 +318,7 @@ function tuplesEqual3(
   return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 }
 
-function recordsShallowEqual(
-  a: Record<string, number>,
-  b: Record<string, number>,
-): boolean {
-  if (a === b) return true;
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  for (let i = 0; i < keysA.length; i++) {
-    const k = keysA[i];
-    if (a[k] !== b[k]) return false;
-  }
-  return true;
-}
-
-function areSnapshotsShallowEqual(
-  a: EngineSnapshot | undefined,
-  b: EngineSnapshot,
-): boolean {
-  if (!a) return false;
-  if (a === b) return true;
+function snapshotsShallowEqual(a: EngineSnapshot, b: EngineSnapshot): boolean {
   return (
     a.ready === b.ready &&
     a.workspaceMode === b.workspaceMode &&
@@ -362,9 +353,9 @@ function areSnapshotsShallowEqual(
     a.enableFootLock === b.enableFootLock &&
     a.rotationMode === b.rotationMode &&
     a.isGrounded === b.isGrounded &&
-    a.position === b.position &&
+    tuplesEqual3(a.position, b.position) &&
     a.speedHorizontal === b.speedHorizontal &&
-    a.lastRootMotionDelta === b.lastRootMotionDelta &&
+    tuplesEqual3(a.lastRootMotionDelta, b.lastRootMotionDelta) &&
     a.lastRootMotionSpeed === b.lastRootMotionSpeed &&
     a.activeClipMatchReport === b.activeClipMatchReport &&
     a.activeNotifyStates === b.activeNotifyStates &&
@@ -380,115 +371,162 @@ function areSnapshotsShallowEqual(
   );
 }
 
-const _camForward = new THREE.Vector3();
-const _camRight = new THREE.Vector3();
-const _moveInput = new THREE.Vector3();
+function getModelMetaPath(modelPath: string): string {
+  return modelPath.replace(/\.(glb|gltf)$/i, '') + '.dmesh.json';
+}
 
-// Tight character-following directional shadow frustum (CSM Cascade-0 style) with texel snapping
-const SHADOW_FRUSTUM_HALF_EXTENT = 8.5;
-const _keyLightOffset = new THREE.Vector3(12, 20, -10);
-const _lightForward = _keyLightOffset.clone().normalize();
-const _lightRight = new THREE.Vector3()
-  .crossVectors(THREE.Object3D.DEFAULT_UP, _lightForward)
-  .normalize();
-const _lightUp = new THREE.Vector3()
-  .crossVectors(_lightForward, _lightRight)
-  .normalize();
-const _snappedShadowTarget = new THREE.Vector3();
-const _originVec = new THREE.Vector3(0, 0, 0);
+function createAbortError(): Error {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
 
-export class DojoEngine {
-  private hostContainer: HTMLElement | null = null;
-  private readonly parkingContainer: HTMLDivElement;
-  private resizeObserver: ResizeObserver | null = null;
-  private lastViewportW = 0;
-  private lastViewportH = 0;
-  private lastPixelRatio = 0;
-  private readonly renderer: THREE.WebGLRenderer;
-
-  // World 1: Legacy Standalone Playground Game World (explicit eagerPlayground callers)
-  private readonly scene = new THREE.Scene();
-  private readonly springArm: SpringArmCamera;
-  private readonly debugDraw = new DebugDraw(14000);
-  private mainDirLight: THREE.DirectionalLight | null = null;
-  private legacyPhysics: PhysicsWorld | null = null;
-  private legacyPlayerRuntime: PlayerSimulationRuntime | null = null;
-
-  // World 2: Isolated Studio Asset Preview Scene (for Model & Animation Editors)
-  private readonly previewScene: AssetPreviewScene;
-
-  // World 3+: Generic Multi-World Scene & Prefab Sessions (Edit + ephemeral PIE)
-  private readonly sceneSessions = new Map<string, SceneSession>();
-  private activeSceneSessionId: string | null = null;
-  private readonly pieTriggerEventsScratch: TriggerOverlapEvent[] = [];
-  private readonly keysJustPressed = new Set<string>();
-  private gizmoMode: GizmoMode = 'translate';
-  private gizmoSpace: GizmoSpace = 'world';
-  private gizmoSnapEnabled = false;
-  private readonly scriptInputApi: ScriptInputAPI = {
-    isKeyDown: (code: string) => this.keysDown.has(code),
-    wasKeyPressed: (code: string) => this.keysJustPressed.has(code),
-    getMoveAxis: () => {
-      if (this.virtualMoveActive) {
-        return { x: this.virtualMoveX, y: this.virtualMoveY };
-      }
-      let x = 0;
-      let y = 0;
-      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) x += 1;
-      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) x -= 1;
-      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) y += 1;
-      if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) y -= 1;
-      return { x, y };
+function createFallbackRootSkeleton(rootName = 'root'): DojoSkeleton {
+  const bones: BoneDef[] = [
+    {
+      index: 0,
+      name: rootName,
+      parentIndex: -1,
+      bindPos: new AnimVec3(0, 0, 0),
+      bindRot: new AnimQuat(0, 0, 0, 1),
+      bindScale: new AnimVec3(1, 1, 1),
+      inverseBindMatrix: createIdentityMat4(),
+      retargetingMode: 'Animation',
     },
+  ];
+  return new DojoSkeleton(bones, new Int32Array([0]), 0, 0);
+}
+
+function createProceduralHumanoidSkeleton(): DojoSkeleton {
+  const specs: Array<[string, number, [number, number, number]]> = [
+    ['root', -1, [0, 0, 0]],
+    ['pelvis', 0, [0, 0.92, 0]],
+    ['spine_01', 1, [0, 0.12, 0]],
+    ['spine_02', 2, [0, 0.16, 0]],
+    ['spine_03', 3, [0, 0.16, 0]],
+    ['neck_01', 4, [0, 0.14, 0]],
+    ['head', 5, [0, 0.12, 0]],
+    ['clavicle_l', 4, [0.08, 0.1, 0]],
+    ['upperarm_l', 7, [0.12, 0, 0]],
+    ['lowerarm_l', 8, [0.28, 0, 0]],
+    ['hand_l', 9, [0.25, 0, 0]],
+    ['clavicle_r', 4, [-0.08, 0.1, 0]],
+    ['upperarm_r', 11, [-0.12, 0, 0]],
+    ['lowerarm_r', 12, [-0.28, 0, 0]],
+    ['hand_r', 13, [-0.25, 0, 0]],
+    ['thigh_l', 1, [0.1, -0.04, 0]],
+    ['calf_l', 15, [0, -0.42, 0]],
+    ['foot_l', 16, [0, -0.4, 0]],
+    ['ball_l', 17, [0, -0.06, 0.12]],
+    ['thigh_r', 1, [-0.1, -0.04, 0]],
+    ['calf_r', 19, [0, -0.42, 0]],
+    ['foot_r', 20, [0, -0.4, 0]],
+    ['ball_r', 21, [0, -0.06, 0.12]],
+  ];
+  const bones: BoneDef[] = specs.map(([name, parentIndex, p], index) => ({
+    index,
+    name,
+    parentIndex,
+    bindPos: new AnimVec3(p[0], p[1], p[2]),
+    bindRot: new AnimQuat(0, 0, 0, 1),
+    bindScale: new AnimVec3(1, 1, 1),
+    inverseBindMatrix: createIdentityMat4(),
+    retargetingMode: index === 1 ? 'AnimationScaled' : 'Animation',
+  }));
+  const indices = new Int32Array(bones.length);
+  for (let i = 0; i < bones.length; i++) indices[i] = i;
+  return new DojoSkeleton(bones, indices, 0, 1);
+}
+
+function createProceduralMannequinAsset(): DojoCharacterAsset {
+  const skeleton = createProceduralHumanoidSkeleton();
+  return {
+    name: 'Procedural Mannequin',
+    assetPath: undefined,
+    skeleton,
+    clips: [],
+    meta: createDefaultModelMeta('Procedural Mannequin', skeleton),
+    meshSummaries: EMPTY_MESHES,
+    materialNames: EMPTY_STRINGS,
   };
+}
 
-  private readonly assetLoader = new DojoAssetLoader();
-  private readonly lfpUniforms: LFPStyleSharedUniforms;
-  private readonly lfpPipeline: LFPStylePipeline;
-  private skyRig: ProceduralSkyRig | null = null;
-  private playgroundLfpSettings: LFPStyleSettings = {
-    ...DEFAULT_LFP_STYLE_SETTINGS,
-  };
-  private previewLfpSettings: LFPStyleSettings = {
-    ...DEFAULT_LFP_STYLE_SETTINGS,
-  };
+function buildSessionEntities(doc: SceneDocument): {
+  entities: SceneSessionEntitySummary[];
+  hasPlayer: boolean;
+} {
+  const resolved = resolveScenePrefabs(doc, (p) =>
+    dojoAssetManager.getCachedPrefabDoc(p),
+  );
+  let hasPlayer = false;
+  const entities: SceneSessionEntitySummary[] = resolved.entities.map((e) => {
+    const comps = e.components ?? [];
+    if (
+      comps.some(
+        (c) =>
+          c.enabled !== false &&
+          (c.type === 'playerSpawn' || c.type === 'characterController'),
+      )
+    ) {
+      hasPlayer = true;
+    }
+    return {
+      id: e.id,
+      name: e.name,
+      parentId: e.parentId ?? null,
+      enabled: e.enabled !== false,
+      tags: e.tags ? [...e.tags] : [],
+      sourcePrefabPath: e.prefab ?? null,
+      prefabInstanceRootId: e.prefabInstanceRootId,
+      transform: {
+        position: [...e.transform.position] as [number, number, number],
+        rotation: [...e.transform.rotation] as [number, number, number],
+        scale: [...e.transform.scale] as [number, number, number],
+      },
+      components: comps,
+    };
+  });
+  return { entities, hasPlayer };
+}
 
-  public readonly lightning = new LightningSystem();
-  private lightningPylonGroup: THREE.Group | null = null;
-  private lightningEnabled = true;
-  private lightningIntensity = 1.0;
+function hexToCss(hex: number): string {
+  return `#${(hex & 0xffffff).toString(16).padStart(6, '0')}`;
+}
 
-  // Read-only caches (immutable across PIE sessions; invalidated on asset change)
-  private readonly blueprintDocCache = new Map<string, AnimBlueprintDoc>();
-  private readonly motionLoadAbortByRuntime = new WeakMap<
-    PlayerSimulationRuntime,
-    AbortController
-  >();
-  private unsubscribeAssetChanges: (() => void) | null = null;
+function resolvePreviewAssetKind(mode: WorkspaceMode): string {
+  switch (mode) {
+    case 'model_editor':
+      return 'model';
+    case 'anim_editor':
+      return 'animation';
+    case 'vfx_editor':
+      return 'vfx';
+    case 'motion_db_editor':
+      return 'motion_db';
+    case 'schema_editor':
+      return 'pose_schema';
+    case 'anim_blueprint_editor':
+      return 'anim_blueprint';
+    default:
+      return 'model';
+  }
+}
 
-  private playgroundModelLoadSeq = 0;
-  private readonly disposeAbortController = new AbortController();
-  private modelLoadAbortController: AbortController | null = null;
-  private workspaceMode: WorkspaceMode = 'playground';
-  private previewOwnerId: string | null = null;
-  private readonly previewCameraByOwner = new Map<string, PreviewCameraState>();
-
-  // Host simulation controls
-  private isDisposed = false;
-  private rafId = 0;
-  private lastTimestamp = 0;
-  private paused = false;
-  private pendingStepFrames = 0;
-  private timeScale = 1.0;
-  private readonly screenMessages = new ScreenMessageManager();
+/**
+ * Pure-TS, Three.js-free WASM-backed engine facade implementing `IDojoRuntimeBridge`.
+ * Routes all 3D viewport rendering, scene/PIE simulation, gizmos, picking, and
+ * AssetPreviewWorld operations to the shared Rust/Bevy WebGPU WASM kernel (`crates/dojo-web`).
+ */
+export class DojoEngine implements IDojoRuntimeBridge {
+  public readonly backendKind: RuntimeBackendKind = 'wgpu-native';
 
   public debugFlags: DebugFlags = {
     showMesh: true,
     showSkeleton: false,
     showJointAxes: false,
-    showSockets: true,
+    showSockets: false,
     showCapsule: false,
-    showRootMotionTrail: true,
+    showRootMotionTrail: false,
     showIKRays: false,
     showFootLockDebug: false,
     showMMTrajectory: true,
@@ -498,1056 +536,241 @@ export class DojoEngine {
     showMMBlockTransition: false,
   };
 
-  // Host input device state (cleared on every PIE enter / exit / mode switch)
-  private readonly keysDown = new Set<string>();
-  /** Analog stick axes in screen space (+x camera right, +y camera forward), magnitude <= 1. */
+  private readonly listeners = new Set<() => void>();
+  private readonly screenMessages = new ScreenMessageManager();
+  private readonly sceneSessions = new Map<string, SceneSession>();
+  private readonly previewCameraOwnerSet = new Set<string>();
+
+  private wasmHost: NativeWasmViewportHost | null = null;
+  private unsubscribeWasmEvents: (() => void) | null = null;
+  private unsubscribeAssetChanges: (() => void) | null = null;
+  private pollRafId = 0;
+  private lastPollTimeMs = 0;
+  private isDisposed = false;
+  private isReady = false;
+
+  // Workspace & active session state
+  private workspaceMode: WorkspaceMode = 'scene_editor';
+  private activeSceneSessionId: string | null = null;
+  private activePreviewOwnerId: string | null = null;
+  private activePreviewMode: WorkspaceMode = 'model_editor';
+  private viewportHostEl: HTMLElement | null = null;
+  private editorCameraInteracting = false;
+
+  // Gizmo & playback controls
+  private gizmoMode: GizmoMode = 'translate';
+  private gizmoSpace: GizmoSpace = 'world';
+  private gizmoSnap = false;
+  private gizmoDragging = false;
+  private gizmoJustEndedDrag = false;
+  private gizmoHoveredAxis: string | null = null;
+  private paused = false;
+  private timeScale = 1.0;
+
+  // Render settings
+  private playgroundLfpSettings: LFPStyleSettings = {
+    ...DEFAULT_LFP_STYLE_SETTINGS,
+  };
+  private previewLfpSettings: LFPStyleSettings = {
+    ...DEFAULT_LFP_STYLE_SETTINGS,
+  };
+  private lightningEnabled = false;
+  private lightningIntensity = 1.0;
+
+  // Character / animation / preview state (pure TS, zero Three.js)
+  private previewCharacter: DojoCharacterAsset | null = null;
+  private activeEditorClip: DojoAnimClip | null = null;
+  private previewPlayTime = 0;
+  private highlightedBoneName: string | null = null;
+  private animMode: AnimGraphMode = 'motion_matching';
+  private manualClipName = '';
+  private extractRootMotion = true;
+  private lockInPlaceWhenNoExtract = false;
+  private enableFootIK = true;
+  private enableFootLock = true;
+  private rotationMode: CharacterRotationMode = 'orient_to_movement';
+  private crouching = false;
+  private virtualMoveGait: MotionGait = 'run';
   private virtualMoveX = 0;
   private virtualMoveY = 0;
-  private virtualMoveActive = false;
-  /** Gait selected by the on-screen Walk / Run / Sprint control. */
-  private virtualMoveGait: MotionGait = 'run';
-  private rmbTargetLockHeld = false;
-  private readonly playerStepInputScratch: PlayerStepInput = {
-    simDt: 0,
-    moveInputDir: _moveInput,
-    inputMagnitude: 0,
-    cameraYawRad: Math.PI,
-    effectiveRotationMode: 'orient_to_movement',
-    analogGait: null,
-    rawSprintHeld: false,
-    rawWalkHeld: false,
-    rawCrouchHeld: false,
+
+  // AnimBlueprint state
+  private activeAnimBlueprintPath = DEFAULT_ANIM_BLUEPRINT_PATH;
+  private activeAnimBlueprintDoc: AnimBlueprintDoc =
+    createDefaultAnimBlueprintDoc();
+  private cachedAnimBlueprintSnap: AnimBlueprintDebugSnapshot =
+    EMPTY_ANIM_BLUEPRINT_SNAPSHOT;
+
+  // VFX preview state (mirrored with WASM telemetry)
+  private previewVfxDoc: VfxDocument | null = null;
+  private vfxElapsed = 0;
+  private vfxPaused = false;
+  private vfxLoop = true;
+  private vfxSpeed = 1.0;
+  private vfxSeed = 1337;
+  private vfxShowGround = true;
+  private vfxShowSilhouette = false;
+  private vfxActiveParticles = 0;
+  private vfxActiveInstances = 0;
+
+  // Cached 60Hz telemetry values
+  private telemetryFps = 0;
+  private telemetryFrameMs = 0;
+  private telemetryPieTime = 0;
+  private telemetryEntityCount = 0;
+  private telemetryPosX = 0;
+  private telemetryPosY = 0;
+  private telemetryPosZ = 0;
+  private telemetrySpeedH = 0;
+  private telemetryGrounded = true;
+  private telemetryClipTime = 0;
+  private telemetryClipDuration = 1;
+  private telemetryScreenX = 0;
+  private telemetryScreenY = 0;
+  private telemetryScreenVisible = false;
+  private liveMotionMatchingSnap: MotionMatchingDebugSnapshot = EMPTY_MM_SNAPSHOT;
+
+  // Structural-sharing caches (performance.mdc)
+  private cachedBonesSkeleton: DojoSkeleton | null = null;
+  private cachedBonesSummary: BoneSummary[] = EMPTY_BONES;
+  private cachedClipsSource: readonly DojoAnimClip[] | null = null;
+  private cachedClipsSummary: ClipSummary[] = EMPTY_CLIPS;
+  private cachedMatchClip: DojoAnimClip | null = null;
+  private cachedMatchSkeleton: DojoSkeleton | null = null;
+  private cachedMatchReport: SkeletonMatchReport | null = null;
+  private cachedPosTuple: [number, number, number] = [0, 0, 0];
+
+  private snapshot: EngineSnapshot;
+
+  constructor() {
+    this.wasmHost = ensureSharedNativeWasmHost();
+    this.snapshot = this.buildSnapshot();
+
+    if (this.wasmHost) {
+      this.unsubscribeWasmEvents = this.wasmHost.onEvent((ev) => {
+        this.handleWasmEvent(ev);
+      });
+    }
+
+    this.unsubscribeAssetChanges = dojoAssetManager.subscribeAssetChanges(
+      (event) => {
+        const changedPaths = event.paths;
+        dojoMotionAssetCache.invalidateByAssetPaths(changedPaths);
+        if (changedPaths.length === 0) {
+          dojoVfxDocCache.invalidate();
+          return;
+        }
+        for (const p of changedPaths) {
+          const norm = p.replace(/\\/g, '/').replace(/^\/+/, '');
+          if (norm.toLowerCase().endsWith('.dvfx.json')) {
+            dojoVfxDocCache.invalidate(norm);
+          }
+          this.wasmHost?.sendCommand({
+            type: 'InvalidateAsset',
+            assetPath: norm,
+          });
+        }
+      },
+    );
+
+    this.startTelemetryLoop();
+  }
+
+  // ==================== IDojoRuntimeBridge / Subscription ====================
+
+  public subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   };
 
-  // Telemetry & React external-store subscription
-  private fpsAccumulator = 0;
-  private fpsFrames = 0;
-  private frameTimeAccumulator = 0;
-  private currentFps = 60;
-  private lastFrameMs = 0;
-  private reportedFrameMs = 0;
-  private uiNotifyTimer = 0;
-  private snapshotCache!: EngineSnapshot;
-  private readonly listeners = new Set<() => void>();
+  public getSnapshot = (): EngineSnapshot => {
+    return this.snapshot;
+  };
 
-  // Structural-sharing caches for low-frequency snapshot fields
-  private cachedBonesSource: unknown = null;
-  private cachedBonesSummary: BoneSummary[] = EMPTY_BONES;
-  private cachedClipsKey = '';
-  private cachedClipsSummary: ClipSummary[] = EMPTY_CLIPS;
-
-  private createNotifyCallbacks(
-    lightningResolver: () => LightningSystem | null,
-  ): AnimNotifyCallbacks {
-    return {
-      onNotify: (notify) => {
-        if (
-          notify.type === 'TriggerLightning' ||
-          (notify.type === 'SpawnVFX' &&
-            String(notify.payload?.vfx ?? '').toLowerCase().includes('lightning'))
-        ) {
-          if (this.lightningEnabled) {
-            lightningResolver()?.triggerAllStrikes(0.55);
-          }
-        }
-        this.rebuildAndNotifySnapshot();
-      },
-      onStateBegin: () => this.rebuildAndNotifySnapshot(),
-      onStateEnd: () => this.rebuildAndNotifySnapshot(),
-    };
-  }
-
-  constructor(container?: HTMLElement) {
-    this.parkingContainer = document.createElement('div');
-    this.parkingContainer.style.cssText =
-      'position:fixed;left:-9999px;top:-9999px;width:640px;height:360px;pointer-events:none;visibility:hidden;';
-
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance',
-    });
-    const dpr = Math.min(window.devicePixelRatio, 2);
-    this.renderer.setPixelRatio(dpr);
-    const initW = Math.max(1, container?.clientWidth ?? 960);
-    const initH = Math.max(1, container?.clientHeight ?? 540);
-    this.renderer.setSize(initW, initH, false);
-    this.renderer.domElement.style.display = 'block';
-    this.renderer.domElement.style.width = '100%';
-    this.renderer.domElement.style.height = '100%';
-    this.lastViewportW = initW;
-    this.lastViewportH = initH;
-    this.lastPixelRatio = dpr;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-
-    // Bright UE-style daylight atmospheric Skybox + PMREM Skylight (IBL)
-    this.skyRig = createProceduralSkyRig(this.renderer, {
-      zenithColor: 0x3f78c9,
-      horizonColor: 0xc2d8f0,
-      groundColor: 0x707b8a,
-      sunDirection: _keyLightOffset,
-      sunColor: 0xfff5df,
-      sunIntensity: 1.0,
-      radius: 150,
-    });
-    this.scene.add(this.skyRig.dome);
-    this.scene.environment = this.skyRig.envMap;
-    this.scene.environmentIntensity = 0.85;
-    this.scene.background = new THREE.Color(0xb8d0ea);
-    this.scene.fog = new THREE.Fog(0xc0d6ee, 28, 105);
-
-    this.setupLighting();
-
-    const aspect = initW / initH;
-    this.springArm = new SpringArmCamera(aspect, this.renderer.domElement);
-    this.springArm.onPointerLockChange = (locked) => {
-      if (!locked) {
-        this.rmbTargetLockHeld = false;
-      }
-      this.syncPointerLockScreenMessage();
-      this.rebuildAndNotifySnapshot();
-    };
-    this.springArm.onRightButtonChange = (held) => {
-      const nextHeld = held && this.isPlayerControlActive();
-      if (this.rmbTargetLockHeld === nextHeld) return;
-      this.rmbTargetLockHeld = nextHeld;
-      this.syncPointerLockScreenMessage();
-      this.rebuildAndNotifySnapshot();
-    };
-
-    this.lfpUniforms = createLFPStyleSharedUniforms(this.playgroundLfpSettings);
-    this.lfpPipeline = new LFPStylePipeline(this.renderer, this.debugDraw.lineSegments);
-
-    // Create completely isolated Studio Preview Scene for Asset Editors
-    this.previewScene = new AssetPreviewScene(
-      aspect,
-      this.renderer.domElement,
-      this.lfpUniforms,
-      () => this.rebuildAndNotifySnapshot(),
-      this.renderer,
-    );
-
-    if (container) {
-      this.attachViewport(container);
-    } else {
-      this.parkingContainer.appendChild(this.renderer.domElement);
-    }
-
-    // Automatically invalidate read-only Motion/Blueprint caches when disk assets change
-    this.unsubscribeAssetChanges = dojoAssetManager.subscribeAssetChanges(
-      (evt) => {
-        const paths = evt.reason === 'reconnect' ? [] : evt.paths;
-        dojoMotionAssetCache.invalidateByAssetPaths(paths);
-        if (paths.length === 0) {
-          this.blueprintDocCache.clear();
-          dojoVfxAssetCache.invalidate();
-        } else {
-          for (const p of paths) {
-            const norm = p.replace(/\\/g, '/').replace(/^\/+/, '');
-            const lower = norm.toLowerCase();
-            if (lower.endsWith('.dabp.json')) {
-              this.blueprintDocCache.delete(norm);
-            } else if (
-              lower.endsWith('.dvfx.json') ||
-              lower.endsWith('.png') ||
-              lower.endsWith('.jpg') ||
-              lower.endsWith('.jpeg') ||
-              lower.endsWith('.webp')
-            ) {
-              dojoVfxAssetCache.invalidate(norm);
-            }
-          }
-        }
-      },
-    );
-
-    this.snapshotCache = this.buildSnapshot(false);
-    this.bindInputEvents();
-  }
-
-  /**
-   * Reparents the persistent WebGL canvas into a dockable ViewportPanel host
-   * without recreating the WebGL context or losing scene/camera state.
-   */
-  public attachViewport(host: HTMLElement): void {
+  public async init(_options: { eagerPlayground?: boolean } = {}): Promise<void> {
     if (this.isDisposed) return;
-    if (this.hostContainer === host && this.renderer.domElement.parentElement === host) {
-      this.resizeToContainer(host);
-      return;
-    }
-
-    if (this.resizeObserver) {
-      this.resizeObserver.disconnect();
-      this.resizeObserver = null;
-    }
-
-    this.hostContainer = host;
-    host.appendChild(this.renderer.domElement);
-    this.resizeToContainer(host);
-
-    if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => {
-        if (this.hostContainer === host && !this.isDisposed) {
-          this.resizeToContainer(host);
-        }
-      });
-      this.resizeObserver.observe(host);
-    }
-  }
-
-  /**
-   * Detaches the canvas from a departing ViewportPanel host into an offscreen
-   * parking node so the WebGL context remains alive across dock/tab transitions.
-   */
-  public detachViewport(host: HTMLElement): void {
-    if (this.hostContainer !== host) return;
-    this.springArm.exitPointerLock();
-    if (this.resizeObserver) {
-      this.resizeObserver.disconnect();
-      this.resizeObserver = null;
-    }
-    this.hostContainer = null;
-    if (this.renderer.domElement.parentElement === host) {
-      this.parkingContainer.appendChild(this.renderer.domElement);
-    }
-  }
-
-  private resizeToContainer(el: HTMLElement): void {
-    const w = Math.floor(el.clientWidth);
-    const h = Math.floor(el.clientHeight);
-    if (w < 2 || h < 2) return;
-    const dpr = Math.min(window.devicePixelRatio, 2);
-    if (
-      w === this.lastViewportW &&
-      h === this.lastViewportH &&
-      dpr === this.lastPixelRatio
-    ) {
-      return;
-    }
-    this.lastViewportW = w;
-    this.lastViewportH = h;
-    this.lastPixelRatio = dpr;
-    this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(w, h, false);
-    this.springArm.resize(w, h);
-    this.previewScene.resize(w, h);
-    for (const session of this.sceneSessions.values()) {
-      session.editWorld.resize(w, h);
-      session.pieWorld?.resize(w, h);
-    }
-    this.lfpPipeline.resize();
-  }
-
-  public async init(options: { eagerPlayground?: boolean } = {}): Promise<void> {
-    if (!this.rafId) {
-      this.lastTimestamp = performance.now();
-      this.rafId = requestAnimationFrame(this.tick);
-    }
-    if (options.eagerPlayground) {
-      await this.ensureLegacyPlaygroundReady();
-    } else {
-      this.rebuildAndNotifySnapshot();
-    }
-  }
-
-  private getActivePlayerRuntime(): PlayerSimulationRuntime | null {
-    if (this.workspaceMode === 'playground') {
-      return this.legacyPlayerRuntime;
-    }
-    if (this.isInSceneWorldMode()) {
-      return this.getActiveSceneSession()?.piePlayer ?? null;
-    }
-    return null;
-  }
-
-  private getAnyLivePlayerRuntime(): PlayerSimulationRuntime | null {
-    const active = this.getActivePlayerRuntime();
-    if (active) return active;
-    for (const s of this.sceneSessions.values()) {
-      if (s.piePlayer && !s.piePlayer.isDisposed) {
-        return s.piePlayer;
-      }
-    }
-    return this.legacyPlayerRuntime;
-  }
-
-  private async loadCharacterAssetWithProgress(
-    modelPath: string,
-    signal: AbortSignal,
-  ): Promise<DojoCharacterAsset> {
-    const cleanModelPath = modelPath || DEFAULT_PLAYGROUND_MODEL_PATH;
-    const modelLabel = cleanModelPath.split('/').pop() ?? cleanModelPath;
-    let lastModelProgressUiMs = 0;
-    this.screenMessages.add(`Downloading Model · ${modelLabel}`, {
-      key: 'model_loading',
-      duration: Infinity,
-      severity: 'info',
-      detail: '0%',
-      progress: 0,
-    });
+    await dojoAssetManager.preloadAllPrefabs().catch(() => {});
+    if (this.isDisposed) return;
+    this.isReady = true;
     this.rebuildAndNotifySnapshot();
-    try {
-      return await dojoAssetManager.loadModel(
-        cleanModelPath,
-        (p: ByteDownloadProgress) => {
-          if (this.isDisposed || signal.aborted) return;
-          const now = performance.now();
-          const hasTotal = typeof p.totalBytes === 'number' && p.totalBytes > 0;
-          const ratio = hasTotal ? Math.min(1, p.loadedBytes / p.totalBytes!) : 0;
-          const done = hasTotal && p.loadedBytes >= p.totalBytes!;
-          if (!done && now - lastModelProgressUiMs < 80) return;
-          lastModelProgressUiMs = now;
-          const detail = hasTotal
-            ? `${formatByteSize(p.loadedBytes)} / ${formatByteSize(p.totalBytes!)} · ${Math.round(ratio * 100)}%`
-            : formatByteSize(p.loadedBytes);
-          this.screenMessages.add(`Downloading Model · ${modelLabel}`, {
-            key: 'model_loading',
-            duration: Infinity,
-            severity: 'info',
-            detail,
-            progress: hasTotal ? ratio : undefined,
-          });
-          this.rebuildAndNotifySnapshot();
-        },
-        signal,
-      );
-    } finally {
-      if (!this.isDisposed) {
-        this.screenMessages.remove('model_loading');
-      }
-    }
   }
 
-  private async loadCachedBlueprintDoc(
-    blueprintPath: string,
-    signal: AbortSignal,
-  ): Promise<AnimBlueprintDoc | undefined> {
-    const norm = blueprintPath.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!norm) return undefined;
-    const cached = this.blueprintDocCache.get(norm);
-    if (cached) return cached;
-    try {
-      const doc = await dojoAssetManager.loadAnimBlueprint(norm, signal);
-      if (!signal.aborted && !this.isDisposed) {
-        this.blueprintDocCache.set(norm, structuredClone(doc));
-      }
-      return doc;
-    } catch (err) {
-      if (isAbortError(err) || signal.aborted) throw err;
-      const { message, stack } = describeConsoleError(err);
-      dojoConsole.warn('assets', 'DojoEngine', `Could not load Animation Blueprint "${norm}": ${message}`, {
-        code: 'ANIM_BLUEPRINT_LOAD_FAILED', assetPath: norm, stack,
-      });
-      return undefined;
+  public dispose(): void {
+    if (this.isDisposed) return;
+    this.isDisposed = true;
+    if (this.pollRafId) {
+      cancelAnimationFrame(this.pollRafId);
+      this.pollRafId = 0;
     }
+    this.unsubscribeWasmEvents?.();
+    this.unsubscribeWasmEvents = null;
+    this.unsubscribeAssetChanges?.();
+    this.unsubscribeAssetChanges = null;
+    this.screenMessages.clear();
+    this.sceneSessions.clear();
+    this.listeners.clear();
+    this.viewportHostEl = null;
   }
 
-  private resolveCachedMotionBundle(
-    motionAssetPath: string,
-    skeleton: DojoSkeleton,
-  ): ReadonlyMotionMatchingRuntimeBundle | null {
-    if (!motionAssetPath) return null;
-    const direct = dojoMotionAssetCache.get(motionAssetPath, skeleton);
-    if (direct) return direct;
-    if (motionAssetPath === DEFAULT_MOTION_MATCHING_DB_PATH) {
-      return (
-        dojoMotionAssetCache.get(FALLBACK_MOTION_MATCHING_DB_PATH, skeleton) ??
-        dojoMotionAssetCache.get(SECONDARY_FALLBACK_MM_PATH, skeleton)
-      );
-    }
-    return null;
+  // ==================== Viewport & Canvas Lifecycle ====================
+
+  public attachViewport(hostEl: HTMLElement): void {
+    if (this.isDisposed) return;
+    this.viewportHostEl = hostEl;
+    this.wasmHost = ensureSharedNativeWasmHost();
+    this.wasmHost?.attachToHost(hostEl);
   }
 
-  /**
-   * Initializes the legacy standalone Playground world. The mobile shell uses scene PIE instead.
-   * On desktop Scene Editor, physics / character / Motion Matching are loaded lazily
-   * on-demand ONLY when entering PIE on a scene that contains a playable character.
-   */
-  public async ensureLegacyPlaygroundReady(): Promise<void> {
-    if (this.legacyPhysics && this.legacyPlayerRuntime) return;
-
-    if (!this.legacyPhysics) {
-      const phys = await PhysicsWorld.create();
-      if (this.isDisposed) {
-        phys.dispose();
-        return;
-      }
-      this.legacyPhysics = phys;
-
-      applyLFPStyleToHierarchy(phys.gymGroup, this.lfpUniforms);
-      this.scene.add(phys.gymGroup);
-
-      const showcase = createDojoLightningShowcase(this.lightning);
-      this.lightningPylonGroup = showcase.pylonGroup;
-      applyLFPStyleToHierarchy(showcase.pylonGroup, this.lfpUniforms);
-      this.scene.add(showcase.pylonGroup);
-      this.scene.add(this.lightning.group);
-      this.lightning.setFogDensity(0.017);
+  public detachViewport(hostEl: HTMLElement): void {
+    if (this.viewportHostEl === hostEl) {
+      this.viewportHostEl = null;
     }
+    this.wasmHost?.detachFromHost(hostEl);
+  }
 
-    if (!this.legacyPlayerRuntime) {
-      let loadedChar: DojoCharacterAsset;
-      try {
-        loadedChar = await this.loadCharacterAssetWithProgress(
-          DEFAULT_PLAYGROUND_MODEL_PATH,
-          this.disposeAbortController.signal,
-        );
-      } catch (err) {
-        if (this.isDisposed || isAbortError(err)) return;
-        const { message, stack } = describeConsoleError(err);
-        dojoConsole.warn('assets', 'DojoEngine', `Using a fallback mannequin: ${message}`, {
-          code: 'PLAYER_MODEL_FALLBACK', assetPath: DEFAULT_PLAYGROUND_MODEL_PATH, stack,
-        });
-        loadedChar = createProceduralMannequin();
-      }
-      if (this.isDisposed) {
-        disposeCharacterAsset(loadedChar);
-        return;
-      }
-      await this.mountLegacyPlaygroundCharacter(loadedChar, {
-        autoloadMotionDb: true,
-        autoloadBlueprint: true,
-      });
-    }
+  public getCanvasElement(): HTMLCanvasElement | null {
+    return this.wasmHost?.getCanvas() ?? null;
+  }
 
+  public setWorkspaceMode(mode: WorkspaceMode): void {
+    if (this.workspaceMode === mode) return;
+    this.workspaceMode = mode;
+    this.syncActiveViewportTarget();
     this.rebuildAndNotifySnapshot();
-    if (!this.rafId) {
-      this.lastTimestamp = performance.now();
-      this.rafId = requestAnimationFrame(this.tick);
-    }
-  }
-
-  private setupLighting(): void {
-    // Bright daylight SkyLight hemisphere (cool sky top + neutral gym ground bounce)
-    const hemi = new THREE.HemisphereLight(0xe4f1ff, 0x7d8694, 1.15);
-    hemi.position.set(0, 24, 0);
-    this.scene.add(hemi);
-
-    const dirLight = new THREE.DirectionalLight(0xfff8ee, 2.75);
-    dirLight.position.copy(_keyLightOffset);
-    dirLight.castShadow = true;
-    const shadowMapRes = Math.min(
-      4096,
-      this.renderer.capabilities.maxTextureSize || 2048,
-    );
-    dirLight.shadow.mapSize.set(shadowMapRes, shadowMapRes);
-    dirLight.shadow.camera.near = 1;
-    dirLight.shadow.camera.far = 52;
-    const d = SHADOW_FRUSTUM_HALF_EXTENT;
-    dirLight.shadow.camera.left = -d;
-    dirLight.shadow.camera.right = d;
-    dirLight.shadow.camera.top = d;
-    dirLight.shadow.camera.bottom = -d;
-    dirLight.shadow.camera.up.copy(_lightUp);
-    dirLight.shadow.bias = -0.0002;
-    dirLight.shadow.normalBias = 0.014;
-    this.scene.add(dirLight);
-    this.scene.add(dirLight.target);
-    this.mainDirLight = dirLight;
-    this.updateShadowFrustum(_originVec);
-
-    const orangeDummyLight = new THREE.PointLight(
-      DOJO_PALETTE.orange500,
-      3.2,
-      8.5,
-      1.6,
-    );
-    orangeDummyLight.position.set(0, 1.55, -4.5);
-    this.scene.add(orangeDummyLight);
-
-    const blueDeckLight = new THREE.PointLight(
-      DOJO_PALETTE.blue500,
-      3.5,
-      10.0,
-      1.6,
-    );
-    blueDeckLight.position.set(1.4, 2.5, 6.4);
-    this.scene.add(blueDeckLight);
   }
 
   private isInPreviewMode(): boolean {
     return (
-      this.workspaceMode === 'model_editor' ||
-      this.workspaceMode === 'anim_editor' ||
-      this.workspaceMode === 'schema_editor' ||
-      this.workspaceMode === 'motion_db_editor' ||
-      this.workspaceMode === 'normalization_set_editor' ||
-      this.workspaceMode === 'chooser_editor' ||
-      this.workspaceMode === 'anim_blueprint_editor' ||
-      this.workspaceMode === 'vfx_editor'
+      this.workspaceMode !== 'scene_editor' &&
+      this.workspaceMode !== 'prefab_editor' &&
+      this.workspaceMode !== 'playground' &&
+      this.workspaceMode !== 'script_editor'
     );
   }
 
-  private isInSceneWorldMode(): boolean {
-    return (
+  private syncActiveViewportTarget(): void {
+    const host = this.wasmHost;
+    if (!host) return;
+    if (
       this.workspaceMode === 'scene_editor' ||
       this.workspaceMode === 'prefab_editor'
-    );
-  }
-
-  private isPlayerControlActive(): boolean {
-    if (this.workspaceMode === 'playground') return true;
-    if (this.isInSceneWorldMode()) {
-      const session = this.getActiveSceneSession();
-      return Boolean(
-        session &&
-          session.playState !== 'edit' &&
-          session.pieWorld &&
-          session.piePlayer &&
-          !session.piePlayer.isDisposed,
-      );
-    }
-    return false;
-  }
-
-  private syncActiveLfpUniforms(): void {
-    let active = this.playgroundLfpSettings;
-    if (this.isInPreviewMode()) {
-      active = this.previewLfpSettings;
-    } else if (this.isInSceneWorldMode()) {
-      const session = this.getActiveSceneSession();
-      const world = session?.pieWorld ?? session?.editWorld;
-      if (world) {
-        active = world.lfpSettings;
-      }
-    }
-    syncLFPStyleSharedUniforms(this.lfpUniforms, active);
-  }
-
-  private triggerMotionDbLoadForRuntime(
-    runtime: PlayerSimulationRuntime,
-    wantedDbPath: string,
-  ): void {
-    const showFinalLoadFailure = (reason: unknown) => {
-      if (this.isDisposed || runtime.isDisposed || isAbortError(reason)) {
-        return;
-      }
-      const { message, stack } = describeConsoleError(reason);
-      dojoConsole.error('assets', 'DojoEngine', `Could not load Motion Matching for "${wantedDbPath}": ${message}`, {
-        code: 'MOTION_MATCHING_LOAD_FAILED', assetPath: wantedDbPath, stack,
-      });
-      if (
-        runtime.animPlayer.mode === 'motion_matching' &&
-        runtime.animPlayer.clips.size > 0
-      ) {
-        runtime.animPlayer.mode = 'locomotion';
-      } else {
-        this.screenMessages.add(
-          `MM Load Failed · ${formatMotionAssetLabel(wantedDbPath)}`,
-          {
-            key: 'mm_error',
-            duration: 12,
-            severity: 'error',
-            detail:
-              reason instanceof Error ? reason.message : 'Network or asset error',
-          },
-        );
-      }
-      this.rebuildAndNotifySnapshot();
-    };
-
-    void this.loadMotionMatchingForRuntime(runtime, wantedDbPath).catch(
-      (err) => {
-        if (this.isDisposed || runtime.isDisposed || isAbortError(err)) {
-          return;
-        }
-        if (wantedDbPath === DEFAULT_MOTION_MATCHING_DB_PATH) {
-          void this.loadMotionMatchingForRuntime(
-            runtime,
-            FALLBACK_MOTION_MATCHING_DB_PATH,
-          ).catch((err2) => {
-            if (this.isDisposed || runtime.isDisposed || isAbortError(err2)) {
-              return;
-            }
-            void this.loadMotionMatchingForRuntime(
-              runtime,
-              SECONDARY_FALLBACK_MM_PATH,
-            ).catch(showFinalLoadFailure);
-          });
-        } else {
-          showFinalLoadFailure(err);
-        }
-      },
-    );
-  }
-
-  private async mountLegacyPlaygroundCharacter(
-    asset: DojoCharacterAsset,
-    options: { autoloadMotionDb?: boolean; autoloadBlueprint?: boolean } = {},
-  ): Promise<void> {
-    if (!this.legacyPhysics) {
-      disposeCharacterAsset(asset);
-      return;
-    }
-    const autoloadMotionDb = options.autoloadMotionDb ?? true;
-    const autoloadBlueprint = options.autoloadBlueprint ?? true;
-
-    const prev = this.legacyPlayerRuntime;
-    const prevMode = prev?.animPlayer.mode ?? 'motion_matching';
-    const prevOverrides = prev?.motionMatcher.overrides;
-    const prevBpPath = prev?.activeBlueprintPath || DEFAULT_ANIM_BLUEPRINT_PATH;
-    const prevMotionPath =
-      prev?.activeMotionDbPath || DEFAULT_MOTION_MATCHING_DB_PATH;
-    const prevCC = prev?.characterController ?? null;
-
-    if (prev) {
-      prev.dispose();
-      this.legacyPlayerRuntime = null;
-    }
-
-    const cc = prevCC ?? new CharacterController(this.legacyPhysics);
-    cc.teleport(0, 0.05, 0);
-    cc.quaternion.identity();
-
-    let bpDoc: AnimBlueprintDoc | undefined;
-    if (autoloadBlueprint && prevBpPath) {
-      try {
-        bpDoc = await this.loadCachedBlueprintDoc(
-          prevBpPath,
-          this.disposeAbortController.signal,
-        );
-      } catch {
-        bpDoc = undefined;
-      }
-      if (this.isDisposed) {
-        disposeCharacterAsset(asset);
-        return;
-      }
-    }
-
-    const cachedBundle =
-      autoloadMotionDb && prevMotionPath
-        ? this.resolveCachedMotionBundle(prevMotionPath, asset.skeleton)
-        : null;
-
-    const runtime = new PlayerSimulationRuntime({
-      physics: this.legacyPhysics,
-      characterController: cc,
-      skeleton: asset.skeleton,
-      characterAsset: asset,
-      ownsCharacterAsset: true,
-      mountScene: this.scene,
-      initialBlueprintDoc: bpDoc,
-      initialBlueprintPath: prevBpPath,
-      initialMotionBundle: cachedBundle,
-      initialMotionAssetPath: prevMotionPath,
-      initialAnimMode: prevMode,
-      showMesh: this.debugFlags.showMesh,
-      lfpUniforms: this.lfpUniforms,
-      notifyCallbacks: this.createNotifyCallbacks(() => this.lightning),
-      initialMmOverrides: prevOverrides,
-    });
-    this.legacyPlayerRuntime = runtime;
-    this.springArm.snapToTarget(cc.position, { yaw: Math.PI, pitch: 0.34 });
-
-    if (autoloadMotionDb && prevMotionPath && !cachedBundle) {
-      this.triggerMotionDbLoadForRuntime(runtime, prevMotionPath);
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  private readonly onKeyDown = (e: KeyboardEvent) => {
-    if (e.metaKey) {
-      return;
-    }
-    if (
-      e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLSelectElement ||
-      e.target instanceof HTMLTextAreaElement ||
-      (e.target instanceof HTMLElement && e.target.isContentEditable)
     ) {
-      return;
-    }
-    const code = e.code;
-
-    if (this.workspaceMode === 'script_editor') {
-      return;
-    }
-
-    if (this.isPlayerControlActive()) {
-      const isCtrlKey = code === 'ControlLeft' || code === 'ControlRight';
-      const isPlaygroundCtrlMoveKey =
-        isCtrlKey ||
-        code === 'KeyW' ||
-        code === 'KeyA' ||
-        code === 'KeyS' ||
-        code === 'KeyD' ||
-        code === 'ArrowUp' ||
-        code === 'ArrowDown' ||
-        code === 'ArrowLeft' ||
-        code === 'ArrowRight' ||
-        code === 'ShiftLeft' ||
-        code === 'ShiftRight' ||
-        code === 'AltLeft' ||
-        code === 'AltRight';
-      if (e.ctrlKey) {
-        if (!isPlaygroundCtrlMoveKey) {
-          return;
-        }
-        if (!isCtrlKey) {
-          e.preventDefault();
-        }
-      }
-      if (!this.keysDown.has(code)) {
-        this.keysJustPressed.add(code);
-      }
-      this.keysDown.add(code);
-      const runtime = this.getActivePlayerRuntime();
-      if (code === 'Space') {
-        e.preventDefault();
-        runtime?.requestJump();
-      } else if (code === 'KeyC' && !e.repeat) {
-        if (runtime) {
-          runtime.isCrouching = !runtime.isCrouching;
-          this.rebuildAndNotifySnapshot();
-        }
-      } else if (code === 'KeyT' && !e.repeat) {
-        this.toggleRotationMode();
-      } else if (code === 'KeyF' || code === 'KeyJ') {
-        if (runtime) {
-          runtime.attackQueued = true;
-        }
-      } else if (code === 'KeyP') {
-        this.togglePause();
-      } else if (code === 'BracketRight' && this.paused) {
-        this.stepSingleFrame();
-      }
-    } else if (this.isInSceneWorldMode()) {
       const session = this.getActiveSceneSession();
-      if (session && session.playState !== 'edit') {
-        if (!this.keysDown.has(code)) {
-          this.keysJustPressed.add(code);
-        }
-        this.keysDown.add(code);
-        return;
-      }
-      if (e.ctrlKey) return;
-      if (code === 'KeyF' && session) {
-        e.preventDefault();
-        if (session.selectedEntityId) {
-          this.focusSceneEntity(session.id, session.selectedEntityId);
-        } else {
-          session.editWorld.editorCamera.reset();
-        }
-      }
-    } else {
-      if (e.ctrlKey) {
-        return;
-      }
-      if (code === 'KeyF') {
-        e.preventDefault();
-        this.resetPreviewCamera();
-      } else if (
-        this.workspaceMode === 'anim_editor' ||
-        this.workspaceMode === 'motion_db_editor'
-      ) {
-        if (code === 'Space') {
-          e.preventDefault();
-          this.togglePause();
-        } else if (code === 'ArrowRight') {
-          e.preventDefault();
-          this.stepEditorFrames(1);
-        } else if (code === 'ArrowLeft') {
-          e.preventDefault();
-          this.stepEditorFrames(-1);
-        }
-      }
-    }
-  };
-
-  private readonly onKeyUp = (e: KeyboardEvent) => {
-    this.keysDown.delete(e.code);
-  };
-
-  private readonly onWindowBlur = () => {
-    this.keysDown.clear();
-    this.clearVirtualMoveInput();
-    if (this.rmbTargetLockHeld) {
-      this.rmbTargetLockHeld = false;
-      this.syncPointerLockScreenMessage();
-      this.rebuildAndNotifySnapshot();
-    }
-  };
-
-  private readonly onResize = () => {
-    if (!this.hostContainer) return;
-    this.resizeToContainer(this.hostContainer);
-  };
-
-  private readonly onCanvasClick = (e: MouseEvent) => {
-    const runtime = this.getActivePlayerRuntime();
-    if (
-      runtime &&
-      this.isPlayerControlActive() &&
-      this.springArm.isPointerLocked &&
-      e.button === 0 &&
-      !e.altKey &&
-      runtime.animPlayer.mode === 'locomotion'
-    ) {
-      runtime.attackQueued = true;
-    }
-  };
-
-  private readonly onViewportContextRestored = () => {
-    for (const session of this.sceneSessions.values()) {
-      session.editWorld.invalidateEditShadows();
-    }
-  };
-
-  private bindInputEvents(): void {
-    this.renderer.domElement.addEventListener(
-      'webglcontextrestored',
-      this.onViewportContextRestored,
-    );
-    window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
-    window.addEventListener('blur', this.onWindowBlur);
-    window.addEventListener('resize', this.onResize);
-    this.renderer.domElement.addEventListener('mousedown', this.onCanvasClick);
-  }
-
-  public dispose(): void {
-    this.isDisposed = true;
-    this.unsubscribeAssetChanges?.();
-    this.unsubscribeAssetChanges = null;
-    this.modelLoadAbortController?.abort();
-    this.modelLoadAbortController = null;
-    this.disposeAbortController.abort();
-    cancelAnimationFrame(this.rafId);
-    this.renderer.domElement.removeEventListener(
-      'webglcontextrestored',
-      this.onViewportContextRestored,
-    );
-    window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
-    window.removeEventListener('blur', this.onWindowBlur);
-    window.removeEventListener('resize', this.onResize);
-    this.renderer.domElement.removeEventListener(
-      'mousedown',
-      this.onCanvasClick,
-    );
-    for (const id of Array.from(this.sceneSessions.keys())) {
-      this.releaseSceneSession(id);
-    }
-    this.legacyPlayerRuntime?.dispose();
-    this.legacyPlayerRuntime = null;
-    this.legacyPhysics?.dispose();
-    this.legacyPhysics = null;
-    this.previewScene.dispose();
-    this.springArm.dispose();
-    this.lightning.dispose();
-    this.lfpPipeline.dispose();
-    this.skyRig?.dispose();
-    this.skyRig = null;
-    this.renderer.dispose();
-    if (this.resizeObserver) {
-      this.resizeObserver.disconnect();
-      this.resizeObserver = null;
-    }
-    if (this.renderer.domElement.parentElement) {
-      this.renderer.domElement.parentElement.removeChild(
-        this.renderer.domElement,
+      const target = session && session.playState !== 'edit' ? 'pie' : 'edit';
+      host.setActiveViewport(target, session?.id ?? '');
+    } else if (this.workspaceMode === 'playground') {
+      host.setActiveViewport('pie', this.activeSceneSessionId ?? 'playground');
+    } else if (this.workspaceMode !== 'script_editor') {
+      host.setActiveViewport(
+        'preview',
+        this.activePreviewOwnerId ?? this.workspaceMode,
       );
     }
-    this.hostContainer = null;
   }
 
-  // ==================== Main Frame Loop ====================
-
-  private readonly tick = (now: number) => {
-    if (this.isDisposed) return;
-    this.rafId = requestAnimationFrame(this.tick);
-
-    const frameStart = performance.now();
-    const rawDt = Math.min(0.05, Math.max(0, (now - this.lastTimestamp) / 1000));
-    this.lastTimestamp = now;
-
-    if (this.screenMessages.tick(rawDt)) {
-      this.rebuildAndNotifySnapshot();
-    }
-
-    this.fpsAccumulator += rawDt;
-    this.fpsFrames += 1;
-    if (this.fpsAccumulator >= 0.4) {
-      this.currentFps = Math.round(this.fpsFrames / this.fpsAccumulator);
-      this.reportedFrameMs = Number(
-        (this.frameTimeAccumulator / Math.max(1, this.fpsFrames)).toFixed(2),
-      );
-      this.fpsAccumulator = 0;
-      this.fpsFrames = 0;
-      this.frameTimeAccumulator = 0;
-    }
-
-    if (this.workspaceMode === 'script_editor') {
-      // No 3D rendering required while editing TypeScript source code
-    } else if (this.isInSceneWorldMode()) {
-      this.tickActiveSceneWorld(rawDt);
-    } else if (this.isInPreviewMode()) {
-      // Isolated Preview Scene loop (Playground world is frozen & untouched)
-      this.previewScene.update(rawDt, {
-        showMesh: this.debugFlags.showMesh,
-        showSkeleton: this.debugFlags.showSkeleton,
-        showJointAxes: this.debugFlags.showJointAxes,
-        showSockets: this.debugFlags.showSockets,
-        showRootMotionTrail: this.debugFlags.showRootMotionTrail,
-      });
-      this.lfpPipeline.render(
-        this.previewScene.scene,
-        this.previewScene.camera,
-        this.previewScene.debugDraw.lineSegments,
-      );
-    } else {
-      // Legacy Playground Game World loop
-      let simDt = 0;
-      if (!this.paused) {
-        simDt = rawDt * this.timeScale;
-      } else if (this.pendingStepFrames > 0) {
-        simDt = (1 / 60) * this.timeScale;
-        this.pendingStepFrames -= 1;
-      }
-
-      this.debugDraw.clear();
-
-      if (this.legacyPlayerRuntime && !this.legacyPlayerRuntime.isDisposed) {
-        this.stepPlayerRuntimeWithCamera(
-          this.legacyPlayerRuntime,
-          simDt,
-          rawDt,
-          undefined,
-          true,
-        );
-      }
-
-      if (simDt > 0) {
-        this.lightning.update(simDt);
-      }
-
-      this.debugDraw.flush();
-      if (this.skyRig) {
-        this.skyRig.dome.position.copy(this.springArm.camera.position);
-      }
-      this.lfpPipeline.render(
-        this.scene,
-        this.springArm.camera,
-        this.debugDraw.lineSegments,
-      );
-    }
-
-    this.keysJustPressed.clear();
-
-    this.lastFrameMs = performance.now() - frameStart;
-    this.frameTimeAccumulator += this.lastFrameMs;
-    this.uiNotifyTimer += rawDt;
-    const notifyInterval = this.workspaceMode === 'anim_editor' ? 0.016 : 0.05;
-    if (this.uiNotifyTimer >= notifyInterval) {
-      this.uiNotifyTimer = 0;
-      this.rebuildAndNotifySnapshot();
-    }
-  };
-
-  private fillPlayerStepInput(
-    simDt: number,
-    runtime: PlayerSimulationRuntime,
-  ): PlayerStepInput {
-    this.springArm.getPlanarBasis(_camForward, _camRight);
-    _moveInput.set(0, 0, 0);
-    let inputMagnitude = 0;
-    if (this.virtualMoveActive) {
-      _moveInput
-        .copy(_camRight)
-        .multiplyScalar(this.virtualMoveX)
-        .addScaledVector(_camForward, this.virtualMoveY);
-      inputMagnitude = Math.min(1, _moveInput.length());
-    } else {
-      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) {
-        _moveInput.add(_camForward);
-      }
-      if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) {
-        _moveInput.sub(_camForward);
-      }
-      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) {
-        _moveInput.add(_camRight);
-      }
-      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) {
-        _moveInput.sub(_camRight);
-      }
-      inputMagnitude = Math.min(1, _moveInput.length());
-    }
-
-    const inp = this.playerStepInputScratch;
-    inp.simDt = simDt;
-    inp.moveInputDir = _moveInput;
-    inp.inputMagnitude = inputMagnitude;
-    inp.cameraYawRad = this.springArm.yaw;
-    inp.effectiveRotationMode = this.getEffectiveRotationMode(runtime);
-    inp.analogGait = this.virtualMoveActive ? this.virtualMoveGait : null;
-    inp.rawSprintHeld =
-      this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
-    inp.rawWalkHeld =
-      this.keysDown.has('AltLeft') || this.keysDown.has('AltRight');
-    inp.rawCrouchHeld =
-      this.keysDown.has('ControlLeft') || this.keysDown.has('ControlRight');
-    return inp;
-  }
-
-  private stepPlayerRuntimeWithCamera(
-    runtime: PlayerSimulationRuntime,
-    simDt: number,
-    rawDt: number,
-    outTriggerEvents?: TriggerOverlapEvent[],
-    updateLegacyShadowFrustum = false,
-  ): void {
-    runtime.syncDebugEvalFlags(
-      this.debugFlags.showIKRays,
-      this.debugFlags.showFootLockDebug,
-    );
-    const stepInput = this.fillPlayerStepInput(simDt, runtime);
-    runtime.step(stepInput, outTriggerEvents);
-
-    if (updateLegacyShadowFrustum) {
-      this.updateShadowFrustum(runtime.characterController.position);
-    }
-
-    this.springArm.update(
-      rawDt,
-      runtime.characterController.position,
-      runtime.physics,
-      runtime.characterController.collider,
-    );
-
-    runtime.emitDebugVisuals(this.debugDraw, this.debugFlags);
-  }
-
-  private updateShadowFrustum(focusPos: THREE.Vector3): void {
-    if (!this.mainDirLight) return;
-    const mapWidth = this.mainDirLight.shadow.mapSize.width || 2048;
-    const worldUnitsPerTexel = (SHADOW_FRUSTUM_HALF_EXTENT * 2) / mapWidth;
-
-    const lx =
-      Math.round(focusPos.dot(_lightRight) / worldUnitsPerTexel) *
-      worldUnitsPerTexel;
-    const ly =
-      Math.round(focusPos.dot(_lightUp) / worldUnitsPerTexel) *
-      worldUnitsPerTexel;
-    const lz =
-      Math.round(focusPos.dot(_lightForward) / worldUnitsPerTexel) *
-      worldUnitsPerTexel;
-
-    _snappedShadowTarget
-      .set(0, 0, 0)
-      .addScaledVector(_lightRight, lx)
-      .addScaledVector(_lightUp, ly)
-      .addScaledVector(_lightForward, lz);
-
-    this.mainDirLight.target.position.copy(_snappedShadowTarget);
-    this.mainDirLight.position.copy(_snappedShadowTarget).add(_keyLightOffset);
-    this.mainDirLight.target.updateMatrixWorld();
-    this.mainDirLight.updateMatrixWorld();
-  }
-
-  // ==================== Scene & Prefab Multi-World Sessions (Edit + PIE) ====================
+  // ==================== Scene & Prefab Sessions ====================
 
   public getActiveSceneSession(): SceneSession | null {
     if (!this.activeSceneSessionId) return null;
@@ -1558,143 +781,95 @@ export class DojoEngine {
     return this.sceneSessions.get(sessionId) ?? null;
   }
 
-  public getActiveWorld(): DojoWorld | null {
-    const session = this.getActiveSceneSession();
-    if (!session) return null;
-    return session.pieWorld ?? session.editWorld;
-  }
-
-  public getCanvasElement(): HTMLCanvasElement {
-    return this.renderer.domElement;
-  }
-
   public async openSceneSession(
     sessionId: string,
     kind: 'scene' | 'prefab',
     doc: SceneDocument,
-    gizmoCallbacks?: ViewportToolsCallbacks,
+    callbacks?: {
+      onTransformPreview?: (
+        entityId: string,
+        transform: EntityTransformDoc,
+      ) => void;
+      onTransformCommit?: (
+        entityId: string,
+        before: EntityTransformDoc,
+        after: EntityTransformDoc,
+      ) => void;
+    },
   ): Promise<SceneSession> {
-    let session = this.sceneSessions.get(sessionId);
-    if (!session) {
-      const aspect =
-        Math.max(1, this.lastViewportW) / Math.max(1, this.lastViewportH);
-      const editWorld = new DojoWorld({
-        mode: 'edit',
-        aspect,
-        renderer: this.renderer,
-        lfpUniforms: this.lfpUniforms,
-        studioBackdrop: kind === 'prefab',
-        prefabLookup: dojoAssetManager.getCachedPrefabDoc,
-        scriptResolver: (p) => scriptRegistry.getCached(p),
-        modelLoader: (p) => dojoAssetManager.loadModel(p),
-        inputApi: this.scriptInputApi,
-      });
-      if (kind === 'prefab') {
-        editWorld.editorCamera.distance = 5.5;
-        editWorld.editorCamera.pitch = 0.32;
-        editWorld.editorCamera.yaw = 0.52;
-        editWorld.editorCamera.target.set(0, 0.9, 0);
-        editWorld.editorCamera.syncFromOrbit();
-      } else {
-        editWorld.editorCamera.distance = 13.5;
-        editWorld.editorCamera.pitch = 0.44;
-        editWorld.editorCamera.yaw = 0.58;
-        editWorld.editorCamera.target.set(0, 1.0, 1.5);
-        editWorld.editorCamera.syncFromOrbit();
-      }
+    await dojoAssetManager.preloadAllPrefabs().catch(() => {});
+    const cloned = cloneSceneDoc(doc);
+    const { entities, hasPlayer } = buildSessionEntities(cloned);
+    const lfpStyle: LFPStyleSettings = {
+      ...DEFAULT_LFP_STYLE_SETTINGS,
+      ...(cloned.worldSettings?.lfpStyle ?? {}),
+    };
 
-      const viewportTools = new ViewportTools(gizmoCallbacks);
-      viewportTools.setMode(this.gizmoMode);
-      viewportTools.setSpace(this.gizmoSpace);
-      viewportTools.setSnapEnabled(this.gizmoSnapEnabled);
+    const existing = this.sceneSessions.get(sessionId);
+    const session: SceneSession = {
+      id: sessionId,
+      kind,
+      doc: cloned,
+      entities,
+      playState: existing?.playState ?? 'edit',
+      selectedEntityId: existing?.selectedEntityId ?? null,
+      hasPlayer,
+      pieElapsedTime: existing?.pieElapsedTime ?? 0,
+      lfpStyle,
+      onTransformPreview: callbacks?.onTransformPreview,
+      onTransformCommit: callbacks?.onTransformCommit,
+    };
 
-      session = {
-        id: sessionId,
-        kind,
-        editWorld,
-        pieWorld: null,
-        piePlayer: null,
-        viewportTools,
-        playState: 'edit',
-        selectedEntityId: null,
-        pieTransitionSeq: 0,
-        pieInitAbortController: null,
-      };
-      this.sceneSessions.set(sessionId, session);
+    this.sceneSessions.set(sessionId, session);
+    if (kind === 'prefab') {
+      this.wasmHost?.registerPrefab(sessionId, cloned);
     }
-
-    await dojoAssetManager.preloadAllPrefabs();
-    const scriptPaths = new Set<string>(scriptRegistry.listKnownPaths());
-    for (const e of doc.entities) {
-      for (const c of e.components) {
-        if (c.type === 'script' && c.script) {
-          scriptPaths.add(c.script);
-        }
-      }
+    this.wasmHost?.loadScene(sessionId, cloned);
+    if (this.activeSceneSessionId === sessionId) {
+      this.wasmHost?.setLfpStyle(lfpStyle);
     }
-    if (scriptPaths.size > 0) {
-      await scriptRegistry.preloadAll(Array.from(scriptPaths));
-    }
-
-    await session.editWorld.loadScene(doc);
-    if (session.selectedEntityId) {
-      session.editWorld.selectedEntityId = session.selectedEntityId;
-      session.viewportTools.attachEntity(session.selectedEntityId);
-    }
-    this.syncActiveLfpUniforms();
     this.rebuildAndNotifySnapshot();
     return session;
   }
 
   public activateSceneSession(
     sessionId: string,
-    mode: 'scene_editor' | 'prefab_editor',
+    workspaceMode: WorkspaceMode = 'scene_editor',
   ): void {
-    // Disable edit camera/gizmo on outgoing session
-    const prev = this.getActiveSceneSession();
-    if (prev && prev.id !== sessionId) {
-      prev.editWorld.editorCamera.enabled = false;
-      prev.editWorld.editorCamera.unbind();
-      prev.viewportTools.unbind();
-      if (prev.pieWorld) {
-        prev.pieWorld.editorCamera.enabled = false;
-        prev.pieWorld.editorCamera.unbind();
-      }
-    }
-
     this.activeSceneSessionId = sessionId;
-    this.workspaceMode = mode;
-    this.keysDown.clear();
-    this.previewScene.cameraEnabled = false;
-
+    this.workspaceMode = workspaceMode;
     const session = this.sceneSessions.get(sessionId);
     if (session) {
-      this.syncSceneSessionInputRouting(session);
+      this.wasmHost?.loadScene(session.id, session.doc);
+      this.wasmHost?.setLfpStyle(session.lfpStyle);
+      this.wasmHost?.selectEntity(session.id, session.selectedEntityId);
+      this.wasmHost?.setGizmoMode(this.gizmoMode);
+      this.wasmHost?.setGizmoSpace(this.gizmoSpace);
+      this.wasmHost?.setGizmoSnap(this.gizmoSnap);
+      this.wasmHost?.setActiveViewport(
+        session.playState === 'edit' ? 'edit' : 'pie',
+        session.id,
+      );
     }
-    this.syncActiveLfpUniforms();
     this.rebuildAndNotifySnapshot();
   }
 
   public deactivateSceneSession(sessionId: string): void {
     const session = this.sceneSessions.get(sessionId);
-    if (!session) return;
-    session.editWorld.editorCamera.enabled = false;
-    session.editWorld.editorCamera.unbind();
-    session.viewportTools.unbind();
-    if (session.pieWorld) {
-      session.pieWorld.editorCamera.enabled = false;
-      session.pieWorld.editorCamera.unbind();
+    if (session && session.playState !== 'edit') {
+      this.exitPlayMode(sessionId);
     }
+    if (this.activeSceneSessionId === sessionId) {
+      this.activeSceneSessionId = null;
+    }
+    this.rebuildAndNotifySnapshot();
   }
 
   public releaseSceneSession(sessionId: string): void {
     const session = this.sceneSessions.get(sessionId);
-    if (!session) return;
-    if (session.playState !== 'edit' || session.pieInitAbortController) {
-      this.exitPlayMode(sessionId);
+    if (session && session.playState !== 'edit') {
+      this.wasmHost?.exitPlayMode(sessionId);
     }
-    session.viewportTools.unbind();
-    session.editWorld.dispose();
     this.sceneSessions.delete(sessionId);
     if (this.activeSceneSessionId === sessionId) {
       this.activeSceneSessionId = null;
@@ -1708,17 +883,25 @@ export class DojoEngine {
   ): Promise<void> {
     const session = this.sceneSessions.get(sessionId);
     if (!session) return;
-    const prevSelected = session.selectedEntityId;
-    session.viewportTools.attachEntity(null);
-    await session.editWorld.loadScene(doc);
-    if (prevSelected && session.editWorld.getEntity(prevSelected)) {
-      session.editWorld.selectedEntityId = prevSelected;
-      session.viewportTools.attachEntity(prevSelected);
-    } else {
-      session.selectedEntityId = null;
-      session.editWorld.selectedEntityId = null;
+    const cloned = cloneSceneDoc(doc);
+    const { entities, hasPlayer } = buildSessionEntities(cloned);
+    session.doc = cloned;
+    session.entities = entities;
+    session.hasPlayer = hasPlayer;
+    if (cloned.worldSettings?.lfpStyle) {
+      session.lfpStyle = {
+        ...DEFAULT_LFP_STYLE_SETTINGS,
+        ...cloned.worldSettings.lfpStyle,
+      };
     }
-    this.syncActiveLfpUniforms();
+    if (session.kind === 'prefab') {
+      this.wasmHost?.registerPrefab(sessionId, cloned);
+    }
+    this.wasmHost?.loadScene(sessionId, cloned);
+    if (this.activeSceneSessionId === sessionId) {
+      this.wasmHost?.setLfpStyle(session.lfpStyle);
+      this.wasmHost?.selectEntity(sessionId, session.selectedEntityId);
+    }
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1729,45 +912,99 @@ export class DojoEngine {
     const session = this.sceneSessions.get(sessionId);
     if (!session) return;
     session.selectedEntityId = entityId;
-    session.editWorld.selectedEntityId = entityId;
-    if (session.playState === 'edit') {
-      session.viewportTools.attachEntity(entityId);
-    }
+    this.wasmHost?.selectEntity(sessionId, entityId);
+    this.rebuildAndNotifySnapshot();
   }
 
-  public focusSceneEntity(sessionId: string, entityId: string): void {
+  public applySceneEntityTransform(
+    sessionId: string,
+    entityId: string,
+    transform: EntityTransformDoc,
+  ): void {
     const session = this.sceneSessions.get(sessionId);
-    if (!session) return;
-    const world = session.pieWorld ?? session.editWorld;
-    const bounds = world.getEntityBounds(entityId);
-    if (!bounds) return;
-    const center = new THREE.Vector3();
-    const size = new THREE.Vector3();
-    bounds.getCenter(center);
-    bounds.getSize(size);
-    const radius = Math.max(0.8, size.length() * 0.6);
-    world.editorCamera.focusOn(center, Math.max(2.6, radius * 2.1));
+    if (session) {
+      const ent = session.entities.find((e) => e.id === entityId);
+      if (ent) {
+        ent.transform = {
+          position: [...transform.position] as [number, number, number],
+          rotation: [...transform.rotation] as [number, number, number],
+          scale: [...transform.scale] as [number, number, number],
+        };
+      }
+      const docEnt = session.doc.entities.find((e) => e.id === entityId);
+      if (docEnt) {
+        docEnt.transform = {
+          position: [...transform.position] as [number, number, number],
+          rotation: [...transform.rotation] as [number, number, number],
+          scale: [...transform.scale] as [number, number, number],
+        };
+      }
+    }
+    this.wasmHost?.applyEntityTransform(sessionId, entityId, transform);
   }
 
-  public resetSceneCamera(sessionId?: string): void {
-    const session = sessionId
-      ? this.sceneSessions.get(sessionId)
-      : this.getActiveSceneSession();
-    if (!session) return;
-    if (session.playState !== 'edit' && session.piePlayer) {
-      this.springArm.yaw = Math.PI;
-      this.springArm.pitch = 0.34;
-      return;
+  public applySceneWorldSettings(
+    sessionId: string,
+    worldSettings: Partial<WorldSettingsDoc>,
+  ): void {
+    const session = this.sceneSessions.get(sessionId);
+    if (session) {
+      session.doc = {
+        ...session.doc,
+        worldSettings: {
+          ...(session.doc.worldSettings ?? createDefaultWorldSettings()),
+          ...worldSettings,
+        },
+      };
+      if (worldSettings.lfpStyle) {
+        session.lfpStyle = {
+          ...session.lfpStyle,
+          ...worldSettings.lfpStyle,
+        };
+        this.wasmHost?.setLfpStyle(session.lfpStyle);
+      }
     }
-    const world = session.pieWorld ?? session.editWorld;
-    world.editorCamera.reset();
+    this.rebuildAndNotifySnapshot();
   }
+
+  public focusSceneEntity(_sessionId: string, entityId: string): void {
+    this.wasmHost?.focusEntity(entityId);
+  }
+
+  public async pickSceneEntities(
+    _sessionId: string,
+    ndcX: number,
+    ndcY: number,
+  ): Promise<PickCandidate[]> {
+    if (!this.wasmHost) return [];
+    return this.wasmHost.pickEntity(ndcX, ndcY);
+  }
+
+  public async pickSceneEntity(
+    sessionId: string,
+    ndcX: number,
+    ndcY: number,
+  ): Promise<string | null> {
+    const candidates = await this.pickSceneEntities(sessionId, ndcX, ndcY);
+    return candidates.length > 0 ? candidates[0].entityId : null;
+  }
+
+  public raycastSceneDropPoint(
+    _sessionId: string,
+    ndcX: number,
+    ndcY: number,
+  ): { x: number; y: number; z: number } {
+    // Deterministic ground-plane placement heuristic in pure TS (centered near origin)
+    const x = Math.max(-20, Math.min(20, ndcX * 6));
+    const z = Math.max(-20, Math.min(20, -ndcY * 6));
+    return { x, y: 0, z };
+  }
+
+  // ==================== Gizmos & Camera ====================
 
   public setGizmoMode(mode: GizmoMode): void {
     this.gizmoMode = mode;
-    for (const s of this.sceneSessions.values()) {
-      s.viewportTools.setMode(mode);
-    }
+    this.wasmHost?.setGizmoMode(mode);
   }
 
   public getGizmoMode(): GizmoMode {
@@ -1776,9 +1013,7 @@ export class DojoEngine {
 
   public setGizmoSpace(space: GizmoSpace): void {
     this.gizmoSpace = space;
-    for (const s of this.sceneSessions.values()) {
-      s.viewportTools.setSpace(space);
-    }
+    this.wasmHost?.setGizmoSpace(space);
   }
 
   public getGizmoSpace(): GizmoSpace {
@@ -1786,652 +1021,452 @@ export class DojoEngine {
   }
 
   public setGizmoSnap(enabled: boolean): void {
-    this.gizmoSnapEnabled = enabled;
-    for (const s of this.sceneSessions.values()) {
-      s.viewportTools.setSnapEnabled(enabled);
-    }
+    this.gizmoSnap = enabled;
+    this.wasmHost?.setGizmoSnap(enabled);
   }
 
   public isGizmoSnapEnabled(): boolean {
-    return this.gizmoSnapEnabled;
+    return this.gizmoSnap;
   }
 
+  public isGizmoDragging(): boolean {
+    return this.gizmoDragging || this.gizmoJustEndedDrag;
+  }
+
+  public setGizmoDragging(dragging: boolean): void {
+    this.gizmoDragging = dragging;
+    if (dragging) {
+      this.gizmoJustEndedDrag = false;
+    }
+  }
+
+  public endGizmoDrag(): void {
+    if (!this.gizmoDragging) return;
+    this.gizmoDragging = false;
+    this.gizmoJustEndedDrag = true;
+    setTimeout(() => {
+      this.gizmoJustEndedDrag = false;
+    }, 0);
+  }
+
+  public getGizmoHoveredAxis(): string | null {
+    return this.gizmoHoveredAxis;
+  }
+
+  public hitTestGizmo(ndcX: number, ndcY: number): string | null {
+    return this.wasmHost?.hitTestGizmo(ndcX, ndcY) ?? null;
+  }
+
+  public beginTouchGizmoTransform(
+    clientX: number,
+    clientY: number,
+  ): TouchGizmoDrag | null {
+    const host = this.wasmHost;
+    const targetEl = this.viewportHostEl ?? this.getCanvasElement();
+    if (!host || !targetEl || this.gizmoMode === 'select') return null;
+    const toNdc = (cx: number, cy: number) => {
+      const rect = targetEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      return {
+        x: ((cx - rect.left) / rect.width) * 2 - 1,
+        y: 1 - ((cy - rect.top) / rect.height) * 2,
+      };
+    };
+    const startNdc = toNdc(clientX, clientY);
+    if (!startNdc) return null;
+    const axis = host.hitTestGizmo(startNdc.x, startNdc.y);
+    if (!axis) return null;
+
+    this.setGizmoDragging(true);
+    host.gizmoPointerDown(startNdc.x, startNdc.y);
+    let finished = false;
+    return {
+      move: (cx: number, cy: number) => {
+        if (finished) return;
+        const p = toNdc(cx, cy);
+        if (p) host.gizmoPointerMove(p.x, p.y);
+      },
+      finish: (cancelled: boolean) => {
+        if (finished) return;
+        finished = true;
+        if (cancelled) {
+          host.gizmoPointerCancel();
+        } else {
+          host.gizmoPointerUp();
+        }
+        this.endGizmoDrag();
+      },
+    };
+  }
+
+  public setEditorCameraInteracting(interacting: boolean): void {
+    this.editorCameraInteracting = interacting;
+  }
+
+  public isEditorCameraInteracting(): boolean {
+    return this.editorCameraInteracting;
+  }
+
+  public orbitEditorCamera(dx: number, dy: number): void {
+    this.wasmHost?.orbit(-dx * 0.006, dy * 0.006);
+  }
+
+  public panDollyEditorCamera(
+    dx: number,
+    dy: number,
+    factor: number,
+    _viewportHeight: number,
+  ): void {
+    if (dx !== 0 || dy !== 0) {
+      this.wasmHost?.pan(dx, dy);
+    }
+    if (Number.isFinite(factor) && Math.abs(factor - 1) > 1e-4) {
+      this.wasmHost?.zoom((factor - 1) * 400);
+    }
+  }
+
+  public resetSceneCamera(_sessionId?: string): void {
+    this.wasmHost?.resetCamera();
+  }
+
+  public resetPreviewCamera(_distance?: number, _pitch?: number): void {
+    this.wasmHost?.resetCamera();
+  }
+
+  public resetCamera(): void {
+    this.wasmHost?.resetCamera();
+  }
+
+  public resetCharacterPosition(): void {
+    this.wasmHost?.resetCamera();
+  }
+
+  // ==================== PIE Lifecycle ====================
+
   public async enterPlayMode(sessionId?: string): Promise<void> {
-    const session = sessionId
-      ? this.sceneSessions.get(sessionId)
-      : this.getActiveSceneSession();
+    const id = sessionId ?? this.activeSceneSessionId;
+    if (!id) return;
+    const session = this.sceneSessions.get(id);
     if (!session) return;
+
     if (session.playState === 'paused') {
       session.playState = 'playing';
       this.paused = false;
-      this.syncSceneSessionInputRouting(session);
+      this.wasmHost?.setPaused(false);
+      this.wasmHost?.setActiveViewport('pie', id);
       this.rebuildAndNotifySnapshot();
       return;
     }
-    if (session.playState === 'playing' || session.pieInitAbortController) {
-      return;
-    }
 
-    const sourceDoc = session.editWorld.getSourceDoc();
-    if (!sourceDoc) return;
-
-    const transitionSeq = ++session.pieTransitionSeq;
-    const initAbort = new AbortController();
-    session.pieInitAbortController = initAbort;
-    const onDisposeAbort = () => initAbort.abort();
-    this.disposeAbortController.signal.addEventListener(
-      'abort',
-      onDisposeAbort,
-      { once: true },
-    );
-
-    const isCancelled = () =>
-      this.isDisposed ||
-      transitionSeq !== session.pieTransitionSeq ||
-      initAbort.signal.aborted;
-
-    let pieWorld: DojoWorld | null = null;
-    let piePlayer: PlayerSimulationRuntime | null = null;
-    let loadedChar: DojoCharacterAsset | null = null;
-
-    try {
-      // Ensure prefabs and scripts (including nested prefab scripts) are up to date before PIE
-      await dojoAssetManager.preloadAllPrefabs(initAbort.signal);
-      if (isCancelled()) return;
-
-      const scriptPaths = new Set<string>(scriptRegistry.listKnownPaths());
-      for (const e of sourceDoc.entities) {
-        for (const c of e.components) {
-          if (c.type === 'script' && c.script) {
-            scriptPaths.add(c.script);
-          }
-        }
-      }
-      await scriptRegistry.preloadAll(Array.from(scriptPaths));
-      if (isCancelled()) return;
-
-      session.editWorld.editorCamera.enabled = false;
-      session.editWorld.editorCamera.unbind();
-      session.viewportTools.unbind();
-
-      const aspect =
-        Math.max(1, this.lastViewportW) / Math.max(1, this.lastViewportH);
-      pieWorld = new DojoWorld({
-        mode: 'play',
-        aspect,
-        renderer: this.renderer,
-        lfpUniforms: this.lfpUniforms,
-        studioBackdrop: session.kind === 'prefab',
-        prefabLookup: dojoAssetManager.getCachedPrefabDoc,
-        scriptResolver: (p) => scriptRegistry.getCached(p),
-        modelLoader: (p) => dojoAssetManager.loadModel(p),
-        inputApi: this.scriptInputApi,
-        skipPlayerModelLoad: true,
-      });
-      // Copy editor camera framing so non-player scenes open at the exact same vantage point
-      pieWorld.editorCamera.target.copy(session.editWorld.editorCamera.target);
-      pieWorld.editorCamera.yaw = session.editWorld.editorCamera.yaw;
-      pieWorld.editorCamera.pitch = session.editWorld.editorCamera.pitch;
-      pieWorld.editorCamera.distance = session.editWorld.editorCamera.distance;
-      pieWorld.editorCamera.syncFromOrbit();
-
-      await pieWorld.loadScene(sourceDoc);
-      if (isCancelled()) {
-        pieWorld.dispose();
-        pieWorld = null;
-        return;
-      }
-
-      // Reset all host transient input state before starting the new PIE simulation
-      this.keysDown.clear();
-      this.keysJustPressed.clear();
-      this.clearVirtualMoveInput();
-      this.rmbTargetLockHeld = false;
-      this.pendingStepFrames = 0;
-
-      // Instantiate an ephemeral PlayerSimulationRuntime ONLY if this scene has a player entity
-      const playerEntity = pieWorld.findPrimaryPlayerEntity() ?? null;
-      if (playerEntity && pieWorld.physics) {
-        const modelPath =
-          typeof playerEntity.getComponent('modelMesh')?.props?.asset === 'string'
-            ? (playerEntity.getComponent('modelMesh')!.props!.asset as string)
-            : DEFAULT_PLAYGROUND_MODEL_PATH;
-        const ccProps =
-          playerEntity.getComponent('characterController')?.props ?? {};
-        const animProps = playerEntity.getComponent('animPipeline')?.props;
-        const blueprintPath =
-          typeof animProps?.blueprintAsset === 'string'
-            ? animProps.blueprintAsset
-            : '';
-        const explicitMotionPath =
-          typeof animProps?.motionAsset === 'string'
-            ? animProps.motionAsset
-            : '';
-        const animMode: AnimGraphMode =
-          animProps?.animMode === 'motion_matching' ||
-          animProps?.animMode === 'locomotion' ||
-          animProps?.animMode === 'manual_clip'
-            ? animProps.animMode
-            : explicitMotionPath
-              ? 'motion_matching'
-              : 'locomotion';
-
-        try {
-          loadedChar = await this.loadCharacterAssetWithProgress(
-            modelPath,
-            initAbort.signal,
-          );
-        } catch (err) {
-          if (isCancelled() || isAbortError(err)) {
-            pieWorld.dispose();
-            pieWorld = null;
-            return;
-          }
-          const { message, stack } = describeConsoleError(err);
-          dojoConsole.warn('assets', 'DojoEngine', `Using a fallback mannequin in PIE: ${message}`, {
-            code: 'PLAYER_MODEL_FALLBACK', assetPath: modelPath, entityId: playerEntity.id, stack,
-          });
-          loadedChar = createProceduralMannequin();
-        }
-        if (isCancelled()) {
-          disposeCharacterAsset(loadedChar);
-          loadedChar = null;
-          pieWorld.dispose();
-          pieWorld = null;
-          return;
-        }
-
-        let bpDoc: AnimBlueprintDoc | undefined;
-        if (blueprintPath) {
-          try {
-            bpDoc = await this.loadCachedBlueprintDoc(
-              blueprintPath,
-              initAbort.signal,
-            );
-          } catch (err) {
-            if (isCancelled() || isAbortError(err)) {
-              disposeCharacterAsset(loadedChar);
-              loadedChar = null;
-              pieWorld.dispose();
-              pieWorld = null;
-              return;
-            }
-            bpDoc = undefined;
-          }
-        }
-        if (isCancelled()) {
-          disposeCharacterAsset(loadedChar);
-          loadedChar = null;
-          pieWorld.dispose();
-          pieWorld = null;
-          return;
-        }
-
-        const walkSpeed = Number(ccProps.walkSpeed ?? 2.0);
-        const runSpeed = Number(ccProps.runSpeed ?? 5.0);
-        const sprintSpeed = Number(ccProps.sprintSpeed ?? 7.0);
-        const pieCC = new CharacterController(pieWorld.physics, {
-          capsuleRadius: Number(ccProps.capsuleRadius ?? 0.32),
-          capsuleHalfHeight: Number(ccProps.capsuleHalfHeight ?? 0.58),
-          walkSpeed,
-          runSpeed,
-          jumpSpeed: Number(ccProps.jumpSpeed ?? 6.8),
-        });
-        const startPos = playerEntity.transform.getWorldPosition();
-        const startQuat = playerEntity.transform.getWorldQuaternion();
-        pieCC.teleport(startPos.x, startPos.y, startPos.z);
-        pieCC.quaternion.copy(startQuat);
-        pieWorld.physics.registerColliderEntity(
-          pieCC.collider,
-          playerEntity.id,
-          false,
-        );
-
-        const blueprintMmNode = bpDoc?.nodes.find(
-          (n) => n.type === 'motion_matching' && n.enabled,
-        );
-        const blueprintMotionPath =
-          blueprintMmNode &&
-          typeof (blueprintMmNode.params as { sourcePath?: unknown }).sourcePath ===
-            'string'
-            ? ((blueprintMmNode.params as { sourcePath: string }).sourcePath ?? '')
-            : '';
-        const effectiveMotionPath = explicitMotionPath || blueprintMotionPath;
-
-        // Read-only compiled cache hit -> 0ms instant attach on PIE Run #2+
-        const cachedBundle =
-          animMode === 'motion_matching' && effectiveMotionPath
-            ? this.resolveCachedMotionBundle(
-                effectiveMotionPath,
-                loadedChar.skeleton,
-              )
-            : null;
-
-        playerEntity.visualGroup.visible = false;
-
-        const pieWorldRef = pieWorld;
-        piePlayer = new PlayerSimulationRuntime({
-          physics: pieWorld.physics,
-          characterController: pieCC,
-          skeleton: loadedChar.skeleton,
-          characterAsset: loadedChar,
-          ownsCharacterAsset: true,
-          mountScene: pieWorld.scene,
-          playerEntity,
-          initialBlueprintDoc: bpDoc,
-          initialBlueprintPath: blueprintPath,
-          initialMotionBundle: cachedBundle,
-          initialMotionAssetPath: effectiveMotionPath,
-          initialAnimMode: animMode,
-          extractRootMotion:
-            typeof animProps?.extractRootMotion === 'boolean'
-              ? animProps.extractRootMotion
-              : true,
-          enableFootIK:
-            typeof animProps?.enableFootIK === 'boolean'
-              ? animProps.enableFootIK
-              : true,
-          enableFootLock:
-            typeof animProps?.enableFootLock === 'boolean'
-              ? animProps.enableFootLock
-              : true,
-          rotationMode:
-            animProps?.rotationMode === 'orient_to_movement' ||
-            animProps?.rotationMode === 'strafe'
-              ? animProps.rotationMode
-              : 'orient_to_movement',
-          walkSpeed,
-          runSpeed,
-          sprintSpeed,
-          showMesh: this.debugFlags.showMesh,
-          lfpUniforms: this.lfpUniforms,
-          vfxRuntime: pieWorldRef.vfx,
-          notifyCallbacks: this.createNotifyCallbacks(() =>
-            pieWorldRef.findPrimaryLightningSystem(),
-          ),
-        });
-        // Ownership transferred to piePlayer
-        loadedChar = null;
-
-        // Sync directional light shadow follow target if scene has a directional light
-        const dirLightEntity = pieWorld
-          .getEntities()
-          .find((e) => e.lightObject instanceof THREE.DirectionalLight);
-        if (dirLightEntity?.lightObject instanceof THREE.DirectionalLight) {
-          pieWorld.scene.add(dirLightEntity.lightObject.target);
-        }
-
-        // Snap SpringArmCamera cleanly to spawn so Frame 0 has zero carryover from prior PIE runs
-        const armComp =
-          playerEntity.getComponent('springArmCamera') ??
-          pieWorld
-            .getEntities()
-            .map((e) => e.getComponent('springArmCamera'))
-            .find(Boolean);
-        this.springArm.snapToTarget(startPos, {
-          yaw: Math.PI,
-          pitch: 0.34,
-          targetArmLength:
-            typeof armComp?.props?.distance === 'number'
-              ? armComp.props.distance
-              : 4.2,
-          pivotOffsetY:
-            typeof armComp?.props?.heightOffset === 'number'
-              ? armComp.props.heightOffset
-              : 1.38,
-          fov:
-            typeof armComp?.props?.fov === 'number'
-              ? armComp.props.fov
-              : 52,
-        });
-
-        // Cache miss (PIE Run #1): load Motion Matching asynchronously scoped to this piePlayer
-        if (
-          animMode === 'motion_matching' &&
-          effectiveMotionPath &&
-          !cachedBundle
-        ) {
-          this.triggerMotionDbLoadForRuntime(piePlayer, effectiveMotionPath);
-        }
-      }
-
-      session.pieWorld = pieWorld;
-      session.piePlayer = piePlayer;
-      session.playState = 'playing';
-      this.paused = false;
-      this.syncSceneSessionInputRouting(session);
-      this.syncActiveLfpUniforms();
-      dojoConsole.info('pie', 'DojoEngine', `Started Play In Editor for "${sourceDoc.name}"`);
-      this.rebuildAndNotifySnapshot();
-    } catch (err) {
-      if (loadedChar) disposeCharacterAsset(loadedChar);
-      if (piePlayer) piePlayer.dispose();
-      if (pieWorld) pieWorld.dispose();
-      if (!isAbortError(err) && !isCancelled()) {
-        const { message, stack } = describeConsoleError(err);
-        dojoConsole.error('pie', 'DojoEngine', `Could not start PIE for "${sourceDoc.name}": ${message}`, {
-          code: 'PIE_START_FAILED', assetPath: session.id, stack,
-        });
-        throw err;
-      }
-    } finally {
-      this.disposeAbortController.signal.removeEventListener(
-        'abort',
-        onDisposeAbort,
-      );
-      if (session.pieInitAbortController === initAbort) {
-        session.pieInitAbortController = null;
-      }
-    }
+    session.playState = 'playing';
+    session.pieElapsedTime = 0;
+    this.paused = false;
+    this.wasmHost?.loadScene(id, session.doc);
+    this.wasmHost?.enterPlayMode(id);
+    this.wasmHost?.setActiveViewport('pie', id);
+    this.wasmHost?.setPaused(false);
+    this.wasmHost?.setTimeScale(this.timeScale);
+    this.rebuildAndNotifySnapshot();
   }
 
   public pausePlayMode(sessionId?: string): void {
-    const session = sessionId
-      ? this.sceneSessions.get(sessionId)
-      : this.getActiveSceneSession();
+    const id = sessionId ?? this.activeSceneSessionId;
+    if (!id) return;
+    const session = this.sceneSessions.get(id);
     if (!session || session.playState !== 'playing') return;
     session.playState = 'paused';
     this.paused = true;
+    this.wasmHost?.setPaused(true);
     this.rebuildAndNotifySnapshot();
   }
 
   public stepPlayFrame(sessionId?: string): void {
-    const session = sessionId
-      ? this.sceneSessions.get(sessionId)
-      : this.getActiveSceneSession();
+    const id = sessionId ?? this.activeSceneSessionId;
+    if (!id) return;
+    const session = this.sceneSessions.get(id);
+    if (!session || session.playState === 'edit') return;
+    session.playState = 'paused';
+    session.pieElapsedTime += 1 / 60;
+    this.paused = true;
+    this.wasmHost?.setPaused(true);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public exitPlayMode(sessionId?: string): void {
+    const id = sessionId ?? this.activeSceneSessionId;
+    if (!id) return;
+    const session = this.sceneSessions.get(id);
     if (!session) return;
-    if (session.playState === 'playing') {
-      session.playState = 'paused';
-      this.paused = true;
+    session.playState = 'edit';
+    session.pieElapsedTime = 0;
+    this.paused = false;
+    this.wasmHost?.exitPlayMode(id);
+    this.wasmHost?.setActiveViewport('edit', id);
+    this.wasmHost?.setPaused(false);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  // ==================== Asset Preview Sessions ====================
+
+  public getPreviewOwnerId(): string | null {
+    return this.activePreviewOwnerId;
+  }
+
+  public activatePreviewSession(
+    ownerId: string,
+    workspaceMode: WorkspaceMode,
+  ): { resumed: boolean; restoredCamera: boolean } {
+    const resumed =
+      this.activePreviewOwnerId === ownerId &&
+      this.activePreviewMode === workspaceMode;
+    const restoredCamera = this.previewCameraOwnerSet.has(ownerId);
+
+    this.activePreviewOwnerId = ownerId;
+    this.activePreviewMode = workspaceMode;
+    this.workspaceMode = workspaceMode;
+    this.previewCameraOwnerSet.add(ownerId);
+
+    if (workspaceMode !== 'scene_editor' && workspaceMode !== 'prefab_editor' && workspaceMode !== 'script_editor') {
+      const assetKind = resolvePreviewAssetKind(workspaceMode);
+      this.wasmHost?.spawnPreview(ownerId, assetKind, ownerId);
+      this.wasmHost?.setActiveViewport('preview', ownerId);
+      this.wasmHost?.setLfpStyle(this.previewLfpSettings);
     }
-    if (session.playState === 'paused') {
-      this.pendingStepFrames += 1;
+
+    this.rebuildAndNotifySnapshot();
+    return { resumed, restoredCamera };
+  }
+
+  public releasePreviewSession(ownerId: string): void {
+    this.previewCameraOwnerSet.delete(ownerId);
+    this.wasmHost?.releasePreview(ownerId);
+    if (this.activePreviewOwnerId === ownerId) {
+      this.activePreviewOwnerId = null;
+      this.previewVfxDoc = null;
+      this.activeEditorClip = null;
       this.rebuildAndNotifySnapshot();
     }
   }
 
-  public exitPlayMode(sessionId?: string): void {
-    const session = sessionId
-      ? this.sceneSessions.get(sessionId)
-      : this.getActiveSceneSession();
-    if (!session) return;
+  // ==================== Pure-TS GLB Model Loader ====================
 
-    // Cancel any in-flight async enterPlayMode transition
-    session.pieTransitionSeq++;
-    if (session.pieInitAbortController) {
-      session.pieInitAbortController.abort();
-      session.pieInitAbortController = null;
-    }
+  public async loadModel(
+    modelPath: string,
+    onProgress?: (progress: ByteDownloadProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<DojoCharacterAsset> {
+    const buffer = await dojoAssetManager.readFileArrayBuffer(
+      modelPath,
+      onProgress,
+      signal,
+    );
+    if (signal?.aborted) throw createAbortError();
 
-    const wasActive =
-      session.playState !== 'edit' ||
-      session.pieWorld !== null ||
-      session.piePlayer !== null;
-    if (!wasActive) return;
+    const parsed = parseGlbForImport(buffer);
+    const fileName = modelPath.split('/').pop() ?? modelPath;
+    const baseName = fileName.replace(/\.(glb|gltf)$/i, '');
+    const skeleton = parsed.skeleton ?? createFallbackRootSkeleton();
 
-    this.springArm.exitPointerLock();
-    this.springArm.enabled = false;
-    this.keysDown.clear();
-    this.keysJustPressed.clear();
-    this.clearVirtualMoveInput();
-    this.rmbTargetLockHeld = false;
-    this.pendingStepFrames = 0;
-
-    this.screenMessages.remove('mm_loading');
-    this.screenMessages.remove('mm_ready');
-    this.screenMessages.remove('mm_error');
-    this.screenMessages.remove('model_loading');
-    this.screenMessages.remove('viewport_pointer_lock');
-
-    // Fully destroy ephemeral PIE player runtime & PIE world (zero carryover to next PIE run)
-    if (session.piePlayer) {
-      session.piePlayer.dispose();
-      session.piePlayer = null;
-    }
-    if (session.pieWorld) {
-      session.pieWorld.dispose();
-      session.pieWorld = null;
-    }
-    session.playState = 'edit';
-    this.paused = false;
-
-    if (this.activeSceneSessionId === session.id) {
-      this.syncSceneSessionInputRouting(session);
-    }
-    this.syncActiveLfpUniforms();
-    dojoConsole.info('pie', 'DojoEngine', 'Stopped Play In Editor and restored Edit World');
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public captureViewportScreenshot(mimeType = 'image/png'): string {
-    // Render one fresh frame synchronously so toDataURL captures the exact current state
-    if (this.isInSceneWorldMode()) {
-      const session = this.getActiveSceneSession();
-      if (session) {
-        const pieWorld = session.pieWorld;
-        if (!pieWorld) {
-          this.renderEditWorld(session.editWorld);
-        } else {
-          this.lfpPipeline.render(
-            pieWorld.scene,
-            session.piePlayer ? this.springArm.camera : pieWorld.activeCamera,
-            session.piePlayer
-              ? this.debugDraw.lineSegments
-              : pieWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
-          );
-        }
-      }
-    } else if (this.isInPreviewMode()) {
-      this.lfpPipeline.render(
-        this.previewScene.scene,
-        this.previewScene.camera,
-        this.previewScene.debugDraw.lineSegments,
-      );
-    } else {
-      this.lfpPipeline.render(
-        this.scene,
-        this.springArm.camera,
-        this.debugDraw.lineSegments,
-      );
-    }
-    return this.renderer.domElement.toDataURL(mimeType);
-  }
-
-  private syncSceneSessionInputRouting(session: SceneSession): void {
-    const canvas = this.renderer.domElement;
-    if (session.playState === 'edit') {
-      this.springArm.enabled = false;
-      if (session.pieWorld) {
-        session.pieWorld.editorCamera.enabled = false;
-        session.pieWorld.editorCamera.unbind();
-      }
-      session.editWorld.editorCamera.bind(canvas);
-      session.editWorld.editorCamera.enabled = true;
-      session.viewportTools.bind(session.editWorld, canvas);
-      session.viewportTools.attachEntity(session.selectedEntityId);
-    } else if (session.pieWorld) {
-      session.editWorld.editorCamera.enabled = false;
-      session.editWorld.editorCamera.unbind();
-      session.viewportTools.unbind();
-      if (session.piePlayer) {
-        this.springArm.enabled = true;
-        session.pieWorld.editorCamera.enabled = false;
-        session.pieWorld.editorCamera.unbind();
-      } else {
-        this.springArm.enabled = false;
-        if (session.pieWorld.activeCamera === session.pieWorld.editorCamera.camera) {
-          session.pieWorld.editorCamera.bind(canvas);
-          session.pieWorld.editorCamera.enabled = true;
-        }
-      }
-    }
-  }
-
-  private renderEditWorld(world: DojoWorld): void {
-    const shadowMap = this.renderer.shadowMap;
-    const autoUpdate = shadowMap.autoUpdate;
-    // A camera move doesn't change the light-space depth; skip the extra scene pass.
-    shadowMap.autoUpdate = autoUpdate && world.consumeEditShadowInvalidation();
+    let rawMeta: Partial<DojoModelMeta> | undefined;
     try {
-      this.lfpPipeline.render(
-        world.scene,
-        world.activeCamera,
-        world.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
+      const metaText = await dojoAssetManager.readFileText(
+        getModelMetaPath(modelPath),
+        signal,
       );
-    } finally {
-      shadowMap.autoUpdate = autoUpdate;
+      if (metaText) {
+        rawMeta = JSON.parse(metaText) as Partial<DojoModelMeta>;
+      }
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted) throw createAbortError();
+      rawMeta = undefined;
     }
+
+    const meta = rawMeta
+      ? normalizeModelMeta(rawMeta, baseName, skeleton)
+      : createDefaultModelMeta(baseName, skeleton);
+
+    const clips = parsed.animations.map((rawClip) =>
+      DojoAnimClip.fromThreeClip(rawClip, {
+        rootBoneName: meta.rootBone || 'root',
+      }),
+    );
+
+    return {
+      name: meta.name || baseName,
+      assetPath: modelPath,
+      skeleton,
+      clips,
+      meta,
+      meshSummaries: parsed.meshSummaries,
+      materialNames: parsed.materialNames,
+    };
   }
 
-  private tickActiveSceneWorld(rawDt: number): void {
-    const session = this.getActiveSceneSession();
-    if (!session) return;
-
-    if (session.playState === 'edit' || !session.pieWorld) {
-      session.editWorld.step(rawDt);
-      this.renderEditWorld(session.editWorld);
-      return;
+  public mountPreviewCharacter(
+    asset: DojoCharacterAsset,
+    preserveClip = false,
+  ): void {
+    this.previewCharacter = asset;
+    if (!preserveClip) {
+      this.activeEditorClip = null;
+      this.previewPlayTime = 0;
     }
-
-    const pieWorld = session.pieWorld;
-    let simDt = 0;
-    if (session.playState === 'playing') {
-      simDt = rawDt * this.timeScale;
-    } else if (this.pendingStepFrames > 0) {
-      simDt = (1 / 60) * this.timeScale;
-      this.pendingStepFrames -= 1;
+    const ownerId = this.activePreviewOwnerId ?? this.workspaceMode;
+    if (asset.assetPath) {
+      this.wasmHost?.spawnPreview(ownerId, 'model', asset.assetPath);
     }
-
-    if (session.piePlayer && !session.piePlayer.isDisposed && pieWorld.physics) {
-      // PIE with a player renders through the spring-arm camera, so camera-facing VFX
-      // (billboards / camera trails) must orient to that camera instead of `activeCamera`.
-      pieWorld.vfxCamera = this.springArm.camera;
-      this.debugDraw.clear();
-      this.pieTriggerEventsScratch.length = 0;
-
-      if (simDt > 0) {
-        pieWorld.prePhysicsStep(simDt);
-      }
-
-      this.stepPlayerRuntimeWithCamera(
-        session.piePlayer,
-        simDt,
-        rawDt,
-        this.pieTriggerEventsScratch,
-        false,
-      );
-
-      pieWorld.postPhysicsStep(simDt, this.pieTriggerEventsScratch);
-      this.debugDraw.flush();
-
-      this.lfpPipeline.render(
-        pieWorld.scene,
-        this.springArm.camera,
-        this.debugDraw.lineSegments,
-      );
-    } else {
-      pieWorld.vfxCamera = null;
-      if (pieWorld.activeCamera === pieWorld.editorCamera.camera) {
-        pieWorld.editorCamera.update(rawDt);
-      }
-      pieWorld.step(simDt);
-      this.lfpPipeline.render(
-        pieWorld.scene,
-        pieWorld.activeCamera,
-        pieWorld.debugDraw?.lineSegments ?? this.debugDraw.lineSegments,
-      );
-    }
-  }
-
-  // ==================== Workspace Switching & Isolated Preview API ====================
-
-  public getPreviewOwnerId(): string | null {
-    return this.previewOwnerId;
-  }
-
-  /**
-   * Claims or resumes ownership of the shared `AssetPreviewScene` for an editor tab.
-   * - If `ownerId` already owns the preview scene (e.g. returning from Playground),
-   *   `resumed` is `true` and the scene's model, clips, multi-actors, overlays, and
-   *   camera are left untouched for an instant 0ms switch-back.
-   * - If a different editor owned the preview scene, saves the outgoing owner's camera,
-   *   clears transient overlays/multi-actors, and restores `ownerId`'s saved camera if any.
-   */
-  public activatePreviewSession(
-    ownerId: string,
-    mode: WorkspaceMode,
-  ): { resumed: boolean; restoredCamera: boolean } {
-    this.keysDown.clear();
-    const sameOwner = this.previewOwnerId === ownerId;
-    let restoredCamera = false;
-
-    if (!sameOwner) {
-      if (this.previewOwnerId) {
-        this.previewCameraByOwner.set(
-          this.previewOwnerId,
-          this.previewScene.getCameraState(),
-        );
-      }
-      this.previewScene.setCustomDebugOverlay(null);
-      this.previewScene.setMultiDebugOverlay(null);
-      this.previewScene.setPreviewAnimBlueprint(null);
-      this.previewScene.setPreviewVfxDoc(null);
-      this.previewScene.clearMultiPreview();
-      this.previewOwnerId = ownerId;
-
-      const savedCam = this.previewCameraByOwner.get(ownerId);
-      if (savedCam) {
-        this.previewScene.setCameraState(savedCam);
-        restoredCamera = true;
-      }
-    } else {
-      restoredCamera = true;
-    }
-
-    this.workspaceMode = mode;
-    const anchor = mode === 'schema_editor' || mode === 'motion_db_editor';
-    this.previewScene.anchorAtOrigin = anchor;
-    if (!sameOwner && anchor) {
-      this.previewScene.resetTransform();
-    }
-
-    const inPreview = this.isInPreviewMode();
-    this.springArm.enabled = this.isPlayerControlActive();
-    this.previewScene.cameraEnabled = inPreview;
-    if (inPreview) {
-      const activeScene = this.getActiveSceneSession();
-      if (activeScene) {
-        activeScene.editWorld.editorCamera.enabled = false;
-        activeScene.editWorld.editorCamera.unbind();
-        activeScene.viewportTools.unbind();
-      }
-    }
-
-    if (inPreview && !sameOwner) {
-      const prevMeta = this.previewScene.getCharacterAsset()?.meta;
-      this.previewLfpSettings = prevMeta?.lfpStyleOverride
-        ? { ...DEFAULT_LFP_STYLE_SETTINGS, ...prevMeta.lfpStyleOverride }
-        : { ...DEFAULT_LFP_STYLE_SETTINGS };
-    }
-    this.syncActiveLfpUniforms();
     this.rebuildAndNotifySnapshot();
-    return { resumed: sameOwner, restoredCamera };
   }
 
-  /**
-   * Releases an editor tab's preview ownership and saved camera state when the tab is closed.
-   */
-  public releasePreviewSession(ownerId: string): void {
-    this.previewCameraByOwner.delete(ownerId);
-    if (this.previewOwnerId === ownerId) {
-      this.previewOwnerId = null;
-      this.previewScene.setCustomDebugOverlay(null);
-      this.previewScene.setMultiDebugOverlay(null);
-      this.previewScene.setPreviewAnimBlueprint(null);
-      this.previewScene.setPreviewVfxDoc(null);
-      this.previewScene.clearMultiPreview();
+  public resetPreviewToProceduralMannequin(preserveClip = true): void {
+    this.mountPreviewCharacter(createProceduralMannequinAsset(), preserveClip);
+  }
+
+  public applyPreviewModelMeta(meta: DojoModelMeta): void {
+    if (this.previewCharacter) {
+      this.previewCharacter = {
+        ...this.previewCharacter,
+        meta,
+      };
+    }
+    if (meta.lfpStyleOverride) {
+      this.setLFPStyleSettings(meta.lfpStyleOverride);
+    } else {
+      this.rebuildAndNotifySnapshot();
     }
   }
+
+  public getPreviewAssetPath(): string | undefined {
+    return this.previewCharacter?.assetPath;
+  }
+
+  public setEditorClip(clip: DojoAnimClip | null, autoPlay = true): void {
+    this.activeEditorClip = clip;
+    this.previewPlayTime = 0;
+    this.paused = !autoPlay;
+    this.wasmHost?.setPaused(this.paused);
+    const ownerId = this.activePreviewOwnerId ?? this.workspaceMode;
+    if (clip) {
+      this.wasmHost?.seekPreview(ownerId, 0);
+    }
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public seekEditorClip(time: number, pausePlayback = true): void {
+    const dur = Math.max(1e-4, this.activeEditorClip?.duration ?? 1);
+    const clamped = Math.max(0, Math.min(dur, time));
+    this.previewPlayTime = clamped;
+    if (pausePlayback) {
+      this.paused = true;
+      this.wasmHost?.setPaused(true);
+    }
+    const ownerId = this.activePreviewOwnerId ?? this.workspaceMode;
+    this.wasmHost?.seekPreview(ownerId, clamped);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public syncActiveEditorClipMeta(): void {
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public stepEditorFrames(deltaFrames: number): void {
+    const sr = this.activeEditorClip?.sampleRate ?? 60;
+    const stepSec = deltaFrames / Math.max(1, sr);
+    this.seekEditorClip(this.previewPlayTime + stepSec, true);
+  }
+
+  public setHighlightedBone(boneName: string | null): void {
+    if (this.highlightedBoneName === boneName) return;
+    this.highlightedBoneName = boneName;
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public clearNotifyLogs(): void {
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setPreviewCustomDebugOverlay(
+    _overlay: PreviewCustomDebugOverlay | null,
+  ): void {
+    // Debug overlays are rendered natively by the Rust/Bevy preview gizmo pass.
+  }
+
+  public setPreviewMultiClips(
+    specs: MultiPreviewActorSpec[],
+    options?: {
+      resetPlayTime?: boolean;
+      autoPlay?: boolean;
+      seekTime?: number;
+      paused?: boolean;
+    },
+  ): void {
+    if (options?.resetPlayTime) {
+      this.previewPlayTime = options.seekTime ?? 0;
+    } else if (typeof options?.seekTime === 'number') {
+      this.previewPlayTime = options.seekTime;
+    }
+    if (typeof options?.paused === 'boolean') {
+      this.paused = options.paused;
+    } else if (typeof options?.autoPlay === 'boolean') {
+      this.paused = !options.autoPlay;
+    }
+    if (specs.length > 0) {
+      this.activeEditorClip = specs[0].clip;
+    }
+
+    const ownerId = this.activePreviewOwnerId ?? 'motion_db_editor';
+    const modelPath = this.previewCharacter?.assetPath;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(specs.length)));
+    const spacing = 2.0;
+    const actors: PreviewActorTransformDoc[] = specs.map((spec, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = (col - (cols - 1) * 0.5) * spacing;
+      const z = -row * spacing;
+      return {
+        id: spec.id,
+        label: spec.clipName,
+        position: [x, 0, z],
+        rotationDeg: [0, 0, 0],
+        colorHex: hexToCss(spec.colorHex),
+        modelPath,
+      };
+    });
+    this.wasmHost?.setPreviewActors(ownerId, actors);
+    this.wasmHost?.setPaused(this.paused);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public clearPreviewMultiClips(): void {
+    const ownerId = this.activePreviewOwnerId ?? 'motion_db_editor';
+    this.wasmHost?.setPreviewActors(ownerId, []);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setPreviewMultiDebugOverlay(
+    _overlay: PreviewMultiDebugOverlay | null,
+  ): void {
+    // Multi-actor trajectory debug overlays are handled by the Rust/Bevy runtime.
+  }
+
+  public setPreviewAnimBlueprint(doc: AnimBlueprintDoc | null): void {
+    if (!doc) return;
+    this.applyAnimBlueprintDoc(doc);
+  }
+
+  public getPreviewSkeleton(): DojoSkeleton | null {
+    return this.previewCharacter?.skeleton ?? null;
+  }
+
+  public getCurrentSkeleton(): DojoSkeleton | null {
+    return this.previewCharacter?.skeleton ?? null;
+  }
+
+  public getPreviewCurrentTime(): number {
+    return this.previewPlayTime;
+  }
+
+  // ==================== VFX Preview ====================
 
   public setPreviewVfxDoc(
     doc: VfxDocument | null,
@@ -2445,7 +1480,37 @@ export class DojoEngine {
       preserveTime?: boolean;
     },
   ): void {
-    this.previewScene.setPreviewVfxDoc(doc, options);
+    this.previewVfxDoc = doc;
+    if (typeof options?.seed === 'number') this.vfxSeed = options.seed;
+    if (typeof options?.loop === 'boolean') this.vfxLoop = options.loop;
+    if (typeof options?.speed === 'number') this.vfxSpeed = options.speed;
+    if (typeof options?.paused === 'boolean') this.vfxPaused = options.paused;
+    if (typeof options?.showGround === 'boolean') {
+      this.vfxShowGround = options.showGround;
+    }
+    if (typeof options?.showSilhouette === 'boolean') {
+      this.vfxShowSilhouette = options.showSilhouette;
+    }
+    if (!options?.preserveTime) {
+      this.vfxElapsed = 0;
+    }
+
+    const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
+    if (doc) {
+      const syncedDoc: VfxDocument = {
+        ...doc,
+        loop: this.vfxLoop,
+        playbackSpeed: this.vfxSpeed,
+      };
+      this.wasmHost?.registerVfx(ownerId, JSON.stringify(syncedDoc));
+      this.wasmHost?.spawnPreview(ownerId, 'vfx', ownerId);
+      this.wasmHost?.setPaused(this.vfxPaused);
+      if (!options?.preserveTime) {
+        this.wasmHost?.seekPreview(ownerId, 0);
+      }
+    } else {
+      this.wasmHost?.releasePreview(ownerId);
+    }
   }
 
   public setVfxPreviewOptions(options: {
@@ -2456,33 +1521,378 @@ export class DojoEngine {
     seed?: number;
     paused?: boolean;
   }): void {
-    this.previewScene.setVfxPreviewOptions(options);
+    if (typeof options.showGround === 'boolean') {
+      this.vfxShowGround = options.showGround;
+    }
+    if (typeof options.showSilhouette === 'boolean') {
+      this.vfxShowSilhouette = options.showSilhouette;
+    }
+    if (typeof options.loop === 'boolean') {
+      this.vfxLoop = options.loop;
+      if (this.previewVfxDoc) {
+        const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
+        this.wasmHost?.registerVfx(
+          ownerId,
+          JSON.stringify({
+            ...this.previewVfxDoc,
+            loop: this.vfxLoop,
+            playbackSpeed: this.vfxSpeed,
+          }),
+        );
+      }
+    }
+    if (typeof options.speed === 'number') {
+      this.vfxSpeed = options.speed;
+      this.wasmHost?.setTimeScale(options.speed);
+    }
+    if (typeof options.seed === 'number') this.vfxSeed = options.seed;
+    if (typeof options.paused === 'boolean') {
+      this.vfxPaused = options.paused;
+      this.wasmHost?.setPaused(options.paused);
+    }
   }
 
   public seekVfxPreview(time: number, pausePlayback = true): void {
-    this.previewScene.seekVfxPreview(time, pausePlayback);
+    this.vfxElapsed = Math.max(0, time);
+    if (pausePlayback) {
+      this.vfxPaused = true;
+      this.wasmHost?.setPaused(true);
+    }
+    const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
+    this.wasmHost?.seekPreview(ownerId, this.vfxElapsed);
   }
 
   public restartVfxPreview(): void {
-    this.previewScene.restartVfxPreview();
+    this.vfxElapsed = 0;
+    const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
+    this.wasmHost?.seekPreview(ownerId, 0);
   }
 
   public stepVfxPreview(dt = 1 / 60): void {
-    this.previewScene.stepVfxPreview(dt);
+    this.vfxPaused = true;
+    this.vfxElapsed = Math.max(0, this.vfxElapsed + dt * this.vfxSpeed);
+    const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
+    this.wasmHost?.setPaused(true);
+    this.wasmHost?.seekPreview(ownerId, this.vfxElapsed);
   }
 
-  public setVfxPreviewParam(name: string, value: unknown): void {
-    this.previewScene.setVfxPreviewParam(name, value);
+  public setVfxPreviewParam(_name: string, _value: unknown): void {
+    // Handled natively via VFX document updates
   }
 
-  public getVfxPreviewState() {
-    return this.previewScene.getVfxPreviewState();
+  public getVfxPreviewState(): {
+    active: boolean;
+    elapsed: number;
+    duration: number;
+    paused: boolean;
+    loop: boolean;
+    speed: number;
+    seed: number;
+    showGround: boolean;
+    showSilhouette: boolean;
+    activeParticles: number;
+    alive: boolean;
+  } {
+    const active = this.previewVfxDoc !== null;
+    const duration = Math.max(0.05, this.previewVfxDoc?.duration ?? 1.0);
+    return {
+      active,
+      elapsed: this.vfxElapsed,
+      duration,
+      paused: this.vfxPaused,
+      loop: this.vfxLoop,
+      speed: this.vfxSpeed,
+      seed: this.vfxSeed,
+      showGround: this.vfxShowGround,
+      showSilhouette: this.vfxShowSilhouette,
+      activeParticles: this.vfxActiveParticles,
+      alive: active && (this.vfxLoop || this.vfxElapsed < duration || this.vfxActiveInstances > 0),
+    };
   }
 
-  /**
-   * Renders a deterministic 2x2 contact sheet of a `.dvfx.json` asset at 4 timestamps
-   * through `LFPStylePipeline` (HDR + Karis Bloom + Depth Resolve) for AI visual self-inspection.
-   */
+  // ==================== Playback, Simulation & Controls ====================
+
+  public togglePause(): void {
+    this.paused = !this.paused;
+    this.wasmHost?.setPaused(this.paused);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public stepSingleFrame(): void {
+    this.paused = true;
+    this.wasmHost?.setPaused(true);
+    this.stepEditorFrames(1);
+  }
+
+  public setTimeScale(scale: number): void {
+    this.timeScale = Math.max(0.05, Math.min(4.0, scale));
+    this.wasmHost?.setTimeScale(this.timeScale);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setAnimMode(mode: AnimGraphMode): void {
+    if (this.animMode === mode) return;
+    this.animMode = mode;
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setManualClip(clipName: string): void {
+    this.manualClipName = clipName;
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public seekManualClip(time: number): void {
+    this.seekEditorClip(time, true);
+  }
+
+  public setExtractRootMotion(enabled: boolean): void {
+    this.extractRootMotion = enabled;
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setLockInPlaceWhenNoExtract(enabled: boolean): void {
+    this.lockInPlaceWhenNoExtract = enabled;
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setEnableFootIK(enabled: boolean): void {
+    this.enableFootIK = enabled;
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setEnableFootLock(enabled: boolean): void {
+    this.enableFootLock = enabled;
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setFootLockParams(_patch: Partial<FootLockNodeParams>): void {
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public getActiveAnimBlueprintPath(): string {
+    return this.activeAnimBlueprintPath;
+  }
+
+  public applyAnimBlueprintDoc(
+    doc: AnimBlueprintDoc,
+    assetPath?: string,
+    _resetState = false,
+  ): void {
+    this.activeAnimBlueprintDoc = doc;
+    if (assetPath) this.activeAnimBlueprintPath = assetPath;
+    const compiled = compileAnimBlueprint(doc);
+    this.cachedAnimBlueprintSnap = {
+      ...EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
+      assetPath: this.activeAnimBlueprintPath,
+      name: doc.name,
+      valid: compiled.valid,
+      issueCount: compiled.issues.length,
+      compiledNodes: [
+        ...compiled.prePhysicsDefs.map((n) => ({
+          id: n.id,
+          type: n.type,
+          label: n.label || n.type,
+          phase: 'pre_physics' as const,
+          enabled: n.enabled,
+        })),
+        ...compiled.postPhysicsDefs.map((n) => ({
+          id: n.id,
+          type: n.type,
+          label: n.label || n.type,
+          phase: 'post_physics' as const,
+          enabled: n.enabled,
+        })),
+      ],
+      footLockEnabled: this.enableFootLock,
+      groundFootIKEnabled: this.enableFootIK,
+    };
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public async loadAnimBlueprint(assetPath: string): Promise<void> {
+    const doc = await dojoAssetManager.loadAnimBlueprint(assetPath);
+    this.applyAnimBlueprintDoc(doc, assetPath, true);
+  }
+
+  public async loadMotionMatchingSource(assetPath: string): Promise<void> {
+    await this.loadMotionMatchingDatabase(assetPath);
+  }
+
+  public async loadMotionMatchingDatabase(assetPath: string): Promise<void> {
+    const skel = this.getCurrentSkeleton();
+    if (!skel) return;
+    await dojoAssetManager
+      .loadAndBuildMotionRuntime(assetPath, skel)
+      .catch((err) => {
+        dojoConsole.warn(
+          'engine',
+          'DojoEngine',
+          `Motion matching source load skipped (${assetPath}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
+  }
+
+  public setMotionMatchingOverrides(
+    _overrides: Partial<MotionMatchingRuntimeOverrides>,
+  ): void {
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public resetMotionMatching(): void {
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setCrouching(crouching: boolean): void {
+    this.crouching = crouching;
+  }
+
+  public getCrouching(): boolean {
+    return this.crouching;
+  }
+
+  public requestJump(): void {
+    this.wasmHost?.setInput({
+      moveAxisX: this.virtualMoveX,
+      moveAxisY: this.virtualMoveY,
+      keysDownMask:
+        (this.virtualMoveGait === 'sprint' ? InputKeyMask.Sprint : 0) |
+        InputKeyMask.Jump,
+      keysPressedMask: InputKeyMask.Jump,
+    });
+  }
+
+  public setVirtualMoveInput(x: number, y: number): void {
+    this.virtualMoveX = x;
+    this.virtualMoveY = y;
+    this.wasmHost?.setInput({
+      moveAxisX: x,
+      moveAxisY: y,
+      keysDownMask: this.virtualMoveGait === 'sprint' ? InputKeyMask.Sprint : 0,
+      keysPressedMask: InputKeyMask.None,
+    });
+  }
+
+  public clearVirtualMoveInput(): void {
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
+    this.wasmHost?.setInput({
+      moveAxisX: 0,
+      moveAxisY: 0,
+      keysDownMask: InputKeyMask.None,
+      keysPressedMask: InputKeyMask.None,
+    });
+  }
+
+  public setVirtualMoveGait(gait: MotionGait): void {
+    this.virtualMoveGait = gait;
+  }
+
+  public getVirtualMoveGait(): MotionGait {
+    return this.virtualMoveGait;
+  }
+
+  public getRotationMode(): CharacterRotationMode {
+    return this.rotationMode;
+  }
+
+  public setRotationMode(mode: CharacterRotationMode): void {
+    if (this.rotationMode === mode) return;
+    this.rotationMode = mode;
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public toggleRotationMode(): void {
+    this.setRotationMode(
+      this.rotationMode === 'strafe' ? 'orient_to_movement' : 'strafe',
+    );
+  }
+
+  public projectCharacterChooserAnchor(out: CharacterScreenAnchor): boolean {
+    const host = this.viewportHostEl ?? this.wasmHost?.getCanvas()?.parentElement;
+    const w = host?.clientWidth || this.wasmHost?.getCanvas()?.clientWidth || 0;
+    const h = host?.clientHeight || this.wasmHost?.getCanvas()?.clientHeight || 0;
+    if (!this.telemetryScreenVisible || w <= 1 || h <= 1) {
+      out.visible = false;
+      return false;
+    }
+    const sx = this.telemetryScreenX * w;
+    const sy = this.telemetryScreenY * h;
+    out.visible = true;
+    out.viewportWidth = w;
+    out.viewportHeight = h;
+    out.originX = sx;
+    out.originY = sy;
+    out.cardX = sx + 54;
+    out.cardY = sy - 32;
+    return true;
+  }
+
+  // ==================== Style & Debug Settings ====================
+
+  public setDebugFlags(partial: Partial<DebugFlags>): void {
+    this.debugFlags = { ...this.debugFlags, ...partial };
+    this.wasmHost?.setDebugFlags(partial);
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public setLFPStyleSettings(partial: Partial<LFPStyleSettings>): void {
+    if (this.isInPreviewMode()) {
+      this.previewLfpSettings = { ...this.previewLfpSettings, ...partial };
+      this.wasmHost?.setLfpStyle(this.previewLfpSettings);
+    } else {
+      const session = this.getActiveSceneSession();
+      if (session) {
+        session.lfpStyle = { ...session.lfpStyle, ...partial };
+        this.wasmHost?.setLfpStyle(session.lfpStyle);
+      } else {
+        this.playgroundLfpSettings = {
+          ...this.playgroundLfpSettings,
+          ...partial,
+        };
+        this.wasmHost?.setLfpStyle(this.playgroundLfpSettings);
+      }
+    }
+    this.rebuildAndNotifySnapshot();
+  }
+
+  public resetLFPStyleSettings(): void {
+    this.setLFPStyleSettings({ ...DEFAULT_LFP_STYLE_SETTINGS });
+  }
+
+  // ==================== Screen Messages ====================
+
+  public addScreenMessage(
+    text: string,
+    options?: ScreenMessageOptions,
+  ): number {
+    const id = this.screenMessages.add(text, options);
+    this.rebuildAndNotifySnapshot();
+    return id;
+  }
+
+  public removeScreenMessage(keyOrId: string | number): boolean {
+    const removed = this.screenMessages.remove(keyOrId);
+    if (removed) this.rebuildAndNotifySnapshot();
+    return removed;
+  }
+
+  public clearScreenMessages(): void {
+    this.screenMessages.clear();
+    this.rebuildAndNotifySnapshot();
+  }
+
+  // ==================== Capture / MCP Diagnostics ====================
+
+  public captureViewportScreenshot(mimeType = 'image/png'): string {
+    const canvas = this.getCanvasElement();
+    if (!canvas) {
+      throw new Error('WASM WebGPU viewport canvas is not mounted');
+    }
+    return canvas.toDataURL(mimeType);
+  }
+
   public async captureVfxContactSheet(options: {
     assetPath: string;
     times?: number[];
@@ -2493,22 +1903,21 @@ export class DojoEngine {
     showSilhouette?: boolean;
     seed?: number;
     params?: Record<string, unknown>;
-  }): Promise<{ mimeType: string; base64: string; timestamps: number[]; duration: number }> {
-    const cached = await dojoVfxAssetCache.get(options.assetPath);
+  }): Promise<{
+    mimeType: string;
+    base64: string;
+    timestamps: number[];
+    duration: number;
+  }> {
+    const cached = await dojoVfxDocCache.getOrLoad(options.assetPath, (p) =>
+      dojoAssetManager.loadVfxDoc(p),
+    );
     const doc = cached.doc;
     const duration = Math.max(0.05, doc.duration);
-    const leavesTrail = doc.layers.some(
-      (layer) => layer.kind === 'particles' && Number(layer.spawn?.spacing ?? 0) > 0,
-    );
     const normTimes =
       Array.isArray(options.times) && options.times.length === 4
         ? options.times
-        : leavesTrail
-          ? [0.12, 0.26, 0.4, 0.52]
-          : [0.08, 0.28, 0.55, 0.85].map((f) => Number((f * duration).toFixed(3)));
-
-    const prevCam = this.previewScene.getCameraState();
-    const prevWasVfx = this.previewScene.isInVfxPreviewMode();
+        : [0.08, 0.28, 0.55, 0.85].map((f) => Number((f * duration).toFixed(3)));
 
     const cellW = 512;
     const cellH = 384;
@@ -2522,72 +1931,40 @@ export class DojoEngine {
     ctx2d.fillStyle = '#0e1118';
     ctx2d.fillRect(0, 0, outCanvas.width, outCanvas.height);
 
+    const ownerId = `contact_sheet:${options.assetPath}`;
+    this.wasmHost?.registerVfx(ownerId, JSON.stringify(doc));
+    this.wasmHost?.spawnPreview(ownerId, 'vfx', ownerId);
+    this.wasmHost?.setActiveViewport('preview', ownerId);
+
+    const positions: Array<[number, number]> = [
+      [0, 0],
+      [cellW, 0],
+      [0, cellH],
+      [cellW, cellH],
+    ];
+
     try {
-      this.previewScene.setPreviewVfxDoc(doc, {
-        seed: options.seed ?? 1337,
-        loop: false,
-        paused: true,
-        showGround: options.showGround ?? true,
-        showSilhouette: options.showSilhouette ?? false,
-      });
-      if (options.params) {
-        for (const [k, v] of Object.entries(options.params)) {
-          this.previewScene.setVfxPreviewParam(k, v);
-        }
-      }
-      this.previewScene.setCameraState({
-        yaw: ((options.yawDeg ?? (leavesTrail ? 40 : 32)) * Math.PI) / 180,
-        pitch: ((options.pitchDeg ?? (leavesTrail ? 82 : 20)) * Math.PI) / 180,
-        distance: options.cameraDistance ?? (leavesTrail ? 5.2 : 3.6),
-        target: leavesTrail ? [0.95, 0.35, 1.35] : [0, 0.9, 0],
-      });
-
-      const positions: Array<[number, number]> = [
-        [0, 0],
-        [cellW, 0],
-        [0, cellH],
-        [cellW, cellH],
-      ];
-
       for (let i = 0; i < 4; i++) {
         const t = Math.max(0, normTimes[i]);
-        this.previewScene.seekVfxPreview(t, true);
-        this.lfpPipeline.render(
-          this.previewScene.scene,
-          this.previewScene.camera,
-          this.previewScene.debugDraw.lineSegments,
-        );
+        this.wasmHost?.seekPreview(ownerId, t);
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        const srcCanvas = this.getCanvasElement();
         const [ox, oy] = positions[i];
-        ctx2d.drawImage(this.renderer.domElement, ox, oy, cellW, cellH);
-
-        // Timestamp pill overlay
+        if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
+          ctx2d.drawImage(srcCanvas, ox, oy, cellW, cellH);
+        }
         ctx2d.fillStyle = 'rgba(10, 13, 20, 0.78)';
         ctx2d.fillRect(ox + 10, oy + 10, 146, 26);
         ctx2d.strokeStyle = 'rgba(255, 255, 255, 0.16)';
         ctx2d.strokeRect(ox + 10, oy + 10, 146, 26);
         ctx2d.fillStyle = '#f3f6fc';
         ctx2d.font = '600 13px monospace';
-        ctx2d.fillText(
-          `#${i + 1}  t = ${t.toFixed(3)}s`,
-          ox + 18,
-          oy + 27,
-        );
+        ctx2d.fillText(`#${i + 1}  t = ${t.toFixed(3)}s`, ox + 18, oy + 27);
       }
-
-      // Grid divider lines
-      ctx2d.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-      ctx2d.lineWidth = 2;
-      ctx2d.beginPath();
-      ctx2d.moveTo(cellW, 0);
-      ctx2d.lineTo(cellW, cellH * 2);
-      ctx2d.moveTo(0, cellH);
-      ctx2d.lineTo(cellW * 2, cellH);
-      ctx2d.stroke();
     } finally {
-      if (!prevWasVfx) {
-        this.previewScene.setPreviewVfxDoc(null);
-      }
-      this.previewScene.setCameraState(prevCam);
+      this.wasmHost?.releasePreview(ownerId);
+      this.syncActiveViewportTarget();
     }
 
     const dataUrl = outCanvas.toDataURL('image/png');
@@ -2600,1070 +1977,171 @@ export class DojoEngine {
     };
   }
 
-  public setWorkspaceMode(mode: WorkspaceMode): void {
-    if (this.workspaceMode === mode) return;
-    const prevScene = this.getActiveSceneSession();
-    if (
-      prevScene &&
-      mode !== 'scene_editor' &&
-      mode !== 'prefab_editor'
-    ) {
-      prevScene.editWorld.editorCamera.enabled = false;
-      prevScene.editWorld.editorCamera.unbind();
-      prevScene.viewportTools.unbind();
-    }
+  // ==================== WASM Telemetry & Event Loop ====================
 
-    this.workspaceMode = mode;
-    this.keysDown.clear();
-
-    const inPreview = this.isInPreviewMode();
-    this.springArm.enabled = this.isPlayerControlActive();
-    this.previewScene.cameraEnabled = inPreview;
-
-    if (inPreview) {
-      this.previewScene.anchorAtOrigin =
-        mode === 'schema_editor' || mode === 'motion_db_editor';
-      const prevMeta = this.previewScene.getCharacterAsset()?.meta;
-      this.previewLfpSettings = prevMeta?.lfpStyleOverride
-        ? { ...DEFAULT_LFP_STYLE_SETTINGS, ...prevMeta.lfpStyleOverride }
-        : { ...DEFAULT_LFP_STYLE_SETTINGS };
-    }
-    this.syncActiveLfpUniforms();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  private getNavigableEditorWorld(): DojoWorld | null {
-    if (!this.isInSceneWorldMode()) return null;
-    const session = this.getActiveSceneSession();
-    if (session?.playState === 'edit' && !session.viewportTools.isDragging()) {
-      return session.editWorld;
-    }
-    return null;
-  }
-
-  public orbitEditorCamera(dx: number, dy: number): void {
-    const camera = this.isInPreviewMode() ? this.previewScene : this.getNavigableEditorWorld()?.editorCamera;
-    camera?.orbitByPixels(dx, dy);
-  }
-
-  public panDollyEditorCamera(dx: number, dy: number, factor: number, viewportHeight: number): void {
-    const world = this.getNavigableEditorWorld();
-    const preview = this.isInPreviewMode() ? this.previewScene : null;
-    const camera = world?.editorCamera ?? preview;
-    if (!camera) return;
-    if (factor !== 1) camera.dollyByFactor(factor);
-    if (dx || dy) {
-      camera.panByPixels(dx, dy, viewportHeight);
-      (world ?? preview)?.projectOrbitPivotToSurface();
-    }
-  }
-
-  public mountPreviewCharacter(
-    asset: DojoCharacterAsset,
-    preserveClip = false,
-  ): void {
-    this.previewScene.mountCharacter(asset, preserveClip);
-    this.previewLfpSettings = asset.meta?.lfpStyleOverride
-      ? { ...DEFAULT_LFP_STYLE_SETTINGS, ...asset.meta.lfpStyleOverride }
-      : { ...DEFAULT_LFP_STYLE_SETTINGS };
-    this.syncActiveLfpUniforms();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public resetPreviewToProceduralMannequin(preserveClip = true): void {
-    this.mountPreviewCharacter(createProceduralMannequin(), preserveClip);
-  }
-
-  public applyPreviewModelMeta(meta: DojoModelMeta): void {
-    this.previewScene.applyModelMeta(meta);
-    this.previewLfpSettings = meta.lfpStyleOverride
-      ? { ...DEFAULT_LFP_STYLE_SETTINGS, ...meta.lfpStyleOverride }
-      : { ...DEFAULT_LFP_STYLE_SETTINGS };
-    this.syncActiveLfpUniforms();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public resetPreviewCamera(distance?: number, pitch?: number): void {
-    this.previewScene.resetCamera(distance, pitch);
-  }
-
-  public getPreviewAssetPath(): string | undefined {
-    return this.previewScene.getCharacterAsset()?.assetPath;
-  }
-
-  public setEditorClip(clip: DojoAnimClip | null, autoPlay = true): void {
-    this.previewScene.setClip(clip, autoPlay);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public seekEditorClip(time: number, pausePlayback = true): void {
-    this.previewScene.seek(time, pausePlayback);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public syncActiveEditorClipMeta(): void {
-    this.previewScene.syncActiveClipMeta();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public stepEditorFrames(deltaFrames: number): void {
-    this.previewScene.stepFrames(deltaFrames);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setHighlightedBone(boneName: string | null): void {
-    this.previewScene.highlightedBoneName = boneName;
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public clearNotifyLogs(): void {
-    this.previewScene.clearNotifyLogs();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setPreviewCustomDebugOverlay(
-    overlay: PreviewCustomDebugOverlay | null,
-  ): void {
-    this.previewScene.setCustomDebugOverlay(overlay);
-  }
-
-  public setPreviewMultiClips(
-    specs: MultiPreviewActorSpec[],
-    options?: {
-      resetPlayTime?: boolean;
-      autoPlay?: boolean;
-      seekTime?: number;
-    },
-  ): void {
-    this.previewScene.setMultiPreviewClips(specs, options);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public clearPreviewMultiClips(): void {
-    this.previewScene.clearMultiPreview();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setPreviewMultiDebugOverlay(
-    overlay: PreviewMultiDebugOverlay | null,
-  ): void {
-    this.previewScene.setMultiDebugOverlay(overlay);
-  }
-
-  public setPreviewAnimBlueprint(doc: AnimBlueprintDoc | null): void {
-    this.previewScene.setPreviewAnimBlueprint(doc);
-  }
-
-  public getPreviewSkeleton(): DojoSkeleton | null {
-    return this.previewScene.getCharacterAsset()?.skeleton ?? null;
-  }
-
-  public getCurrentSkeleton(): DojoSkeleton | null {
-    return (
-      this.getAnyLivePlayerRuntime()?.skeleton ??
-      this.previewScene.getCharacterAsset()?.skeleton ??
-      null
-    );
-  }
-
-  private readonly _projCamFwd = new THREE.Vector3();
-  private readonly _projCamRight = new THREE.Vector3();
-  private readonly _projOrigin = new THREE.Vector3();
-  private readonly _projCard = new THREE.Vector3();
-
-  /**
-   * Projects a shoulder anchor and side-offset card anchor for the active playable
-   * character (PIE or Legacy Playground) into viewport CSS pixel coordinates (zero allocations).
-   */
-  public projectCharacterChooserAnchor(
-    out: CharacterScreenAnchor,
-    sideOffsetMeters = 0.72,
-    heightMeters = 1.42,
-  ): boolean {
-    const runtime = this.getActivePlayerRuntime();
-    if (
-      !this.isPlayerControlActive() ||
-      !runtime ||
-      runtime.isDisposed ||
-      !this.springArm ||
-      !this.hostContainer
-    ) {
-      out.visible = false;
-      return false;
-    }
-
-    const w = this.hostContainer.clientWidth;
-    const h = this.hostContainer.clientHeight;
-    if (w <= 0 || h <= 0) {
-      out.visible = false;
-      return false;
-    }
-
-    this.springArm.getPlanarBasis(this._projCamFwd, this._projCamRight);
-    const pos = runtime.characterController.position;
-
-    // Leader origin near character's right shoulder
-    this._projOrigin.set(
-      pos.x + this._projCamRight.x * 0.24,
-      pos.y + heightMeters,
-      pos.z + this._projCamRight.z * 0.24,
-    );
-    // Card anchor floating to the right side of the character
-    this._projCard.set(
-      pos.x + this._projCamRight.x * sideOffsetMeters,
-      pos.y + heightMeters + 0.14,
-      pos.z + this._projCamRight.z * sideOffsetMeters,
-    );
-
-    const cam = this.springArm.camera;
-    this._projOrigin.project(cam);
-    this._projCard.project(cam);
-
-    if (
-      this._projOrigin.z < -1 ||
-      this._projOrigin.z > 1 ||
-      this._projCard.z < -1 ||
-      this._projCard.z > 1
-    ) {
-      out.visible = false;
-      return false;
-    }
-
-    out.visible = true;
-    out.originX = (this._projOrigin.x * 0.5 + 0.5) * w;
-    out.originY = (-this._projOrigin.y * 0.5 + 0.5) * h;
-    out.cardX = (this._projCard.x * 0.5 + 0.5) * w;
-    out.cardY = (-this._projCard.y * 0.5 + 0.5) * h;
-    out.viewportWidth = w;
-    out.viewportHeight = h;
-    return true;
-  }
-
-  public getPreviewCurrentTime(): number {
-    return this.previewScene.getCurrentTime();
-  }
-
-  public setCrouching(crouching: boolean): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.isCrouching = crouching;
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public getCrouching(): boolean {
-    return this.getActivePlayerRuntime()?.isCrouching ?? false;
-  }
-
-  /**
-   * Queues a jump from an external input source (on-screen button, gamepad, ...).
-   * Mirrors the Space-key path: the jump is consumed on the next simulated frame.
-   */
-  public requestJump(): void {
-    this.getActivePlayerRuntime()?.requestJump();
-  }
-
-  /**
-   * Feeds the on-screen analog movement stick.
-   * Axes are screen-space: +x = camera right, +y = camera forward. Magnitude is
-   * clamped to 1 and only determines movement intent; the gait / target speed is
-   * selected separately via {@link setVirtualMoveGait}.
-   * While an analog stick is active, keyboard WASD movement is ignored.
-   */
-  public setVirtualMoveInput(x: number, y: number): void {
-    const len = Math.hypot(x, y);
-    if (!Number.isFinite(len) || len < 1e-3) {
-      this.clearVirtualMoveInput();
-      return;
-    }
-    const scale = len > 1 ? 1 / len : 1;
-    this.virtualMoveX = x * scale;
-    this.virtualMoveY = y * scale;
-    this.virtualMoveActive = true;
-  }
-
-  public clearVirtualMoveInput(): void {
-    if (
-      !this.virtualMoveActive &&
-      this.virtualMoveX === 0 &&
-      this.virtualMoveY === 0
-    ) {
-      return;
-    }
-    this.virtualMoveX = 0;
-    this.virtualMoveY = 0;
-    this.virtualMoveActive = false;
-  }
-
-  /** Selects the locomotion gait for the on-screen stick (Walk / Run / Sprint). */
-  public setVirtualMoveGait(gait: MotionGait): void {
-    this.virtualMoveGait = gait;
-  }
-
-  public getVirtualMoveGait(): MotionGait {
-    return this.virtualMoveGait;
-  }
-
-  private getEffectiveRotationMode(
-    runtime: PlayerSimulationRuntime | null = this.getActivePlayerRuntime(),
-  ): CharacterRotationMode {
-    if (this.rmbTargetLockHeld) return 'strafe';
-    return runtime?.rotationMode ?? 'orient_to_movement';
-  }
-
-  private syncPointerLockScreenMessage(): void {
-    const key = 'viewport_pointer_lock';
-    if (!this.springArm.isPointerLocked || !this.isPlayerControlActive()) {
-      this.screenMessages.remove(key);
-      return;
-    }
-
-    const effective = this.getEffectiveRotationMode();
-    if (effective === 'strafe') {
-      this.screenMessages.add('Mouse Captured · Target Lock (Strafe)', {
-        key,
-        duration: 0,
-        severity: 'success',
-        detail: this.rmbTargetLockHeld
-          ? 'Release RMB Free Look · Shift+F1 Release Cursor'
-          : 'T Free Look · Shift+F1 Release Cursor',
-      });
-    } else {
-      this.screenMessages.add(
-        'Mouse Captured · Press Shift+F1 to Release Cursor',
-        {
-          key,
-          duration: 0,
-          severity: 'info',
-          detail: 'Hold RMB Target Lock',
-        },
-      );
-    }
-  }
-
-  public getRotationMode(): CharacterRotationMode {
-    return this.getEffectiveRotationMode();
-  }
-
-  public setRotationMode(mode: CharacterRotationMode): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime || runtime.rotationMode === mode) return;
-    runtime.rotationMode = mode;
-    const touchPrimary =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(pointer: coarse)').matches;
-    this.screenMessages.add(
-      mode === 'strafe'
-        ? 'Target Lock (Strafe) · ON'
-        : 'Target Lock (Strafe) · OFF',
-      {
-        key: 'rotation_mode',
-        duration: 2.0,
-        severity: 'info',
-        detail: touchPrimary
-          ? mode === 'strafe'
-            ? 'Character faces camera forward'
-            : 'Orient to movement'
-          : mode === 'strafe'
-            ? 'Character faces camera forward (Hold RMB / T)'
-            : 'Orient to movement (Hold RMB / T)',
-      },
-    );
-    this.syncPointerLockScreenMessage();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public toggleRotationMode(): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    this.setRotationMode(
-      runtime.rotationMode === 'strafe' ? 'orient_to_movement' : 'strafe',
-    );
-  }
-
-  /**
-   * Loads either a single PoseSearchDatabase (`.dmm.json`) OR a multi-bucket
-   * PoseSearchChooser (`.dchooser.json`) with automatic NormalizationSet MAD sharing.
-   */
-  public async loadMotionMatchingSource(assetPath: string): Promise<void> {
-    return this.loadMotionMatchingDatabase(assetPath);
-  }
-
-  public async loadMotionMatchingDatabase(
-    dbPath: string,
-    options: { bypassCache?: boolean } = {},
-  ): Promise<void> {
-    if (options.bypassCache && dbPath) {
-      dojoMotionAssetCache.invalidateSource(dbPath);
-    }
-    const runtime = this.getAnyLivePlayerRuntime();
-    if (!runtime || runtime.isDisposed || this.isDisposed) return;
-    return this.loadMotionMatchingForRuntime(runtime, dbPath, options);
-  }
-
-  private async loadMotionMatchingForRuntime(
-    runtime: PlayerSimulationRuntime,
-    dbPath: string,
-    options: { bypassCache?: boolean } = {},
-  ): Promise<void> {
-    if (this.isDisposed || runtime.isDisposed) return;
-
-    const seq = ++runtime.motionDbLoadSeq;
-    const prevAbort = this.motionLoadAbortByRuntime.get(runtime);
-    if (prevAbort) {
-      prevAbort.abort();
-      this.motionLoadAbortByRuntime.delete(runtime);
-    }
-    runtime.activeMotionDbPath = dbPath;
-
-    if (!dbPath) {
-      runtime.motionDbLoading = false;
-      this.screenMessages.remove('mm_loading');
-      this.screenMessages.remove('mm_error');
-      runtime.motionMatcher.setIndex(null, '');
-      this.rebuildAndNotifySnapshot();
-      return;
-    }
-
-    // Read-only compiled cache hit -> instant 0ms attachment onto fresh MotionMatchingController
-    if (!options.bypassCache) {
-      const cached = dojoMotionAssetCache.get(dbPath, runtime.skeleton);
-      if (cached) {
-        runtime.motionDbLoading = false;
-        this.screenMessages.remove('mm_loading');
-        this.screenMessages.remove('mm_error');
-        runtime.attachMotionMatchingBundle(cached);
+  private handleWasmEvent(ev: RuntimeEvent): void {
+    switch (ev.type) {
+      case 'Ready':
+        this.isReady = true;
         this.rebuildAndNotifySnapshot();
-        return;
+        break;
+      case 'SceneLoaded': {
+        this.telemetryEntityCount = ev.entityCount;
+        this.rebuildAndNotifySnapshot();
+        break;
       }
-    }
-
-    const loadAbort = new AbortController();
-    this.motionLoadAbortByRuntime.set(runtime, loadAbort);
-    const onParentAbort = () => loadAbort.abort();
-    this.disposeAbortController.signal.addEventListener(
-      'abort',
-      onParentAbort,
-      { once: true },
-    );
-    runtime.abortController.signal.addEventListener('abort', onParentAbort, {
-      once: true,
-    });
-
-    runtime.motionDbLoading = true;
-    const mmLabel = formatMotionAssetLabel(dbPath);
-    let lastPhase: MotionLoadProgress['phase'] | null = null;
-    let lastUiPushMs = 0;
-
-    this.screenMessages.remove('mm_ready');
-    this.screenMessages.remove('mm_error');
-    this.screenMessages.add(`[1/4] Loading Config · ${mmLabel}`, {
-      key: 'mm_loading',
-      duration: Infinity,
-      severity: 'info',
-      detail: '0%',
-      progress: 0,
-    });
-    this.rebuildAndNotifySnapshot();
-
-    try {
-      const bundle = await dojoAssetManager.loadAndBuildMotionRuntime(
-        dbPath,
-        runtime.skeleton,
-        (p: MotionLoadProgress) => {
-          if (
-            this.isDisposed ||
-            runtime.isDisposed ||
-            seq !== runtime.motionDbLoadSeq
-          ) {
-            return;
+      case 'PlayStateChanged': {
+        const session = this.sceneSessions.get(ev.sessionId);
+        if (session) {
+          session.playState = ev.playState;
+          if (ev.playState === 'edit') {
+            this.liveMotionMatchingSnap = EMPTY_MM_SNAPSHOT;
+            this.telemetryScreenVisible = false;
           }
-          const now = performance.now();
-          const phaseChanged = p.phase !== lastPhase;
-          const isPhaseEnd = p.total > 0 && p.completed >= p.total;
-          if (!phaseChanged && !isPhaseEnd && now - lastUiPushMs < 90) {
-            return;
-          }
-          lastPhase = p.phase;
-          lastUiPushMs = now;
-
-          const pct = Math.round(
-            Math.max(0, Math.min(1, p.phaseProgress)) * 100,
-          );
-          let text: string;
-          let detail: string;
-          switch (p.phase) {
-            case 'metadata':
-              text = `[1/4] Loading Config · ${mmLabel}`;
-              detail =
-                p.total > 1 ? `${p.completed}/${p.total} DBs · ${pct}%` : `${pct}%`;
-              break;
-            case 'downloading': {
-              text = `[2/4] Downloading Clips · ${mmLabel}`;
-              const bytesText =
-                typeof p.loadedBytes === 'number' && p.loadedBytes > 0
-                  ? ` · ${formatByteSize(p.loadedBytes)}`
-                  : '';
-              detail = `${p.completed}/${p.total}${bytesText} · ${pct}%`;
-              break;
-            }
-            case 'extracting':
-              text = `[3/4] Extracting Features · ${mmLabel}`;
-              detail = `${p.completed}/${p.total} DBs · ${pct}%`;
-              break;
-            case 'indexing':
-              text = `[4/4] Building Index · ${mmLabel}`;
-              detail = `PCA & KD-Tree · ${pct}%`;
-              break;
-          }
-
-          this.screenMessages.add(text, {
-            key: 'mm_loading',
-            duration: Infinity,
-            severity: 'info',
-            detail,
-            progress: p.phaseProgress,
-          });
           this.rebuildAndNotifySnapshot();
-        },
-        loadAbort.signal,
-      );
-
-      if (
-        this.isDisposed ||
-        runtime.isDisposed ||
-        seq !== runtime.motionDbLoadSeq
-      ) {
-        return;
-      }
-      if (bundle.totalPoses <= 0 || bundle.indicesByPath.size === 0) {
-        throw new Error(
-          `No valid poses indexed for "${mmLabel}" (failed DBs: ${bundle.failedDbCount}, failed clips: ${bundle.failedAnimCount}/${bundle.expectedAnimCount})`,
-        );
-      }
-
-      // Freeze & publish to read-only cache so subsequent PIE runs attach in 0ms
-      const frozenBundle = dojoMotionAssetCache.set(
-        dbPath,
-        runtime.skeleton,
-        bundle,
-      );
-
-      runtime.motionDbLoading = false;
-      this.screenMessages.remove('mm_loading');
-      const dlSec = (bundle.downloadTimeMs / 1000).toFixed(1);
-      const idxSec = (bundle.indexBuildTimeMs / 1000).toFixed(2);
-      const sizeStr =
-        bundle.loadedAnimBytes > 0
-          ? ` (${formatByteSize(bundle.loadedAnimBytes)})`
-          : '';
-      const hasPartialFailure =
-        bundle.failedDbCount > 0 ||
-        bundle.failedAnimCount > 0 ||
-        bundle.failedSchemaCount > 0;
-      if (hasPartialFailure) {
-        const missParts: string[] = [];
-        if (bundle.failedDbCount > 0) missParts.push(`${bundle.failedDbCount} DB`);
-        if (bundle.failedSchemaCount > 0) {
-          missParts.push(`${bundle.failedSchemaCount} Schema`);
         }
-        if (bundle.failedAnimCount > 0) {
-          missParts.push(`${bundle.failedAnimCount} Clip`);
-        }
-        this.screenMessages.add(`MM Partial · ${mmLabel}`, {
-          key: 'mm_ready',
-          duration: 8,
-          severity: 'warning',
-          detail: `Missing ${missParts.join(', ')} · DL ${dlSec}s`,
-        });
-      } else {
-        this.screenMessages.add(`MM Ready · ${mmLabel}`, {
-          key: 'mm_ready',
-          duration: 4,
-          severity: 'success',
-          detail: `DL ${dlSec}s${sizeStr} · Index ${idxSec}s`,
-        });
+        break;
       }
-
-      runtime.attachMotionMatchingBundle(frozenBundle);
-      this.rebuildAndNotifySnapshot();
-    } catch (err) {
-      if (
-        this.isDisposed ||
-        runtime.isDisposed ||
-        seq !== runtime.motionDbLoadSeq ||
-        isAbortError(err)
-      ) {
-        return;
-      }
-      runtime.motionDbLoading = false;
-      this.screenMessages.remove('mm_loading');
-      this.rebuildAndNotifySnapshot();
-      throw err;
-    } finally {
-      this.disposeAbortController.signal.removeEventListener(
-        'abort',
-        onParentAbort,
-      );
-      runtime.abortController.signal.removeEventListener(
-        'abort',
-        onParentAbort,
-      );
-      if (this.motionLoadAbortByRuntime.get(runtime) === loadAbort) {
-        this.motionLoadAbortByRuntime.delete(runtime);
-      }
-    }
-  }
-
-  public setMotionMatchingOverrides(
-    patch: Partial<MotionMatchingRuntimeOverrides>,
-  ): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.setMotionMatchingOverrides(patch);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public resetMotionMatching(): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.resetMotionMatching();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  // ==================== On-Screen Messages (Viewport HUD) ====================
-
-  public addScreenMessage(
-    text: string,
-    options?: ScreenMessageOptions,
-  ): number {
-    const id = this.screenMessages.add(text, options);
-    this.rebuildAndNotifySnapshot();
-    return id;
-  }
-
-  public removeScreenMessage(keyOrId: string | number): boolean {
-    const removed = this.screenMessages.remove(keyOrId);
-    if (removed) {
-      this.rebuildAndNotifySnapshot();
-    }
-    return removed;
-  }
-
-  public clearScreenMessages(): void {
-    if (this.screenMessages.getSnapshot().length === 0) return;
-    this.screenMessages.clear();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  // ==================== Shared / Playground Inspector Controls ====================
-
-  public togglePause(): void {
-    if (this.isInPreviewMode()) {
-      this.previewScene.paused = !this.previewScene.paused;
-    } else {
-      this.paused = !this.paused;
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public stepSingleFrame(): void {
-    if (this.isInPreviewMode()) {
-      this.previewScene.stepFrames(1);
-    } else {
-      this.paused = true;
-      this.pendingStepFrames += 1;
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setTimeScale(scale: number): void {
-    const clamped = THREE.MathUtils.clamp(scale, 0.05, 2.0);
-    if (this.isInPreviewMode()) {
-      this.previewScene.timeScale = clamped;
-    } else {
-      this.timeScale = clamped;
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setAnimMode(mode: AnimGraphMode): void {
-    const runtime = this.getAnyLivePlayerRuntime();
-    if (!runtime || runtime.isDisposed) return;
-    runtime.animPlayer.mode = mode;
-    runtime.resetMotionMatching();
-    if (
-      mode === 'motion_matching' &&
-      !runtime.motionMatcher.getIndex() &&
-      !runtime.motionDbLoading &&
-      runtime.activeMotionDbPath
-    ) {
-      void this.loadMotionMatchingForRuntime(
-        runtime,
-        runtime.activeMotionDbPath,
-      ).catch(() => {});
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setManualClip(clipName: string): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.animPlayer.setManualOverrideClip(null);
-    runtime.animPlayer.showBindPose = false;
-    runtime.animPlayer.manualClipName = clipName;
-    runtime.animPlayer.seekManualClip(0);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public seekManualClip(time: number): void {
-    if (this.isInPreviewMode()) {
-      this.previewScene.seek(time);
-      this.rebuildAndNotifySnapshot();
-      return;
-    }
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.animPlayer.seekManualClip(time);
-    if (this.paused) {
-      runtime.animPlayer.update(0, runtime.currentPose);
-      runtime.currentPose.computeComponentSpace(runtime.skeleton);
-      if (runtime.characterAsset) {
-        for (const sm of runtime.characterAsset.skinnedMeshes) {
-          runtime.currentPose.applyToSkinnedMesh(sm, runtime.skeleton);
-        }
-      }
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setExtractRootMotion(enabled: boolean): void {
-    if (this.isInPreviewMode()) {
-      this.previewScene.extractRootMotion = enabled;
-      if (!enabled) this.previewScene.resetTransform();
-      this.previewScene.evaluateImmediate();
-    } else {
-      const runtime = this.getActivePlayerRuntime();
-      if (runtime) {
-        runtime.animPlayer.extractRootMotion = enabled;
-      }
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setLockInPlaceWhenNoExtract(enabled: boolean): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.animPlayer.lockInPlaceWhenNoExtract = enabled;
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setEnableFootIK(enabled: boolean): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.enableFootIK = enabled;
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setEnableFootLock(enabled: boolean): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.setEnableFootLock(enabled);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setFootLockParams(patch: Partial<FootLockNodeParams>): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.setFootLockParams(patch);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public getActiveAnimBlueprintPath(): string {
-    return (
-      this.getAnyLivePlayerRuntime()?.activeBlueprintPath ??
-      DEFAULT_ANIM_BLUEPRINT_PATH
-    );
-  }
-
-  public applyAnimBlueprintDoc(
-    doc: AnimBlueprintDoc,
-    assetPath?: string,
-    syncMotionSource = true,
-  ): void {
-    if (assetPath) {
-      const norm = assetPath.replace(/\\/g, '/').replace(/^\/+/, '');
-      this.blueprintDocCache.set(norm, structuredClone(doc));
-    }
-
-    const runtime = this.getAnyLivePlayerRuntime();
-    if (runtime && !runtime.isDisposed) {
-      const nextMotionSource = runtime.applyAnimBlueprintDoc(doc, assetPath);
-      if (
-        syncMotionSource &&
-        nextMotionSource &&
-        nextMotionSource !== runtime.activeMotionDbPath
-      ) {
-        void this.loadMotionMatchingForRuntime(
-          runtime,
-          nextMotionSource,
-        ).catch(() => {});
-      }
-    }
-
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public async loadAnimBlueprint(
-    assetPath: string,
-    syncMotionSource = true,
-  ): Promise<void> {
-    const runtime = this.getAnyLivePlayerRuntime();
-    const seq = runtime ? ++runtime.blueprintLoadSeq : 0;
-    if (!assetPath) {
-      this.applyAnimBlueprintDoc(
-        createDefaultAnimBlueprintDoc(),
-        '',
-        syncMotionSource,
-      );
-      return;
-    }
-    const doc = await dojoAssetManager.loadAnimBlueprint(
-      assetPath,
-      this.disposeAbortController.signal,
-    );
-    if (this.isDisposed) return;
-    if (runtime && (runtime.isDisposed || seq !== runtime.blueprintLoadSeq)) {
-      return;
-    }
-    this.applyAnimBlueprintDoc(doc, assetPath, syncMotionSource);
-  }
-
-  public triggerAttackMontage(): void {
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    if (runtime.animPlayer.attackClipName) {
-      runtime.animPlayer.mode = 'locomotion';
-      runtime.animPlayer.triggerMontage(runtime.animPlayer.attackClipName);
-    }
-  }
-
-  public resetCharacterPosition(): void {
-    if (this.isInPreviewMode()) {
-      this.previewScene.resetTransform();
-      this.rebuildAndNotifySnapshot();
-      return;
-    }
-    const runtime = this.getActivePlayerRuntime();
-    if (!runtime) return;
-    runtime.resetPosition();
-    this.springArm.snapToTarget(runtime.characterController.position, {
-      yaw: Math.PI,
-      pitch: 0.34,
-      targetArmLength: this.springArm.targetArmLength,
-      pivotOffsetY: this.springArm.pivotOffset.y,
-    });
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setDebugFlags(partial: Partial<DebugFlags>): void {
-    this.debugFlags = { ...this.debugFlags, ...partial };
-    this.legacyPlayerRuntime?.setMeshVisible(this.debugFlags.showMesh);
-    for (const s of this.sceneSessions.values()) {
-      s.piePlayer?.setMeshVisible(this.debugFlags.showMesh);
-    }
-    const previewChar = this.previewScene.getCharacterAsset();
-    if (previewChar) {
-      previewChar.rootObject.visible = this.debugFlags.showMesh;
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setLFPStyleSettings(partial: Partial<LFPStyleSettings>): void {
-    if (this.isInPreviewMode()) {
-      this.previewLfpSettings = { ...this.previewLfpSettings, ...partial };
-    } else if (this.isInSceneWorldMode()) {
-      const session = this.getActiveSceneSession();
-      if (session) {
-        session.editWorld.setWorldSettings({
-          lfpStyle: { ...session.editWorld.lfpSettings, ...partial },
-        });
-        if (session.pieWorld) {
-          session.pieWorld.setWorldSettings({
-            lfpStyle: { ...session.pieWorld.lfpSettings, ...partial },
-          });
-        }
-      }
-      this.playgroundLfpSettings = {
-        ...this.playgroundLfpSettings,
-        ...partial,
-      };
-    } else {
-      this.playgroundLfpSettings = {
-        ...this.playgroundLfpSettings,
-        ...partial,
-      };
-    }
-    this.syncActiveLfpUniforms();
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public resetLFPStyleSettings(): void {
-    this.setLFPStyleSettings({ ...DEFAULT_LFP_STYLE_SETTINGS });
-  }
-
-  public addLightningArc(options: LightningArcOptions): LightningArc {
-    const arc = this.lightning.addArc(options);
-    arc.setFogDensity(0.017);
-    return arc;
-  }
-
-  public setLightningEnabled(enabled: boolean): void {
-    this.lightningEnabled = enabled;
-    this.lightning.setVisible(enabled);
-    if (this.lightningPylonGroup) {
-      this.lightningPylonGroup.visible = enabled;
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public setLightningIntensity(intensity: number): void {
-    this.lightningIntensity = THREE.MathUtils.clamp(intensity, 0.2, 2.2);
-    this.lightning.setIntensity(this.lightningIntensity);
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public triggerLightningSurge(): void {
-    if (!this.lightningEnabled) {
-      this.setLightningEnabled(true);
-    }
-    this.lightning.triggerAllStrikes(0.7);
-  }
-
-  public async importFiles(files: FileList | File[]): Promise<void> {
-    const { characterAsset, extraClips } =
-      await this.assetLoader.loadFromFiles(files);
-    if (characterAsset) {
-      for (const c of extraClips) {
-        characterAsset.clips.push(c);
-      }
-      this.playgroundModelLoadSeq++;
-      await this.mountLegacyPlaygroundCharacter(characterAsset);
-      this.resetCharacterPosition();
-    } else if (extraClips.length > 0) {
-      const runtime = this.getActivePlayerRuntime();
-      if (runtime) {
-        for (const c of extraClips) {
-          runtime.animPlayer.addClip(c);
-        }
-        runtime.animPlayer.autoBindStandardClips();
-      }
-    }
-    this.rebuildAndNotifySnapshot();
-  }
-
-  public async loadPlaygroundModel(modelPath: string): Promise<void> {
-    const seq = ++this.playgroundModelLoadSeq;
-    this.modelLoadAbortController?.abort();
-    this.modelLoadAbortController = null;
-    if (!modelPath) {
-      this.resetToProceduralMannequin();
-      return;
-    }
-    const modelAbort = new AbortController();
-    this.modelLoadAbortController = modelAbort;
-    const onDisposeAbort = () => modelAbort.abort();
-    this.disposeAbortController.signal.addEventListener(
-      'abort',
-      onDisposeAbort,
-      { once: true },
-    );
-
-    let asset: DojoCharacterAsset;
-    try {
-      asset = await this.loadCharacterAssetWithProgress(
-        modelPath,
-        modelAbort.signal,
-      );
-    } catch (err) {
-      if (
-        this.isDisposed ||
-        seq !== this.playgroundModelLoadSeq ||
-        isAbortError(err)
-      ) {
-        return;
-      }
-      throw err;
-    } finally {
-      this.disposeAbortController.signal.removeEventListener(
-        'abort',
-        onDisposeAbort,
-      );
-      if (this.modelLoadAbortController === modelAbort) {
-        this.modelLoadAbortController = null;
-      }
-      if (!this.isDisposed && seq === this.playgroundModelLoadSeq) {
+      case 'MotionMatchingSnapshot': {
+        this.liveMotionMatchingSnap = ev.snapshot;
         this.rebuildAndNotifySnapshot();
+        break;
       }
-    }
-    if (this.isDisposed || seq !== this.playgroundModelLoadSeq) {
-      disposeCharacterAsset(asset);
-      return;
-    }
-    await this.mountLegacyPlaygroundCharacter(asset);
-    this.resetCharacterPosition();
-  }
-
-  public async resetToDefaultMannequin(): Promise<void> {
-    try {
-      await this.loadPlaygroundModel(DEFAULT_PLAYGROUND_MODEL_PATH);
-    } catch {
-      this.resetToProceduralMannequin();
-    }
-  }
-
-  public resetToProceduralMannequin(): void {
-    this.playgroundModelLoadSeq++;
-    const procedural = createProceduralMannequin();
-    void this.mountLegacyPlaygroundCharacter(procedural).then(() => {
-      this.resetCharacterPosition();
-    });
-  }
-
-  // ==================== Store Subscription API ====================
-
-  public subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-
-  public getSnapshot = (): EngineSnapshot => {
-    return this.snapshotCache;
-  };
-
-  private getCachedBonesSummary(
-    skeleton: { bones: Array<{ index: number; name: string; parentIndex: number; retargetingMode: BoneRetargetingMode }> } | undefined,
-  ): BoneSummary[] {
-    if (!skeleton || skeleton.bones.length === 0) return EMPTY_BONES;
-    if (
-      this.cachedBonesSource === skeleton &&
-      this.cachedBonesSummary.length === skeleton.bones.length
-    ) {
-      let same = true;
-      for (let i = 0; i < skeleton.bones.length; i++) {
-        if (
-          this.cachedBonesSummary[i].retargetingMode !==
-          skeleton.bones[i].retargetingMode
-        ) {
-          same = false;
-          break;
+      case 'MotionMatchingProgress': {
+        const pct = Math.round(Math.max(0, Math.min(1, ev.progress)) * 100);
+        const detail =
+          ev.loadedBytes > 0
+            ? `${ev.completed}/${ev.total} · ${(ev.loadedBytes / (1024 * 1024)).toFixed(1)} MB · ${pct}%`
+            : ev.total > 0
+              ? `${ev.completed}/${ev.total} · ${pct}%`
+              : undefined;
+        this.screenMessages.add(ev.label, {
+          key: 'mm_load_progress',
+          severity:
+            ev.phase === 'ready'
+              ? 'success'
+              : ev.phase === 'error'
+                ? 'error'
+                : 'info',
+          detail,
+          progress: ev.phase === 'ready' || ev.phase === 'error' ? undefined : ev.progress,
+          duration: ev.phase === 'ready' ? 4.5 : ev.phase === 'error' ? 6.0 : 0,
+        });
+        this.rebuildAndNotifySnapshot();
+        break;
+      }
+      case 'GizmoHoverChanged': {
+        this.gizmoHoveredAxis = ev.axis;
+        break;
+      }
+      case 'EntityTransformPreview': {
+        const session = this.sceneSessions.get(ev.sessionId);
+        if (session) {
+          const ent = session.entities.find((e) => e.id === ev.entityId);
+          if (ent) {
+            ent.transform = {
+              position: [...ev.transform.position] as [number, number, number],
+              rotation: [...ev.transform.rotation] as [number, number, number],
+              scale: [...ev.transform.scale] as [number, number, number],
+            };
+          }
+          const docEnt = session.doc.entities.find((e) => e.id === ev.entityId);
+          if (docEnt) {
+            docEnt.transform = {
+              position: [...ev.transform.position] as [number, number, number],
+              rotation: [...ev.transform.rotation] as [number, number, number],
+              scale: [...ev.transform.scale] as [number, number, number],
+            };
+          }
+          session.onTransformPreview?.(ev.entityId, ev.transform);
         }
+        break;
       }
-      if (same) return this.cachedBonesSummary;
+      case 'EntityTransformCommitted': {
+        const session = this.sceneSessions.get(ev.sessionId);
+        if (session) {
+          this.applySceneEntityTransform(ev.sessionId, ev.entityId, ev.transform);
+          session.onTransformCommit?.(ev.entityId, ev.before, ev.transform);
+        }
+        break;
+      }
+      case 'PieEntitiesSync': {
+        const session = this.sceneSessions.get(ev.sessionId);
+        if (session) {
+          session.pieElapsedTime = ev.elapsedTime;
+        }
+        break;
+      }
+      default:
+        break;
     }
-    this.cachedBonesSource = skeleton;
+  }
+
+  private startTelemetryLoop(): void {
+    if (typeof requestAnimationFrame === 'undefined') return;
+    this.lastPollTimeMs = performance.now();
+
+    const tick = (nowMs: number) => {
+      if (this.isDisposed) return;
+      const dtSec = Math.max(0, Math.min(0.1, (nowMs - this.lastPollTimeMs) * 0.001));
+      this.lastPollTimeMs = nowMs;
+
+      this.screenMessages.tick(dtSec);
+
+      const host = this.wasmHost ?? ensureSharedNativeWasmHost();
+      if (host) {
+        this.wasmHost = host;
+        const t = host.readTelemetry();
+        this.telemetryFps = Math.round(t[TelemetrySlot.Fps] || 0);
+        this.telemetryFrameMs =
+          Math.round((t[TelemetrySlot.FrameTimeMs] || 0) * 100) / 100;
+        this.telemetryPieTime =
+          Math.round((t[TelemetrySlot.PieElapsedTime] || 0) * 100) / 100;
+        this.telemetryEntityCount = Math.round(t[TelemetrySlot.EntityCount] || 0);
+        this.telemetryPosX = Math.round((t[TelemetrySlot.PlayerPosX] || 0) * 1000) / 1000;
+        this.telemetryPosY = Math.round((t[TelemetrySlot.PlayerPosY] || 0) * 1000) / 1000;
+        this.telemetryPosZ = Math.round((t[TelemetrySlot.PlayerPosZ] || 0) * 1000) / 1000;
+        this.telemetrySpeedH =
+          Math.round((t[TelemetrySlot.PlayerSpeedH] || 0) * 100) / 100;
+        this.telemetryGrounded = (t[TelemetrySlot.PlayerGrounded] ?? 1) >= 0.5;
+        this.telemetryClipTime = t[TelemetrySlot.ActiveClipTime] || 0;
+        this.telemetryClipDuration = t[TelemetrySlot.ActiveClipDuration] || 0;
+        this.vfxActiveParticles = Math.round(t[TelemetrySlot.VfxActiveParticles] || 0);
+        this.vfxActiveInstances = Math.round(t[TelemetrySlot.VfxActiveInstances] || 0);
+        this.telemetryScreenX = t[TelemetrySlot.PlayerScreenX] || 0;
+        this.telemetryScreenY = t[TelemetrySlot.PlayerScreenY] || 0;
+        this.telemetryScreenVisible = (t[TelemetrySlot.PlayerScreenVisible] || 0) >= 0.5;
+      }
+
+      // Advance client-side preview cursor smoothly when unpaused
+      if (this.isInPreviewMode() && !this.paused && this.activeEditorClip) {
+        const dur = Math.max(1e-4, this.activeEditorClip.duration);
+        const nextT = this.previewPlayTime + dtSec * this.timeScale;
+        this.previewPlayTime = this.activeEditorClip.loop
+          ? nextT % dur
+          : Math.min(dur, nextT);
+      }
+      if (this.previewVfxDoc && !this.vfxPaused) {
+        const dur = Math.max(0.05, this.previewVfxDoc.duration);
+        const nextV = this.vfxElapsed + dtSec * this.vfxSpeed;
+        this.vfxElapsed = this.vfxLoop ? nextV % dur : Math.min(dur, nextV);
+      }
+
+      this.rebuildAndNotifySnapshot();
+      this.pollRafId = requestAnimationFrame(tick);
+    };
+
+    this.pollRafId = requestAnimationFrame(tick);
+  }
+
+  // ==================== Structural-Sharing Snapshot Builder ====================
+
+  private getCachedBonesSummary(skeleton: DojoSkeleton | null): BoneSummary[] {
+    if (!skeleton) return EMPTY_BONES;
+    if (this.cachedBonesSkeleton === skeleton) {
+      return this.cachedBonesSummary;
+    }
+    this.cachedBonesSkeleton = skeleton;
     this.cachedBonesSummary = skeleton.bones.map((b) => ({
       index: b.index,
       name: b.name,
@@ -3674,380 +2152,159 @@ export class DojoEngine {
   }
 
   private getCachedClipsSummary(
-    clips: Iterable<{ name: string; duration: number; loop: boolean; hasRootMotion: boolean }>,
+    clips: readonly DojoAnimClip[] | undefined,
   ): ClipSummary[] {
-    const arr = Array.isArray(clips) ? clips : Array.from(clips);
-    if (arr.length === 0) return EMPTY_CLIPS;
-    let key = `${arr.length}:`;
-    for (let i = 0; i < arr.length; i++) {
-      const c = arr[i];
-      key += `${c.name}|${c.duration.toFixed(2)}|${c.loop ? 1 : 0}|${c.hasRootMotion ? 1 : 0};`;
-    }
-    if (key === this.cachedClipsKey) {
+    if (!clips || clips.length === 0) return EMPTY_CLIPS;
+    if (this.cachedClipsSource === clips) {
       return this.cachedClipsSummary;
     }
-    this.cachedClipsKey = key;
-    this.cachedClipsSummary = arr.map((c) => ({
+    this.cachedClipsSource = clips;
+    this.cachedClipsSummary = clips.map((c) => ({
       name: c.name,
-      duration: Number(c.duration.toFixed(2)),
+      duration: c.duration,
       loop: c.loop,
       hasRootMotion: c.hasRootMotion,
     }));
     return this.cachedClipsSummary;
   }
 
-  private reuseVec3Tuple(
-    prev: [number, number, number] | undefined,
-    x: number,
-    y: number,
-    z: number,
-  ): [number, number, number] {
-    if (prev && prev[0] === x && prev[1] === y && prev[2] === z) {
-      return prev;
-    }
-    return [x, y, z];
-  }
-
-  private reuseCurveValues(
-    prev: Record<string, number> | undefined,
-    source: Record<string, number>,
-  ): Record<string, number> {
-    const keys = Object.keys(source);
-    if (keys.length === 0) return EMPTY_CURVE_VALUES;
-    if (prev && recordsShallowEqual(prev, source)) {
-      return prev;
-    }
-    return { ...source };
-  }
-
-  private reuseNotifyStates(
-    prev: ActiveNotifyStateSnapshot[] | undefined,
-    next: ActiveNotifyStateSnapshot[],
-  ): ActiveNotifyStateSnapshot[] {
-    if (next.length === 0) return EMPTY_NOTIFY_STATES;
-    if (prev && prev.length === next.length) {
-      let same = true;
-      for (let i = 0; i < next.length; i++) {
-        if (
-          prev[i].id !== next[i].id ||
-          prev[i].type !== next[i].type ||
-          prev[i].progress !== next[i].progress
-        ) {
-          same = false;
-          break;
-        }
-      }
-      if (same) return prev;
-    }
-    return next;
-  }
-
-  private reuseNotifyLogs(
-    prev: FiredNotifyLog[] | undefined,
-    next: FiredNotifyLog[],
-  ): FiredNotifyLog[] {
-    if (next.length === 0) return EMPTY_NOTIFY_LOGS;
+  private getCachedMatchReport(
+    clip: DojoAnimClip | null,
+    skeleton: DojoSkeleton | null,
+  ): SkeletonMatchReport | null {
+    if (!clip || !skeleton) return null;
     if (
-      prev &&
-      prev.length === next.length &&
-      prev[0]?.seq === next[0]?.seq &&
-      prev[prev.length - 1]?.seq === next[next.length - 1]?.seq
+      this.cachedMatchClip === clip &&
+      this.cachedMatchSkeleton === skeleton
     ) {
+      return this.cachedMatchReport;
+    }
+    this.cachedMatchClip = clip;
+    this.cachedMatchSkeleton = skeleton;
+    this.cachedMatchReport = clip.getSkeletonMatchReport(skeleton);
+    return this.cachedMatchReport;
+  }
+
+  private reusePosTuple(x: number, y: number, z: number): [number, number, number] {
+    const prev = this.cachedPosTuple;
+    if (prev[0] === x && prev[1] === y && prev[2] === z) {
       return prev;
     }
-    return next;
+    this.cachedPosTuple = [x, y, z];
+    return this.cachedPosTuple;
   }
 
-  private reuseAnimBlueprintSnapshot(
-    prev: AnimBlueprintDebugSnapshot | undefined,
-    next: AnimBlueprintDebugSnapshot,
-  ): AnimBlueprintDebugSnapshot {
-    if (
-      prev &&
-      prev.assetPath === next.assetPath &&
-      prev.name === next.name &&
-      prev.valid === next.valid &&
-      prev.issueCount === next.issueCount &&
-      prev.compiledNodes === next.compiledNodes &&
-      prev.footLockNodeId === next.footLockNodeId &&
-      prev.footLockEnabled === next.footLockEnabled &&
-      prev.footLockParams === next.footLockParams &&
-      prev.groundFootIKEnabled === next.groundFootIKEnabled &&
-      prev.pelvisOffsetY === next.pelvisOffsetY &&
-      prev.leftFoot.state === next.leftFoot.state &&
-      prev.leftFoot.lockAlpha === next.leftFoot.lockAlpha &&
-      prev.leftFoot.contactValue === next.leftFoot.contactValue &&
-      prev.leftFoot.offsetDistance === next.leftFoot.offsetDistance &&
-      prev.leftFoot.usedCurve === next.leftFoot.usedCurve &&
-      prev.rightFoot.state === next.rightFoot.state &&
-      prev.rightFoot.lockAlpha === next.rightFoot.lockAlpha &&
-      prev.rightFoot.contactValue === next.rightFoot.contactValue &&
-      prev.rightFoot.offsetDistance === next.rightFoot.offsetDistance &&
-      prev.rightFoot.usedCurve === next.rightFoot.usedCurve
-    ) {
-      return prev;
-    }
-    return next;
-  }
+  private buildSnapshot(): EngineSnapshot {
+    const session = this.getActiveSceneSession();
+    const inPreview = this.isInPreviewMode();
+    const playState: PlayState = session?.playState ?? 'edit';
+    const entityCount =
+      this.telemetryEntityCount > 0
+        ? this.telemetryEntityCount
+        : (session?.entities.length ?? 0);
+    const pieElapsedTime =
+      playState !== 'edit'
+        ? this.telemetryPieTime > 0
+          ? this.telemetryPieTime
+          : (session?.pieElapsedTime ?? 0)
+        : 0;
 
-  private rebuildAndNotifySnapshot(): void {
-    const runtime = this.getActivePlayerRuntime();
-    const next = this.buildSnapshot(Boolean(runtime && !runtime.isDisposed));
-    if (areSnapshotsShallowEqual(this.snapshotCache, next)) {
-      return;
-    }
-    this.snapshotCache = next;
-    for (const fn of this.listeners) {
-      fn();
-    }
-  }
-
-  private buildSnapshot(ready: boolean): EngineSnapshot {
-    const prev = this.snapshotCache;
-    const activeSession = this.getActiveSceneSession();
-    const activeWorld = activeSession?.pieWorld ?? activeSession?.editWorld ?? null;
-    const snapPlayState: PlayState = activeSession?.playState ?? 'edit';
-    const snapEntityCount = activeWorld ? activeWorld.getEntities().length : 0;
-    const snapPieTime = activeSession?.pieWorld
-      ? Number(activeSession.pieWorld.elapsedTime.toFixed(2))
-      : 0;
-
-    if (this.isInPreviewMode()) {
-      const pChar = this.previewScene.getCharacterAsset();
-      const pSummary = this.previewScene.getActiveSummary();
-      const pRm = this.previewScene.lastRMDelta;
-      return {
-        ready: true,
-        workspaceMode: this.workspaceMode,
-        playState: snapPlayState,
-        activeSceneSessionId: this.activeSceneSessionId,
-        activeWorldEntityCount: snapEntityCount,
-        pieElapsedTime: snapPieTime,
-        fps: this.currentFps,
-        frameTimeMs: this.reportedFrameMs,
-        paused: this.previewScene.paused,
-        timeScale: this.previewScene.timeScale,
-
-        assetName: pChar?.name ?? 'No Model',
-        assetPath: pChar?.assetPath,
-        boneCount: pChar?.skeleton.boneCount ?? 0,
-        bones: this.getCachedBonesSummary(pChar?.skeleton),
-        clips: pChar ? this.getCachedClipsSummary(pChar.clips) : EMPTY_CLIPS,
-        modelMeta: pChar?.meta,
-        meshSummaries: pChar?.meshSummaries ?? EMPTY_MESHES,
-        materialNames: pChar?.materialNames ?? EMPTY_STRINGS,
-        highlightedBoneName: this.previewScene.highlightedBoneName,
-
-        animMode: 'manual_clip',
-        activeStateLabel: pSummary.activeLabel,
-        manualClipName: pSummary.manualClipName,
-        currentTime: pSummary.currentTime,
-        duration: pSummary.duration,
-        normalizedTime: pSummary.normalizedTime,
-        activeSampleRate: pSummary.sampleRate,
-        locomotionParam: 0,
-
-        extractRootMotion: this.previewScene.extractRootMotion,
-        lockInPlaceWhenNoExtract: false,
-        enableFootIK: false,
-        enableFootLock: false,
-        rotationMode: this.getEffectiveRotationMode(null),
-
-        isGrounded: true,
-        position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
-        speedHorizontal: 0,
-        lastRootMotionDelta:
-          prev && tuplesEqual3(prev.lastRootMotionDelta, pRm)
-            ? prev.lastRootMotionDelta
-            : pRm,
-        lastRootMotionSpeed: Number(this.previewScene.lastRMSpeed.toFixed(2)),
-
-        activeClipMatchReport: pSummary.matchReport,
-        activeNotifyStates: this.reuseNotifyStates(
-          prev?.activeNotifyStates,
-          this.previewScene.getActiveNotifyStates(),
-        ),
-        recentNotifyLogs: this.reuseNotifyLogs(
-          prev?.recentNotifyLogs,
-          this.previewScene.getRecentNotifyLogs(),
-        ),
-        curveValues: this.reuseCurveValues(
-          prev?.curveValues,
-          this.previewScene.lastCurveValues,
-        ),
-
-        debugFlags: this.debugFlags,
-        lfpStyle: this.previewLfpSettings,
-        lightningEnabled: this.lightningEnabled,
-        lightningIntensity: this.lightningIntensity,
-        motionMatching: EMPTY_MM_SNAPSHOT,
-        animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
-        screenMessages: this.screenMessages.getSnapshot(),
-      };
-    }
-
-    const runtime = this.getActivePlayerRuntime();
-    if (!ready || !runtime || runtime.isDisposed) {
-      return {
-        ready: Boolean(activeWorld),
-        workspaceMode: this.workspaceMode,
-        playState: snapPlayState,
-        activeSceneSessionId: this.activeSceneSessionId,
-        activeWorldEntityCount: snapEntityCount,
-        pieElapsedTime: snapPieTime,
-        fps: this.currentFps,
-        frameTimeMs: this.reportedFrameMs,
-        paused: this.paused,
-        timeScale: this.timeScale,
-        assetName: activeWorld?.getSourceDoc()?.name ?? 'Scene',
-        boneCount: 0,
-        bones: EMPTY_BONES,
-        clips: EMPTY_CLIPS,
-        meshSummaries: EMPTY_MESHES,
-        materialNames: EMPTY_STRINGS,
-        highlightedBoneName: null,
-        animMode: 'motion_matching',
-        activeStateLabel: snapPlayState === 'edit' ? 'Edit Mode' : '-',
-        manualClipName: '',
-        currentTime: 0,
-        duration: 1,
-        normalizedTime: 0,
-        activeSampleRate: 60,
-        locomotionParam: 0,
-        extractRootMotion: true,
-        lockInPlaceWhenNoExtract: false,
-        enableFootIK: true,
-        enableFootLock: true,
-        rotationMode: this.getEffectiveRotationMode(null),
-        isGrounded: true,
-        position: this.reuseVec3Tuple(prev?.position, 0, 0, 0),
-        speedHorizontal: 0,
-        lastRootMotionDelta: this.reuseVec3Tuple(prev?.lastRootMotionDelta, 0, 0, 0),
-        lastRootMotionSpeed: 0,
-        activeClipMatchReport: null,
-        activeNotifyStates: EMPTY_NOTIFY_STATES,
-        recentNotifyLogs: EMPTY_NOTIFY_LOGS,
-        curveValues: EMPTY_CURVE_VALUES,
-        debugFlags: this.debugFlags,
-        lfpStyle: activeWorld ? activeWorld.lfpSettings : this.playgroundLfpSettings,
-        lightningEnabled: this.lightningEnabled,
-        lightningIntensity: this.lightningIntensity,
-        motionMatching: EMPTY_MM_SNAPSHOT,
-        animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
-        screenMessages: this.screenMessages.getSnapshot(),
-      };
-    }
-
-    const rawMmSnap = runtime.motionMatcher.getDebugSnapshot(
-      runtime.animPlayer.mode === 'motion_matching',
+    const previewChar = this.previewCharacter;
+    const activeSkeleton = previewChar?.skeleton ?? null;
+    const activeClip = inPreview ? this.activeEditorClip : null;
+    const duration = Math.max(
+      1e-4,
+      activeClip?.duration ??
+        (this.telemetryClipDuration > 0 ? this.telemetryClipDuration : 1),
     );
-    const mmSnap =
-      !rawMmSnap.databasePath &&
-      runtime.motionDbLoading &&
-      runtime.activeMotionDbPath
-        ? {
-            ...rawMmSnap,
-            databasePath: runtime.activeMotionDbPath,
-            databaseName: 'Loading...',
-          }
-        : rawMmSnap;
-    const summary =
-      runtime.animPlayer.mode === 'motion_matching'
-        ? {
-            activeLabel: mmSnap.active
-              ? `MM: ${mmSnap.currentClipName} (#${mmSnap.currentPoseIdx})`
-              : runtime.motionDbLoading
-                ? 'Motion Matching (Loading...)'
-                : 'Motion Matching (No DB)',
-            normalizedTime: 0,
-            duration: 1,
-            currentTime: mmSnap.currentTime,
-          }
-        : runtime.animPlayer.getActiveSummary();
-    const pos = runtime.characterController.position;
-    const vel = runtime.characterController.velocity;
-    const speedH = Math.hypot(vel.x, vel.z);
-    const activeManual = runtime.animPlayer.getActiveManualClip();
-    const matchReport = activeManual
-      ? activeManual.getSkeletonMatchReport(runtime.skeleton)
-      : null;
-    const charAsset = runtime.characterAsset;
+    const rawTime = inPreview
+      ? this.previewPlayTime
+      : this.telemetryClipTime;
+    const currentTime = Math.round(rawTime * 1000) / 1000;
+    const normalizedTime = Math.round((Math.min(duration, Math.max(0, rawTime)) / duration) * 1000) / 1000;
+
+    const activeLfp = inPreview
+      ? this.previewLfpSettings
+      : (session?.lfpStyle ?? this.playgroundLfpSettings);
 
     return {
-      ready: true,
+      ready: this.isReady || Boolean(session) || Boolean(previewChar),
       workspaceMode: this.workspaceMode,
-      playState: snapPlayState,
+      playState,
       activeSceneSessionId: this.activeSceneSessionId,
-      activeWorldEntityCount: snapEntityCount,
-      pieElapsedTime: snapPieTime,
-      fps: this.currentFps,
-      frameTimeMs: this.reportedFrameMs,
+      activeWorldEntityCount: entityCount,
+      pieElapsedTime,
+      fps: this.telemetryFps,
+      frameTimeMs: this.telemetryFrameMs,
       paused: this.paused,
       timeScale: this.timeScale,
 
-      assetName: charAsset?.name ?? 'Character',
-      assetPath: charAsset?.assetPath,
-      boneCount: runtime.skeleton.boneCount,
-      bones: this.getCachedBonesSummary(runtime.skeleton),
-      clips: this.getCachedClipsSummary(runtime.animPlayer.clips.values()),
-      modelMeta: charAsset?.meta,
-      meshSummaries: charAsset?.meshSummaries ?? EMPTY_MESHES,
-      materialNames: charAsset?.materialNames ?? EMPTY_STRINGS,
-      highlightedBoneName: null,
+      assetName: inPreview
+        ? (previewChar?.name ?? this.activeAnimBlueprintDoc.name ?? 'Preview')
+        : (session?.doc.name ?? 'Scene'),
+      assetPath: inPreview ? previewChar?.assetPath : session?.id,
+      boneCount: activeSkeleton?.boneCount ?? 0,
+      bones: this.getCachedBonesSummary(activeSkeleton),
+      clips: this.getCachedClipsSummary(previewChar?.clips),
+      modelMeta: previewChar?.meta,
+      meshSummaries: previewChar?.meshSummaries ?? EMPTY_MESHES,
+      materialNames: previewChar?.materialNames ?? EMPTY_STRINGS,
+      highlightedBoneName: this.highlightedBoneName,
 
-      animMode: runtime.animPlayer.mode,
-      activeStateLabel: summary.activeLabel,
-      manualClipName: runtime.animPlayer.manualClipName,
-      currentTime: summary.currentTime,
-      duration: summary.duration,
-      normalizedTime: summary.normalizedTime,
-      activeSampleRate: activeManual?.sampleRate ?? 60,
-      locomotionParam: runtime.animPlayer.locomotionParam,
+      animMode: this.animMode,
+      activeStateLabel: inPreview
+        ? (activeClip?.name ?? 'Preview')
+        : playState === 'edit'
+          ? 'Edit Mode'
+          : this.liveMotionMatchingSnap.active
+            ? this.liveMotionMatchingSnap.winningDatabaseName
+            : 'PIE (WASM)',
+      manualClipName: activeClip?.name ?? this.manualClipName,
+      currentTime,
+      duration,
+      normalizedTime,
+      activeSampleRate: activeClip?.sampleRate ?? 60,
+      locomotionParam: 0,
 
-      extractRootMotion: runtime.animPlayer.extractRootMotion,
-      lockInPlaceWhenNoExtract: runtime.animPlayer.lockInPlaceWhenNoExtract,
-      enableFootIK: runtime.enableFootIK,
-      enableFootLock: runtime.enableFootLock,
-      rotationMode: this.getEffectiveRotationMode(runtime),
+      extractRootMotion: this.extractRootMotion,
+      lockInPlaceWhenNoExtract: this.lockInPlaceWhenNoExtract,
+      enableFootIK: this.enableFootIK,
+      enableFootLock: this.enableFootLock,
+      rotationMode: this.rotationMode,
 
-      isGrounded: runtime.characterController.isGrounded,
-      position: this.reuseVec3Tuple(
-        prev?.position,
-        Number(pos.x.toFixed(2)),
-        Number(pos.y.toFixed(2)),
-        Number(pos.z.toFixed(2)),
+      isGrounded: this.telemetryGrounded,
+      position: this.reusePosTuple(
+        this.telemetryPosX,
+        this.telemetryPosY,
+        this.telemetryPosZ,
       ),
-      speedHorizontal: Number(speedH.toFixed(2)),
-      lastRootMotionDelta:
-        prev && tuplesEqual3(prev.lastRootMotionDelta, runtime.lastRMDelta)
-          ? prev.lastRootMotionDelta
-          : runtime.lastRMDelta,
-      lastRootMotionSpeed: Number(runtime.lastRMSpeed.toFixed(2)),
+      speedHorizontal: this.telemetrySpeedH,
+      lastRootMotionDelta: ZERO_VEC3,
+      lastRootMotionSpeed: 0,
 
-      activeClipMatchReport: matchReport,
-      activeNotifyStates: this.reuseNotifyStates(
-        prev?.activeNotifyStates,
-        runtime.notifyRunner.getActiveStates(),
-      ),
-      recentNotifyLogs: this.reuseNotifyLogs(
-        prev?.recentNotifyLogs,
-        runtime.notifyRunner.getRecentLogs(),
-      ),
-      curveValues: this.reuseCurveValues(
-        prev?.curveValues,
-        runtime.lastCurveValues,
-      ),
+      activeClipMatchReport: this.getCachedMatchReport(activeClip, activeSkeleton),
+      activeNotifyStates: EMPTY_NOTIFY_STATES,
+      recentNotifyLogs: EMPTY_NOTIFY_LOGS,
+      curveValues: EMPTY_CURVE_VALUES,
 
       debugFlags: this.debugFlags,
-      lfpStyle: activeWorld ? activeWorld.lfpSettings : this.playgroundLfpSettings,
+      lfpStyle: activeLfp,
       lightningEnabled: this.lightningEnabled,
       lightningIntensity: this.lightningIntensity,
-      motionMatching: mmSnap,
-      animBlueprint: this.reuseAnimBlueprintSnapshot(
-        prev?.animBlueprint,
-        runtime.animPipeline.getDebugSnapshot(runtime.animEvalCtx),
-      ),
+      motionMatching: this.liveMotionMatchingSnap,
+      animBlueprint: this.cachedAnimBlueprintSnap,
       screenMessages: this.screenMessages.getSnapshot(),
     };
+  }
+
+  private rebuildAndNotifySnapshot(): void {
+    const next = this.buildSnapshot();
+    if (this.snapshot && snapshotsShallowEqual(this.snapshot, next)) {
+      return;
+    }
+    this.snapshot = next;
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 }

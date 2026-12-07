@@ -1,5 +1,3 @@
-import * as THREE from 'three';
-
 // ==================== Schema Asset Document (.dschema.json) ====================
 
 export type PoseSearchDataPreprocessor =
@@ -294,14 +292,33 @@ export function createDefaultMotionContext(): MotionMatchingQueryContext {
 
 // ==================== Trajectory Types ====================
 
-export interface TransformTrajectorySample {
-  position: THREE.Vector3;
-  facing: THREE.Quaternion;
+export interface MotionVec3Like {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface MotionQuatLike {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+}
+
+export interface TransformTrajectorySample<
+  TVec extends MotionVec3Like = MotionVec3Like,
+  TQuat extends MotionQuatLike = MotionQuatLike,
+> {
+  position: TVec;
+  facing: TQuat;
   accumulatedSeconds: number;
 }
 
-export interface TransformTrajectory {
-  samples: TransformTrajectorySample[];
+export interface TransformTrajectory<
+  TVec extends MotionVec3Like = MotionVec3Like,
+  TQuat extends MotionQuatLike = MotionQuatLike,
+> {
+  samples: TransformTrajectorySample<TVec, TQuat>[];
 }
 
 export interface TrajectoryPredictorConfig {

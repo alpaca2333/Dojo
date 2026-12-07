@@ -1,4 +1,11 @@
-import * as THREE from 'three';
+import {
+  AnimQuat,
+  AnimVec3,
+  QuatLike,
+  Vec3Like,
+  WORLD_UP,
+  extractYawYXZ,
+} from './AnimMath';
 import { DojoSkeleton } from './Skeleton';
 import { Pose } from './Pose';
 import {
@@ -36,27 +43,39 @@ export interface SkeletonMatchReport {
   unmappedBones: string[];
 }
 
+export interface ThreeKeyframeTrackLike {
+  name: string;
+  times: ArrayLike<number>;
+  values: ArrayLike<number>;
+}
+
+export interface ThreeAnimationClipLike {
+  name: string;
+  duration: number;
+  tracks: ReadonlyArray<ThreeKeyframeTrackLike>;
+}
+
 interface CompiledBinding {
   trackToBone: Int32Array;
   report: SkeletonMatchReport;
 }
 
-const _samplePos = new THREE.Vector3();
-const _sampleRot = new THREE.Quaternion();
-const _sampleScale = new THREE.Vector3();
-const _quat0 = new THREE.Quaternion();
-const _quat1 = new THREE.Quaternion();
-const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _samplePos = new AnimVec3();
+const _sampleRot = new AnimQuat();
+const _sampleScale = new AnimVec3();
+const _quat0 = new AnimQuat();
+const _quat1 = new AnimQuat();
+const _quatOut = new AnimQuat();
 
-const _rootPos0 = new THREE.Vector3();
-const _rootRot0 = new THREE.Quaternion();
-const _rootPos1 = new THREE.Vector3();
-const _rootRot1 = new THREE.Quaternion();
-const _invRot0 = new THREE.Quaternion();
-const _deltaPosA = new THREE.Vector3();
-const _deltaRotA = new THREE.Quaternion();
-const _deltaPosB = new THREE.Vector3();
-const _deltaRotB = new THREE.Quaternion();
+const _rootPos0 = new AnimVec3();
+const _rootRot0 = new AnimQuat();
+const _rootPos1 = new AnimVec3();
+const _rootRot1 = new AnimQuat();
+const _invRot0 = new AnimQuat();
+const _deltaPosA = new AnimVec3();
+const _deltaRotA = new AnimQuat();
+const _deltaPosB = new AnimVec3();
+const _deltaRotB = new AnimQuat();
 
 function findFrameIndex(times: Float32Array, t: number): number {
   const n = times.length;
@@ -81,16 +100,20 @@ function sampleSparseVec3(
   times: Float32Array,
   values: Float32Array,
   t: number,
-  out: THREE.Vector3,
+  out: Vec3Like,
 ): void {
   const n = times.length;
   if (n === 1 || t <= times[0]) {
-    out.set(values[0], values[1], values[2]);
+    out.x = values[0];
+    out.y = values[1];
+    out.z = values[2];
     return;
   }
   if (t >= times[n - 1]) {
     const last = (n - 1) * 3;
-    out.set(values[last], values[last + 1], values[last + 2]);
+    out.x = values[last];
+    out.y = values[last + 1];
+    out.z = values[last + 2];
     return;
   }
   const idx = findFrameIndex(times, t);
@@ -99,29 +122,35 @@ function sampleSparseVec3(
   const alpha = t1 > t0 ? (t - t0) / (t1 - t0) : 0;
   const i0 = idx * 3;
   const i1 = (idx + 1) * 3;
-  out.set(
-    values[i0] + (values[i1] - values[i0]) * alpha,
-    values[i0 + 1] + (values[i1 + 1] - values[i0 + 1]) * alpha,
-    values[i0 + 2] + (values[i1 + 2] - values[i0 + 2]) * alpha,
-  );
+  out.x = values[i0] + (values[i1] - values[i0]) * alpha;
+  out.y = values[i0 + 1] + (values[i1 + 1] - values[i0 + 1]) * alpha;
+  out.z = values[i0 + 2] + (values[i1 + 2] - values[i0 + 2]) * alpha;
 }
 
 function sampleSparseQuat(
   times: Float32Array,
   values: Float32Array,
   t: number,
-  out: THREE.Quaternion,
+  out: QuatLike,
 ): void {
   const n = times.length;
   if (n === 1 || t <= times[0]) {
-    out.set(values[0], values[1], values[2], values[3]).normalize();
+    _quatOut.set(values[0], values[1], values[2], values[3]).normalize();
+    out.x = _quatOut.x;
+    out.y = _quatOut.y;
+    out.z = _quatOut.z;
+    out.w = _quatOut.w;
     return;
   }
   if (t >= times[n - 1]) {
     const last = (n - 1) * 4;
-    out
+    _quatOut
       .set(values[last], values[last + 1], values[last + 2], values[last + 3])
       .normalize();
+    out.x = _quatOut.x;
+    out.y = _quatOut.y;
+    out.z = _quatOut.z;
+    out.w = _quatOut.w;
     return;
   }
   const idx = findFrameIndex(times, t);
@@ -135,7 +164,11 @@ function sampleSparseQuat(
   if (_quat0.dot(_quat1) < 0) {
     _quat1.set(-_quat1.x, -_quat1.y, -_quat1.z, -_quat1.w);
   }
-  out.slerpQuaternions(_quat0, _quat1, alpha);
+  _quatOut.slerpQuaternions(_quat0, _quat1, alpha);
+  out.x = _quatOut.x;
+  out.y = _quatOut.y;
+  out.z = _quatOut.z;
+  out.w = _quatOut.w;
 }
 
 function sampleUniformVec3(
@@ -144,20 +177,20 @@ function sampleUniformVec3(
   f0: number,
   f1: number,
   alpha: number,
-  out: THREE.Vector3,
+  out: Vec3Like,
 ): void {
   if (frameCount <= 1 || f0 === f1) {
     const i = f0 * 3;
-    out.set(values[i], values[i + 1], values[i + 2]);
+    out.x = values[i];
+    out.y = values[i + 1];
+    out.z = values[i + 2];
     return;
   }
   const i0 = f0 * 3;
   const i1 = f1 * 3;
-  out.set(
-    values[i0] + (values[i1] - values[i0]) * alpha,
-    values[i0 + 1] + (values[i1 + 1] - values[i0 + 1]) * alpha,
-    values[i0 + 2] + (values[i1 + 2] - values[i0 + 2]) * alpha,
-  );
+  out.x = values[i0] + (values[i1] - values[i0]) * alpha;
+  out.y = values[i0 + 1] + (values[i1 + 1] - values[i0 + 1]) * alpha;
+  out.z = values[i0 + 2] + (values[i1 + 2] - values[i0 + 2]) * alpha;
 }
 
 function sampleUniformQuat(
@@ -166,11 +199,17 @@ function sampleUniformQuat(
   f0: number,
   f1: number,
   alpha: number,
-  out: THREE.Quaternion,
+  out: QuatLike,
 ): void {
   if (frameCount <= 1 || f0 === f1) {
     const i = f0 * 4;
-    out.set(values[i], values[i + 1], values[i + 2], values[i + 3]).normalize();
+    _quatOut
+      .set(values[i], values[i + 1], values[i + 2], values[i + 3])
+      .normalize();
+    out.x = _quatOut.x;
+    out.y = _quatOut.y;
+    out.z = _quatOut.z;
+    out.w = _quatOut.w;
     return;
   }
   const i0 = f0 * 4;
@@ -180,19 +219,23 @@ function sampleUniformQuat(
   if (_quat0.dot(_quat1) < 0) {
     _quat1.set(-_quat1.x, -_quat1.y, -_quat1.z, -_quat1.w);
   }
-  out.slerpQuaternions(_quat0, _quat1, alpha).normalize();
+  _quatOut.slerpQuaternions(_quat0, _quat1, alpha).normalize();
+  out.x = _quatOut.x;
+  out.y = _quatOut.y;
+  out.z = _quatOut.z;
+  out.w = _quatOut.w;
 }
 
 /**
  * Computes local-space transform delta: T(t0)^-1 * T(t1)
  */
 function computeSegmentDelta(
-  pos0: THREE.Vector3,
-  rot0: THREE.Quaternion,
-  pos1: THREE.Vector3,
-  rot1: THREE.Quaternion,
-  outPos: THREE.Vector3,
-  outRot: THREE.Quaternion,
+  pos0: AnimVec3,
+  rot0: AnimQuat,
+  pos1: AnimVec3,
+  rot1: AnimQuat,
+  outPos: AnimVec3,
+  outRot: AnimQuat,
 ): void {
   _invRot0.copy(rot0).invert();
   outPos.subVectors(pos1, pos0).applyQuaternion(_invRot0);
@@ -271,7 +314,8 @@ export class DojoAnimClip {
     this.duration = Math.max(duration, 1e-4);
     this.sampleRate = options?.sampleRate ?? 60;
     this.frameCount =
-      options?.frameCount ?? Math.max(2, Math.round(this.duration * this.sampleRate) + 1);
+      options?.frameCount ??
+      Math.max(2, Math.round(this.duration * this.sampleRate) + 1);
     this.loop = options?.loop ?? true;
     this.hasRootMotion = options?.hasRootMotion ?? false;
     this.danim = options?.danim;
@@ -376,7 +420,11 @@ export class DojoAnimClip {
     return this.getCompiledBinding(skeleton).report;
   }
 
-  private computeUniformFrame(time: number): { f0: number; f1: number; alpha: number } {
+  private computeUniformFrame(time: number): {
+    f0: number;
+    f1: number;
+    alpha: number;
+  } {
     const maxIdx = this.frameCount - 1;
     if (maxIdx <= 0 || time <= 0) return { f0: 0, f1: 0, alpha: 0 };
     if (time >= this.duration) return { f0: maxIdx, f1: maxIdx, alpha: 0 };
@@ -389,8 +437,8 @@ export class DojoAnimClip {
   public sampleRootBoneTransform(
     skeleton: DojoSkeleton,
     time: number,
-    outPos: THREE.Vector3,
-    outRot: THREE.Quaternion,
+    outPos: Vec3Like,
+    outRot: QuatLike,
   ): void {
     const rootBone = skeleton.bones[skeleton.rootBoneIndex];
 
@@ -421,13 +469,13 @@ export class DojoAnimClip {
             outPos,
           );
         } else if (rootTrack?.posConst) {
-          outPos.set(
-            rootTrack.posConst[0],
-            rootTrack.posConst[1],
-            rootTrack.posConst[2],
-          );
+          outPos.x = rootTrack.posConst[0];
+          outPos.y = rootTrack.posConst[1];
+          outPos.z = rootTrack.posConst[2];
         } else {
-          outPos.copy(rootBone.bindPos);
+          outPos.x = rootBone.bindPos.x;
+          outPos.y = rootBone.bindPos.y;
+          outPos.z = rootBone.bindPos.z;
         }
       }
 
@@ -456,7 +504,7 @@ export class DojoAnimClip {
             outRot,
           );
         } else if (rootTrack?.rotConst) {
-          outRot
+          _quatOut
             .set(
               rootTrack.rotConst[0],
               rootTrack.rotConst[1],
@@ -464,8 +512,15 @@ export class DojoAnimClip {
               rootTrack.rotConst[3],
             )
             .normalize();
+          outRot.x = _quatOut.x;
+          outRot.y = _quatOut.y;
+          outRot.z = _quatOut.z;
+          outRot.w = _quatOut.w;
         } else {
-          outRot.copy(rootBone.bindRot);
+          outRot.x = rootBone.bindRot.x;
+          outRot.y = rootBone.bindRot.y;
+          outRot.z = rootBone.bindRot.z;
+          outRot.w = rootBone.bindRot.w;
         }
       }
       return;
@@ -475,12 +530,17 @@ export class DojoAnimClip {
     if (tr?.posTimes && tr.posValues) {
       sampleSparseVec3(tr.posTimes, tr.posValues, time, outPos);
     } else {
-      outPos.copy(rootBone.bindPos);
+      outPos.x = rootBone.bindPos.x;
+      outPos.y = rootBone.bindPos.y;
+      outPos.z = rootBone.bindPos.z;
     }
     if (tr?.rotTimes && tr.rotValues) {
       sampleSparseQuat(tr.rotTimes, tr.rotValues, time, outRot);
     } else {
-      outRot.copy(rootBone.bindRot);
+      outRot.x = rootBone.bindRot.x;
+      outRot.y = rootBone.bindRot.y;
+      outRot.z = rootBone.bindRot.z;
+      outRot.w = rootBone.bindRot.w;
     }
   }
 
@@ -662,11 +722,8 @@ export class DojoAnimClip {
       if (!this.rootMotionAxes.yaw) {
         outPose.rootMotionDelta.deltaRot.identity();
       } else {
-        _euler.setFromQuaternion(outPose.rootMotionDelta.deltaRot, 'YXZ');
-        outPose.rootMotionDelta.deltaRot.setFromAxisAngle(
-          THREE.Object3D.DEFAULT_UP,
-          _euler.y,
-        );
+        const yaw = extractYawYXZ(outPose.rootMotionDelta.deltaRot);
+        outPose.rootMotionDelta.deltaRot.setFromAxisAngle(WORLD_UP, yaw);
       }
 
       // Lock mesh root bone to bind pose so the capsule owns world displacement
@@ -762,10 +819,10 @@ export class DojoAnimClip {
   }
 
   /**
-   * Converts a standard THREE.AnimationClip (from GLTFLoader) into a DojoAnimClip.
+   * Converts a standard THREE.AnimationClip (from GLTFLoader or pure GLB parser) into a DojoAnimClip.
    */
   public static fromThreeClip(
-    threeClip: THREE.AnimationClip,
+    threeClip: ThreeAnimationClipLike,
     options?: {
       loop?: boolean;
       hasRootMotion?: boolean;

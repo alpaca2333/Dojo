@@ -212,7 +212,7 @@ export function AnimEditorView({
 
       setSwitchingModel(true);
       try {
-        const charAsset = await dojoAssetManager.loadModel(modelPath);
+        const charAsset = await engine.loadModel(modelPath);
         if (signal?.cancelled || seq !== modelLoadSeqRef.current) {
           return false;
         }

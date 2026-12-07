@@ -1,0 +1,2624 @@
+use crate::{
+    ActiveViewportState, AssetPreviewWorld, EditWorldState, PieWorldSlot, TelemetryBuffer,
+    LAYER_EDIT_WORLD, LAYER_PIE_WORLD, LAYER_PREVIEW_WORLD,
+};
+use bevy::{
+    ecs::system::SystemParam,
+    pbr::NotShadowCaster,
+    prelude::*,
+    render::{
+        camera::Exposure,
+        mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+        render_asset::RenderAssetUsages,
+        view::{NoFrustumCulling, RenderLayers},
+    },
+};
+use dojo_anim::FiredNotifyEvent;
+use dojo_render::{
+    DebugDrawBuffer, LightningArcMaterial, LightningArcUniform, LightningFlareMaterial,
+    LightningFlareUniform, VfxBlendMode, VfxBuiltinAssets, VfxUberMaterial, VfxUberUniform,
+    VFX_FLAG_DISTORTION, VFX_FLAG_REFRACTION, VFX_FLAG_STYLIZED_OPACITY, VFX_FLAG_SUBTRACT_MASK,
+    VFX_FLAG_USE_COLOR_RAMP, VFX_FLAG_USE_DISSOLVE,
+};
+use dojo_schema::{
+    parse_hex_color_srgb, ResolvedEntityDoc, ViewportTargetKind, TELEMETRY_VFX_ACTIVE_INSTANCES,
+    TELEMETRY_VFX_ACTIVE_PARTICLES,
+};
+use dojo_vfx_sim::{
+    eval_scalar_expr, VfxBurstDoc, VfxDocument, VfxInstanceSim, VfxLayerDoc, VfxParamMap, VfxPrng,
+    VfxSpawnDoc, VfxTimingDoc,
+};
+use glam::Vec3 as GlamVec3;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
+
+pub fn norm_vfx_path(p: &str) -> String {
+    let s = p.trim().replace('\\', "/");
+    let s = s.trim_start_matches("./").trim_start_matches('/');
+    let s = s.strip_prefix("assets/").unwrap_or(s);
+    s.to_string()
+}
+
+fn srgb_hex_to_linear_vec4(raw: &str, params: &VfxParamMap, fallback: [f32; 3]) -> Vec4 {
+    let resolved = if let Some(pname) = raw.strip_prefix("$param.") {
+        params
+            .get(pname)
+            .and_then(|v| v.as_str())
+            .unwrap_or("#ffffff")
+    } else {
+        raw
+    };
+    let rgb = parse_hex_color_srgb(resolved, fallback);
+    let lin = Color::srgb(rgb[0], rgb[1], rgb[2]).to_linear();
+    Vec4::new(lin.red, lin.green, lin.blue, 1.0)
+}
+
+/// Parses static material metadata from a `.dvfx.json` layer's `material` JSON block.
+#[derive(Clone)]
+struct ParsedLayerMaterial {
+    blend_mode: VfxBlendMode,
+    double_sided: bool,
+    main_tex_uri: String,
+    dissolve_tex_uri: Option<String>,
+    distortion_tex_uri: Option<String>,
+    refraction_enabled: bool,
+    base_uniform: VfxUberUniform,
+    use_dissolve: bool,
+    dissolve_use_custom1_x: bool,
+    dissolve_progress_expr: Option<Value>,
+    distortion_strength_expr: Option<Value>,
+    center_erode_use_custom1_x: bool,
+    subtract_use_custom1_x: bool,
+    opacity_expr: Option<Value>,
+    camera_offset: f32,
+}
+
+fn parse_layer_material(mat_val: Option<&Value>, params: &VfxParamMap) -> ParsedLayerMaterial {
+    let mut uniform = VfxUberUniform::default();
+    let mut blend_mode = VfxBlendMode::Alpha;
+    let mut double_sided = true;
+    let mut main_tex_uri = "builtin://mask/radialSoft".to_string();
+    let mut dissolve_tex_uri: Option<String> = None;
+    let mut distortion_tex_uri: Option<String> = None;
+    let mut refraction_enabled = false;
+    let mut use_dissolve = false;
+    let mut dissolve_use_custom1_x = false;
+    let mut dissolve_progress_expr: Option<Value> = None;
+    let mut distortion_strength_expr: Option<Value> = None;
+    let mut center_erode_use_custom1_x = false;
+    let mut subtract_use_custom1_x = false;
+    let mut opacity_expr: Option<Value> = None;
+    let mut camera_offset = 0.0_f32;
+    let mut flags: f32 = 0.0;
+
+    if let Some(m) = mat_val {
+        if let Some(b) = m.get("blend").and_then(|v| v.as_str()) {
+            blend_mode = match b {
+                "premultiplied" => VfxBlendMode::Premultiplied,
+                "additive" => VfxBlendMode::Additive,
+                "multiply" => VfxBlendMode::Multiply,
+                _ => VfxBlendMode::Alpha,
+            };
+        }
+        if let Some(ds) = m.get("doubleSided").and_then(|v| v.as_bool()) {
+            double_sided = ds;
+        }
+        if let Some(t) = m.get("mainTex").and_then(|v| v.as_str()) {
+            main_tex_uri = t.to_string();
+        }
+        if let Some(dt) = m.get("dissolveTex").and_then(|v| v.as_str()) {
+            if !dt.trim().is_empty() {
+                dissolve_tex_uri = Some(dt.to_string());
+            }
+        }
+        if let Some(dt) = m.get("distortionTex").and_then(|v| v.as_str()) {
+            if !dt.trim().is_empty() {
+                distortion_tex_uri = Some(dt.to_string());
+            }
+        }
+        if let Some(arr) = m.get("distortionTiling").and_then(|v| v.as_array()) {
+            if arr.len() >= 2 {
+                uniform.uv_distortion.x = arr[0].as_f64().unwrap_or(2.0) as f32;
+                uniform.uv_distortion.y = arr[1].as_f64().unwrap_or(2.0) as f32;
+            }
+        }
+        if let Some(arr) = m.get("distortionScroll").and_then(|v| v.as_array()) {
+            if arr.len() >= 2 {
+                uniform.uv_distortion.z = arr[0].as_f64().unwrap_or(0.35) as f32;
+                uniform.uv_distortion.w = arr[1].as_f64().unwrap_or(-0.25) as f32;
+            }
+        }
+        if let Some(ds) = m.get("distortionStrength") {
+            if let Some(f) = ds.as_f64() {
+                let s = f as f32;
+                if s > 0.0001 {
+                    uniform.distortion_refraction.x = s;
+                    flags += VFX_FLAG_DISTORTION;
+                    if distortion_tex_uri.is_none() {
+                        distortion_tex_uri = Some("builtin://noise/perlin".to_string());
+                    }
+                }
+            } else {
+                distortion_strength_expr = Some(ds.clone());
+                flags += VFX_FLAG_DISTORTION;
+                if distortion_tex_uri.is_none() {
+                    distortion_tex_uri = Some("builtin://noise/perlin".to_string());
+                }
+            }
+        } else if distortion_tex_uri.is_some() {
+            uniform.distortion_refraction.x = 0.04;
+            flags += VFX_FLAG_DISTORTION;
+        }
+
+        // Parse screen-space refraction (`refractionStrength`, `screenSpaceRefraction`, or `refraction` object/bool/number)
+        let mut refract_strength = m
+            .get("refractionStrength")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32)
+            .unwrap_or(0.0);
+        if let Some(rval) = m.get("refraction").or_else(|| m.get("screenSpaceRefraction")) {
+            if let Some(b) = rval.as_bool() {
+                if b && refract_strength <= 0.0 {
+                    refract_strength = 0.045;
+                }
+            } else if let Some(n) = rval.as_f64() {
+                refract_strength = refract_strength.max(n as f32);
+            } else if let Some(obj) = rval.as_object() {
+                let en = obj.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                if en {
+                    let st = obj
+                        .get("strength")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.045) as f32;
+                    refract_strength = refract_strength.max(st);
+                    if let Some(ca) = obj.get("chromaticAberration").and_then(|v| v.as_f64()) {
+                        uniform.distortion_refraction.z = ca as f32;
+                    }
+                    if let Some(dt) = obj.get("distortionTex").and_then(|v| v.as_str()) {
+                        distortion_tex_uri = Some(dt.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(ca) = m.get("chromaticAberration").and_then(|v| v.as_f64()) {
+            uniform.distortion_refraction.z = ca as f32;
+        }
+        if refract_strength > 0.0001 {
+            refraction_enabled = true;
+            uniform.distortion_refraction.y = refract_strength;
+            flags += VFX_FLAG_REFRACTION;
+            if distortion_tex_uri.is_none() {
+                distortion_tex_uri = Some("builtin://noise/perlin".to_string());
+            }
+        }
+        if let Some(co) = m.get("cameraOffset").and_then(|v| v.as_f64()) {
+            camera_offset = co as f32;
+        }
+        if let Some(arr) = m.get("uvTiling").and_then(|v| v.as_array()) {
+            if arr.len() >= 2 {
+                uniform.uv_main.x = arr[0].as_f64().unwrap_or(1.0) as f32;
+                uniform.uv_main.y = arr[1].as_f64().unwrap_or(1.0) as f32;
+            }
+        }
+        if let Some(arr) = m.get("uvScroll").and_then(|v| v.as_array()) {
+            if arr.len() >= 2 {
+                uniform.uv_main.z = arr[0].as_f64().unwrap_or(0.0) as f32;
+                uniform.uv_main.w = arr[1].as_f64().unwrap_or(0.0) as f32;
+            }
+        }
+        if let Some(arr) = m.get("dissolveTiling").and_then(|v| v.as_array()) {
+            if arr.len() >= 2 {
+                uniform.uv_dissolve.x = arr[0].as_f64().unwrap_or(1.0) as f32;
+                uniform.uv_dissolve.y = arr[1].as_f64().unwrap_or(1.0) as f32;
+            }
+        }
+        if let Some(arr) = m.get("dissolveScroll").and_then(|v| v.as_array()) {
+            if arr.len() >= 2 {
+                uniform.uv_dissolve.z = arr[0].as_f64().unwrap_or(0.0) as f32;
+                uniform.uv_dissolve.w = arr[1].as_f64().unwrap_or(0.0) as f32;
+            }
+        }
+        if let Some(polar) = m.get("polarUv").and_then(|v| v.as_bool()) {
+            uniform.uv_extra.w = if polar { 1.0 } else { 0.0 };
+        }
+        if let Some(tint) = m.get("tintColor").and_then(|v| v.as_str()) {
+            uniform.base_color = srgb_hex_to_linear_vec4(tint, params, [1.0, 1.0, 1.0]);
+        }
+        if let Some(op) = m.get("opacity") {
+            if let Some(f) = op.as_f64() {
+                uniform.params0.z = f as f32;
+            } else {
+                opacity_expr = Some(op.clone());
+            }
+        }
+        if let Some(ramp) = m.get("colorRamp") {
+            flags += VFX_FLAG_USE_COLOR_RAMP;
+            if let Some(s) = ramp.get("outer").and_then(|v| v.as_str()) {
+                uniform.outer_color = srgb_hex_to_linear_vec4(s, params, [0.1, 0.02, 0.1]);
+            }
+            if let Some(s) = ramp.get("mid").and_then(|v| v.as_str()) {
+                uniform.mid_color = srgb_hex_to_linear_vec4(s, params, [0.5, 0.2, 1.0]);
+            }
+            if let Some(s) = ramp.get("core").and_then(|v| v.as_str()) {
+                uniform.core_color = srgb_hex_to_linear_vec4(s, params, [1.0, 0.96, 1.0]);
+            }
+            uniform.params0.y = ramp
+                .get("hdrBoost")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.8) as f32;
+            uniform.params0.w = ramp
+                .get("posterizeSteps")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32;
+        }
+        if let Some(diss) = m.get("dissolve") {
+            use_dissolve = true;
+            flags += VFX_FLAG_USE_DISSOLVE;
+            if dissolve_tex_uri.is_none() {
+                dissolve_tex_uri = Some("builtin://noise/fbm".to_string());
+            }
+            dissolve_use_custom1_x = diss
+                .get("useCustomData1X")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if let Some(prog) = diss.get("progress") {
+                if let Some(f) = prog.as_f64() {
+                    uniform.dissolve.x = f as f32;
+                } else {
+                    dissolve_progress_expr = Some(prog.clone());
+                }
+            }
+            uniform.dissolve.y = diss
+                .get("sharpness")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.9) as f32;
+            uniform.dissolve.z = diss
+                .get("edgeWidth")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.1) as f32;
+            uniform.dissolve.w = diss
+                .get("edgeHdr")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(3.0) as f32;
+            if let Some(ec) = diss.get("edgeColor").and_then(|v| v.as_str()) {
+                uniform.edge_color = srgb_hex_to_linear_vec4(ec, params, [1.0, 0.94, 0.77]);
+            }
+        }
+        if let Some(sub) = m.get("subtractMask") {
+            flags += VFX_FLAG_SUBTRACT_MASK;
+            uniform.stylized.y = sub.get("gain").and_then(|v| v.as_f64()).unwrap_or(2.0) as f32;
+            subtract_use_custom1_x = sub
+                .get("useCustomData1X")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+        }
+        if let Some(ce) = m.get("centerErode") {
+            center_erode_use_custom1_x = ce
+                .get("useCustomData1X")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            uniform.stylized.x = ce.get("scale").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        }
+        if let Some(so) = m.get("stylizedOpacity") {
+            flags += VFX_FLAG_STYLIZED_OPACITY;
+            uniform.stylized2.y = so.get("steps").and_then(|v| v.as_f64()).unwrap_or(4.0) as f32;
+            uniform.stylized2.z = so.get("contrast").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+            uniform.stylized2.w = so.get("softness").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        }
+        if let Some(fres) = m.get("fresnel") {
+            uniform.depth_fresnel.z = fres.get("power").and_then(|v| v.as_f64()).unwrap_or(2.2) as f32;
+            uniform.depth_fresnel.w = fres
+                .get("intensity")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.5) as f32;
+            if let Some(fc) = fres.get("color").and_then(|v| v.as_str()) {
+                uniform.fresnel_color = srgb_hex_to_linear_vec4(fc, params, [0.4, 0.85, 1.0]);
+            }
+        }
+        if let Some(df) = m.get("depthFade").and_then(|v| v.as_f64()) {
+            uniform.depth_fresnel.x = df as f32;
+        }
+        if let Some(inter) = m.get("intersection") {
+            uniform.depth_fresnel.y = inter
+                .get("width")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.25) as f32;
+            let hdr = inter.get("hdr").and_then(|v| v.as_f64()).unwrap_or(2.4) as f32;
+            if let Some(ic) = inter.get("color").and_then(|v| v.as_str()) {
+                let c = srgb_hex_to_linear_vec4(ic, params, [0.6, 0.95, 1.0]);
+                uniform.intersection_color = Vec4::new(c.x * hdr, c.y * hdr, c.z * hdr, 1.0);
+            }
+        }
+    }
+
+    uniform.stylized.z = match blend_mode {
+        VfxBlendMode::Alpha => 0.0,
+        VfxBlendMode::Premultiplied => 1.0,
+        VfxBlendMode::Additive => 2.0,
+        VfxBlendMode::Multiply => 3.0,
+    };
+    uniform.stylized.w = flags;
+    uniform.distortion_refraction.w = if blend_mode == VfxBlendMode::Multiply {
+        1.0
+    } else {
+        VFX_UBER_HDR_SCALE
+    };
+
+    ParsedLayerMaterial {
+        blend_mode,
+        double_sided,
+        main_tex_uri,
+        dissolve_tex_uri,
+        distortion_tex_uri,
+        refraction_enabled,
+        base_uniform: uniform,
+        use_dissolve,
+        dissolve_use_custom1_x,
+        dissolve_progress_expr,
+        distortion_strength_expr,
+        center_erode_use_custom1_x,
+        subtract_use_custom1_x,
+        opacity_expr,
+        camera_offset,
+    }
+}
+
+/// Bridges `AnimNotifyRunner` events to `VfxInstanceSim` spawning/stopping directly in Rust
+/// without bouncing through JavaScript.
+#[derive(Default)]
+pub struct AnimNotifyVfxBridge {
+    pub doc_cache: HashMap<String, VfxDocument>,
+    pub active_instances: HashMap<u32, VfxInstanceSim>,
+    next_id: u32,
+}
+
+impl AnimNotifyVfxBridge {
+    pub fn register_vfx_doc(&mut self, path: String, doc: VfxDocument) {
+        self.doc_cache.insert(norm_vfx_path(&path), doc);
+    }
+
+    pub fn get_vfx_doc(&self, path: &str) -> Option<&VfxDocument> {
+        self.doc_cache.get(&norm_vfx_path(path))
+    }
+
+    pub fn spawn(&mut self, asset_path: &str, origin: GlamVec3, seed: u32) -> Option<u32> {
+        let doc = self
+            .get_vfx_doc(asset_path)
+            .cloned()
+            .unwrap_or_else(|| fallback_procedural_vfx_doc(asset_path));
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let id = self.next_id;
+        let mut sim = VfxInstanceSim::new(doc, seed);
+        sim.origin = origin;
+        self.active_instances.insert(id, sim);
+        Some(id)
+    }
+
+    pub fn handle_notifies(&mut self, events: &[FiredNotifyEvent], actor_origin: GlamVec3) {
+        for ev in events {
+            if ev.kind.eq_ignore_ascii_case("vfx") || ev.kind.eq_ignore_ascii_case("spawnVfx") {
+                if let Some(asset_path) = ev.payload.get("vfx").and_then(|v| v.as_str()) {
+                    let seed = ev
+                        .payload
+                        .get("seed")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1337) as u32;
+                    self.spawn(asset_path, actor_origin, seed);
+                }
+            }
+        }
+    }
+
+    pub fn step_all(&mut self, dt: f32) -> (usize, usize) {
+        let mut particles = 0usize;
+        for sim in self.active_instances.values_mut() {
+            sim.step(dt);
+            particles += sim.total_alive_particles();
+        }
+        (self.active_instances.len(), particles)
+    }
+}
+
+/// Deterministic fallback VFX document used when a scene/preview references a `.dvfx.json`
+/// that has not yet been explicitly uploaded into `VfxRenderSystemState.bridge.doc_cache`.
+pub fn fallback_procedural_vfx_doc(name: &str) -> VfxDocument {
+    VfxDocument {
+        version: 1,
+        name: name.to_string(),
+        description: Some("Procedural stylized spark & ribbon fallback".to_string()),
+        duration: 1.4,
+        looping: true,
+        playback_speed: 1.0,
+        stepped_fps: 0.0,
+        enable_preview_kick_arc: false,
+        params: HashMap::new(),
+        layers: vec![
+            VfxLayerDoc {
+                id: "sparks".to_string(),
+                name: "HDR Sparks".to_string(),
+                kind: "particle".to_string(),
+                enabled: true,
+                max_particles: Some(64),
+                space: None,
+                timing: VfxTimingDoc {
+                    delay: 0.0,
+                    duration: 1.4,
+                },
+                transform: None,
+                spawn: Some(VfxSpawnDoc {
+                    rate: Some(json!(26.0)),
+                    spacing: None,
+                    bursts: vec![VfxBurstDoc {
+                        time: 0.05,
+                        count: Some(json!(14.0)),
+                    }],
+                    max_particles: 64,
+                }),
+                init: Vec::new(),
+                update: Vec::new(),
+                render: None,
+                lifetime: Some(json!(0.65)),
+                size: Some(json!(0.18)),
+                speed: Some(json!(2.6)),
+                color: Some(json!("#8214ff")),
+                intensity: None,
+                distance: None,
+                decay: None,
+                gravity: Some(json!([0.0, -3.2, 0.0])),
+                drag: Some(json!(1.2)),
+                mesh: None,
+                material: Some(json!({
+                    "blend": "additive",
+                    "mainTex": "builtin://mask/radialSoft",
+                    "colorRamp": {
+                        "outer": "#5e00e6",
+                        "mid": "#8214ff",
+                        "core": "#ffffff",
+                        "hdrBoost": 2.4
+                    }
+                })),
+                procedural_type: None,
+                props: None,
+                extra: HashMap::new(),
+            },
+            VfxLayerDoc {
+                id: "ribbon".to_string(),
+                name: "Aura Ribbon".to_string(),
+                kind: "ribbon".to_string(),
+                enabled: true,
+                max_particles: None,
+                space: None,
+                timing: VfxTimingDoc {
+                    delay: 0.0,
+                    duration: 1.4,
+                },
+                transform: None,
+                spawn: None,
+                init: Vec::new(),
+                update: Vec::new(),
+                render: None,
+                lifetime: None,
+                size: None,
+                speed: None,
+                color: Some(json!("#5ceeff")),
+                intensity: None,
+                distance: None,
+                decay: None,
+                gravity: None,
+                drag: None,
+                mesh: None,
+                material: None,
+                procedural_type: None,
+                props: None,
+                extra: HashMap::new(),
+            },
+        ],
+    }
+}
+
+/// Renders a `VfxInstanceSim`'s alive SoA particles & ribbon trails into `DebugDrawBuffer`
+/// (kept as a lightweight helper for headless/notify telemetry paths).
+pub fn draw_vfx_sim_to_debug_buffer(sim: &VfxInstanceSim, debug_draw: &mut DebugDrawBuffer) {
+    let hdr_boost = (sim.intensity * 2.4).clamp(0.5, 6.0);
+    for layer in &sim.layers {
+        if let Some(ref pool) = layer.pool {
+            for i in 0..pool.alive {
+                let p = Vec3::new(pool.pos_x[i], pool.pos_y[i], pool.pos_z[i]);
+                let v = Vec3::new(pool.vel_x[i], pool.vel_y[i], pool.vel_z[i]);
+                let c = pool.color[i];
+                let col = Color::linear_rgba(
+                    c[0] * hdr_boost,
+                    c[1] * hdr_boost,
+                    c[2] * hdr_boost,
+                    c[3].clamp(0.0, 1.0),
+                );
+                let sz = (pool.size[i] * 0.25).clamp(0.025, 0.35);
+                debug_draw.spark_cross(p, sz, col);
+                if v.length_squared() > 0.04 {
+                    debug_draw.line(p, p - v * 0.035, col);
+                }
+            }
+        }
+        if let Some(ref ribbon) = layer.ribbon {
+            if ribbon.nodes.len() >= 2 {
+                for w in ribbon.nodes.windows(2) {
+                    let a = &w[0];
+                    let b = &w[1];
+                    let fade = (1.0 - (a.age / a.max_age.max(1e-4))).clamp(0.05, 1.0);
+                    let c = a.color;
+                    let col = Color::linear_rgba(
+                        c[0] * hdr_boost * fade,
+                        c[1] * hdr_boost * fade,
+                        c[2] * hdr_boost * fade,
+                        c[3].clamp(0.0, 1.0) * fade,
+                    );
+                    let pa = Vec3::new(a.pos.x, a.pos.y, a.pos.z);
+                    let pb = Vec3::new(b.pos.x, b.pos.y, b.pos.z);
+                    debug_draw.line(pa, pb, col);
+                }
+            }
+        }
+    }
+}
+
+// ==================== 3D Real Mesh / Particle / Ribbon Visual Pools ====================
+
+struct ParticleVisualSlot {
+    entity: Entity,
+    material: Handle<VfxUberMaterial>,
+}
+
+enum LayerVisualKind {
+    Particles {
+        render_mode: String,
+        mesh_handle: Handle<Mesh>,
+        main_tex: Handle<Image>,
+        dissolve_tex: Handle<Image>,
+        distortion_tex: Handle<Image>,
+        parsed_mat: ParsedLayerMaterial,
+        velocity_scale: f32,
+        length_scale: f32,
+        slots: Vec<ParticleVisualSlot>,
+    },
+    Mesh {
+        entity: Entity,
+        material: Handle<VfxUberMaterial>,
+        parsed_mat: ParsedLayerMaterial,
+    },
+    Ribbon {
+        entity: Entity,
+        mesh: Handle<Mesh>,
+        material: Handle<VfxUberMaterial>,
+        parsed_mat: ParsedLayerMaterial,
+    },
+    Light {
+        entity: Entity,
+        distance: f32,
+    },
+}
+
+pub(crate) struct VfxPlayerVisuals {
+    pub root: Entity,
+    layer_visuals: Vec<Option<LayerVisualKind>>,
+}
+
+pub struct SceneVfxPlayerEntry {
+    pub entity_id: String,
+    pub entity: Entity,
+    pub vfx_path: String,
+    pub accent_color: String,
+    pub using_fallback_doc: bool,
+    pub sim: VfxInstanceSim,
+    pub preview_in_edit: bool,
+    pub auto_play: bool,
+    pub render_layer: usize,
+    pub(crate) visuals: Option<VfxPlayerVisuals>,
+}
+
+impl SceneVfxPlayerEntry {
+    pub fn new_preview(
+        owner_id: String,
+        slot_entity: Entity,
+        vfx_path: String,
+        doc: VfxDocument,
+        using_fallback_doc: bool,
+        seed: u32,
+    ) -> Self {
+        let should_arc = doc.should_preview_kick_arc();
+        let mut sim = VfxInstanceSim::new(doc, seed);
+        sim.origin = GlamVec3::ZERO;
+        sim.enable_preview_kick_arc = should_arc;
+        sim.seek(0.0);
+        Self {
+            entity_id: format!("preview:{owner_id}"),
+            entity: slot_entity,
+            vfx_path,
+            accent_color: String::new(),
+            using_fallback_doc,
+            sim,
+            preview_in_edit: true,
+            auto_play: true,
+            render_layer: LAYER_PREVIEW_WORLD,
+            visuals: None,
+        }
+    }
+
+    pub fn take_visuals_root(&mut self) -> Option<Entity> {
+        self.visuals.take().map(|v| v.root)
+    }
+
+    pub fn set_visuals_visibility(&self, commands: &mut Commands, visible: bool) {
+        if let Some(ref vis) = self.visuals {
+            if let Some(mut ec) = commands.get_entity(vis.root) {
+                ec.insert(if visible {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                });
+            }
+        }
+    }
+}
+
+// ==================== 3D HDR Lightning Plasma Ribbon Showcase ====================
+// 1:1 port of `src/engine/vfx/LightningEffect.ts`:
+// - Single pre-allocated combined Mesh per arc (main trunk + 2 braided tendrils + 4..6 fork branches)
+//   mutated strictly in-place via `meshes.get_mut` (zero per-frame mesh cloning)
+// - Dedicated `LightningArcMaterial` (GPU camera-facing expansion + 3-lobe Gaussian core/sheath/corona)
+// - Dedicated `LightningFlareMaterial` (rotating 4-point endpoint flares + drifting diamond micro-sparks)
+
+// Calibrated for DOJO_ACES_PRE_EXPOSURE (1.80) + BloomPrefilter threshold 2.35:
+// 1.75 * 1.65 ≈ 2.85 preserves lush white-hot HDR lightning halos while keeping sky & floor un-bloomed.
+const LIGHTNING_HDR_SCALE: f32 = 2.85;
+const VFX_UBER_HDR_SCALE: f32 = 1.65;
+const LIGHTNING_FOG_DENSITY: f32 = 0.017;
+
+#[inline]
+fn lightning_hash_signed(n: f32) -> f32 {
+    let s = (n * 127.1 + 311.7).sin() * 43758.545_312_3;
+    (s - s.floor()) * 2.0 - 1.0
+}
+
+#[inline]
+fn lightning_hash01(n: f32) -> f32 {
+    let s = (n * 269.5 + 183.3).sin() * 43758.545_312_3;
+    s - s.floor()
+}
+
+#[inline]
+fn lightning_smooth_noise_1d(x: f32) -> f32 {
+    let i = x.floor();
+    let f = x - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    lightning_hash_signed(i) * (1.0 - u) + lightning_hash_signed(i + 1.0) * u
+}
+
+#[inline]
+fn lightning_fbm_1d(x: f32) -> f32 {
+    lightning_smooth_noise_1d(x) * 0.62
+        + lightning_smooth_noise_1d(x * 2.17 + 13.4) * 0.28
+        + lightning_smooth_noise_1d(x * 4.53 + 29.1) * 0.10
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn fill_midpoint_displacement(out: &mut [f32], seed: f32, roughness: f32) {
+    let count = out.len();
+    if count < 2 {
+        return;
+    }
+    out[0] = 0.0;
+    out[count - 1] = 0.0;
+
+    let mut q_left = [0usize; 256];
+    let mut q_right = [0usize; 256];
+    let mut q_amp = [0.0_f32; 256];
+    let mut head = 0usize;
+    let mut tail = 0usize;
+    q_left[tail] = 0;
+    q_right[tail] = count - 1;
+    q_amp[tail] = 1.0;
+    tail += 1;
+
+    let mut salt = seed * 97.31;
+    while head < tail {
+        let l = q_left[head];
+        let r = q_right[head];
+        let amp = q_amp[head];
+        head += 1;
+
+        let mid = (l + r) >> 1;
+        if mid <= l || mid >= r {
+            continue;
+        }
+        salt += 1.37;
+        let jitter = lightning_hash_signed(salt + mid as f32 * 0.73) * amp;
+        out[mid] = 0.5 * (out[l] + out[r]) + jitter;
+
+        let next_amp = amp * roughness;
+        if mid - l > 1 && tail < 256 {
+            q_left[tail] = l;
+            q_right[tail] = mid;
+            q_amp[tail] = next_amp;
+            tail += 1;
+        }
+        if r - mid > 1 && tail < 256 {
+            q_left[tail] = mid;
+            q_right[tail] = r;
+            q_amp[tail] = next_amp;
+            tail += 1;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LightningArcSpec {
+    start: Vec3,
+    end: Vec3,
+    core_hex: u32,
+    mid_hex: u32,
+    outer_hex: u32,
+    light_hex: u32,
+    segments: usize,
+    tendril_count: usize,
+    branch_count: usize,
+    spark_count: usize,
+    jaggedness: f32,
+    arch_height: f32,
+    flow_speed: f32,
+    crackle_rate: f32,
+    seed: f32,
+    point_light_intensity: f32,
+    point_light_distance: f32,
+}
+
+fn hex_to_linear_rgb(hex: u32) -> Vec3 {
+    let r = ((hex >> 16) & 0xff) as f32 / 255.0;
+    let g = ((hex >> 8) & 0xff) as f32 / 255.0;
+    let b = (hex & 0xff) as f32 / 255.0;
+    let lin = Color::srgb(r, g, b).to_linear();
+    Vec3::new(lin.red, lin.green, lin.blue)
+}
+
+fn dojo_showcase_arc_specs() -> Vec<LightningArcSpec> {
+    // Exact 5 curated arcs from LightningEffect.ts::createDojoLightningShowcase
+    vec![
+        // 1) Azure Cyan — Elevated Deck Left Arch
+        LightningArcSpec {
+            start: Vec3::new(2.95, 2.72, 5.25),
+            end: Vec3::new(0.6, 2.96, 5.25),
+            core_hex: 0xecfbff,
+            mid_hex: 0x45dcff,
+            outer_hex: 0x1b52ff,
+            light_hex: 0x45c8ff,
+            segments: 48,
+            tendril_count: 2,
+            branch_count: 5,
+            spark_count: 18,
+            jaggedness: 0.115,
+            arch_height: 0.22,
+            flow_speed: 1.05,
+            crackle_rate: 15.0,
+            seed: 1.17,
+            point_light_intensity: 1.2,
+            point_light_distance: 6.5,
+        },
+        // 2) Amethyst Violet — Elevated Deck Right Arch
+        LightningArcSpec {
+            start: Vec3::new(-0.6, 2.96, 5.25),
+            end: Vec3::new(-2.95, 2.72, 5.25),
+            core_hex: 0xf9eeff,
+            mid_hex: 0xc268ff,
+            outer_hex: 0x5c18ff,
+            light_hex: 0xb660ff,
+            segments: 48,
+            tendril_count: 2,
+            branch_count: 6,
+            spark_count: 20,
+            jaggedness: 0.125,
+            arch_height: 0.24,
+            flow_speed: 0.96,
+            crackle_rate: 14.0,
+            seed: 3.41,
+            point_light_intensity: 1.3,
+            point_light_distance: 6.5,
+        },
+        // 3) Solar Gold — High Panoramic Crown Arch above Rear Deck
+        LightningArcSpec {
+            start: Vec3::new(2.15, 3.45, 7.15),
+            end: Vec3::new(-2.15, 3.45, 7.15),
+            core_hex: 0xfffbe6,
+            mid_hex: 0xffc947,
+            outer_hex: 0xff5e14,
+            light_hex: 0xffb838,
+            segments: 56,
+            tendril_count: 2,
+            branch_count: 6,
+            spark_count: 24,
+            jaggedness: 0.105,
+            arch_height: 0.42,
+            flow_speed: 0.88,
+            crackle_rate: 13.5,
+            seed: 7.83,
+            point_light_intensity: 1.4,
+            point_light_distance: 7.5,
+        },
+        // 4) Jade Emerald — Foreground Left Rising Diagonal Conduit
+        LightningArcSpec {
+            start: Vec3::new(2.15, 0.52, 2.35),
+            end: Vec3::new(2.55, 2.28, 3.95),
+            core_hex: 0xeafff7,
+            mid_hex: 0x2ef2b4,
+            outer_hex: 0x0ab5a6,
+            light_hex: 0x2be6aa,
+            segments: 48,
+            tendril_count: 2,
+            branch_count: 4,
+            spark_count: 16,
+            jaggedness: 0.11,
+            arch_height: 0.18,
+            flow_speed: 1.15,
+            crackle_rate: 16.0,
+            seed: 11.29,
+            point_light_intensity: 1.05,
+            point_light_distance: 5.5,
+        },
+        // 5) Crimson Sakura — Foreground Right Vertical Tesla Column
+        LightningArcSpec {
+            start: Vec3::new(-3.55, 2.82, 3.65),
+            end: Vec3::new(-3.55, 0.48, 3.65),
+            core_hex: 0xfff0f5,
+            mid_hex: 0xff3b78,
+            outer_hex: 0xc4145e,
+            light_hex: 0xff4076,
+            segments: 48,
+            tendril_count: 2,
+            branch_count: 5,
+            spark_count: 18,
+            jaggedness: 0.12,
+            arch_height: 0.0,
+            flow_speed: 1.22,
+            crackle_rate: 16.5,
+            seed: 15.63,
+            point_light_intensity: 1.2,
+            point_light_distance: 6.0,
+        },
+    ]
+}
+
+#[derive(Clone, Copy)]
+struct StrandRange {
+    point_count: usize,
+    vertex_offset: usize,
+}
+
+#[derive(Clone, Copy)]
+struct LightningSparkParticle {
+    t: f32,
+    age: f32,
+    lifetime: f32,
+    offset: Vec3,
+    vel: Vec3,
+    size: f32,
+    seed: f32,
+}
+
+struct LightningArcVisual {
+    spec: LightningArcSpec,
+    ribbon_mesh: Handle<Mesh>,
+    ribbon_mat: Handle<LightningArcMaterial>,
+    flare_mesh: Handle<Mesh>,
+    flare_mat: Handle<LightningFlareMaterial>,
+    point_light: Option<Entity>,
+
+    // Pre-allocated strand layout & scratch buffers (zero per-frame heap allocation)
+    tendril_segments: usize,
+    branch_segments: usize,
+    main_range: StrandRange,
+    tendril_ranges: Vec<StrandRange>,
+    branch_ranges: Vec<StrandRange>,
+    main_pts: Vec<Vec3>,
+    scratch_pts: Vec<Vec3>,
+    kink_u_a: Vec<f32>,
+    kink_v_a: Vec<f32>,
+    kink_u_b: Vec<f32>,
+    kink_v_b: Vec<f32>,
+    branch_kink_u: Vec<f32>,
+    branch_kink_v: Vec<f32>,
+    cached_step_index: i32,
+    sparks: Vec<LightningSparkParticle>,
+}
+
+impl LightningArcVisual {
+    fn sample_main_point(&self, t: f32) -> Vec3 {
+        let segs = self.spec.segments;
+        let f_idx = t.clamp(0.0, 1.0) * segs as f32;
+        let i0 = (f_idx.floor() as usize).min(segs - 1);
+        let frac = f_idx - i0 as f32;
+        self.main_pts[i0].lerp(self.main_pts[i0 + 1], frac)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_strand_into_arrays(
+        range: StrandRange,
+        pts: &[Vec3],
+        half_width: f32,
+        intensity_weight: f32,
+        core_sharpness: f32,
+        strand_seed: f32,
+        taper_to_tip: bool,
+        positions: &mut [[f32; 3]],
+        tangents: &mut [[f32; 3]],
+        side_widths: &mut [[f32; 2]],
+        metas: &mut [[f32; 4]],
+    ) {
+        let count = range.point_count;
+        let inv_max = 1.0 / (count.saturating_sub(1).max(1) as f32);
+
+        for i in 0..count {
+            let t = i as f32 * inv_max;
+            let p = pts[i];
+            let p_prev = pts[i.saturating_sub(1)];
+            let p_next = pts[(i + 1).min(count - 1)];
+            let mut tan = p_next - p_prev;
+            if tan.length_squared() > 1e-8 {
+                tan = tan.normalize();
+            } else {
+                tan = Vec3::Y;
+            }
+
+            let (width_scale, point_intensity) = if taper_to_tip {
+                (
+                    (1.0 - t).powf(0.85) * 0.92 + 0.08,
+                    intensity_weight * (1.0 - t).powf(0.65),
+                )
+            } else {
+                (0.86 + 0.18 * (std::f32::consts::PI * t).sin(), intensity_weight)
+            };
+
+            let w = half_width * width_scale;
+            let v0 = range.vertex_offset + i * 2;
+            let v1 = v0 + 1;
+
+            let p_arr = p.to_array();
+            let t_arr = tan.to_array();
+            let meta = [t, point_intensity, core_sharpness, strand_seed];
+
+            positions[v0] = p_arr;
+            positions[v1] = p_arr;
+            tangents[v0] = t_arr;
+            tangents[v1] = t_arr;
+            side_widths[v0] = [-1.0, w];
+            side_widths[v1] = [1.0, w];
+            metas[v0] = meta;
+            metas[v1] = meta;
+        }
+    }
+
+    fn update_in_place(
+        &mut self,
+        origin: Vec3,
+        dt: f32,
+        elapsed_time: f32,
+        boost: f32,
+        meshes: &mut Assets<Mesh>,
+        arc_mats: &mut Assets<LightningArcMaterial>,
+        flare_mats: &mut Assets<LightningFlareMaterial>,
+        point_lights: &mut Query<&mut PointLight>,
+        commands: &mut Commands,
+    ) {
+        let start = origin + self.spec.start;
+        let end = origin + self.spec.end;
+        let delta = end - start;
+        let length = delta.length();
+        if length < 1e-4 {
+            return;
+        }
+
+        // Stable orthonormal frame (forward, right, up)
+        let forward = delta / length;
+        let right = if forward.y.abs() > 0.94 {
+            Vec3::X.cross(forward).normalize()
+        } else {
+            Vec3::Y.cross(forward).normalize()
+        };
+        let up = forward.cross(right).normalize();
+
+        let arch_dir = {
+            let projected = Vec3::Y - forward * forward.y;
+            if projected.length_squared() > 1e-5 {
+                projected.normalize()
+            } else {
+                up
+            }
+        };
+
+        let base_half_width = (length * 0.025).clamp(0.052, 0.115);
+        let disp_scale = length * self.spec.jaggedness;
+
+        // Hold-and-snap dielectric cadence (76% crisp crystalline hold, 24% rapid snap)
+        let step_time = elapsed_time * self.spec.crackle_rate + self.spec.seed * 7.13;
+        let step_index = step_time.floor() as i32;
+        let step_frac = step_time - step_index as f32;
+        let snap_t = smoothstep(0.76, 1.0, step_frac);
+
+        if step_index != self.cached_step_index {
+            self.cached_step_index = step_index;
+            let s_cur = self.spec.seed + step_index as f32 * 1.91;
+            let s_nxt = self.spec.seed + (step_index + 1) as f32 * 1.91;
+            fill_midpoint_displacement(&mut self.kink_u_a, s_cur, 0.54);
+            fill_midpoint_displacement(&mut self.kink_v_a, s_cur + 41.7, 0.54);
+            fill_midpoint_displacement(&mut self.kink_u_b, s_nxt, 0.54);
+            fill_midpoint_displacement(&mut self.kink_v_b, s_nxt + 41.7, 0.54);
+        }
+
+        // 1) Primary Main Trunk (48 segments, 56 for Solar Gold crown)
+        let main_count = self.spec.segments + 1;
+        let flow_phase = elapsed_time * 1.85 * self.spec.flow_speed;
+        for i in 0..main_count {
+            let t = i as f32 / self.spec.segments as f32;
+            let sin_pi_t = (std::f32::consts::PI * t).sin();
+            let env = sin_pi_t.powf(0.76);
+
+            let drift_u = lightning_fbm_1d(t * 2.4 - flow_phase + self.spec.seed * 3.1) * 0.58;
+            let drift_v =
+                lightning_fbm_1d(t * 2.4 - flow_phase + self.spec.seed * 3.1 + 17.9) * 0.58;
+
+            let kink_u = self.kink_u_a[i] + (self.kink_u_b[i] - self.kink_u_a[i]) * snap_t;
+            let kink_v = self.kink_v_a[i] + (self.kink_v_b[i] - self.kink_v_a[i]) * snap_t;
+
+            let u_disp = (drift_u + kink_u * 0.58) * disp_scale * env;
+            let v_disp = (drift_v + kink_v * 0.58) * disp_scale * env;
+            let arch = sin_pi_t * self.spec.arch_height;
+
+            self.main_pts[i] =
+                start + delta * t + arch_dir * arch + right * u_disp + up * v_disp;
+        }
+
+        // Mutate ribbon mesh attributes strictly in-place (zero Mesh cloning!)
+        if let Some(mesh) = meshes.get_mut(&self.ribbon_mesh) {
+            let mut pos_buf = match mesh.remove_attribute(Mesh::ATTRIBUTE_POSITION) {
+                Some(VertexAttributeValues::Float32x3(v)) => v,
+                _ => return,
+            };
+            let mut tan_buf = match mesh.remove_attribute(Mesh::ATTRIBUTE_NORMAL) {
+                Some(VertexAttributeValues::Float32x3(v)) => v,
+                _ => return,
+            };
+            let mut uv_buf = match mesh.remove_attribute(Mesh::ATTRIBUTE_UV_0) {
+                Some(VertexAttributeValues::Float32x2(v)) => v,
+                _ => return,
+            };
+            let mut meta_buf = match mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR) {
+                Some(VertexAttributeValues::Float32x4(v)) => v,
+                _ => return,
+            };
+
+            Self::write_strand_into_arrays(
+                self.main_range,
+                &self.main_pts[..main_count],
+                base_half_width,
+                1.0,
+                1.0,
+                self.spec.seed,
+                false,
+                &mut pos_buf,
+                &mut tan_buf,
+                &mut uv_buf,
+                &mut meta_buf,
+            );
+
+            // 2) Companion Braided Helical Tendrils (2 strands, 33..38 segments)
+            let tendril_pts_count = self.tendril_segments + 1;
+            for ti in 0..self.spec.tendril_count {
+                let t_seed = self.spec.seed + (ti + 1) as f32 * 19.37;
+                let dir_sign = if ti % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                let orbit_turns = 1.65 + ti as f32 * 0.65;
+                let orbit_radius = disp_scale * (0.42 + ti as f32 * 0.14);
+
+                for i in 0..tendril_pts_count {
+                    let t = i as f32 / self.tendril_segments as f32;
+                    let env = (std::f32::consts::PI * t).sin().powf(0.92);
+                    let base_p = self.sample_main_point(t);
+
+                    let angle = t * std::f32::consts::TAU * orbit_turns * dir_sign
+                        - elapsed_time * (2.6 + ti as f32 * 0.7) * self.spec.flow_speed
+                        + t_seed;
+                    let wobble = 0.7
+                        + 0.55
+                            * lightning_fbm_1d(
+                                t * 4.5 - elapsed_time * 2.8 * self.spec.flow_speed + t_seed,
+                            );
+                    let r = orbit_radius * env * wobble;
+
+                    let crackle_u = lightning_smooth_noise_1d(
+                        t * 14.0 + step_index as f32 * 3.7 + t_seed,
+                    ) * disp_scale
+                        * 0.2
+                        * env;
+                    let crackle_v = lightning_smooth_noise_1d(
+                        t * 14.0 + step_index as f32 * 3.7 + t_seed + 23.1,
+                    ) * disp_scale
+                        * 0.2
+                        * env;
+
+                    self.scratch_pts[i] = base_p
+                        + right * (angle.cos() * r + crackle_u)
+                        + up * (angle.sin() * r + crackle_v);
+                }
+
+                Self::write_strand_into_arrays(
+                    self.tendril_ranges[ti],
+                    &self.scratch_pts[..tendril_pts_count],
+                    base_half_width * (0.48 - ti as f32 * 0.06),
+                    0.42 - ti as f32 * 0.07,
+                    1.28,
+                    t_seed,
+                    false,
+                    &mut pos_buf,
+                    &mut tan_buf,
+                    &mut uv_buf,
+                    &mut meta_buf,
+                );
+            }
+
+            // 3) Fading Acute-Angle Fork Branches (4..6 strands, 12 segments each)
+            let branch_pts_count = self.branch_segments + 1;
+            let branch_time = elapsed_time * (self.spec.crackle_rate * 0.65) + self.spec.seed * 3.7;
+            let branch_step = branch_time.floor();
+            let branch_frac = branch_time - branch_step;
+
+            for bi in 0..self.spec.branch_count {
+                let b_seed = self.spec.seed * 11.3 + branch_step * 7.19 + bi as f32 * 31.7;
+                let slot = (bi as f32 + 0.5) / self.spec.branch_count as f32;
+                let attach_t = (0.14 + slot * 0.72 + lightning_hash_signed(b_seed + 1.1) * 0.08)
+                    .clamp(0.1, 0.9);
+                let attach_p = self.sample_main_point(attach_t);
+
+                let idx_a = ((attach_t * self.spec.segments as f32).floor() as usize)
+                    .saturating_sub(1);
+                let idx_b = (idx_a + 2).min(self.spec.segments);
+                let local_tan = (self.main_pts[idx_b] - self.main_pts[idx_a]).normalize_or_zero();
+
+                let azimuth = lightning_hash01(b_seed + 2.7) * std::f32::consts::TAU;
+                let fork_spread = 0.48 + lightning_hash01(b_seed + 4.3) * 0.45;
+                let branch_dir = (local_tan
+                    + right * (azimuth.cos() * fork_spread)
+                    + up * (azimuth.sin() * fork_spread))
+                .normalize_or_zero();
+
+                let branch_right = if branch_dir.y.abs() > 0.92 {
+                    Vec3::X.cross(branch_dir).normalize_or_zero()
+                } else {
+                    Vec3::Y.cross(branch_dir).normalize_or_zero()
+                };
+                let branch_up = branch_dir.cross(branch_right).normalize_or_zero();
+
+                let branch_len = length * (0.14 + lightning_hash01(b_seed + 6.1) * 0.18);
+                fill_midpoint_displacement(&mut self.branch_kink_u, b_seed + 9.4, 0.58);
+                fill_midpoint_displacement(&mut self.branch_kink_v, b_seed + 21.8, 0.58);
+
+                for i in 0..branch_pts_count {
+                    let bt = i as f32 / self.branch_segments as f32;
+                    let b_env = (std::f32::consts::PI * bt * 0.85).sin();
+                    let kink_scale = branch_len * 0.24 * b_env;
+                    self.scratch_pts[i] = attach_p
+                        + branch_dir * (bt * branch_len)
+                        + branch_right * (self.branch_kink_u[i] * kink_scale)
+                        + branch_up * (self.branch_kink_v[i] * kink_scale);
+                }
+
+                let branch_fade = smoothstep(0.0, 0.14, branch_frac)
+                    * (1.0 - smoothstep(0.72, 1.0, branch_frac));
+                let branch_intensity =
+                    (0.32 + lightning_hash01(b_seed + 8.3) * 0.24) * branch_fade;
+
+                Self::write_strand_into_arrays(
+                    self.branch_ranges[bi],
+                    &self.scratch_pts[..branch_pts_count],
+                    base_half_width * 0.42,
+                    branch_intensity,
+                    1.42,
+                    b_seed,
+                    true,
+                    &mut pos_buf,
+                    &mut tan_buf,
+                    &mut uv_buf,
+                    &mut meta_buf,
+                );
+            }
+
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos_buf);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, tan_buf);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv_buf);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, meta_buf);
+        }
+
+        // 4) Update Endpoint 4-Point Plasma Flares + Drifting Diamond Micro-Sparks in-place
+        let flare_scale = (length * 0.058).clamp(0.11, 0.20);
+        let sim_dt = dt.min(0.05);
+        for (i, sp) in self.sparks.iter_mut().enumerate() {
+            sp.age += sim_dt * self.spec.flow_speed;
+            if sp.age >= sp.lifetime {
+                sp.age %= sp.lifetime;
+                let reseed = self.spec.seed * 13.7 + elapsed_time * 19.3 + i as f32 * 7.11;
+                sp.t = 0.06 + lightning_hash01(reseed) * 0.88;
+                sp.offset = Vec3::new(
+                    lightning_hash_signed(reseed + 1.3) * 0.06,
+                    lightning_hash_signed(reseed + 2.7) * 0.06,
+                    lightning_hash_signed(reseed + 4.1) * 0.06,
+                );
+                sp.vel = Vec3::new(
+                    lightning_hash_signed(reseed + 5.9) * 0.45,
+                    0.16 + lightning_hash01(reseed + 7.3) * 0.58,
+                    lightning_hash_signed(reseed + 8.7) * 0.45,
+                );
+            } else {
+                let drag = (-2.2 * sim_dt).exp();
+                sp.vel.x *= drag;
+                sp.vel.z *= drag;
+                sp.offset += sp.vel * sim_dt;
+            }
+        }
+
+        if let Some(fmesh) = meshes.get_mut(&self.flare_mesh) {
+            if let (
+                Some(VertexAttributeValues::Float32x3(mut fpos)),
+                Some(VertexAttributeValues::Float32x4(mut fmeta)),
+            ) = (
+                fmesh.remove_attribute(Mesh::ATTRIBUTE_POSITION),
+                fmesh.remove_attribute(Mesh::ATTRIBUTE_COLOR),
+            ) {
+                let write_quad = |quad_idx: usize,
+                                  center: Vec3,
+                                  meta: [f32; 4],
+                                  pos_out: &mut [[f32; 3]],
+                                  meta_out: &mut [[f32; 4]]| {
+                    let base = quad_idx * 4;
+                    let c = center.to_array();
+                    for k in 0..4 {
+                        pos_out[base + k] = c;
+                        meta_out[base + k] = meta;
+                    }
+                };
+
+                // Quad 0 & 1: Start & End 4-point endpoint plasma flares
+                write_quad(
+                    0,
+                    start,
+                    [flare_scale, 1.0, self.spec.seed + 0.13, 0.0],
+                    &mut fpos,
+                    &mut fmeta,
+                );
+                write_quad(
+                    1,
+                    end,
+                    [flare_scale, 1.0, self.spec.seed + 0.71, 0.0],
+                    &mut fpos,
+                    &mut fmeta,
+                );
+
+                // Quads 2..: Drifting diamond micro-sparks
+                for (i, sp) in self.sparks.iter().enumerate() {
+                    let center = self.sample_main_point(sp.t) + sp.offset;
+                    let u = (sp.age / sp.lifetime.max(1e-4)).clamp(0.0, 1.0);
+                    let life_env = smoothstep(0.0, 0.12, u) * (1.0 - u).powf(1.85);
+                    write_quad(
+                        2 + i,
+                        center,
+                        [sp.size, life_env, sp.seed, 1.0],
+                        &mut fpos,
+                        &mut fmeta,
+                    );
+                }
+
+                fmesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, fpos);
+                fmesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, fmeta);
+            }
+        }
+
+        // 5) Update shader uniforms
+        if let Some(mat) = arc_mats.get_mut(&self.ribbon_mat) {
+            mat.uniform.core_color.w = boost;
+            mat.uniform.params.x = elapsed_time;
+        }
+        if let Some(fmat) = flare_mats.get_mut(&self.flare_mat) {
+            fmat.uniform.core_color.w = boost;
+            fmat.uniform.params.x = elapsed_time;
+        }
+
+        // 6) Harmonic dynamic midpoint PointLight shimmer
+        if let Some(pl_ent) = self.point_light {
+            let mid_pos = self.sample_main_point(0.5);
+            commands
+                .entity(pl_ent)
+                .insert(Transform::from_translation(mid_pos));
+            if let Ok(mut pl) = point_lights.get_mut(pl_ent) {
+                let lumens_per_unit = 4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
+                let flicker = 0.84
+                    + 0.11 * (elapsed_time * 13.0 + self.spec.seed * 5.0).sin()
+                    + 0.05 * (elapsed_time * 29.0 + self.spec.seed * 11.0).sin();
+                pl.intensity =
+                    self.spec.point_light_intensity * boost * lumens_per_unit * 2.2 * flicker;
+            }
+        }
+    }
+}
+
+struct LightningVisualGroup {
+    root: Entity,
+    arcs: Vec<LightningArcVisual>,
+}
+
+pub struct SceneLightningEntry {
+    pub entity_id: String,
+    pub entity: Entity,
+    pub intensity: f32,
+    pub preset: String,
+    pub phase: f32,
+    pub seed: u32,
+    pub render_layer: usize,
+    visuals: Option<LightningVisualGroup>,
+}
+
+fn empty_dynamic_mesh() -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 3]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; 3]);
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
+    mesh
+}
+
+fn allocate_lightning_ribbon_mesh(spec: &LightningArcSpec) -> (Mesh, usize, usize, StrandRange, Vec<StrandRange>, Vec<StrandRange>) {
+    let tendril_segments = ((spec.segments as f32 * 0.68).round() as usize).max(16);
+    let branch_segments = 12usize;
+
+    let mut total_vertices = 0usize;
+    let mut total_indices = 0usize;
+    let mut alloc_strand = |point_count: usize| -> StrandRange {
+        let range = StrandRange {
+            point_count,
+            vertex_offset: total_vertices,
+        };
+        total_vertices += point_count * 2;
+        total_indices += (point_count - 1) * 6;
+        range
+    };
+
+    let main_range = alloc_strand(spec.segments + 1);
+    let mut tendril_ranges = Vec::with_capacity(spec.tendril_count);
+    for _ in 0..spec.tendril_count {
+        tendril_ranges.push(alloc_strand(tendril_segments + 1));
+    }
+    let mut branch_ranges = Vec::with_capacity(spec.branch_count);
+    for _ in 0..spec.branch_count {
+        branch_ranges.push(alloc_strand(branch_segments + 1));
+    }
+
+    let positions = vec![[0.0_f32; 3]; total_vertices];
+    let tangents = vec![[0.0_f32, 1.0, 0.0]; total_vertices];
+    let mut side_widths = vec![[0.0_f32, 0.05]; total_vertices];
+    let metas = vec![[0.0_f32, 0.0, 1.0, spec.seed]; total_vertices];
+    let mut indices = Vec::with_capacity(total_indices);
+
+    let mut init_topology = |range: StrandRange| {
+        for i in 0..range.point_count {
+            let v0 = range.vertex_offset + i * 2;
+            side_widths[v0][0] = -1.0;
+            side_widths[v0 + 1][0] = 1.0;
+            if i + 1 < range.point_count {
+                let a = v0 as u32;
+                indices.extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+            }
+        }
+    };
+
+    init_topology(main_range);
+    for &r in &tendril_ranges {
+        init_topology(r);
+    }
+    for &r in &branch_ranges {
+        init_topology(r);
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, tangents);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, side_widths);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, metas);
+    mesh.insert_indices(Indices::U32(indices));
+
+    (
+        mesh,
+        tendril_segments,
+        branch_segments,
+        main_range,
+        tendril_ranges,
+        branch_ranges,
+    )
+}
+
+fn allocate_lightning_flare_mesh(total_quads: usize) -> Mesh {
+    let vert_count = total_quads * 4;
+    let positions = vec![[0.0_f32; 3]; vert_count];
+    let mut quads = Vec::with_capacity(vert_count);
+    let metas = vec![[0.0_f32, 0.0, 0.0, 0.0]; vert_count];
+    let mut indices = Vec::with_capacity(total_quads * 6);
+
+    for q in 0..total_quads {
+        quads.push([-1.0_f32, -1.0]);
+        quads.push([1.0_f32, -1.0]);
+        quads.push([1.0_f32, 1.0]);
+        quads.push([-1.0_f32, 1.0]);
+        let b = (q * 4) as u32;
+        indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, quads);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, metas);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Runtime VFX orchestration state: manages `AnimNotifyVfxBridge`, 3D `vfxPlayer` pools,
+/// and 3D `lightningVfx` plasma bolts across Edit and PIE worlds.
+#[derive(Resource, Default)]
+pub struct VfxRenderSystemState {
+    pub bridge: AnimNotifyVfxBridge,
+    pub edit_players: Vec<SceneVfxPlayerEntry>,
+    pub edit_lightnings: Vec<SceneLightningEntry>,
+    pub pie_players: Vec<SceneVfxPlayerEntry>,
+    pub pie_lightnings: Vec<SceneLightningEntry>,
+    pending_despawn_roots: Vec<Entity>,
+}
+
+impl VfxRenderSystemState {
+    pub fn register_vfx_doc(&mut self, path: String, doc: VfxDocument) {
+        let key = norm_vfx_path(&path);
+        self.bridge.doc_cache.insert(key.clone(), doc.clone());
+
+        // Hot-upgrade any already-spawned vfxPlayer whose path matches this doc
+        for list in [&mut self.edit_players, &mut self.pie_players] {
+            for entry in list.iter_mut() {
+                if norm_vfx_path(&entry.vfx_path) == key {
+                    let mut next_doc = doc.clone();
+                    next_doc.looping = entry.sim.doc.looping;
+                    next_doc.playback_speed = entry.sim.doc.playback_speed;
+                    let mut sim = VfxInstanceSim::new(next_doc, entry.sim.seed);
+                    sim.origin = entry.sim.origin;
+                    sim.rotation = entry.sim.rotation;
+                    sim.scale = entry.sim.scale;
+                    sim.intensity = entry.sim.intensity;
+                    if !entry.accent_color.trim().is_empty() {
+                        sim.set_param_override("accentColor", json!(entry.accent_color.trim()));
+                    }
+                    entry.sim = sim;
+                    entry.using_fallback_doc = false;
+                    if let Some(vis) = entry.visuals.take() {
+                        self.pending_despawn_roots.push(vis.root);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn clear_edit_vfx(&mut self) {
+        for p in self.edit_players.drain(..) {
+            if let Some(vis) = p.visuals {
+                self.pending_despawn_roots.push(vis.root);
+            }
+        }
+        for l in self.edit_lightnings.drain(..) {
+            if let Some(vis) = l.visuals {
+                self.pending_despawn_roots.push(vis.root);
+            }
+        }
+    }
+
+    pub fn clear_pie_vfx(&mut self) {
+        for p in self.pie_players.drain(..) {
+            if let Some(vis) = p.visuals {
+                self.pending_despawn_roots.push(vis.root);
+            }
+        }
+        for l in self.pie_lightnings.drain(..) {
+            if let Some(vis) = l.visuals {
+                self.pending_despawn_roots.push(vis.root);
+            }
+        }
+        self.bridge.active_instances.clear();
+    }
+
+    pub fn rebuild_world_vfx(
+        &mut self,
+        is_pie: bool,
+        resolved: &[ResolvedEntityDoc],
+        entity_map: &HashMap<String, Entity>,
+    ) {
+        if is_pie {
+            self.clear_pie_vfx();
+        } else {
+            self.clear_edit_vfx();
+        }
+
+        let render_layer = if is_pie {
+            LAYER_PIE_WORLD
+        } else {
+            LAYER_EDIT_WORLD
+        };
+        let mut players = Vec::new();
+        let mut lightnings = Vec::new();
+
+        for r in resolved {
+            let e = &r.entity;
+            if !e.enabled {
+                continue;
+            }
+            let Some(&bevy_ent) = entity_map.get(&e.id) else {
+                continue;
+            };
+            let pos = e.transform.position;
+            let origin = GlamVec3::new(pos[0], pos[1], pos[2]);
+
+            for comp in &e.components {
+                if !comp.enabled {
+                    continue;
+                }
+                if comp.kind == "vfxPlayer" {
+                    let vfx_path = norm_vfx_path(comp.prop_str("vfx").unwrap_or(""));
+                    let auto_play = comp.prop_bool("autoPlay", true);
+                    let preview_in_edit = comp.prop_bool("previewInEdit", true);
+                    let looping = comp.prop_bool("loop", true);
+                    let playback_speed = comp.prop_f32("playbackSpeed", 1.0).max(0.0);
+                    let scale = comp.prop_f32("scale", 1.0).max(0.05);
+                    let intensity = comp.prop_f32("intensity", 1.0).max(0.0);
+                    let seed = comp.prop_f32("seed", 1337.0).max(0.0) as u32;
+                    let accent_color = comp.prop_str("accentColor").unwrap_or("").trim().to_string();
+
+                    let (mut doc, using_fallback) = match self.bridge.get_vfx_doc(&vfx_path) {
+                        Some(d) => (d.clone(), false),
+                        None => (fallback_procedural_vfx_doc(&vfx_path), true),
+                    };
+                    doc.looping = looping;
+                    doc.playback_speed = playback_speed;
+
+                    let mut sim = VfxInstanceSim::new(doc, seed);
+                    sim.origin = origin;
+                    sim.scale = scale;
+                    sim.intensity = intensity;
+                    if !accent_color.is_empty() {
+                        sim.set_param_override("accentColor", json!(accent_color));
+                    }
+
+                    players.push(SceneVfxPlayerEntry {
+                        entity_id: e.id.clone(),
+                        entity: bevy_ent,
+                        vfx_path,
+                        accent_color,
+                        using_fallback_doc: using_fallback,
+                        sim,
+                        preview_in_edit,
+                        auto_play,
+                        render_layer,
+                        visuals: None,
+                    });
+                } else if comp.kind == "lightningVfx" {
+                    let enabled = comp.prop_bool("enabled", true);
+                    if !enabled {
+                        continue;
+                    }
+                    let intensity = comp.prop_f32("intensity", 1.0).max(0.0);
+                    let preset = comp
+                        .prop_str("preset")
+                        .unwrap_or("dojo_showcase")
+                        .to_string();
+                    lightnings.push(SceneLightningEntry {
+                        entity_id: e.id.clone(),
+                        entity: bevy_ent,
+                        intensity,
+                        preset,
+                        phase: 0.0,
+                        seed: 4242,
+                        render_layer,
+                        visuals: None,
+                    });
+                }
+            }
+        }
+
+        if is_pie {
+            self.pie_players = players;
+            self.pie_lightnings = lightnings;
+        } else {
+            self.edit_players = players;
+            self.edit_lightnings = lightnings;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_player_visuals(
+    entry: &mut SceneVfxPlayerEntry,
+    commands: &mut Commands,
+    builtins: &mut VfxBuiltinAssets,
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+    vfx_mats: &mut Assets<VfxUberMaterial>,
+) {
+    if entry.visuals.is_some() {
+        return;
+    }
+    let layer = RenderLayers::layer(entry.render_layer);
+    let root = commands
+        .spawn((
+            Name::new(format!("VfxPlayerVisuals:{}", entry.entity_id)),
+            Transform::default(),
+            Visibility::Visible,
+            layer.clone(),
+        ))
+        .id();
+
+    let white_tex = builtins.white_texture(images);
+    let mut layer_visuals = Vec::with_capacity(entry.sim.doc.layers.len());
+
+    for ldoc in &entry.sim.doc.layers {
+        if !ldoc.enabled {
+            layer_visuals.push(None);
+            continue;
+        }
+        if ldoc.is_particle_kind() {
+            let parsed_mat = parse_layer_material(ldoc.effective_material(), &entry.sim.params);
+            let render_mode = ldoc
+                .render
+                .as_ref()
+                .and_then(|r| r.mode.as_deref())
+                .unwrap_or("billboard")
+                .to_string();
+            let mesh_uri = if render_mode == "mesh" {
+                ldoc.effective_mesh_uri().unwrap_or("builtin://mesh/quad")
+            } else {
+                "builtin://mesh/quad"
+            };
+            let mesh_handle = builtins.get_mesh(mesh_uri, meshes);
+            let main_tex = builtins.get_texture(&parsed_mat.main_tex_uri, images);
+            let dissolve_tex = parsed_mat
+                .dissolve_tex_uri
+                .as_deref()
+                .map(|u| builtins.get_texture(u, images))
+                .unwrap_or_else(|| white_tex.clone());
+            let distortion_tex = parsed_mat
+                .distortion_tex_uri
+                .as_deref()
+                .map(|u| builtins.get_texture(u, images))
+                .unwrap_or_else(|| white_tex.clone());
+            let velocity_scale = ldoc
+                .render
+                .as_ref()
+                .and_then(|r| r.velocity_scale)
+                .unwrap_or(0.055);
+            let length_scale = ldoc
+                .render
+                .as_ref()
+                .and_then(|r| r.length_scale)
+                .unwrap_or(1.1);
+
+            layer_visuals.push(Some(LayerVisualKind::Particles {
+                render_mode,
+                mesh_handle,
+                main_tex,
+                dissolve_tex,
+                distortion_tex,
+                parsed_mat,
+                velocity_scale,
+                length_scale,
+                slots: Vec::new(),
+            }));
+        } else if ldoc.kind == "mesh" {
+            let parsed_mat = parse_layer_material(ldoc.effective_material(), &entry.sim.params);
+            let mesh_uri = ldoc.effective_mesh_uri().unwrap_or("builtin://mesh/slashArc");
+            let mesh_handle = builtins.get_mesh(mesh_uri, meshes);
+            let main_tex = builtins.get_texture(&parsed_mat.main_tex_uri, images);
+            let dissolve_tex = parsed_mat
+                .dissolve_tex_uri
+                .as_deref()
+                .map(|u| builtins.get_texture(u, images))
+                .unwrap_or_else(|| white_tex.clone());
+            let distortion_tex = parsed_mat
+                .distortion_tex_uri
+                .as_deref()
+                .map(|u| builtins.get_texture(u, images))
+                .unwrap_or_else(|| white_tex.clone());
+            let mat_handle = vfx_mats.add(VfxUberMaterial {
+                uniform: parsed_mat.base_uniform,
+                main_tex,
+                dissolve_tex,
+                distortion_tex,
+                blend_mode: parsed_mat.blend_mode,
+                double_sided: parsed_mat.double_sided,
+                refraction_enabled: parsed_mat.refraction_enabled,
+            });
+            let ent = commands
+                .spawn((
+                    Mesh3d(mesh_handle),
+                    MeshMaterial3d(mat_handle.clone()),
+                    NotShadowCaster,
+                    Transform::default(),
+                    Visibility::Hidden,
+                    layer.clone(),
+                ))
+                .id();
+            commands.entity(root).add_child(ent);
+            layer_visuals.push(Some(LayerVisualKind::Mesh {
+                entity: ent,
+                material: mat_handle,
+                parsed_mat,
+            }));
+        } else if ldoc.kind == "ribbon" {
+            let parsed_mat = parse_layer_material(ldoc.effective_material(), &entry.sim.params);
+            let mesh_handle = meshes.add(empty_dynamic_mesh());
+            let main_tex = builtins.get_texture(&parsed_mat.main_tex_uri, images);
+            let dissolve_tex = parsed_mat
+                .dissolve_tex_uri
+                .as_deref()
+                .map(|u| builtins.get_texture(u, images))
+                .unwrap_or_else(|| white_tex.clone());
+            let distortion_tex = parsed_mat
+                .distortion_tex_uri
+                .as_deref()
+                .map(|u| builtins.get_texture(u, images))
+                .unwrap_or_else(|| white_tex.clone());
+            let mat_handle = vfx_mats.add(VfxUberMaterial {
+                uniform: parsed_mat.base_uniform,
+                main_tex,
+                dissolve_tex,
+                distortion_tex,
+                blend_mode: parsed_mat.blend_mode,
+                double_sided: true,
+                refraction_enabled: parsed_mat.refraction_enabled,
+            });
+            let ent = commands
+                .spawn((
+                    Mesh3d(mesh_handle.clone()),
+                    MeshMaterial3d(mat_handle.clone()),
+                    NotShadowCaster,
+                    Transform::default(),
+                    Visibility::Hidden,
+                    layer.clone(),
+                ))
+                .id();
+            commands.entity(root).add_child(ent);
+            layer_visuals.push(Some(LayerVisualKind::Ribbon {
+                entity: ent,
+                mesh: mesh_handle,
+                material: mat_handle,
+                parsed_mat,
+            }));
+        } else if ldoc.kind == "light" {
+            let distance = ldoc.distance.unwrap_or(8.0).max(1.0);
+            let ent = commands
+                .spawn((
+                    PointLight {
+                        color: Color::WHITE,
+                        intensity: 0.0,
+                        range: distance,
+                        shadows_enabled: false,
+                        ..default()
+                    },
+                    Transform::default(),
+                    Visibility::Hidden,
+                    layer.clone(),
+                ))
+                .id();
+            commands.entity(root).add_child(ent);
+            layer_visuals.push(Some(LayerVisualKind::Light {
+                entity: ent,
+                distance,
+            }));
+        } else {
+            layer_visuals.push(None);
+        }
+    }
+
+    entry.visuals = Some(VfxPlayerVisuals {
+        root,
+        layer_visuals,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_player_visuals(
+    entry: &mut SceneVfxPlayerEntry,
+    cam_pos: Vec3,
+    cam_rot: Quat,
+    commands: &mut Commands,
+    builtins: &mut VfxBuiltinAssets,
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+    vfx_mats: &mut Assets<VfxUberMaterial>,
+    point_lights: &mut Query<&mut PointLight>,
+) {
+    ensure_player_visuals(entry, commands, builtins, meshes, images, vfx_mats);
+    let Some(ref mut visuals) = entry.visuals else {
+        return;
+    };
+    let layer = RenderLayers::layer(entry.render_layer);
+    let sim = &entry.sim;
+    let sim_origin = Vec3::new(sim.origin.x, sim.origin.y, sim.origin.z);
+    let sim_rot = Quat::from_xyzw(
+        sim.rotation.x,
+        sim.rotation.y,
+        sim.rotation.z,
+        sim.rotation.w,
+    );
+    let mut dummy_rng = VfxPrng::new(sim.seed);
+
+    for (li, lvis_opt) in visuals.layer_visuals.iter_mut().enumerate() {
+        let Some(lvis) = lvis_opt else {
+            continue;
+        };
+        let Some(lstate) = sim.layers.get(li) else {
+            continue;
+        };
+
+        match lvis {
+            LayerVisualKind::Particles {
+                render_mode,
+                mesh_handle,
+                main_tex,
+                dissolve_tex,
+                distortion_tex,
+                parsed_mat,
+                velocity_scale,
+                length_scale,
+                slots,
+            } => {
+                let Some(ref pool) = lstate.pool else {
+                    continue;
+                };
+                let needed = pool.alive.min(pool.capacity.min(512));
+                while slots.len() < needed {
+                    let mat_handle = vfx_mats.add(VfxUberMaterial {
+                        uniform: parsed_mat.base_uniform,
+                        main_tex: main_tex.clone(),
+                        dissolve_tex: dissolve_tex.clone(),
+                        distortion_tex: distortion_tex.clone(),
+                        blend_mode: parsed_mat.blend_mode,
+                        double_sided: parsed_mat.double_sided,
+                        refraction_enabled: parsed_mat.refraction_enabled,
+                    });
+                    let ent = commands
+                        .spawn((
+                            Mesh3d(mesh_handle.clone()),
+                            MeshMaterial3d(mat_handle.clone()),
+                            NotShadowCaster,
+                            Transform::default(),
+                            Visibility::Hidden,
+                            layer.clone(),
+                        ))
+                        .id();
+                    commands.entity(visuals.root).add_child(ent);
+                    slots.push(ParticleVisualSlot {
+                        entity: ent,
+                        material: mat_handle,
+                    });
+                }
+
+                for (i, slot) in slots.iter().enumerate() {
+                    if i >= needed {
+                        commands.entity(slot.entity).insert(Visibility::Hidden);
+                        continue;
+                    }
+                    let mut pos = Vec3::new(pool.pos_x[i], pool.pos_y[i], pool.pos_z[i]);
+                    let sz = pool.size[i].max(0.004);
+                    let norm_age = (pool.age[i] / pool.lifetime[i].max(1e-4)).clamp(0.0, 1.0);
+
+                    if parsed_mat.camera_offset.abs() > 1e-4 {
+                        let to_cam = (cam_pos - pos).normalize_or_zero();
+                        pos += to_cam * parsed_mat.camera_offset;
+                    }
+
+                    let tr = if render_mode == "mesh" {
+                        let q = pool.orientation[i];
+                        Transform {
+                            translation: pos,
+                            rotation: Quat::from_xyzw(q.x, q.y, q.z, q.w),
+                            scale: Vec3::splat(sz),
+                        }
+                    } else if render_mode == "horizontalBillboard" {
+                        Transform {
+                            translation: pos,
+                            rotation: Quat::from_rotation_y(pool.rot[i])
+                                * Quat::from_rotation_x(-FRAC_PI_2),
+                            scale: Vec3::splat(sz),
+                        }
+                    } else if render_mode == "stretchedBillboard" {
+                        let vel = Vec3::new(pool.vel_x[i], pool.vel_y[i], pool.vel_z[i]);
+                        let spd = vel.length();
+                        let to_cam = (cam_pos - pos).normalize_or_zero();
+                        let rot = if spd > 0.05 {
+                            let axis_y = vel / spd;
+                            let axis_x = axis_y.cross(to_cam).normalize_or_zero();
+                            let axis_z = axis_x.cross(axis_y).normalize_or_zero();
+                            if axis_x.length_squared() > 0.01 {
+                                Quat::from_mat3(&Mat3::from_cols(axis_x, axis_y, axis_z))
+                            } else {
+                                cam_rot
+                            }
+                        } else {
+                            cam_rot
+                        };
+                        let stretch_y = sz * (*length_scale + spd * *velocity_scale * 10.0).max(1.0);
+                        Transform {
+                            translation: pos,
+                            rotation: rot,
+                            scale: Vec3::new(sz, stretch_y.max(sz), sz),
+                        }
+                    } else {
+                        // Standard camera-facing billboard with per-particle 2D roll
+                        Transform {
+                            translation: pos,
+                            rotation: cam_rot * Quat::from_rotation_z(pool.rot[i]),
+                            scale: Vec3::splat(sz),
+                        }
+                    };
+
+                    commands
+                        .entity(slot.entity)
+                        .insert((tr, Visibility::Inherited));
+
+                    if let Some(mat) = vfx_mats.get_mut(&slot.material) {
+                        let mut u = parsed_mat.base_uniform;
+                        let pc = pool.color[i];
+                        u.base_color = Vec4::new(
+                            u.base_color.x * pc[0],
+                            u.base_color.y * pc[1],
+                            u.base_color.z * pc[2],
+                            pc[3].clamp(0.0, 1.0),
+                        );
+                        u.params0.x = lstate.local_time;
+                        let hdr_scale = if parsed_mat.blend_mode == VfxBlendMode::Multiply {
+                            1.0
+                        } else {
+                            VFX_UBER_HDR_SCALE
+                        };
+                        u.distortion_refraction.w = sim.intensity * hdr_scale;
+                        if let Some(ref ds_expr) = parsed_mat.distortion_strength_expr {
+                            u.distortion_refraction.x = eval_scalar_expr(
+                                Some(ds_expr),
+                                norm_age,
+                                &sim.params,
+                                &mut dummy_rng,
+                                0.04,
+                            );
+                        }
+                        if let Some(ref op_expr) = parsed_mat.opacity_expr {
+                            u.params0.z = eval_scalar_expr(
+                                Some(op_expr),
+                                norm_age,
+                                &sim.params,
+                                &mut dummy_rng,
+                                1.0,
+                            );
+                        }
+                        if parsed_mat.use_dissolve {
+                            if parsed_mat.dissolve_use_custom1_x {
+                                u.dissolve.x = pool.custom1[i][0];
+                            } else if let Some(ref dexpr) = parsed_mat.dissolve_progress_expr {
+                                u.dissolve.x = eval_scalar_expr(
+                                    Some(dexpr),
+                                    norm_age,
+                                    &sim.params,
+                                    &mut dummy_rng,
+                                    u.dissolve.x,
+                                );
+                            }
+                        }
+                        if parsed_mat.center_erode_use_custom1_x {
+                            u.stylized.x += pool.custom1[i][0];
+                        }
+                        if parsed_mat.subtract_use_custom1_x {
+                            u.stylized2.x = pool.custom1[i][0];
+                        }
+                        u.uv_flip_custom = Vec4::new(
+                            pool.custom2[i][2],
+                            pool.custom2[i][3],
+                            pool.custom1[i][1],
+                            pool.custom1[i][2],
+                        );
+                        mat.uniform = u;
+                    }
+                }
+            }
+            LayerVisualKind::Mesh {
+                entity,
+                material,
+                parsed_mat,
+            } => {
+                if !lstate.active {
+                    commands.entity(*entity).insert(Visibility::Hidden);
+                    continue;
+                }
+                let local_offset =
+                    Vec3::new(lstate.eval_pos.x, lstate.eval_pos.y, lstate.eval_pos.z) * sim.scale;
+                let mut pos = sim_origin + sim_rot * local_offset;
+                if parsed_mat.camera_offset.abs() > 1e-4 {
+                    pos += (cam_pos - pos).normalize_or_zero() * parsed_mat.camera_offset;
+                }
+                let q = lstate.eval_rot;
+                let layer_rot = Quat::from_xyzw(q.x, q.y, q.z, q.w);
+                let sc = Vec3::new(lstate.eval_scale.x, lstate.eval_scale.y, lstate.eval_scale.z)
+                    * sim.scale;
+                let tr = Transform {
+                    translation: pos,
+                    rotation: sim_rot * layer_rot,
+                    scale: sc,
+                };
+                commands.entity(*entity).insert((tr, Visibility::Inherited));
+
+                if let Some(mat) = vfx_mats.get_mut(material) {
+                    let mut u = parsed_mat.base_uniform;
+                    u.params0.x = lstate.local_time;
+                    let hdr_scale = if parsed_mat.blend_mode == VfxBlendMode::Multiply {
+                        1.0
+                    } else {
+                        VFX_UBER_HDR_SCALE
+                    };
+                    u.distortion_refraction.w = sim.intensity * hdr_scale;
+                    if let Some(ref ds_expr) = parsed_mat.distortion_strength_expr {
+                        u.distortion_refraction.x = eval_scalar_expr(
+                            Some(ds_expr),
+                            lstate.norm_time,
+                            &sim.params,
+                            &mut dummy_rng,
+                            0.04,
+                        );
+                    }
+                    if let Some(ref op_expr) = parsed_mat.opacity_expr {
+                        u.params0.z = eval_scalar_expr(
+                            Some(op_expr),
+                            lstate.norm_time,
+                            &sim.params,
+                            &mut dummy_rng,
+                            1.0,
+                        );
+                    }
+                    if parsed_mat.use_dissolve {
+                        if let Some(ref dexpr) = parsed_mat.dissolve_progress_expr {
+                            u.dissolve.x = eval_scalar_expr(
+                                Some(dexpr),
+                                lstate.norm_time,
+                                &sim.params,
+                                &mut dummy_rng,
+                                u.dissolve.x,
+                            );
+                        }
+                    }
+                    mat.uniform = u;
+                }
+            }
+            LayerVisualKind::Ribbon {
+                entity,
+                mesh,
+                material,
+                parsed_mat,
+            } => {
+                let Some(ref ribbon) = lstate.ribbon else {
+                    continue;
+                };
+                if ribbon.nodes.len() < 2 {
+                    commands.entity(*entity).insert(Visibility::Hidden);
+                    continue;
+                }
+                let n = ribbon.nodes.len();
+                let mut positions = Vec::with_capacity(n * 2);
+                let mut normals = Vec::with_capacity(n * 2);
+                let mut uvs = Vec::with_capacity(n * 2);
+                let mut indices = Vec::with_capacity((n - 1) * 6);
+                let denom = (n - 1) as f32;
+                for (i, node) in ribbon.nodes.iter().enumerate() {
+                    let u = i as f32 / denom;
+                    positions.push([node.pos.x, node.pos.y, node.pos.z]);
+                    positions.push([node.tip_pos.x, node.tip_pos.y, node.tip_pos.z]);
+                    normals.push([0.0, 1.0, 0.0]);
+                    normals.push([0.0, 1.0, 0.0]);
+                    uvs.push([u, 0.0]);
+                    uvs.push([u, 1.0]);
+                }
+                for i in 0..(n as u32 - 1) {
+                    let a = i * 2;
+                    indices.extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+                }
+                if let Some(m) = meshes.get_mut(mesh) {
+                    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+                    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+                    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+                    m.insert_indices(Indices::U32(indices));
+                }
+                commands.entity(*entity).insert(Visibility::Inherited);
+                if let Some(mat) = vfx_mats.get_mut(material) {
+                    let mut u = parsed_mat.base_uniform;
+                    u.params0.x = lstate.local_time;
+                    let hdr_scale = if parsed_mat.blend_mode == VfxBlendMode::Multiply {
+                        1.0
+                    } else {
+                        VFX_UBER_HDR_SCALE
+                    };
+                    u.distortion_refraction.w = sim.intensity * hdr_scale;
+                    if parsed_mat.use_dissolve {
+                        if let Some(ref dexpr) = parsed_mat.dissolve_progress_expr {
+                            u.dissolve.x = eval_scalar_expr(
+                                Some(dexpr),
+                                lstate.norm_time,
+                                &sim.params,
+                                &mut dummy_rng,
+                                u.dissolve.x,
+                            );
+                        }
+                    }
+                    mat.uniform = u;
+                }
+            }
+            LayerVisualKind::Light { entity, distance } => {
+                if lstate.eval_light_intensity > 0.01 {
+                    let local_offset =
+                        Vec3::new(lstate.eval_pos.x, lstate.eval_pos.y, lstate.eval_pos.z)
+                            * sim.scale;
+                    let pos = sim_origin + sim_rot * local_offset;
+                    commands
+                        .entity(*entity)
+                        .insert((Transform::from_translation(pos), Visibility::Inherited));
+                    if let Ok(mut pl) = point_lights.get_mut(*entity) {
+                        let c = lstate.eval_light_color;
+                        // Match Three.js physical point light intensity under Exposure::BLENDER
+                        let lumens_per_unit =
+                            4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
+                        pl.color = Color::linear_rgb(c[0], c[1], c[2]);
+                        pl.intensity = lstate.eval_light_intensity * lumens_per_unit * 1.4;
+                        pl.range = (*distance * sim.scale).max(2.0);
+                    }
+                } else {
+                    commands.entity(*entity).insert(Visibility::Hidden);
+                }
+            }
+        }
+    }
+}
+
+fn ensure_lightning_visuals(
+    bolt: &mut SceneLightningEntry,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    arc_mats: &mut Assets<LightningArcMaterial>,
+    flare_mats: &mut Assets<LightningFlareMaterial>,
+) {
+    if bolt.visuals.is_some() {
+        return;
+    }
+    let layer = RenderLayers::layer(bolt.render_layer);
+    let root = commands
+        .spawn((
+            Name::new(format!("LightningVisuals:{}", bolt.entity_id)),
+            Transform::default(),
+            Visibility::Visible,
+            layer.clone(),
+        ))
+        .id();
+
+    let specs = if bolt.preset == "dojo_showcase" {
+        dojo_showcase_arc_specs()
+    } else {
+        vec![LightningArcSpec {
+            start: Vec3::new(0.0, 3.6, 0.0),
+            end: Vec3::new(0.0, 0.08, 0.0),
+            core_hex: 0xecfbff,
+            mid_hex: 0x45dcff,
+            outer_hex: 0x1b52ff,
+            light_hex: 0x45c8ff,
+            segments: 48,
+            tendril_count: 2,
+            branch_count: 5,
+            spark_count: 18,
+            jaggedness: 0.12,
+            arch_height: 0.0,
+            flow_speed: 1.0,
+            crackle_rate: 15.0,
+            seed: bolt.seed as f32 * 0.01,
+            point_light_intensity: 1.2,
+            point_light_distance: 6.0,
+        }]
+    };
+
+    let boost = bolt.intensity.clamp(0.25, 4.0);
+    let mut arcs = Vec::with_capacity(specs.len());
+
+    for spec in specs {
+        let (
+            ribbon_mesh_data,
+            tendril_segments,
+            branch_segments,
+            main_range,
+            tendril_ranges,
+            branch_ranges,
+        ) = allocate_lightning_ribbon_mesh(&spec);
+        let ribbon_mesh = meshes.add(ribbon_mesh_data);
+
+        let core_lin = hex_to_linear_rgb(spec.core_hex);
+        let mid_lin = hex_to_linear_rgb(spec.mid_hex);
+        let outer_lin = hex_to_linear_rgb(spec.outer_hex);
+
+        let ribbon_mat = arc_mats.add(LightningArcMaterial {
+            uniform: LightningArcUniform {
+                core_color: Vec4::new(core_lin.x, core_lin.y, core_lin.z, boost),
+                mid_color: Vec4::new(mid_lin.x, mid_lin.y, mid_lin.z, 1.0),
+                outer_color: Vec4::new(
+                    outer_lin.x,
+                    outer_lin.y,
+                    outer_lin.z,
+                    LIGHTNING_HDR_SCALE,
+                ),
+                params: Vec4::new(0.0, spec.flow_speed, 0.42, LIGHTNING_FOG_DENSITY),
+            },
+        });
+
+        let ribbon_ent = commands
+            .spawn((
+                Mesh3d(ribbon_mesh.clone()),
+                MeshMaterial3d(ribbon_mat.clone()),
+                NotShadowCaster,
+                NoFrustumCulling,
+                Transform::default(),
+                Visibility::Visible,
+                layer.clone(),
+            ))
+            .id();
+
+        let total_quads = 2 + spec.spark_count;
+        let flare_mesh = meshes.add(allocate_lightning_flare_mesh(total_quads));
+        let flare_mat = flare_mats.add(LightningFlareMaterial {
+            uniform: LightningFlareUniform {
+                core_color: Vec4::new(core_lin.x, core_lin.y, core_lin.z, boost),
+                mid_color: Vec4::new(mid_lin.x, mid_lin.y, mid_lin.z, LIGHTNING_HDR_SCALE),
+                outer_color: Vec4::new(outer_lin.x, outer_lin.y, outer_lin.z, 0.0),
+                params: Vec4::new(0.0, LIGHTNING_FOG_DENSITY, 0.0, 0.0),
+            },
+        });
+
+        let flare_ent = commands
+            .spawn((
+                Mesh3d(flare_mesh.clone()),
+                MeshMaterial3d(flare_mat.clone()),
+                NotShadowCaster,
+                NoFrustumCulling,
+                Transform::default(),
+                Visibility::Visible,
+                layer.clone(),
+            ))
+            .id();
+
+        let mid_pos = (spec.start + spec.end) * 0.5 + Vec3::Y * (spec.arch_height * 0.5);
+        let l_lin = hex_to_linear_rgb(spec.light_hex);
+        let lumens_per_unit = 4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
+        let pl_ent = commands
+            .spawn((
+                PointLight {
+                    color: Color::linear_rgb(l_lin.x, l_lin.y, l_lin.z),
+                    intensity: spec.point_light_intensity * boost * lumens_per_unit * 2.2,
+                    range: spec.point_light_distance.max(7.5),
+                    shadows_enabled: false,
+                    ..default()
+                },
+                Transform::from_translation(mid_pos),
+                layer.clone(),
+            ))
+            .id();
+
+        commands
+            .entity(root)
+            .add_children(&[ribbon_ent, flare_ent, pl_ent]);
+
+        let main_count = spec.segments + 1;
+        let max_scratch = (tendril_segments + 1).max(branch_segments + 1);
+        let mut sparks = Vec::with_capacity(spec.spark_count);
+        for i in 0..spec.spark_count {
+            let s = spec.seed * 17.0 + i as f32 * 3.19;
+            let lifetime = 0.45 + lightning_hash01(s + 1.1) * 0.65;
+            sparks.push(LightningSparkParticle {
+                t: 0.08 + lightning_hash01(s + 2.3) * 0.84,
+                age: lightning_hash01(s + 3.7) * lifetime,
+                lifetime,
+                offset: Vec3::ZERO,
+                vel: Vec3::new(
+                    lightning_hash_signed(s + 4.1) * 0.42,
+                    0.18 + lightning_hash01(s + 5.3) * 0.55,
+                    lightning_hash_signed(s + 6.7) * 0.42,
+                ),
+                size: 0.045 + lightning_hash01(s + 7.9) * 0.065,
+                seed: lightning_hash01(s + 9.2),
+            });
+        }
+
+        arcs.push(LightningArcVisual {
+            spec,
+            ribbon_mesh,
+            ribbon_mat,
+            flare_mesh,
+            flare_mat,
+            point_light: Some(pl_ent),
+            tendril_segments,
+            branch_segments,
+            main_range,
+            tendril_ranges,
+            branch_ranges,
+            main_pts: vec![Vec3::ZERO; main_count],
+            scratch_pts: vec![Vec3::ZERO; max_scratch],
+            kink_u_a: vec![0.0; main_count],
+            kink_v_a: vec![0.0; main_count],
+            kink_u_b: vec![0.0; main_count],
+            kink_v_b: vec![0.0; main_count],
+            branch_kink_u: vec![0.0; branch_segments + 1],
+            branch_kink_v: vec![0.0; branch_segments + 1],
+            cached_step_index: -999_999,
+            sparks,
+        });
+    }
+
+    bolt.visuals = Some(LightningVisualGroup { root, arcs });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_lightning_visuals(
+    bolt: &mut SceneLightningEntry,
+    origin: Vec3,
+    dt: f32,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    arc_mats: &mut Assets<LightningArcMaterial>,
+    flare_mats: &mut Assets<LightningFlareMaterial>,
+    point_lights: &mut Query<&mut PointLight>,
+) -> usize {
+    ensure_lightning_visuals(bolt, commands, meshes, arc_mats, flare_mats);
+    let Some(ref mut vis) = bolt.visuals else {
+        return 0;
+    };
+    let boost = bolt.intensity.clamp(0.25, 4.0);
+    let mut total_particles = 0usize;
+    for arc in &mut vis.arcs {
+        arc.update_in_place(
+            origin,
+            dt,
+            bolt.phase,
+            boost,
+            meshes,
+            arc_mats,
+            flare_mats,
+            point_lights,
+            commands,
+        );
+        total_particles += arc.spec.segments + arc.spec.spark_count + 2;
+    }
+    total_particles
+}
+
+#[derive(SystemParam)]
+pub struct VfxRenderAssets<'w> {
+    builtins: ResMut<'w, VfxBuiltinAssets>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
+    vfx_mats: ResMut<'w, Assets<VfxUberMaterial>>,
+    lightning_arc_mats: ResMut<'w, Assets<LightningArcMaterial>>,
+    lightning_flare_mats: ResMut<'w, Assets<LightningFlareMaterial>>,
+}
+
+/// Bevy system stepping `VfxInstanceSim` / `AnimNotifyVfxBridge` / `lightningVfx` for the active
+/// viewport (`Edit`, `Pie`, or `Preview`), syncing real 3D `VfxUberMaterial` & HDR plasma ribbon
+/// meshes, and publishing live particle/instance counts to telemetry.
+#[allow(clippy::too_many_arguments)]
+pub fn step_vfx_render_system(
+    mut commands: Commands,
+    time: Res<Time>,
+    active_viewport: Res<ActiveViewportState>,
+    edit_world: Res<EditWorldState>,
+    pie_slot: Res<PieWorldSlot>,
+    mut vfx_state: ResMut<VfxRenderSystemState>,
+    mut preview_world: ResMut<AssetPreviewWorld>,
+    mut assets: VfxRenderAssets,
+    mut debug_draw: ResMut<DebugDrawBuffer>,
+    mut telemetry: ResMut<TelemetryBuffer>,
+    globals: Query<&GlobalTransform>,
+    mut point_lights: Query<&mut PointLight>,
+) {
+    // Clean up any stale visual roots queued on scene reload / PIE exit / hot-doc upgrade / preview reload
+    for old_root in vfx_state.pending_despawn_roots.drain(..) {
+        if let Some(ec) = commands.get_entity(old_root) {
+            ec.despawn_recursive();
+        }
+    }
+    for old_root in preview_world.pending_despawn_roots.drain(..) {
+        if let Some(ec) = commands.get_entity(old_root) {
+            ec.despawn_recursive();
+        }
+    }
+
+    let dt = time.delta_secs().min(1.0 / 20.0);
+    let mut active_instances = 0usize;
+    let mut active_particles = 0usize;
+
+    let cam_ent = match active_viewport.target {
+        ViewportTargetKind::Preview => preview_world.camera_entity.or(edit_world.camera_entity),
+        ViewportTargetKind::Pie => pie_slot
+            .active
+            .as_ref()
+            .map(|p| p.camera_entity)
+            .or(edit_world.camera_entity),
+        ViewportTargetKind::Edit => edit_world.camera_entity,
+    };
+    let (cam_pos, cam_rot) = cam_ent
+        .and_then(|e| globals.get(e).ok())
+        .map(|g| {
+            let (_, rot, pos) = g.to_scale_rotation_translation();
+            (pos, rot)
+        })
+        .unwrap_or((Vec3::new(0.0, 4.0, 10.0), Quat::IDENTITY));
+
+    match active_viewport.target {
+        ViewportTargetKind::Edit => {
+            for entry in &mut vfx_state.edit_players {
+                if !entry.preview_in_edit {
+                    continue;
+                }
+                if let Ok(gtr) = globals.get(entry.entity) {
+                    let (_, rot, p) = gtr.to_scale_rotation_translation();
+                    entry.sim.origin = GlamVec3::new(p.x, p.y, p.z);
+                    entry.sim.rotation = glam::Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w);
+                }
+                if entry.auto_play {
+                    entry.sim.step(dt);
+                }
+                sync_player_visuals(
+                    entry,
+                    cam_pos,
+                    cam_rot,
+                    &mut commands,
+                    &mut assets.builtins,
+                    &mut assets.meshes,
+                    &mut assets.images,
+                    &mut assets.vfx_mats,
+                    &mut point_lights,
+                );
+                active_instances += 1;
+                active_particles += entry.sim.total_alive_particles();
+            }
+            for bolt in &mut vfx_state.edit_lightnings {
+                bolt.phase += dt;
+                let origin = globals
+                    .get(bolt.entity)
+                    .map(|g| g.translation())
+                    .unwrap_or(Vec3::ZERO);
+                let pts = sync_lightning_visuals(
+                    bolt,
+                    origin,
+                    dt,
+                    &mut commands,
+                    &mut assets.meshes,
+                    &mut assets.lightning_arc_mats,
+                    &mut assets.lightning_flare_mats,
+                    &mut point_lights,
+                );
+                active_instances += 1;
+                active_particles += pts;
+            }
+        }
+        ViewportTargetKind::Pie => {
+            let (bridge_inst, bridge_parts) = vfx_state.bridge.step_all(dt);
+            for sim in vfx_state.bridge.active_instances.values() {
+                draw_vfx_sim_to_debug_buffer(sim, &mut debug_draw);
+            }
+            active_instances += bridge_inst;
+            active_particles += bridge_parts;
+
+            for entry in &mut vfx_state.pie_players {
+                if let Ok(gtr) = globals.get(entry.entity) {
+                    let (_, rot, p) = gtr.to_scale_rotation_translation();
+                    entry.sim.origin = GlamVec3::new(p.x, p.y, p.z);
+                    entry.sim.rotation = glam::Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w);
+                }
+                if entry.auto_play {
+                    entry.sim.step(dt);
+                }
+                sync_player_visuals(
+                    entry,
+                    cam_pos,
+                    cam_rot,
+                    &mut commands,
+                    &mut assets.builtins,
+                    &mut assets.meshes,
+                    &mut assets.images,
+                    &mut assets.vfx_mats,
+                    &mut point_lights,
+                );
+                active_instances += 1;
+                active_particles += entry.sim.total_alive_particles();
+            }
+            for bolt in &mut vfx_state.pie_lightnings {
+                bolt.phase += dt;
+                let origin = globals
+                    .get(bolt.entity)
+                    .map(|g| g.translation())
+                    .unwrap_or(Vec3::ZERO);
+                let pts = sync_lightning_visuals(
+                    bolt,
+                    origin,
+                    dt,
+                    &mut commands,
+                    &mut assets.meshes,
+                    &mut assets.lightning_arc_mats,
+                    &mut assets.lightning_flare_mats,
+                    &mut point_lights,
+                );
+                active_instances += 1;
+                active_particles += pts;
+            }
+        }
+        ViewportTargetKind::Preview => {
+            let paused = preview_world.paused;
+            let time_scale = preview_world.time_scale;
+            let active_owner = preview_world.active_owner_id.clone();
+
+            for (owner_id, sess) in preview_world.sessions.iter_mut() {
+                let is_active = active_owner.as_deref() == Some(owner_id.as_str());
+                if let Some(ref mut entry) = sess.vfx_player {
+                    if !is_active {
+                        entry.set_visuals_visibility(&mut commands, false);
+                        continue;
+                    }
+                    if !paused {
+                        let step_dt = dt * time_scale;
+                        if step_dt > 0.0 {
+                            entry.sim.step(step_dt);
+                            sess.time_sec = entry.sim.time;
+                            sess.duration_sec = entry.sim.doc.duration.max(0.1);
+                        }
+                    }
+                    // Always sync 3D VfxUberMaterial visuals (even when paused, so seek(t) / t=0 updates immediately!)
+                    sync_player_visuals(
+                        entry,
+                        cam_pos,
+                        cam_rot,
+                        &mut commands,
+                        &mut assets.builtins,
+                        &mut assets.meshes,
+                        &mut assets.images,
+                        &mut assets.vfx_mats,
+                        &mut point_lights,
+                    );
+                    entry.set_visuals_visibility(&mut commands, true);
+                    active_instances += 1;
+                    active_particles += entry.sim.total_alive_particles();
+                }
+            }
+
+            // Still draw multi-actor ground rings/facing arrows for MotionDbEditor
+            preview_world.draw_active_multi_actors(&mut debug_draw);
+        }
+    }
+
+    telemetry.slots[TELEMETRY_VFX_ACTIVE_INSTANCES] = active_instances as f32;
+    telemetry.slots[TELEMETRY_VFX_ACTIVE_PARTICLES] = active_particles as f32;
+}

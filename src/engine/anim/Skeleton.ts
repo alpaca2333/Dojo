@@ -1,4 +1,10 @@
-import * as THREE from 'three';
+import {
+  AnimQuat,
+  AnimVec3,
+  QuatLike,
+  Vec3Like,
+  createIdentityMat4,
+} from './AnimMath';
 
 export type BoneRetargetingMode = 'Animation' | 'Skeleton' | 'AnimationScaled';
 
@@ -12,11 +18,27 @@ export interface BoneDef {
   index: number;
   name: string;
   parentIndex: number;
-  bindPos: THREE.Vector3;
-  bindRot: THREE.Quaternion;
-  bindScale: THREE.Vector3;
-  inverseBindMatrix: THREE.Matrix4;
+  bindPos: AnimVec3;
+  bindRot: AnimQuat;
+  bindScale: AnimVec3;
+  /** Column-major 4x4 inverse bind matrix (16 floats). */
+  inverseBindMatrix: Float32Array;
   retargetingMode: BoneRetargetingMode;
+}
+
+export interface ThreeBoneLike {
+  name: string;
+  parent: unknown;
+  position: Readonly<Vec3Like>;
+  quaternion: Readonly<QuatLike>;
+  scale: Readonly<Vec3Like>;
+}
+
+export interface ThreeSkinnedMeshLike {
+  skeleton: {
+    bones: ReadonlyArray<ThreeBoneLike>;
+    boneInverses: ReadonlyArray<{ elements: ArrayLike<number> } | undefined>;
+  };
 }
 
 export class DojoSkeleton {
@@ -56,13 +78,13 @@ export class DojoSkeleton {
    * (works identically for UE GLTFExporter .glb assets and procedural rigs).
    */
   public static fromThreeSkinnedMesh(
-    skinnedMesh: THREE.SkinnedMesh,
+    skinnedMesh: ThreeSkinnedMeshLike,
     meta?: SkeletonSidecarMeta,
   ): DojoSkeleton {
     const threeSkeleton = skinnedMesh.skeleton;
     const srcBones = threeSkeleton.bones;
-    const srcBoneSet = new Set<THREE.Object3D>(srcBones);
-    const srcIndexMap = new Map<THREE.Object3D, number>();
+    const srcBoneSet = new Set<unknown>(srcBones);
+    const srcIndexMap = new Map<unknown, number>();
     srcBones.forEach((b, idx) => srcIndexMap.set(b, idx));
 
     // Topological sort so parentIndex < index is always guaranteed for single-pass FK
@@ -133,16 +155,27 @@ export class DojoSkeleton {
         defaultMode = 'Skeleton';
       }
 
-      const invBind =
-        threeSkeleton.boneInverses[srcIdx]?.clone() ?? new THREE.Matrix4();
+      const srcInv = threeSkeleton.boneInverses[srcIdx];
+      const invBind = srcInv
+        ? new Float32Array(srcInv.elements)
+        : createIdentityMat4();
 
       bones.push({
         index: dojoIdx,
         name: bone.name,
         parentIndex,
-        bindPos: bone.position.clone(),
-        bindRot: bone.quaternion.clone(),
-        bindScale: bone.scale.clone(),
+        bindPos: new AnimVec3(
+          bone.position.x,
+          bone.position.y,
+          bone.position.z,
+        ),
+        bindRot: new AnimQuat(
+          bone.quaternion.x,
+          bone.quaternion.y,
+          bone.quaternion.z,
+          bone.quaternion.w,
+        ),
+        bindScale: new AnimVec3(bone.scale.x, bone.scale.y, bone.scale.z),
         inverseBindMatrix: invBind,
         retargetingMode: defaultMode,
       });

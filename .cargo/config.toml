@@ -1,0 +1,7 @@
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg=web_sys_unstable_apis"]
+
+[alias]
+verify = "run -p dojo-cli -- verify"
+pack = "run -p dojo-cli -- pack"
+player = "run -p dojo-player --"

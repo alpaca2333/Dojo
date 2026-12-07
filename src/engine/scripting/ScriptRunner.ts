@@ -1,17 +1,59 @@
+import { AnimQuat } from '../anim/AnimMath';
 import { dojoConsole } from '../ConsoleStore';
 import { buildDefaultProps, PropSchemaMap } from '../scene/PropSchema';
+import type { ComponentDoc, EntityTransformDoc } from '../scene/SceneTypes';
+import { SignalBus, type SignalListener } from './SignalBus';
 import {
   ScriptContext,
   ScriptDefinition,
+  ScriptEntityApi,
   ScriptInputAPI,
+  ScriptPhysicsApi,
+  ScriptQuat,
+  ScriptTransformApi,
+  ScriptVec3,
+  ScriptVfxApi,
+  ScriptWorldApi,
   SignalSchemaMap,
+  VfxHandle,
+  VfxSpawnOptions,
 } from './sdk';
-import type { Entity } from '../world/Entity';
-import type { DojoWorld } from '../world/DojoWorld';
+
+const DEG2RAD = Math.PI / 180;
+const RAD2DEG = 180 / Math.PI;
+
+export interface PureScriptEntityRecord {
+  readonly id: string;
+  name: string;
+  readonly parentId: string | null;
+  enabled: boolean;
+  readonly tags: readonly string[];
+  readonly components: readonly ComponentDoc[];
+  position: [number, number, number];
+  rotationDeg: [number, number, number];
+  scale: [number, number, number];
+  readonly signals: SignalBus;
+  onTransformMutated?: (transform: EntityTransformDoc) => void;
+}
+
+export interface PureScriptWorldHost {
+  readonly elapsedTime: number;
+  readonly signals: SignalBus;
+  readonly vfx?: ScriptVfxApi;
+  readonly physics?: ScriptPhysicsApi | null;
+  getEntity(entityId: string | null | undefined): PureScriptEntityRecord | undefined;
+  getEntities(): readonly PureScriptEntityRecord[];
+  findEntitiesByTag(tag: string): PureScriptEntityRecord[];
+  spawn(
+    prefabPath: string,
+    transform?: Partial<EntityTransformDoc>,
+    name?: string,
+  ): PureScriptEntityRecord | null;
+}
 
 export interface ScriptInstance {
   readonly entityId: string;
-  readonly entity: Entity;
+  readonly entity: PureScriptEntityRecord;
   readonly scriptPath: string;
   readonly definition: ScriptDefinition<
     PropSchemaMap,
@@ -44,31 +86,268 @@ function extractLineFromError(err: unknown): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+function eulerDegToQuat(deg: readonly [number, number, number]): ScriptQuat {
+  const rx = deg[0] * DEG2RAD * 0.5;
+  const ry = deg[1] * DEG2RAD * 0.5;
+  const rz = deg[2] * DEG2RAD * 0.5;
+  const cx = Math.cos(rx);
+  const sx = Math.sin(rx);
+  const cy = Math.cos(ry);
+  const sy = Math.sin(ry);
+  const cz = Math.cos(rz);
+  const sz = Math.sin(rz);
+  // XYZ intrinsic Euler (matches Three.js / Dojo scene doc convention)
+  const q = new AnimQuat(
+    sx * cy * cz + cx * sy * sz,
+    cx * sy * cz - sx * cy * sz,
+    cx * cy * sz + sx * sy * cz,
+    cx * cy * cz - sx * sy * sz,
+  ).normalize();
+  return { x: q.x, y: q.y, z: q.z, w: q.w };
+}
+
+function createNoopVfxHandle(id: number, assetPath: string): VfxHandle {
+  return {
+    id,
+    assetPath,
+    isAlive: false,
+    setParam() {},
+    setIntensity() {},
+    setScale() {},
+    setPosition() {},
+    stop() {},
+    dispose() {},
+  };
+}
+
 /**
- * Isolated script execution host for a DojoWorld.
- * - Pre-groups active scripts by implemented hook (zero per-frame allocations / closures).
- * - Wraps every lifecycle hook in try/catch so a faulty script faults only itself and
- *   reports diagnostics to `dojoConsole` without crashing the editor or engine loop.
+ * Creates a backend-agnostic sealed `ScriptEntityApi` view over a pure-TS entity snapshot.
+ * Zero Three.js dependencies.
+ */
+function createSealedEntityApi(entity: PureScriptEntityRecord): ScriptEntityApi {
+  const notifyMutated = () => {
+    entity.onTransformMutated?.({
+      position: [entity.position[0], entity.position[1], entity.position[2]],
+      rotation: [entity.rotationDeg[0], entity.rotationDeg[1], entity.rotationDeg[2]],
+      scale: [entity.scale[0], entity.scale[1], entity.scale[2]],
+    });
+  };
+
+  const posView: ScriptVec3 = {
+    get x() {
+      return entity.position[0];
+    },
+    get y() {
+      return entity.position[1];
+    },
+    get z() {
+      return entity.position[2];
+    },
+  };
+
+  const quatView: ScriptQuat = {
+    get x() {
+      return eulerDegToQuat(entity.rotationDeg).x;
+    },
+    get y() {
+      return eulerDegToQuat(entity.rotationDeg).y;
+    },
+    get z() {
+      return eulerDegToQuat(entity.rotationDeg).z;
+    },
+    get w() {
+      return eulerDegToQuat(entity.rotationDeg).w;
+    },
+  };
+
+  const scaleView: ScriptVec3 = {
+    get x() {
+      return entity.scale[0];
+    },
+    get y() {
+      return entity.scale[1];
+    },
+    get z() {
+      return entity.scale[2];
+    },
+  };
+
+  const transformView: ScriptTransformApi = {
+    position: posView,
+    quaternion: quatView,
+    scale: scaleView,
+    setPosition(x: number, y: number, z: number) {
+      entity.position[0] = x;
+      entity.position[1] = y;
+      entity.position[2] = z;
+      notifyMutated();
+    },
+    setPositionY(y: number) {
+      entity.position[1] = y;
+      notifyMutated();
+    },
+    translate(dx: number, dy: number, dz: number) {
+      entity.position[0] += dx;
+      entity.position[1] += dy;
+      entity.position[2] += dz;
+      notifyMutated();
+    },
+    setRotationDeg(x: number, y: number, z: number) {
+      entity.rotationDeg[0] = x;
+      entity.rotationDeg[1] = y;
+      entity.rotationDeg[2] = z;
+      notifyMutated();
+    },
+    rotateY(rad: number) {
+      entity.rotationDeg[1] += rad * RAD2DEG;
+      notifyMutated();
+    },
+    setScale(x: number, y: number, z: number) {
+      entity.scale[0] = x;
+      entity.scale[1] = y;
+      entity.scale[2] = z;
+      notifyMutated();
+    },
+    getWorldPosition(): ScriptVec3 {
+      return {
+        x: entity.position[0],
+        y: entity.position[1],
+        z: entity.position[2],
+      };
+    },
+    getWorldQuaternion(): ScriptQuat {
+      return eulerDegToQuat(entity.rotationDeg);
+    },
+    toDoc(): EntityTransformDoc {
+      return {
+        position: [entity.position[0], entity.position[1], entity.position[2]],
+        rotation: [entity.rotationDeg[0], entity.rotationDeg[1], entity.rotationDeg[2]],
+        scale: [entity.scale[0], entity.scale[1], entity.scale[2]],
+      };
+    },
+  };
+
+  return {
+    get id() {
+      return entity.id;
+    },
+    get name() {
+      return entity.name;
+    },
+    set name(value: string) {
+      entity.name = value;
+    },
+    get parentId() {
+      return entity.parentId;
+    },
+    get enabled() {
+      return entity.enabled;
+    },
+    get tags() {
+      return entity.tags;
+    },
+    transform: transformView,
+    get components() {
+      return entity.components;
+    },
+    getComponent(type: string) {
+      return entity.components.find((c) => c.type === type && c.enabled !== false);
+    },
+    getComponents(type: string) {
+      return entity.components.filter((c) => c.type === type && c.enabled !== false);
+    },
+    hasTag(tag: string) {
+      return entity.tags.includes(tag);
+    },
+    setEnabled(enabled: boolean) {
+      entity.enabled = enabled;
+    },
+    on<T = unknown>(signalName: string, listener: SignalListener<T>) {
+      return entity.signals.on(signalName, listener);
+    },
+    off<T = unknown>(signalName: string, listener: SignalListener<T>) {
+      entity.signals.off(signalName, listener);
+    },
+    emit<T = unknown>(signalName: string, payload?: T) {
+      entity.signals.emit(signalName, payload);
+    },
+  };
+}
+
+/**
+ * Pure-TS isolated script execution host operating on plain entity snapshots & mutation callbacks.
+ * Zero Three.js dependencies.
  */
 export class ScriptRunner {
-  private readonly world: DojoWorld;
   private readonly inputApi: ScriptInputAPI;
+  private readonly worldApi: ScriptWorldApi;
+  private readonly entityApiCache = new WeakMap<PureScriptEntityRecord, ScriptEntityApi>();
   private readonly instances: ScriptInstance[] = [];
   private readonly fixedUpdaters: ScriptInstance[] = [];
   private readonly updaters: ScriptInstance[] = [];
   private readonly byEntity = new Map<string, ScriptInstance[]>();
+  private nextFallbackVfxId = 1;
 
-  constructor(world: DojoWorld, inputApi: ScriptInputAPI) {
-    this.world = world;
+  constructor(world: PureScriptWorldHost, inputApi: ScriptInputAPI) {
     this.inputApi = inputApi;
+    this.worldApi = this.createSealedWorldApi(world);
+  }
+
+  public wrapEntity(entity: PureScriptEntityRecord): ScriptEntityApi {
+    let api = this.entityApiCache.get(entity);
+    if (!api) {
+      api = createSealedEntityApi(entity);
+      this.entityApiCache.set(entity, api);
+    }
+    return api;
+  }
+
+  private createSealedWorldApi(world: PureScriptWorldHost): ScriptWorldApi {
+    const self = this;
+
+    const fallbackVfxApi: ScriptVfxApi = {
+      activeCount: 0,
+      spawn(assetPath: string, _options?: VfxSpawnOptions) {
+        return createNoopVfxHandle(self.nextFallbackVfxId++, assetPath);
+      },
+    };
+
+    return {
+      get elapsedTime() {
+        return world.elapsedTime;
+      },
+      signals: world.signals,
+      get vfx() {
+        return world.vfx ?? fallbackVfxApi;
+      },
+      get physics() {
+        return world.physics ?? null;
+      },
+      getEntity(entityId: string | null | undefined) {
+        const ent = world.getEntity(entityId);
+        return ent ? self.wrapEntity(ent) : undefined;
+      },
+      getEntities() {
+        return world.getEntities().map((e) => self.wrapEntity(e));
+      },
+      findEntitiesByTag(tag: string) {
+        return world.findEntitiesByTag(tag).map((e) => self.wrapEntity(e));
+      },
+      spawn(prefabPath, transform, name) {
+        const spawned = world.spawn(prefabPath, transform, name);
+        return spawned ? self.wrapEntity(spawned) : null;
+      },
+    };
   }
 
   public mountEntityScripts(
-    entity: Entity,
+    entity: PureScriptEntityRecord,
     resolveScript: ScriptResolver,
     isEditMode: boolean,
   ): void {
-    const scriptComps = entity.getComponents('script');
+    const scriptComps = entity.components.filter(
+      (c) => c.type === 'script' && c.enabled !== false,
+    );
     for (const comp of scriptComps) {
       const scriptPath =
         comp.script ||
@@ -82,7 +361,11 @@ export class ScriptRunner {
           scriptPath
             ? `Skipped script "${scriptPath}" on entity "${entity.id}": definition unavailable.`
             : `Skipped an unassigned script component on entity "${entity.id}".`,
-          { code: 'SCRIPT_MOUNT_SKIPPED', scriptPath: scriptPath || undefined, entityId: entity.id },
+          {
+            code: 'SCRIPT_MOUNT_SKIPPED',
+            scriptPath: scriptPath || undefined,
+            entityId: entity.id,
+          },
         );
         continue;
       }
@@ -120,19 +403,21 @@ export class ScriptRunner {
           }),
       };
 
+      const entityApi = this.wrapEntity(entity);
+
       const context: ScriptContext<
         PropSchemaMap,
         SignalSchemaMap,
         Record<string, unknown>
       > = {
-        entity,
-        world: this.world,
+        entity: entityApi,
+        world: this.worldApi,
         props: Object.freeze(props),
         state,
         input: this.inputApi,
         log: logApi,
         emit: (signalName: string, payload?: unknown) => {
-          entity.emit(signalName, payload);
+          entity.signals.emit(signalName, payload);
         },
       };
 

@@ -1,0 +1,300 @@
+//! Embedded QuickJS-NG (`rquickjs`) ScriptVm backend for standalone native builds (desktop / mobile / iOS).
+
+use dojo_script_abi::{
+    host_js::DOJO_SCRIPT_HOST_JS, MountedScriptSpec, ScriptEntitySnapshot, ScriptInputSnapshot,
+    ScriptTriggerEvent, ScriptVm, ScriptVmError, ScriptWorldMutation,
+};
+use rquickjs::{Context, Function, Object, Runtime};
+
+pub struct QuickJsScriptVm {
+    _runtime: Runtime,
+    context: Context,
+}
+
+// SAFETY: `QuickJsScriptVm` is strictly owned by `PieRuntimeState` and only accessed from one
+// simulation thread at a time (`&mut self`).
+unsafe impl Send for QuickJsScriptVm {}
+
+impl QuickJsScriptVm {
+    pub fn new() -> Result<Self, ScriptVmError> {
+        let runtime = Runtime::new()
+            .map_err(|e| ScriptVmError::BackendUnavailable(format!("QuickJS Runtime init: {e}")))?;
+        let context = Context::full(&runtime)
+            .map_err(|e| ScriptVmError::BackendUnavailable(format!("QuickJS Context init: {e}")))?;
+
+        context.with(|ctx| -> Result<(), ScriptVmError> {
+            ctx.eval::<(), _>(DOJO_SCRIPT_HOST_JS).map_err(|e| {
+                ScriptVmError::LoadError {
+                    path: "<dojo-host>".to_string(),
+                    message: format!("{e}"),
+                }
+            })
+        })?;
+
+        Ok(Self {
+            _runtime: runtime,
+            context,
+        })
+    }
+
+    fn call_host_json<A>(
+        &mut self,
+        method: &str,
+        args: A,
+    ) -> Result<Vec<ScriptWorldMutation>, ScriptVmError>
+    where
+        A: for<'js> rquickjs::function::IntoArgs<'js>,
+    {
+        let raw_json: String = self.context.with(|ctx| -> Result<String, ScriptVmError> {
+            let globals = ctx.globals();
+            let host: Object = globals
+                .get("__dojoHost")
+                .map_err(|e| ScriptVmError::RuntimeFault {
+                    path: "<dojo-host>".to_string(),
+                    hook: method.to_string(),
+                    message: format!("{e}"),
+                })?;
+            let func: Function = host.get(method).map_err(|e| ScriptVmError::RuntimeFault {
+                path: "<dojo-host>".to_string(),
+                hook: method.to_string(),
+                message: format!("{e}"),
+            })?;
+            func.call::<_, String>(args)
+                .map_err(|e| ScriptVmError::RuntimeFault {
+                    path: "<dojo-host>".to_string(),
+                    hook: method.to_string(),
+                    message: format!("{e}"),
+                })
+        })?;
+
+        serde_json::from_str(&raw_json).map_err(|e| ScriptVmError::RuntimeFault {
+            path: "<dojo-host>".to_string(),
+            hook: method.to_string(),
+            message: format!("Failed to parse mutations JSON: {e}"),
+        })
+    }
+}
+
+impl ScriptVm for QuickJsScriptVm {
+    fn name(&self) -> &'static str {
+        "quickjs-ng"
+    }
+
+    fn load_bundle(&mut self, bundle_js: &str) -> Result<(), ScriptVmError> {
+        self.context.with(|ctx| -> Result<(), ScriptVmError> {
+            ctx.eval::<(), _>(bundle_js)
+                .map_err(|e| ScriptVmError::LoadError {
+                    path: "<script-bundle>".to_string(),
+                    message: format!("{e}"),
+                })
+        })
+    }
+
+    fn mount_scripts(
+        &mut self,
+        entities: &[ScriptEntitySnapshot],
+        mounts: &[MountedScriptSpec],
+    ) -> Result<(), ScriptVmError> {
+        let ent_json = serde_json::to_string(entities).unwrap_or_else(|_| "[]".to_string());
+        let mount_json = serde_json::to_string(mounts).unwrap_or_else(|_| "[]".to_string());
+        self.context.with(|ctx| -> Result<(), ScriptVmError> {
+            let host: Object =
+                ctx.globals()
+                    .get("__dojoHost")
+                    .map_err(|e| ScriptVmError::RuntimeFault {
+                        path: "<dojo-host>".to_string(),
+                        hook: "mount".to_string(),
+                        message: format!("{e}"),
+                    })?;
+            let func: Function = host.get("mount").map_err(|e| ScriptVmError::RuntimeFault {
+                path: "<dojo-host>".to_string(),
+                hook: "mount".to_string(),
+                message: format!("{e}"),
+            })?;
+            let _: String =
+                func.call((ent_json, mount_json))
+                    .map_err(|e| ScriptVmError::RuntimeFault {
+                        path: "<dojo-host>".to_string(),
+                        hook: "mount".to_string(),
+                        message: format!("{e}"),
+                    })?;
+            Ok(())
+        })
+    }
+
+    fn start_all(&mut self) -> Result<Vec<ScriptWorldMutation>, ScriptVmError> {
+        self.call_host_json("startAll", ())
+    }
+
+    fn fixed_update(
+        &mut self,
+        dt: f32,
+        elapsed: f32,
+        entities: &[ScriptEntitySnapshot],
+        input: &ScriptInputSnapshot,
+        triggers: &[ScriptTriggerEvent],
+    ) -> Result<Vec<ScriptWorldMutation>, ScriptVmError> {
+        let ent_json = serde_json::to_string(entities).unwrap_or_else(|_| "[]".to_string());
+        let in_json = serde_json::to_string(input).unwrap_or_else(|_| "{}".to_string());
+        let trig_json = serde_json::to_string(triggers).unwrap_or_else(|_| "[]".to_string());
+        self.call_host_json("fixedUpdate", (dt, elapsed, ent_json, in_json, trig_json))
+    }
+
+    fn update(
+        &mut self,
+        dt: f32,
+        elapsed: f32,
+        entities: &[ScriptEntitySnapshot],
+        input: &ScriptInputSnapshot,
+    ) -> Result<Vec<ScriptWorldMutation>, ScriptVmError> {
+        let ent_json = serde_json::to_string(entities).unwrap_or_else(|_| "[]".to_string());
+        let in_json = serde_json::to_string(input).unwrap_or_else(|_| "{}".to_string());
+        self.call_host_json("update", (dt, elapsed, ent_json, in_json))
+    }
+
+    fn dispose(&mut self) {
+        let _ = self.context.with(|ctx| -> rquickjs::Result<()> {
+            let host: Object = ctx.globals().get("__dojoHost")?;
+            let func: Function = host.get("dispose")?;
+            let _: String = func.call(())?;
+            Ok(())
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn executes_rotator_and_sliding_door_scripts_natively_in_quickjs() {
+        let mut vm = QuickJsScriptVm::new().expect("init quickjs");
+        let bundle = r#"
+          const { defineScript, prop } = globalThis.__DOJO_SDK__;
+          globalThis.__DOJO_SCRIPTS__['scripts/Rotator.ts'] = defineScript({
+            props: { speedDegPerSec: prop.number(75), bobAmplitude: prop.number(0), bobFrequency: prop.number(1) },
+            state: () => ({ baseY: 0, elapsed: 0 }),
+            onStart({ entity, state }) { state.baseY = entity.transform.position.y; },
+            onFixedUpdate({ entity, props, state }, dt) {
+              state.elapsed += dt;
+              entity.transform.rotateY((props.speedDegPerSec * Math.PI * dt) / 180);
+            }
+          });
+          globalThis.__DOJO_SCRIPTS__['scripts/SlidingDoor.ts'] = defineScript({
+            props: { openHeight: prop.number(2.9), speed: prop.number(4.5), triggerEntity: prop.entity(), autoClose: prop.boolean(true), startOpen: prop.boolean(false) },
+            state: () => ({ baseY: 0, targetOpen: false }),
+            onStart({ entity, props, state, world }) {
+              state.baseY = entity.transform.position.y;
+              const trig = world.getEntity(props.triggerEntity);
+              if (trig) {
+                trig.on('onTriggerEnter', () => { state.targetOpen = true; });
+                trig.on('onTriggerExit', () => { if (props.autoClose) state.targetOpen = false; });
+              }
+            },
+            onFixedUpdate({ entity, props, state }, dt) {
+              const targetY = state.baseY + (state.targetOpen ? props.openHeight : 0);
+              const curY = entity.transform.position.y;
+              const alpha = 1 - Math.exp(-props.speed * dt);
+              entity.transform.setPositionY(curY + (targetY - curY) * alpha);
+            }
+          });
+        "#;
+        vm.load_bundle(bundle).expect("load bundle");
+
+        let mut entities = vec![
+            ScriptEntitySnapshot {
+                id: "demo_beacon".into(),
+                name: "Beacon".into(),
+                parent_id: None,
+                enabled: true,
+                tags: vec![],
+                position: [-4.5, 1.4, -3.5],
+                rotation_deg: [0.0, 0.0, 0.0],
+                quaternion: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+            },
+            ScriptEntitySnapshot {
+                id: "demo_sliding_gate/door_panel".into(),
+                name: "Door".into(),
+                parent_id: None,
+                enabled: true,
+                tags: vec![],
+                position: [7.5, 1.4, -4.0],
+                rotation_deg: [0.0, 0.0, 0.0],
+                quaternion: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+            },
+            ScriptEntitySnapshot {
+                id: "demo_sliding_gate/trigger_zone".into(),
+                name: "Trigger".into(),
+                parent_id: None,
+                enabled: true,
+                tags: vec![],
+                position: [7.5, 1.0, -4.0],
+                rotation_deg: [0.0, 0.0, 0.0],
+                quaternion: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+            },
+        ];
+
+        let mounts = vec![
+            MountedScriptSpec {
+                entity_id: "demo_beacon".into(),
+                script_path: "scripts/Rotator.ts".into(),
+                props: serde_json::json!({ "speedDegPerSec": 75.0 }),
+            },
+            MountedScriptSpec {
+                entity_id: "demo_sliding_gate/door_panel".into(),
+                script_path: "scripts/SlidingDoor.ts".into(),
+                props: serde_json::json!({ "triggerEntity": "demo_sliding_gate/trigger_zone", "openHeight": 2.9 }),
+            },
+        ];
+
+        vm.mount_scripts(&entities, &mounts).expect("mount");
+        vm.start_all().expect("startAll");
+
+        let input = ScriptInputSnapshot::default();
+        let mut total_yaw_rad = 0.0_f32;
+        let dt = 1.0 / 60.0;
+
+        for f in 0..60 {
+            let triggers = if f == 10 {
+                vec![ScriptTriggerEvent {
+                    kind: "enter".into(),
+                    trigger_entity_id: "demo_sliding_gate/trigger_zone".into(),
+                    other_entity_id: "player_spawn".into(),
+                }]
+            } else {
+                vec![]
+            };
+            let muts = vm
+                .fixed_update(dt, f as f32 * dt, &entities, &input, &triggers)
+                .expect("fixedUpdate");
+            for m in muts {
+                match m {
+                    ScriptWorldMutation::RotateY { entity_id, rad } if entity_id == "demo_beacon" => {
+                        total_yaw_rad += rad;
+                    }
+                    ScriptWorldMutation::SetPositionY { entity_id, y }
+                        if entity_id == "demo_sliding_gate/door_panel" =>
+                    {
+                        entities[1].position[1] = y;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let yaw_deg = total_yaw_rad.to_degrees();
+        assert!(
+            (yaw_deg - 75.0).abs() < 0.5,
+            "Expected ~75 deg rotation after 1s, got {yaw_deg}"
+        );
+        assert!(
+            entities[1].position[1] > 3.8,
+            "Door must open smoothly on trigger enter, got y={}",
+            entities[1].position[1]
+        );
+        vm.dispose();
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "dojo-script-v8"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+v8-engine = ["dep:v8"]
+
+[dependencies]
+dojo-script-abi.workspace = true
+serde_json.workspace = true
+v8 = { version = "130", optional = true }

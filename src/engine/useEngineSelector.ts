@@ -1,15 +1,20 @@
 import { useCallback, useRef, useSyncExternalStore } from 'react';
-import type { DojoEngine, EngineSnapshot } from './DojoEngine';
+import type { EngineSnapshot } from './DojoEngine';
+
+export interface SnapshotSubscribable {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): EngineSnapshot;
+}
 
 const noopSubscribe = () => () => {};
 
 /**
- * Fine-grained subscription to a derived slice of `DojoEngine`'s snapshot.
+ * Fine-grained subscription to a derived slice of the engine's snapshot.
  * Re-renders the calling component ONLY when the selected value changes
  * according to `isEqual` (default `Object.is`).
  */
 export function useEngineSelector<T>(
-  engine: DojoEngine | null,
+  engine: SnapshotSubscribable | null,
   selector: (snap: EngineSnapshot) => T,
   isEqual: (a: T, b: T) => boolean = Object.is,
 ): T | undefined {

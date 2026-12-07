@@ -15,6 +15,11 @@
     "verify:mm": "node tools/verify_motion_matching.mjs",
     "verify:cc": "node tools/verify_character_controller.mjs",
     "verify:scene": "node tools/verify_scene.mjs",
+    "verify:native": "cargo run -p dojo-cli -- verify",
+    "build:player": "cargo build -p dojo-player --release",
+    "pack:native": "cargo run -p dojo-cli -- pack --entry scenes/Playground.dscene.json --out dist-native --name DojoGame",
+    "build:wasm": "wasm-pack build crates/dojo-web --target web --out-dir ../../src/engine/wasm/pkg --dev",
+    "build:wasm:release": "wasm-pack build crates/dojo-web --target web --out-dir ../../src/engine/wasm/pkg --release",
     "mcp": "node tools/dojo-mcp-server.mjs"
   },
   "dependencies": {
@@ -26,18 +31,15 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
-    "@dimforge/rapier3d-compat": "^0.14.0",
     "@lezer/highlight": "^1.2.5",
     "dockview": "^8.11.0",
     "dockview-react": "^8.11.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "three": "^0.174.0"
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
-    "@types/three": "^0.174.0",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"

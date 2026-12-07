@@ -1,5 +1,10 @@
-import * as THREE from 'three';
-import { DebugDraw } from '../debug/DebugDraw';
+import {
+  AnimQuat,
+  AnimVec3,
+  DebugDrawLineSink,
+  QuatLike,
+  Vec3Like,
+} from '../anim/AnimMath';
 import { DOJO_PALETTE } from '../../theme/palette';
 import {
   CompiledSchema,
@@ -7,35 +12,36 @@ import {
 } from './MotionMatchingTypes';
 import { decodeFeatureVector3 } from './PoseSearchSchema';
 
-const _p0 = new THREE.Vector3();
-const _p1 = new THREE.Vector3();
-const _p2 = new THREE.Vector3();
-const _p3 = new THREE.Vector3();
-const _dir = new THREE.Vector3();
-const _side = new THREE.Vector3();
-const _arrowA = new THREE.Vector3();
-const _arrowB = new THREE.Vector3();
-const _up = new THREE.Vector3(0, 1, 0);
-const _localPos = new THREE.Vector3();
-const _worldPos = new THREE.Vector3();
-const _localVec = new THREE.Vector3();
-const _worldVec = new THREE.Vector3();
+const _p0 = new AnimVec3();
+const _p1 = new AnimVec3();
+const _p2 = new AnimVec3();
+const _p3 = new AnimVec3();
+const _dir = new AnimVec3();
+const _side = new AnimVec3();
+const _arrowA = new AnimVec3();
+const _arrowB = new AnimVec3();
+const _up = new AnimVec3(0, 1, 0);
+const _localPos = new AnimVec3();
+const _worldPos = new AnimVec3();
+const _localVec = new AnimVec3();
+const _worldVec = new AnimVec3();
+const _facingQuat = new AnimQuat();
 
 // Reusable scratch pools for zero-GC per-frame drawFeatureVectorDebug
-const _originWorld = new THREE.Vector3();
-const _trajPosByOffset = new Map<number, THREE.Vector3>();
-const _bonePosByName = new Map<string, THREE.Vector3>();
+const _originWorld = new AnimVec3();
+const _trajPosByOffset = new Map<number, AnimVec3>();
+const _bonePosByName = new Map<string, AnimVec3>();
 const _sortedTrajPoints: Array<{
   offset: number;
-  pos: THREE.Vector3;
+  pos: AnimVec3;
   color: number;
 }> = [];
-const _vecPool: THREE.Vector3[] = [];
+const _vecPool: AnimVec3[] = [];
 let _vecPoolCursor = 0;
 
-function allocScratchVec(x: number, y: number, z: number): THREE.Vector3 {
+function allocScratchVec(x: number, y: number, z: number): AnimVec3 {
   if (_vecPoolCursor >= _vecPool.length) {
-    _vecPool.push(new THREE.Vector3());
+    _vecPool.push(new AnimVec3());
   }
   return _vecPool[_vecPoolCursor++].set(x, y, z);
 }
@@ -71,9 +77,9 @@ export function getMultiPreviewColor(index: number): {
 }
 
 function drawArrow(
-  debugDraw: DebugDraw,
-  origin: THREE.Vector3,
-  vec: THREE.Vector3,
+  debugDraw: DebugDrawLineSink,
+  origin: AnimVec3,
+  vec: AnimVec3,
   scale: number,
   colorHex: number,
 ): void {
@@ -108,7 +114,7 @@ function drawArrow(
  * with facing tick arrows at each sample).
  */
 export function drawTransformTrajectoryDebug(
-  debugDraw: DebugDraw,
+  debugDraw: DebugDrawLineSink,
   trajectory: TransformTrajectory,
   heightOffset = 0.04,
 ): void {
@@ -136,7 +142,8 @@ export function drawTransformTrajectoryDebug(
     // Draw sample marker & facing direction arrow every couple samples or future points
     if (isNow || !isPast || i % 3 === 0) {
       debugDraw.drawWireSphere(_p0, isNow ? 0.04 : 0.024, color, 8);
-      _dir.set(0, 0, 1).applyQuaternion(s.facing);
+      _facingQuat.set(s.facing.x, s.facing.y, s.facing.z, s.facing.w);
+      _dir.set(0, 0, 1).applyQuaternion(_facingQuat);
       drawArrow(debugDraw, _p0, _dir, 0.22, color);
     }
   }
@@ -156,11 +163,11 @@ export interface FeatureVectorDebugDrawOptions {
  * Zero-allocation in hot rAF loops via module scratch pools.
  */
 export function drawFeatureVectorDebug(
-  debugDraw: DebugDraw,
+  debugDraw: DebugDrawLineSink,
   schema: CompiledSchema,
   featureVector: Float32Array,
-  rootWorldPos: THREE.Vector3,
-  rootWorldQuat: THREE.Quaternion,
+  rootWorldPos: Readonly<Vec3Like>,
+  rootWorldQuat: Readonly<QuatLike>,
   options: FeatureVectorDebugDrawOptions = {},
 ): void {
   if (featureVector.length < schema.cardinality) return;
@@ -268,12 +275,12 @@ export function drawFeatureVectorDebug(
 }
 
 export interface AssetTrajectoryDebugOptions {
-  points: readonly THREE.Vector3[];
-  facings: readonly THREE.Quaternion[];
+  points: readonly { x: number; y: number; z: number }[];
+  facings: readonly { x: number; y: number; z: number; w: number }[];
   speeds?: ArrayLike<number>;
   blockTransitions?: readonly boolean[];
-  currentPos: THREE.Vector3;
-  currentQuat: THREE.Quaternion;
+  currentPos: { x: number; y: number; z: number };
+  currentQuat: { x: number; y: number; z: number; w: number };
   colorHex: number;
   heightOffset?: number;
   drawPath?: boolean;
@@ -290,7 +297,7 @@ export interface AssetTrajectoryDebugOptions {
  * - Optional UE-style Root Motion Speed Ribbon & BlockTransition pose markers
  */
 export function drawAssetTrajectoryDebug(
-  debugDraw: DebugDraw,
+  debugDraw: DebugDrawLineSink,
   opts: AssetTrajectoryDebugOptions,
 ): void {
   const { points, facings, colorHex } = opts;
@@ -315,8 +322,10 @@ export function drawAssetTrajectoryDebug(
     for (let i = 0; i < n; i++) {
       if (i !== 0 && i !== n - 1 && i % stride !== 0) continue;
       const pt = points[i];
+      const f = facings[i];
       _p0.set(pt.x, pt.y + h, pt.z);
-      _dir.set(0, 0, 1).applyQuaternion(facings[i]);
+      _facingQuat.set(f.x, f.y, f.z, f.w);
+      _dir.set(0, 0, 1).applyQuaternion(_facingQuat);
       drawArrow(debugDraw, _p0, _dir, i === n - 1 ? 0.22 : 0.14, colorHex);
     }
 
@@ -332,12 +341,26 @@ export function drawAssetTrajectoryDebug(
     for (let s = 0; s < ringSegs; s++) {
       const a0 = (s / ringSegs) * Math.PI * 2;
       const a1 = ((s + 1) / ringSegs) * Math.PI * 2;
-      _p0.set(cur.x + Math.cos(a0) * ringR, cur.y + h + 0.005, cur.z + Math.sin(a0) * ringR);
-      _p1.set(cur.x + Math.cos(a1) * ringR, cur.y + h + 0.005, cur.z + Math.sin(a1) * ringR);
+      _p0.set(
+        cur.x + Math.cos(a0) * ringR,
+        cur.y + h + 0.005,
+        cur.z + Math.sin(a0) * ringR,
+      );
+      _p1.set(
+        cur.x + Math.cos(a1) * ringR,
+        cur.y + h + 0.005,
+        cur.z + Math.sin(a1) * ringR,
+      );
       debugDraw.addLine(_p0, _p1, colorHex);
     }
     _p0.set(cur.x, cur.y + h + 0.005, cur.z);
-    _dir.set(0, 0, 1).applyQuaternion(opts.currentQuat);
+    _facingQuat.set(
+      opts.currentQuat.x,
+      opts.currentQuat.y,
+      opts.currentQuat.z,
+      opts.currentQuat.w,
+    );
+    _dir.set(0, 0, 1).applyQuaternion(_facingQuat);
     drawArrow(debugDraw, _p0, _dir, 0.28, colorHex);
   }
 

@@ -283,13 +283,13 @@ export async function generateEngineManifest({ quiet = false } = {}) {
     const {
       serializeVfxModuleRegistry,
       listBuiltinVfxUris,
-      listProceduralVfxLayerDefs,
+      listProceduralVfxLayerMeta,
     } = await vite.ssrLoadModule('/src/engine/vfx/index.ts');
 
     const components = serializeComponentRegistry();
     const vfxModules = serializeVfxModuleRegistry();
     const vfxBuiltinUris = listBuiltinVfxUris();
-    const vfxProceduralDefs = listProceduralVfxLayerDefs().map((d) => ({
+    const vfxProceduralDefs = listProceduralVfxLayerMeta().map((d) => ({
       type: d.type,
       label: d.label,
       description: d.description,

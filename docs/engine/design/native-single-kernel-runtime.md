@@ -1,0 +1,105 @@
+# Dojo 原生单内核运行时架构（Rust + Bevy + wgpu + WASM + Native）
+
+## 1. 背景、选定方案与关键取舍
+
+### 1.1 背景与问题
+Dojo 同时承载两种不可妥协的运行形态：
+1. **浏览器 Host 完整引擎与编辑器**：保留现有 React 18 + Dockview 无边框工作区、Content Drawer、专属资产编辑器、CommandBus 与 MCP 工具链，在浏览器内完成场景编辑、资产预览与 PIE 运行。
+2. **真原生独立游戏打包**：一键输出无 Electron / 无 WebView 的独立原生可执行文件，以 Metal / Vulkan / DX12 全速渲染，直接运行同一份纯数据资产与 TypeScript 玩法脚本。
+
+原纯 TypeScript + Three.js（WebGL2）单轨架构无法脱离浏览器内核独立分发原生可执行文件，也难以利用原生多线程与现代显式图形管线。
+
+### 1.2 选定方案
+采用 **Rust + Bevy `0.15.3` + `wgpu` 单内核、双编译目标（WASM WebGPU + Native）** 架构：
+- 浏览器侧通过 `wasm-bindgen`（`crates/dojo-web`）将同一 Rust 内核编译为 WebGPU WASM，挂载在现有 React `ViewportPanel` 内，通过 `?backend=native` 开启；所有 UI、Dockview、CodeMirror 与资产编辑器继续留在 React 侧。
+- 原生侧通过 `crates/dojo-player` 编译为独立原生宿主，以 `dojo-cli pack` 将场景依赖闭包、打包后的 JS 脚本与二进制资产压缩为单个 `.dpak`（Zstd）归档，组装为独立 macOS `.app` 或跨平台原生目录。
+
+### 1.3 关键取舍与原因
+- **核心算法 Crate 零 Bevy / wgpu 依赖**：将 Schema、物理（`rapier3d 0.22`）、动画/Motion Matching、VFX 模拟、脚本 ABI、VFS 独立为纯 Rust Crate，保证无头测试与 `dojo-cli verify` 在毫秒级完成，避免被图形引擎 API 升级绑架。
+- **保留 React 编辑器而非用 egui/Bevy UI 重写**：既有 8+ 专属资产编辑器与 Dockview 布局、CodeMirror、CommandBus、MCP 投入巨大且体验成熟；浏览器端由 React 独占 DOM 焦点与输入捕获，再通过 `RuntimeCommand` 转发给 WASM，避免 `winit` 抢占键盘焦点。
+- **嵌入式脚本默认 QuickJS-NG，预留 V8 槽位**：`dojo-script-qjs`（`rquickjs 0.15`）无 JIT 依赖、跨桌面与移动端（含 iOS）、二进制增量小、冷启动快；`dojo-script-v8` 实现同一 `ScriptVm` trait 作为桌面高性能扩展槽位。
+- **双轨渐进迁移，不提前删除 Three.js**：在所有专属资产编辑器（Model / Anim / MotionDB / PoseSchema / AnimBlueprint / VFX）完成全量原生预览对齐前，保留 Three.js 轨道，确保 `npm run verify:scene` / `verify:cc` / `verify:mm` 与日常编辑零回归。
+
+### 1.4 影响范围
+- 新增 13 个 Rust Workspace Crate（`crates/`）、根目录 `Cargo.toml` 与 `.cargo/config.toml`。
+- 新增浏览器桥接层（`src/engine/runtime/IDojoRuntimeBridge.ts`、`NativeWasmRuntimeBridge.ts`、`src/ui/viewport/useNativeWasmViewport.ts`）并在 `DojoEngine.ts` / `ViewportPanel.tsx` / `WorldEditorCore.tsx` 接入命令转发。
+- `src/engine/scripting/sdk.ts` 与 `ScriptRunner.ts` 升级为与渲染后端无关的 `dojo/script` v2 契约。
+- `tools/vite/dojoAssetsPlugin.ts` 与顶部栏新增 `Export Native` 原生导出入口。
+
+前期调研与完整演进方案详见 `research/native-runtime-architecture.md`。
+
+## 2. Workspace Crate 边界
+
+根目录 `Cargo.toml` 托管 13 个 Crate，遵循「纯数据/算法在内层、图形与平台宿主在最外层」单向依赖原则：
+
+| Crate | 依赖边界 | 核心职责 |
+| :--- | :--- | :--- |
+| `dojo-schema` | 纯 Rust (`serde`) | `.dscene.json` / `.dprefab.json` / `.dmesh.json` 反序列化、递归 Prefab 展开与稀疏覆写、跨端 `RuntimeCommand` / `RuntimeEvent` 与 60Hz `TelemetrySlot` 协议 |
+| `dojo-physics` | 纯 Rust (`rapier3d 0.22`) | 原生 `PhysicsWorld`、`CharacterController`（与 `verify:cc` 60/90/120/144/240Hz 爬梯/接地/防速度放大等价）与 Sensor 触发器重叠事件 |
+| `dojo-anim` | 纯 Rust (`bytemuck`, `glam`) | `.danim` v1 零拷贝二进制解码、`DojoSkeleton`、`CompiledBinding`、`Pose`、`AnimNotifyRunner`、两骨解析 IK / FootLock、Motion Matching（MAD 标准化、Jacobi PCA、KD-Tree、`TrajectoryPredictor`、C2 `PoseInertializer` 与 `Arc` 只读 `MotionMatchingAssetCache`） |
+| `dojo-vfx-sim` | 纯 Rust (`glam`) | SoA 粒子池、Mulberry32 确定性 PRNG、Ribbon 拖尾、程序化闪电弧与确定性 `seek(t)` 重演 |
+| `dojo-script-abi` | 纯 Rust | `ScriptVm` 统一 trait、`DOJO_SCRIPT_HOST_JS` 纯 JS 运行时宿主与 `ScriptWorldMutation` 帧级批处理协议 |
+| `dojo-script-qjs` | Native (`rquickjs 0.15`) | 轻量无-JIT QuickJS-NG 嵌入式脚本引擎，原生执行 `esbuild` 编译后的 TS 玩法脚本 |
+| `dojo-script-v8` | Native | 桌面高性能 V8 后端实现槽位（遵循同一 `ScriptVm` trait） |
+| `dojo-vfs` | 跨端 (`zstd`) | 统一 `AssetProvider` trait、`DiskAssetProvider` 与 `.dpak` v1 Zstd 压缩资源归档读写器 |
+| `dojo-render` | Bevy `0.15.3` + WGSL | `LfpStyleMaterial`、`ProceduralSkyMaterial`、HDR Jimenez Bloom + ACES + `DepthPrepass`、`VfxUberMaterial` WGSL、`DebugDrawBuffer`（65536 线段）、3D Transform Gizmo 与三角形射线拾取 |
+| `dojo-runtime` | Bevy `0.15.3` | 多世界 `RenderLayers` 隔离、短生命周期 `Option<PieRuntimeState>`、50 槽位 `AssetPreviewWorld`、`AnimNotifyVfxBridge` 与命令调度 |
+| `dojo-web` | WASM (`wasm-bindgen`, `webgpu`) | 编译至 `src/engine/wasm/pkg/`，挂载进 React `ViewportPanel`（`?backend=native`），通过线性内存 `Float32Array` 输出 60Hz 遥测 |
+| `dojo-player` | Native (`winit`, Metal/Vulkan/DX12) | 独立原生游戏宿主；支持 `--assets` 开发目录及 `--pak` / macOS `.app/Contents/Resources/game.dpak` 自动探测，内嵌 QuickJS-NG 运行玩法脚本 |
+| `dojo-cli` | Native CLI | `dojo-cli verify`（6 大无头确定性门禁）与 `dojo-cli pack`（闭包扫描 → `esbuild` TS 打包 → Zstd `.dpak` → 原生应用组装） |
+
+## 3. 多世界隔离与 PIE 生命周期红线
+
+`crates/dojo-runtime` 通过 `RenderLayers` 将三类世界在同一 Bevy `App` 中彻底隔离：
+- **Edit World**：场景几何使用 Layer `0`，编辑器 3D Gizmo / Debug Overlay 使用 Layer `3`。
+- **PIE World**：运行态实体使用 Layer `1`，PIE 调试线框/轨迹使用 Layer `4`。进入 PIE 时关闭 Edit Camera、激活 PIE Camera；退出 PIE 时恢复 Edit Camera。
+- **Asset Preview World**：50 槽位预览世界使用 Layer `2` / `5`，供资产编辑器独立预览与 `seek`。
+
+**PIE 零残留约束**：
+- 所有单次 PIE 可变状态（`PhysicsWorld`、`CharacterController`、实体表、嵌入式 `ScriptVm`、计时器与 scratch 缓冲）全部收敛在 `PieWorldSlot { active: Option<PieRuntimeState> }` 中。
+- `EnterPlayMode` 从只读 `EditWorldState::source_doc` 重新展开 Prefab 并构建全新 `PieRuntimeState`；`ExitPlayMode` 执行 `pie_slot.active.take()`，通过 Rust `Drop` 确定性销毁全部物理世界、脚本 VM 与 Bevy 实体树，确保多轮 PIE 零状态串台。
+- 昂贵编译资产（如 Motion Matching KD-Tree 索引）以只读 `Arc` 缓存在 `MotionMatchingAssetCache` 中跨局复用。
+
+## 4. WGSL 渲染管线（`crates/dojo-render`）
+
+- **`LfpStyleMaterial`**：基于 Bevy `ExtendedMaterial<StandardMaterial, LfpStyleExtension>`，在片元着色器中移植 Dojo 风格化光照与 `fwidth` 亚纹素抗锯齿阴影轮廓，全局参数（`LfpStyleSettingsDoc`）通过 `SetLfpStyle` 实时同步。
+- **`ProceduralSkyMaterial`**：程序化大气天顶/地平线渐变与太阳高光 WGSL 着色器，匹配 Edit / PIE 世界环境配置。
+- **HDR 后处理**：开启 `Hdr` 相机、`DepthPrepass`、Jimenez Bloom 与 ACES Filmic Tonemapping。
+- **`VfxUberMaterial`**：统一二次元风格化特效 WGSL 着色器，支持 Premultiplied Alpha、噪声 Dissolve 溶解、Soft Particles 深度软化与 Intersection Glow 相交辉光。
+- **编辑器视觉工具**：`DebugDrawBuffer`（65536 线段预分配缓冲，热路径零分配）、3D Translate/Rotate/Scale Transform Gizmo，以及精确三角形级射线拾取（`PickEntityAt` -> `PickResult`）。
+
+## 5. `dojo/script` v2 与嵌入式脚本引擎
+
+### 5.1 后端无关脚本契约（`dojo/script` v2）
+- `src/engine/scripting/sdk.ts` 严禁导入 `three`、`Entity.ts`、`DojoWorld.ts` 或 `VfxWorldRuntime.ts`，仅暴露纯数据/行为接口：`ScriptEntityApi`、`ScriptWorldApi`、`ScriptTransformApi`、`ScriptVfxApi` 与 `ScriptPhysicsApi`。
+- 浏览器侧 `ScriptRunner.ts` 为每个实体构造封闭视图（`WeakMap` 缓存，零每帧分配），在编译期与运行期双端封死 `object3d` / `scene` 泄漏，并由 `npm run verify:scene` 强制校验。
+
+### 5.2 原生脚本执行闭环
+- `dojo-cli pack` 调用 `esbuild` 将场景引用的所有 TypeScript 玩法脚本打包为单一无外部依赖的 `scripts.bundle.js` 并写入 `.dpak`。
+- 原生运行时（`dojo-player` / `dojo-cli verify`）通过 `dojo-script-qjs` 启动 `rquickjs` 上下文，注入 `DOJO_SCRIPT_HOST_JS`（实现与浏览器端同构的 `dojo/script` 模块与实体/事件/信号 API）。
+- 每帧宿主向 VM 传入轻量实体状态与输入快照，VM 执行 `onUpdate` / 触发器回调后返回批量 `ScriptWorldMutation`（位移、旋转、启停、VFX、日志），由 `dojo-runtime` 统一回写 Bevy ECS 与 Rapier 物理世界，最大限度降低跨 FFI 往返次数。
+
+## 6. `.dpak` 归档与独立原生打包工作流
+
+1. **依赖闭包扫描**：`dojo-cli pack --entry <scene> --out <dir> --name <AppName>` 从入口 `.dscene.json` 出发，递归解析 Prefab、GLB 模型、`.danim`、Motion DB、VFX、贴图与脚本路径。
+2. **脚本打包与归档**：通过 `esbuild` 产出脚本 bundle，将所有闭包资产以 Zstd 压缩打包为 `.dpak` v1 归档（含索引头，支持 `O(1)` 路径查表与按需解压）。
+3. **原生宿主组装**：复用预编译的 Release `dojo-player` 二进制，生成独立 macOS `.app`（`Contents/MacOS/<AppName>` + `Contents/Resources/game.dpak` + `Info.plist`，实测约 38 MB，启动 < 350ms）或跨平台原生目录。
+4. **编辑器一键导出**：编辑器顶部栏提供 **Export Native** 按钮，通过 Vite 插件端点 `POST /__dojo_assets/export-native` 调用同一打包管线。
+
+## 7. Phase 6 切流完成与单内核运行现状
+
+### 7.1 Phase 6 完全切流已完成
+- **`dojo-web` WebGPU WASM 成为浏览器唯一默认运行时**：不再依赖 `?backend=native` 开关；`ViewportPanel` 与全部专属资产编辑器（Scene / Prefab / Model / Anim / MotionDB / PoseSchema / AnimBlueprint / VFX）统一由单一 Rust + Bevy `0.15.3` + `wgpu` WASM 内核驱动（含 50 槽位 `AssetPreviewWorld`、3D Transform Gizmo 拾取与事务回传、PIE 玩法循环及 60Hz `TelemetrySlot` 线性内存同步）。
+- **彻底退役旧 TS 渲染与物理栈**：已从 `package.json` 移除 `three`、`@types/three` 与 `@dimforge/rapier3d-compat` 依赖，并删除 41 个旧 TypeScript 运行时文件（Three.js 渲染/材质/天空/特效、JS Rapier 物理、旧 `DojoWorld`/`Entity`/`AssetPreviewScene`/`PlayerSimulationRuntime` 与旧 Motion Matching 控制器等）；`src/` 与 `tools/` 全面实现零 `three` / `rapier3d-compat` 依赖。
+- **验证管线全面收敛至原生内核**：`tools/verify_scene.mjs` 保留静态资产校验、`dojo/script` v2 边界检查与 `CommandBus` Undo/Redo 确定性测试，并将所有无头物理/脚本/PIE/Motion Matching/VFX 仿真门禁交由 `dojo-cli verify` 执行；`verify:cc` 与 `verify:mm` 分别直接委托给原生 Rust `cargo test -p dojo-physics` 与 `cargo test -p dojo-anim`。
+- **独立原生打包闭环**：`dojo-cli pack` 产出 Zstd 压缩 `.dpak` 归档并与 `dojo-player` 组装为无浏览器/无 WebView 的独立原生可执行应用（支持 macOS `.app` 与跨平台原生目录）。
+
+## 8. 常用命令与验证门禁
+
+- **原生 6 套件无头验证**：`npm run verify:native`（或 `cargo run -p dojo-cli -- verify`）
+- **Rust 全工作区单元测试**：`cargo test --workspace`
+- **编译 Release 原生播放器与 CLI**：`cargo build -p dojo-player -p dojo-cli --release`（或 `npm run build:player`）
+- **一键打包独立原生应用**：`npm run pack:native`（或 `./target/release/dojo-cli pack --entry scenes/Playground.dscene.json --out dist-native --name DojoGame`）
+- **构建浏览器 WebGPU WASM**：`npm run build:wasm`（开发） / `npm run build:wasm:release`（发布优化）
+- **启动浏览器编辑器（默认 WebGPU WASM 后端）**：启动 `npm run dev` 后访问 `http://localhost:5173`
+- **TypeScript / 资产与原生联合验证门禁**：`npm run manifest`、`npm run typecheck`、`npm run verify:scene`、`npm run verify:cc`、`npm run verify:mm`

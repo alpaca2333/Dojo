@@ -1,0 +1,706 @@
+//! Built-in procedural VFX texture masks, noise textures, and hero meshes (`builtin://mask/*`,
+//! `builtin://noise/*`, `builtin://mesh/*`) ported 1:1 from `VfxBuiltinAssets.ts`.
+
+use crate::fire_magic_flame_mask::{FIRE_MAGIC_FLAME_MASK_B64, FIRE_MAGIC_FLAME_MASK_SIZE};
+use bevy::{
+    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    prelude::*,
+    render::{
+        mesh::{Indices, PrimitiveTopology},
+        render_asset::RenderAssetUsages,
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
+    },
+};
+use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
+
+#[derive(Resource, Default)]
+pub struct VfxBuiltinAssets {
+    textures: HashMap<String, Handle<Image>>,
+    meshes: HashMap<String, Handle<Mesh>>,
+    white_tex: Option<Handle<Image>>,
+}
+
+impl VfxBuiltinAssets {
+    pub fn white_texture(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
+        if let Some(ref h) = self.white_tex {
+            return h.clone();
+        }
+        let img = build_rgba_image(2, true, |_, _| [1.0, 1.0, 1.0, 1.0]);
+        let handle = images.add(img);
+        self.white_tex = Some(handle.clone());
+        handle
+    }
+
+    pub fn get_texture(&mut self, uri: &str, images: &mut Assets<Image>) -> Handle<Image> {
+        let canonical = canonical_tex_uri(uri);
+        if let Some(h) = self.textures.get(canonical) {
+            return h.clone();
+        }
+        let img = generate_builtin_texture(canonical);
+        let handle = images.add(img);
+        self.textures.insert(canonical.to_string(), handle.clone());
+        handle
+    }
+
+    pub fn get_mesh(&mut self, uri: &str, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+        let canonical = canonical_mesh_uri(uri);
+        if let Some(h) = self.meshes.get(canonical) {
+            return h.clone();
+        }
+        let mesh = generate_builtin_mesh(canonical);
+        let handle = meshes.add(mesh);
+        self.meshes.insert(canonical.to_string(), handle.clone());
+        handle
+    }
+}
+
+fn canonical_tex_uri(uri: &str) -> &str {
+    match uri.trim() {
+        "builtin://mask/softCircle" => "builtin://mask/radialSoft",
+        "builtin://mask/hardCircle" => "builtin://mask/radialHard",
+        other => other,
+    }
+}
+
+fn canonical_mesh_uri(uri: &str) -> &str {
+    match uri.trim() {
+        "builtin://mesh/ring" => "builtin://mesh/ringFlat",
+        "builtin://mesh/cylinder" => "builtin://mesh/cylinderOpen",
+        "builtin://mesh/sphere" => "builtin://mesh/icosphere",
+        "builtin://mesh/cone" => "builtin://mesh/coneOpen",
+        other => other,
+    }
+}
+
+// ==================== Deterministic Periodic Math Helpers ====================
+
+fn hash2_periodic(ix: i32, iy: i32, period: i32, seed: f32) -> f32 {
+    let px = ix.rem_euclid(period) as f32;
+    let py = iy.rem_euclid(period) as f32;
+    let n = (px * 127.1 + py * 311.7 + seed * 74.7).sin() * 43758.545_312_3;
+    n - n.floor()
+}
+
+fn periodic_value_noise(u: f32, v: f32, freq: i32, seed: f32) -> f32 {
+    let f = freq as f32;
+    let x = u * f;
+    let y = v * f;
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let fx = x - ix as f32;
+    let fy = y - iy as f32;
+    let sx = fx * fx * (3.0 - 2.0 * fx);
+    let sy = fy * fy * (3.0 - 2.0 * fy);
+
+    let a = hash2_periodic(ix, iy, freq, seed);
+    let b = hash2_periodic(ix + 1, iy, freq, seed);
+    let c = hash2_periodic(ix, iy + 1, freq, seed);
+    let d = hash2_periodic(ix + 1, iy + 1, freq, seed);
+
+    (a * (1.0 - sx) + b * sx) * (1.0 - sy) + (c * (1.0 - sx) + d * sx) * sy
+}
+
+fn periodic_fbm(u: f32, v: f32, base_freq: i32, seed: f32) -> f32 {
+    let mut sum = 0.0_f32;
+    let mut amp = 0.52_f32;
+    let mut norm = 0.0_f32;
+    let mut freq = base_freq;
+    for oct in 0..4 {
+        sum += periodic_value_noise(u, v, freq, seed + oct as f32 * 19.3) * amp;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2;
+    }
+    sum / norm
+}
+
+fn periodic_voronoi(u: f32, v: f32, cells: i32, seed: f32) -> (f32, f32) {
+    let cf = cells as f32;
+    let x = u * cf;
+    let y = v * cf;
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let mut f1 = 1e9_f32;
+    let mut f2 = 1e9_f32;
+
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let cx = ix + dx;
+            let cy = iy + dy;
+            let rx = hash2_periodic(cx, cy, cells, seed);
+            let ry = hash2_periodic(cx, cy, cells, seed + 57.1);
+            let px = cx as f32 + rx - x;
+            let py = cy as f32 + ry - y;
+            let dist = (px * px + py * py).sqrt();
+            if dist < f1 {
+                f2 = f1;
+                f1 = dist;
+            } else if dist < f2 {
+                f2 = dist;
+            }
+        }
+    }
+    (f1, f2)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn build_rgba_image(
+    size: u32,
+    wrap_repeat: bool,
+    eval: impl Fn(f32, f32) -> [f32; 4],
+) -> Image {
+    let mut data = vec![0u8; (size * size * 4) as usize];
+    let inv = 1.0 / size as f32;
+    for y in 0..size {
+        let v = (y as f32 + 0.5) * inv;
+        for x in 0..size {
+            let u = (x as f32 + 0.5) * inv;
+            let [r, g, b, a] = eval(u, v);
+            let idx = ((y * size + x) * 4) as usize;
+            data[idx] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx + 3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+
+    let mut img = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    let mode = if wrap_repeat {
+        ImageAddressMode::Repeat
+    } else {
+        ImageAddressMode::ClampToEdge
+    };
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: mode,
+        address_mode_v: mode,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    img
+}
+
+fn generate_builtin_texture(uri: &str) -> Image {
+    const SIZE: u32 = 128;
+    match uri {
+        "builtin://mask/radialHard" => build_rgba_image(SIZE, false, |u, v| {
+            let dx = u * 2.0 - 1.0;
+            let dy = v * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let a = 1.0 - smoothstep(0.76, 0.94, r);
+            let core = 1.0 - smoothstep(0.0, 0.72, r);
+            let lum = a * (0.45 + 0.55 * core);
+            [lum, lum, lum, a]
+        }),
+        "builtin://mask/radialSoft" => build_rgba_image(SIZE, false, |u, v| {
+            let dx = u * 2.0 - 1.0;
+            let dy = v * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let fall = (1.0 - r).max(0.0);
+            let a = fall * fall;
+            let core = (-r * r * 5.0).exp();
+            let lum = (a * 0.6 + core * 0.65).min(1.0);
+            [lum, lum, lum, a]
+        }),
+        "builtin://mask/radialGlowStepped" => build_rgba_image(SIZE, false, |u, v| {
+            let dx = u * 2.0 - 1.0;
+            let dy = v * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let ang = dy.atan2(dx);
+            let ripple = 0.015 * (ang * 7.0 + 0.5).sin()
+                + 0.01 * (ang * 13.0 - 0.9).cos()
+                + 0.007 * (ang * 19.0 + 1.7).sin();
+            let r_eff = (r + ripple).max(0.0);
+            let core = (-(r_eff / 0.11).powf(2.2)).exp();
+            let halo_outer = 1.0 - smoothstep(0.45, 0.51, r_eff);
+            let a = core.max(halo_outer * 0.036).min(1.0);
+            [1.0, 1.0, 1.0, a]
+        }),
+        "builtin://mask/ring" => build_rgba_image(SIZE, false, |u, v| {
+            let dx = u * 2.0 - 1.0;
+            let dy = v * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let outer_cut = 1.0 - smoothstep(0.86, 0.96, r);
+            let inner_fade = smoothstep(0.46, 0.82, r);
+            let crest = (-((r - 0.82) * 11.0).powi(2)).exp();
+            let a = outer_cut * inner_fade;
+            let lum = (a * 0.55 + crest * 0.75 * outer_cut).min(1.0);
+            [lum, lum, lum, a]
+        }),
+        "builtin://mask/slashStreak" => build_rgba_image(SIZE, false, |u, v| {
+            let along_head = 1.0 - smoothstep(0.82, 0.99, u);
+            let along_tail = smoothstep(0.02, 0.58, u);
+            let along_env = along_head * along_tail.powf(0.7);
+            let outer_edge = 1.0 - smoothstep(0.82, 0.96, v);
+            let inner_cut = smoothstep(0.12, 0.66, v);
+            let core_band = (-((v - 0.76) * 8.5).powi(2)).exp();
+            let streak = 0.72
+                + 0.28
+                    * periodic_value_noise(u * 0.5, v * 2.5, 8, 11.3)
+                    * (0.6 + 0.4 * periodic_value_noise(u * 0.25, v * 5.0, 8, 31.7));
+            let a = (along_env * outer_edge * inner_cut * streak).min(1.0);
+            let lum = (along_env * outer_edge * (inner_cut * 0.45 + core_band * 0.85) * streak)
+                .min(1.0);
+            [lum, lum, lum, a]
+        }),
+        "builtin://mask/windRibbon" => build_rgba_image(SIZE, false, |u, v| {
+            let along = ((u * u * (1.0 - u) * (1.0 - u) * 18.0).max(0.0).powf(0.85)).min(1.0);
+            let cross_t = v.clamp(0.0, 1.0);
+            let cross = (PI * cross_t).sin().max(0.0).powf(5.5);
+            let flow = 0.62 + 0.38 * periodic_value_noise(u * 0.45, v * 1.2, 6, 9.2);
+            let val = (along * cross * flow * 1.45).min(1.0);
+            let core = (val * (0.55 + 0.9 * cross)).min(1.0);
+            [core, core, core, val]
+        }),
+        "builtin://mask/impactBurst" => build_rgba_image(256, false, |u, v| {
+            let dx = u * 2.0 - 1.0;
+            let dy = v * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let ang = dy.atan2(dx);
+            let ang01 = (ang / TAU + 1.0).rem_euclid(1.0);
+            let tri = |x: f32| 1.0 - (x.rem_euclid(1.0) * 2.0 - 1.0).abs();
+            let s1 = tri(ang01 * 9.0 + 0.11).powf(1.8);
+            let s2 = tri(ang01 * 15.0 + 0.57).powf(2.4);
+            let s3 = tri(ang01 * 5.0 + 0.33).powf(1.5);
+            let reach = 0.42 + 0.32 * s1 + 0.13 * s2 + 0.12 * s3;
+            let falloff = 1.0 - smoothstep(0.20, reach, r);
+            let core = 1.0 - smoothstep(0.10, 0.30, r);
+            let a = core.max(falloff).min(1.0);
+            let lum = (core * 0.92 + falloff * 0.7).min(1.0);
+            [lum, lum, lum, a]
+        }),
+        "builtin://mask/sparkDiamond" => build_rgba_image(SIZE, false, |u, v| {
+            let x = (u * 2.0 - 1.0).abs();
+            let y = (v * 2.0 - 1.0).abs();
+            let d = x + y;
+            let r = (x * x + y * y).sqrt();
+            let shape = 1.0 - smoothstep(0.55, 0.95, d);
+            let core = (-r * r * 12.0).exp();
+            let a = (shape * 0.85).max(core).min(1.0);
+            let lum = (shape * 0.5 + core * 0.9).min(1.0);
+            [lum, lum, lum, a]
+        }),
+        "builtin://mask/star4" => build_rgba_image(SIZE, false, |u, v| {
+            let x = (u * 2.0 - 1.0).abs();
+            let y = (v * 2.0 - 1.0).abs();
+            let r = (x * x + y * y).sqrt();
+            let spike_h = (-y * 14.0).exp() * (1.0 - smoothstep(0.15, 0.98, x));
+            let spike_v = (-x * 14.0).exp() * (1.0 - smoothstep(0.15, 0.98, y));
+            let core = (-r * r * 16.0).exp();
+            let val = (core + (spike_h + spike_v) * 0.85).min(1.0);
+            [val, val, val, val]
+        }),
+        "builtin://mask/smokeBlob" => build_rgba_image(SIZE, false, |u, v| {
+            let dx = u * 2.0 - 1.0;
+            let dy = v * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let ang = dy.atan2(dx);
+            let lobe = 0.11 * (ang * 5.0 + 0.4).sin()
+                + 0.06 * (ang * 3.0 - 0.8).cos()
+                + 0.04 * (ang * 7.0).sin();
+            let edge = 0.74 + lobe;
+            let a = 1.0 - smoothstep(edge - 0.08, edge + 0.06, r);
+            let shade = 0.45 + 0.55 * smoothstep(-0.8, 0.8, -dx * 0.4 + dy * 0.6);
+            [shade * a, shade * a, shade * a, a]
+        }),
+        "builtin://mask/fireBlob" => {
+            build_sampled_mask_image(FIRE_MAGIC_FLAME_MASK_SIZE, FIRE_MAGIC_FLAME_MASK_B64)
+        }
+        "builtin://mask/axialRamp" => build_rgba_image(SIZE, false, |u, v| {
+            let base = (1.0 - u).max(0.0).powf(2.35);
+            let wisp = 0.82 + 0.18 * periodic_value_noise(u * 0.5, v * 3.0, 6, 4.7);
+            let g = (base * wisp).min(1.0);
+            [g, g, g, g]
+        }),
+        "builtin://noise/perlin" => build_rgba_image(SIZE, true, |u, v| {
+            let n = periodic_value_noise(u, v, 8, 3.14);
+            [n, n, n, 1.0]
+        }),
+        "builtin://noise/fbm" => build_rgba_image(SIZE, true, |u, v| {
+            let n = periodic_fbm(u, v, 4, 7.77);
+            [n, n, n, 1.0]
+        }),
+        "builtin://noise/voronoi" => build_rgba_image(SIZE, true, |u, v| {
+            let (f1, _) = periodic_voronoi(u, v, 6, 13.5);
+            let val = (f1 * 1.15).min(1.0);
+            [val, val, val, 1.0]
+        }),
+        "builtin://noise/cellular" => build_rgba_image(SIZE, true, |u, v| {
+            let (f1, f2) = periodic_voronoi(u, v, 6, 21.9);
+            let edge = 1.0 - smoothstep(0.0, 0.22, f2 - f1);
+            [edge, edge, edge, 1.0]
+        }),
+        _ => build_rgba_image(4, true, |_, _| [1.0, 1.0, 1.0, 1.0]),
+    }
+}
+
+// ==================== Procedural Hero Meshes ====================
+
+fn generate_builtin_mesh(uri: &str) -> Mesh {
+    match uri {
+        "builtin://mesh/slashArc" => build_slash_arc_mesh(),
+        "builtin://mesh/windCrescent" => build_wind_crescent_mesh(),
+        "builtin://mesh/projectileBullet" => build_projectile_bullet_mesh(),
+        "builtin://mesh/ringFlat" => Plane3d::default().mesh().size(2.0, 2.0).build(),
+        "builtin://mesh/hemisphere" => build_hemisphere_mesh(1.0, 32, 16),
+        "builtin://mesh/icosphere" => Sphere::new(0.65).mesh().ico(3).unwrap_or_else(|_| Sphere::new(0.65).mesh().uv(24, 16)),
+        "builtin://mesh/cylinderOpen" => Cylinder::new(0.75, 1.8).mesh().resolution(32).build(),
+        "builtin://mesh/coneOpen" => ConicalFrustum {
+            radius_top: 0.15,
+            radius_bottom: 0.85,
+            height: 1.5,
+        }
+        .mesh()
+        .resolution(32)
+        .build(),
+        "builtin://mesh/crossedPlanes" => build_crossed_planes_mesh(),
+        "builtin://mesh/quad" | _ => build_unit_quad_mesh(),
+    }
+}
+
+fn build_unit_quad_mesh() -> Mesh {
+    let positions = vec![
+        [-0.5, -0.5, 0.0],
+        [0.5, -0.5, 0.0],
+        [0.5, 0.5, 0.0],
+        [-0.5, 0.5, 0.0],
+    ];
+    let normals = vec![[0.0, 0.0, 1.0]; 4];
+    let uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let indices = vec![0u32, 1, 2, 0, 2, 3];
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+fn build_slash_arc_mesh() -> Mesh {
+    let arc_segs = 40usize;
+    let radial_segs = 4usize;
+    let inner_r = 0.55_f32;
+    let outer_r = 1.45_f32;
+    let start_angle = -PI * 0.62;
+    let end_angle = PI * 0.62;
+
+    let mut positions = Vec::with_capacity((arc_segs + 1) * (radial_segs + 1));
+    let mut normals = Vec::with_capacity((arc_segs + 1) * (radial_segs + 1));
+    let mut uvs = Vec::with_capacity((arc_segs + 1) * (radial_segs + 1));
+    let mut indices = Vec::with_capacity(arc_segs * radial_segs * 6);
+
+    for i in 0..=arc_segs {
+        let u = i as f32 / arc_segs as f32;
+        let ang = start_angle + (end_angle - start_angle) * u;
+        let ca = ang.cos();
+        let sa = ang.sin();
+        let width_scale = 0.35 + 0.65 * (PI * u).sin();
+
+        for j in 0..=radial_segs {
+            let v = j as f32 / radial_segs as f32;
+            let r = outer_r - (outer_r - inner_r) * width_scale * (1.0 - v);
+            let y = (PI * v).sin() * 0.08 * width_scale;
+            positions.push([ca * r, y, sa * r]);
+            normals.push([0.0, 1.0, 0.0]);
+            uvs.push([u, v]);
+        }
+    }
+
+    let stride = (radial_segs + 1) as u32;
+    for i in 0..arc_segs as u32 {
+        for j in 0..radial_segs as u32 {
+            let a = i * stride + j;
+            let b = (i + 1) * stride + j;
+            let c = (i + 1) * stride + (j + 1);
+            let d = i * stride + (j + 1);
+            indices.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+fn build_wind_crescent_mesh() -> Mesh {
+    // Matches VfxBuiltinAssets.ts buildWindCrescentGeometry (~250deg curved cylindrical wind band)
+    let arc_segs = 36usize;
+    let height_segs = 4usize;
+    let radius = 1.0_f32;
+    let half_height = 0.145_f32;
+    let start_angle = PI * 0.30;
+    let end_angle = PI * 1.70;
+
+    let mut positions = Vec::with_capacity((arc_segs + 1) * (height_segs + 1));
+    let mut normals = Vec::with_capacity((arc_segs + 1) * (height_segs + 1));
+    let mut uvs = Vec::with_capacity((arc_segs + 1) * (height_segs + 1));
+    let mut indices = Vec::with_capacity(arc_segs * height_segs * 6);
+
+    for i in 0..=arc_segs {
+        let u = i as f32 / arc_segs as f32;
+        let ang = start_angle + (end_angle - start_angle) * u;
+        let ca = ang.cos();
+        let sa = ang.sin();
+        let height_env = 0.55 + 0.45 * (PI * u).sin();
+
+        for j in 0..=height_segs {
+            let v = j as f32 / height_segs as f32;
+            let y = (v * 2.0 - 1.0) * half_height * height_env;
+            let r = radius * (1.0 - 0.08 * (v * 2.0 - 1.0).powi(2));
+            positions.push([ca * r, y, sa * r]);
+            normals.push([ca, 0.0, sa]);
+            uvs.push([u, v]);
+        }
+    }
+
+    let stride = (height_segs + 1) as u32;
+    for i in 0..arc_segs as u32 {
+        for j in 0..height_segs as u32 {
+            let a = i * stride + j;
+            let b = (i + 1) * stride + j;
+            let c = (i + 1) * stride + (j + 1);
+            let d = i * stride + (j + 1);
+            indices.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+fn build_hemisphere_mesh(radius: f32, segs_u: usize, segs_v: usize) -> Mesh {
+    let mut positions = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut normals = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut uvs = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut indices = Vec::with_capacity(segs_u * segs_v * 6);
+
+    for iv in 0..=segs_v {
+        let v = iv as f32 / segs_v as f32;
+        let phi = v * PI * 0.5;
+        let y = phi.cos();
+        let sin_phi = phi.sin();
+        for iu in 0..=segs_u {
+            let u = iu as f32 / segs_u as f32;
+            let theta = u * TAU;
+            let x = sin_phi * theta.cos();
+            let z = sin_phi * theta.sin();
+            positions.push([x * radius, y * radius, z * radius]);
+            normals.push([x, y, z]);
+            uvs.push([u, v]);
+        }
+    }
+
+    let stride = (segs_u + 1) as u32;
+    for iv in 0..segs_v as u32 {
+        for iu in 0..segs_u as u32 {
+            let a = iv * stride + iu;
+            let b = a + stride;
+            let c = b + 1;
+            let d = a + 1;
+            indices.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+fn build_crossed_planes_mesh() -> Mesh {
+    let positions = vec![
+        [-0.5, -0.5, 0.0],
+        [0.5, -0.5, 0.0],
+        [0.5, 0.5, 0.0],
+        [-0.5, 0.5, 0.0],
+        [0.0, -0.5, -0.5],
+        [0.0, -0.5, 0.5],
+        [0.0, 0.5, 0.5],
+        [0.0, 0.5, -0.5],
+    ];
+    let normals = vec![
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ];
+    let uvs = vec![
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+    ];
+    let indices = vec![0u32, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+fn decode_base64(input: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in input.as_bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => continue,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+/// Decodes a packed 1-channel base64 mask (e.g. UE `T_VFX_FireMagic_FlameP`) into linear RGBA8
+/// with ClampToEdge filtering (1:1 parity with `VfxBuiltinAssets.ts::buildSampledMask`).
+fn build_sampled_mask_image(size: u32, b64: &str) -> Image {
+    let raw = decode_base64(b64);
+    let count = (size * size) as usize;
+    let mut data = vec![0u8; count * 4];
+    for i in 0..count {
+        let v = raw.get(i).copied().unwrap_or(0);
+        let o = i * 4;
+        data[o] = v;
+        data[o + 1] = v;
+        data[o + 2] = v;
+        data[o + 3] = v;
+    }
+    let mut img = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    img
+}
+
+/// Rounded projectile ogive shell hanging along `-X`, matching `VfxBuiltinAssets.ts::buildProjectileBulletGeometry`
+/// (`length = 1.6 m`, `radius = 0.35 m`, U runs from nose at `x = 0` to tail at `x = -1.6`).
+fn build_projectile_bullet_mesh() -> Mesh {
+    let radius = 0.35_f32;
+    let length = 1.6_f32;
+    let around = 24usize;
+    let along = 20usize;
+
+    let mut positions = Vec::with_capacity((along + 1) * (around + 1));
+    let mut normals = Vec::with_capacity((along + 1) * (around + 1));
+    let mut uvs = Vec::with_capacity((along + 1) * (around + 1));
+    let mut indices = Vec::with_capacity(along * around * 6);
+
+    let radius_at = |d: f32| -> f32 {
+        let t = (d / length).clamp(0.0, 1.0);
+        radius * (t * PI * 0.56).sin().max(0.0).powf(0.62)
+    };
+
+    for i in 0..=along {
+        let d = (i as f32 / along as f32) * length;
+        let r = radius_at(d);
+        let d0 = (d - 0.02).max(0.0);
+        let d1 = (d + 0.02).min(length);
+        let dr = radius_at(d1) - radius_at(d0);
+        let nx = -dr;
+        let nr = 0.04_f32;
+        let n_len = nx.hypot(nr).max(1e-5);
+        for j in 0..=around {
+            let a = (j as f32 / around as f32) * TAU;
+            let ca = a.cos();
+            let sa = a.sin();
+            positions.push([-d, r * ca, r * sa]);
+            normals.push([nx / n_len, (nr * ca) / n_len, (nr * sa) / n_len]);
+            uvs.push([d / length, j as f32 / around as f32]);
+        }
+    }
+
+    let stride = (around + 1) as u32;
+    for i in 0..along as u32 {
+        for j in 0..around as u32 {
+            let a = i * stride + j;
+            indices.extend_from_slice(&[a, a + stride, a + 1, a + 1, a + stride, a + stride + 1]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}

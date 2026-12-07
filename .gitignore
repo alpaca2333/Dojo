@@ -47,3 +47,9 @@ __pycache__/
 coverage/
 tmp/
 *.tmp
+
+# Rust / Cargo / WASM build outputs
+/target/
+src/engine/wasm/pkg/
+dist-native/
+

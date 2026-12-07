@@ -6,7 +6,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import * as THREE from 'three';
 import type { DockviewApi } from 'dockview-react';
 import { AssetEditorProps } from './types';
 import {
@@ -19,7 +18,9 @@ import { useEngineSelector } from '../../engine/useEngineSelector';
 import {
   MAX_MULTI_PREVIEW_ACTORS,
   MultiPreviewActorSpec,
-} from '../../engine/preview/AssetPreviewScene';
+  QuatLike,
+  Vec3Like,
+} from '../../engine/preview/PreviewTypes';
 import {
   AssetEntry,
   dojoAssetManager,
@@ -41,8 +42,8 @@ import {
   drawFeatureVectorDebug,
   generateMotionId,
   getMultiPreviewColor,
-  sampleClipRootTransformExtended,
-} from '../../engine/motionmatching';
+  sampleClipRootTransformPlain,
+} from '../../engine/motionmatching/schema';
 import {
   DockPanelDef,
   DojoDockWorkspace,
@@ -77,10 +78,42 @@ import { RichTooltip } from '../primitives/RichTooltip';
 import { VirtualList, VirtualListHandle } from '../primitives/VirtualList';
 import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
 
-const _tmpStartPos = new THREE.Vector3();
-const _tmpStartRot = new THREE.Quaternion();
-const _tmpSamplePos = new THREE.Vector3();
-const _tmpSampleRot = new THREE.Quaternion();
+const _tmpStartPos: Vec3Like = { x: 0, y: 0, z: 0 };
+const _tmpStartRot: QuatLike = { x: 0, y: 0, z: 0, w: 1 };
+const _tmpSamplePos: Vec3Like = { x: 0, y: 0, z: 0 };
+const _tmpSampleRot: QuatLike = { x: 0, y: 0, z: 0, w: 1 };
+
+function invertUnitQuat(q: QuatLike): QuatLike {
+  const lenSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+  if (lenSq < 1e-12) return { x: 0, y: 0, z: 0, w: 1 };
+  const inv = 1 / lenSq;
+  return { x: -q.x * inv, y: -q.y * inv, z: -q.z * inv, w: q.w * inv };
+}
+
+function multiplyNormalizeQuat(a: QuatLike, b: QuatLike): QuatLike {
+  const x = a.x * b.w + a.w * b.x + a.y * b.z - a.z * b.y;
+  const y = a.y * b.w + a.w * b.y + a.z * b.x - a.x * b.z;
+  const z = a.z * b.w + a.w * b.z + a.x * b.y - a.y * b.x;
+  const w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z;
+  const len = Math.hypot(x, y, z, w);
+  if (len < 1e-12) return { x: 0, y: 0, z: 0, w: 1 };
+  const inv = 1 / len;
+  return { x: x * inv, y: y * inv, z: z * inv, w: w * inv };
+}
+
+function rotateSubVec3(a: Vec3Like, b: Vec3Like, q: QuatLike): Vec3Like {
+  const vx = a.x - b.x;
+  const vy = a.y - b.y;
+  const vz = a.z - b.z;
+  const tx = 2 * (q.y * vz - q.z * vy);
+  const ty = 2 * (q.z * vx - q.x * vz);
+  const tz = 2 * (q.x * vy - q.y * vx);
+  return {
+    x: vx + q.w * tx + (q.y * tz - q.z * ty),
+    y: vy + q.w * ty + (q.z * tx - q.x * tz),
+    z: vz + q.w * tz + (q.x * ty - q.y * tx),
+  };
+}
 
 function buildMultiPreviewActorSpec(
   entry: PoseSearchDatabaseAssetEntry,
@@ -92,21 +125,25 @@ function buildMultiPreviewActorSpec(
   const clip = index.clipsByAnimPath.get(indexAsset.animPath);
   if (!clip) return null;
 
-  sampleClipRootTransformExtended(
+  sampleClipRootTransformPlain(
     clip,
     skeleton,
     indexAsset.firstSampleTime,
     _tmpStartPos,
     _tmpStartRot,
   );
-  const startRootPos = _tmpStartPos.clone();
-  const invStartRootRot = _tmpStartRot.clone().invert();
+  const startRootPos: Vec3Like = {
+    x: _tmpStartPos.x,
+    y: _tmpStartPos.y,
+    z: _tmpStartPos.z,
+  };
+  const invStartRootRot = invertUnitQuat(_tmpStartRot);
 
   const count = indexAsset.poseCount;
   const trajectoryTimes = new Float32Array(count);
   const trajectoryPoseIndices = new Int32Array(count);
-  const trajectoryPoints: THREE.Vector3[] = new Array(count);
-  const trajectoryFacings: THREE.Quaternion[] = new Array(count);
+  const trajectoryPoints: Vec3Like[] = new Array(count);
+  const trajectoryFacings: QuatLike[] = new Array(count);
   const trajectorySpeeds = new Float32Array(count);
   const trajectoryBlockTransitions: boolean[] = new Array(count);
 
@@ -118,21 +155,22 @@ function buildMultiPreviewActorSpec(
     trajectorySpeeds[k] = meta.speed;
     trajectoryBlockTransitions[k] = meta.blockTransition;
 
-    sampleClipRootTransformExtended(
+    sampleClipRootTransformPlain(
       clip,
       skeleton,
       meta.time,
       _tmpSamplePos,
       _tmpSampleRot,
     );
-    trajectoryPoints[k] = _tmpSamplePos
-      .clone()
-      .sub(startRootPos)
-      .applyQuaternion(invStartRootRot);
-    trajectoryFacings[k] = invStartRootRot
-      .clone()
-      .multiply(_tmpSampleRot)
-      .normalize();
+    trajectoryPoints[k] = rotateSubVec3(
+      _tmpSamplePos,
+      startRootPos,
+      invStartRootRot,
+    );
+    trajectoryFacings[k] = multiplyNormalizeQuat(
+      invStartRootRot,
+      _tmpSampleRot,
+    );
   }
 
   return {
@@ -382,7 +420,7 @@ export function MotionDbEditorView({
       if (targetPath === mountedPath) return;
       if (targetPath) {
         try {
-          const model = await dojoAssetManager.loadModel(targetPath);
+          const model = await engine.loadModel(targetPath);
           if (!signal.cancelled) {
             engine.mountPreviewCharacter(model, false);
           }
@@ -794,7 +832,7 @@ export function MotionDbEditorView({
         engine.resetPreviewToProceduralMannequin(true);
       } else {
         try {
-          const m = await dojoAssetManager.loadModel(modelPath);
+          const m = await engine.loadModel(modelPath);
           engine.mountPreviewCharacter(m, true);
         } catch (err) {
           onToast(

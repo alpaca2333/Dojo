@@ -19,7 +19,7 @@ import {
   createDefaultPoseSearchChooser,
   evaluateMotionChooserWithTrace,
   generateMotionId,
-} from '../../engine/motionmatching';
+} from '../../engine/motionmatching/schema';
 import {
   DockPanelDef,
   DojoDockWorkspace,

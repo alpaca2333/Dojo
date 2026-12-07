@@ -1,4 +1,10 @@
-import * as THREE from 'three';
+import {
+  AnimQuat,
+  AnimVec3,
+  QuatLike,
+  Vec3Like,
+  decomposeMat4Rotation,
+} from '../anim/AnimMath';
 import { DojoSkeleton } from '../anim/Skeleton';
 import { DojoAnimClip } from '../anim/AnimClip';
 import { Pose } from '../anim/Pose';
@@ -14,28 +20,28 @@ import {
 } from './MotionMatchingTypes';
 import { encodeFeatureVector3 } from './PoseSearchSchema';
 
-const _rootPos0 = new THREE.Vector3();
-const _rootRot0 = new THREE.Quaternion();
-const _rootPos1 = new THREE.Vector3();
-const _rootRot1 = new THREE.Quaternion();
-const _rootPosStart = new THREE.Vector3();
-const _rootRotStart = new THREE.Quaternion();
-const _rootPosEnd = new THREE.Vector3();
-const _rootRotEnd = new THREE.Quaternion();
-const _cycleDeltaPos = new THREE.Vector3();
-const _cycleDeltaRot = new THREE.Quaternion();
-const _invRot = new THREE.Quaternion();
-const _tmpVec = new THREE.Vector3();
-const _tmpVecA = new THREE.Vector3();
-const _tmpVecB = new THREE.Vector3();
-const _tmpPosA = new THREE.Vector3();
-const _tmpRotA = new THREE.Quaternion();
-const _tmpPosB = new THREE.Vector3();
-const _tmpRotB = new THREE.Quaternion();
-const _tmpMat = new THREE.Matrix4();
-const _tmpQuat = new THREE.Quaternion();
-const _tmpScale = new THREE.Vector3();
-const _axisVec = new THREE.Vector3();
+const _rootPos0 = new AnimVec3();
+const _rootRot0 = new AnimQuat();
+const _rootPos1 = new AnimVec3();
+const _rootRot1 = new AnimQuat();
+const _rootPosStart = new AnimVec3();
+const _rootRotStart = new AnimQuat();
+const _rootPosEnd = new AnimVec3();
+const _rootRotEnd = new AnimQuat();
+const _cycleDeltaPos = new AnimVec3();
+const _cycleDeltaRot = new AnimQuat();
+const _invRot = new AnimQuat();
+const _tmpVec = new AnimVec3();
+const _tmpVecA = new AnimVec3();
+const _tmpVecB = new AnimVec3();
+const _tmpPosA = new AnimVec3();
+const _tmpRotA = new AnimQuat();
+const _tmpPosB = new AnimVec3();
+const _tmpRotB = new AnimQuat();
+const _tmpQuat = new AnimQuat();
+const _axisVec = new AnimVec3();
+const _extPos = new AnimVec3();
+const _extRot = new AnimQuat();
 
 export function createDefaultPoseSearchDatabase(
   name = 'PSD_Locomotion',
@@ -86,8 +92,8 @@ export function sampleClipRootTransformExtended(
   clip: DojoAnimClip,
   skeleton: DojoSkeleton,
   t: number,
-  outPos: THREE.Vector3,
-  outRot: THREE.Quaternion,
+  outPos: Vec3Like,
+  outRot: QuatLike,
 ): void {
   const dur = clip.duration;
   if (!clip.hasRootMotion || dur <= 1e-4) {
@@ -111,7 +117,7 @@ export function sampleClipRootTransformExtended(
 
     clip.sampleRootBoneTransform(skeleton, 0, _rootPosStart, _rootRotStart);
     clip.sampleRootBoneTransform(skeleton, dur, _rootPosEnd, _rootRotEnd);
-    clip.sampleRootBoneTransform(skeleton, localT, outPos, outRot);
+    clip.sampleRootBoneTransform(skeleton, localT, _extPos, _extRot);
 
     // Cycle delta in start-root local space
     _invRot.copy(_rootRotStart).invert();
@@ -121,8 +127,8 @@ export function sampleClipRootTransformExtended(
     _cycleDeltaRot.copy(_invRot).multiply(_rootRotEnd).normalize();
 
     // Accumulate |cycles| forward or backward
-    const accPos = new THREE.Vector3();
-    const accRot = new THREE.Quaternion();
+    const accPos = new AnimVec3();
+    const accRot = new AnimQuat();
     const stepCount = Math.abs(cycles);
     if (cycles > 0) {
       for (let c = 0; c < stepCount; c++) {
@@ -145,15 +151,25 @@ export function sampleClipRootTransformExtended(
 
     // Combine: T(cycles) * (T_start^-1 * T_local) -> in start space + rootPosStart
     _tmpVec
-      .subVectors(outPos, _rootPosStart)
+      .subVectors(_extPos, _rootPosStart)
       .applyQuaternion(_invRot)
       .applyQuaternion(accRot)
       .add(accPos)
       .applyQuaternion(_rootRotStart)
       .add(_rootPosStart);
-    outPos.copy(_tmpVec);
+    outPos.x = _tmpVec.x;
+    outPos.y = _tmpVec.y;
+    outPos.z = _tmpVec.z;
 
-    outRot.premultiply(_invRot).premultiply(accRot).premultiply(_rootRotStart).normalize();
+    _extRot
+      .premultiply(_invRot)
+      .premultiply(accRot)
+      .premultiply(_rootRotStart)
+      .normalize();
+    outRot.x = _extRot.x;
+    outRot.y = _extRot.y;
+    outRot.z = _extRot.z;
+    outRot.w = _extRot.w;
     return;
   }
 
@@ -163,28 +179,53 @@ export function sampleClipRootTransformExtended(
     clip.sampleRootBoneTransform(skeleton, 0, _rootPos0, _rootRot0);
     clip.sampleRootBoneTransform(skeleton, eps, _rootPos1, _rootRot1);
     const ratio = t / Math.max(eps, 1e-4); // negative
-    outPos
+    _extPos
       .subVectors(_rootPos1, _rootPos0)
       .multiplyScalar(ratio)
       .add(_rootPos0);
-    outRot.copy(_rootRot0);
+    outPos.x = _extPos.x;
+    outPos.y = _extPos.y;
+    outPos.z = _extPos.z;
+    outRot.x = _rootRot0.x;
+    outRot.y = _rootRot0.y;
+    outRot.z = _rootRot0.z;
+    outRot.w = _rootRot0.w;
   } else {
     clip.sampleRootBoneTransform(skeleton, dur - eps, _rootPos0, _rootRot0);
     clip.sampleRootBoneTransform(skeleton, dur, _rootPos1, _rootRot1);
     const ratio = (t - dur) / Math.max(eps, 1e-4); // positive
-    outPos
+    _extPos
       .subVectors(_rootPos1, _rootPos0)
       .multiplyScalar(ratio)
       .add(_rootPos1);
-    outRot.copy(_rootRot1);
+    outPos.x = _extPos.x;
+    outPos.y = _extPos.y;
+    outPos.z = _extPos.z;
+    outRot.x = _rootRot1.x;
+    outRot.y = _rootRot1.y;
+    outRot.z = _rootRot1.z;
+    outRot.w = _rootRot1.w;
   }
+}
+
+/**
+ * Plain-math wrapper around `sampleClipRootTransformExtended` for UI layers without `three` imports.
+ */
+export function sampleClipRootTransformPlain(
+  clip: DojoAnimClip,
+  skeleton: DojoSkeleton,
+  t: number,
+  outPos: { x: number; y: number; z: number },
+  outRot: { x: number; y: number; z: number; w: number },
+): void {
+  sampleClipRootTransformExtended(clip, skeleton, t, outPos, outRot);
 }
 
 function getHeadingAxisVector(
   axis: 'x' | 'y' | 'z',
-  quat: THREE.Quaternion,
-  out: THREE.Vector3,
-): THREE.Vector3 {
+  quat: QuatLike,
+  out: AnimVec3,
+): AnimVec3 {
   if (axis === 'x') out.set(1, 0, 0);
   else if (axis === 'y') out.set(0, 1, 0);
   else out.set(0, 0, 1);
@@ -209,8 +250,8 @@ export function extractClipFeatureVectorAtTime(
   const posePrev = scratchPoses?.prev ?? new Pose(skeleton.boneCount);
   const poseNext = scratchPoses?.next ?? new Pose(skeleton.boneCount);
 
-  const originPos = new THREE.Vector3();
-  const originRot = new THREE.Quaternion();
+  const originPos = new AnimVec3();
+  const originRot = new AnimQuat();
   sampleClipRootTransformExtended(clip, skeleton, sampleTime, originPos, originRot);
   const invOriginRot = originRot.clone().invert();
 
@@ -344,8 +385,7 @@ export function extractClipFeatureVectorAtTime(
           ch.normalize ? 'clamp_unit' : false,
         );
       } else if (ch.kind === 'heading') {
-        poseCur.getComponentMatrix(boneIdx, _tmpMat);
-        _tmpMat.decompose(_tmpVecA, _tmpQuat, _tmpScale);
+        decomposeMat4Rotation(poseCur.componentMatrices, boneIdx * 16, _tmpQuat);
         getHeadingAxisVector(ch.headingAxis, _tmpQuat, _axisVec);
         encodeFeatureVector3(outVec, dstOff, _axisVec, ch.stripY, true);
       }
@@ -1017,12 +1057,12 @@ export function extractDatabaseRawFeatures(
   let accelSamples = 0;
   let activeAssets = 0;
 
-  const rPosA = new THREE.Vector3();
-  const rRotA = new THREE.Quaternion();
-  const rPosB = new THREE.Vector3();
-  const rRotB = new THREE.Quaternion();
-  const rVel = new THREE.Vector3();
-  const prevVel = new THREE.Vector3();
+  const rPosA = new AnimVec3();
+  const rRotA = new AnimQuat();
+  const rPosB = new AnimVec3();
+  const rRotB = new AnimQuat();
+  const rVel = new AnimVec3();
+  const prevVel = new AnimVec3();
 
   for (let srcIdx = 0; srcIdx < dbDoc.assets.length; srcIdx++) {
     const entry = dbDoc.assets[srcIdx];

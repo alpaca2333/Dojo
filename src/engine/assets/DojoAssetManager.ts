@@ -1,13 +1,13 @@
-import { DojoAssetLoader, DojoCharacterAsset } from './DojoAssetLoader';
 import { describeConsoleError, dojoConsole } from '../ConsoleStore';
-import { DojoModelMeta } from './ModelMeta';
+import { DojoModelMeta, createDefaultModelMeta } from './ModelMeta';
+import { parseGlbForImport } from './GlbPureParser';
 import {
   DanimAsset,
   DanimDocument,
-  bakeDanimFromThreeClip,
   decodeDanim,
   encodeDanim,
 } from '../anim/DanimFormat';
+import { bakeDanimFromThreeClip } from '../anim/DanimThreeBaker';
 import { DojoAnimClip } from '../anim/AnimClip';
 import { DojoSkeleton } from '../anim/Skeleton';
 import {
@@ -232,7 +232,6 @@ async function runWithConcurrency<T>(
 }
 
 export class DojoAssetManager {
-  private readonly loader = new DojoAssetLoader();
   private readonly changeListeners = new Set<(event: AssetChangeEvent) => void>();
   private readonly prefabCache = new Map<string, SceneDocument>();
   private eventSource: EventSource | null = null;
@@ -533,40 +532,6 @@ export class DojoAssetManager {
     if (!res.ok) {
       throw new Error(`Failed to rename "${from}" -> "${to}"`);
     }
-  }
-
-  public async loadModel(
-    modelPath: string,
-    onProgress?: (progress: ByteDownloadProgress) => void,
-    signal?: AbortSignal,
-  ): Promise<DojoCharacterAsset> {
-    const buffer = await this.readFileArrayBuffer(modelPath, onProgress, signal);
-    const metaPath = getModelMetaPath(modelPath);
-    let metaText: string | null = null;
-    try {
-      metaText = await this.readFileText(metaPath, signal);
-    } catch (err) {
-      if (isAbortError(err) || signal?.aborted) throw createAbortError();
-      metaText = null;
-    }
-    let rawMeta: Partial<DojoModelMeta> | undefined;
-    if (metaText) {
-      try {
-        rawMeta = JSON.parse(metaText) as Partial<DojoModelMeta>;
-      } catch {
-        rawMeta = undefined;
-      }
-    }
-
-    throwIfAborted(signal);
-    const fileName = modelPath.split('/').pop() ?? modelPath;
-    const baseName = fileName.replace(/\.(glb|gltf)$/i, '');
-    return this.loader.loadCharacterFromGlbBuffer(
-      buffer,
-      baseName,
-      rawMeta,
-      modelPath,
-    );
   }
 
   public async saveModelMeta(
@@ -1604,20 +1569,13 @@ export class DojoAssetManager {
 
       if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
         const buf = await file.arrayBuffer();
-        const gltf = await this.loader.parseGlbBuffer(buf);
-
-        let hasSkinnedMesh = false;
-        gltf.scene.traverse((obj) => {
-          if ((obj as { isSkinnedMesh?: boolean }).isSkinnedMesh) {
-            hasSkinnedMesh = true;
-          }
-        });
+        const parsed = parseGlbForImport(buf);
 
         const baseName = sanitizeBaseName(
           file.name.replace(/\.(glb|gltf)$/i, ''),
         );
 
-        if (hasSkinnedMesh) {
+        if (parsed.hasSkinnedMesh) {
           const destDir = targetDir || 'models';
           const ext = lower.endsWith('.glb') ? '.glb' : '.gltf';
           const modelPath = joinAssetPath(destDir, `${baseName}${ext}`);
@@ -1625,30 +1583,26 @@ export class DojoAssetManager {
 
           const metaPath = getModelMetaPath(modelPath);
           const existingMeta = await this.readFileText(metaPath);
-          if (!existingMeta) {
-            const tempAsset = this.loader.buildCharacterFromGltf(
-              gltf,
+          if (!existingMeta && parsed.skeleton) {
+            const defaultMeta = createDefaultModelMeta(
               baseName,
-              undefined,
-              modelPath,
+              parsed.skeleton,
             );
-            if (tempAsset.meta) {
-              await this.writeFileJson(metaPath, tempAsset.meta);
-            }
+            await this.writeFileJson(metaPath, defaultMeta);
           }
 
           importedPaths.push(modelPath);
           messages.push(`导入模型 ${modelPath}`);
         }
 
-        if (gltf.animations.length > 0) {
+        if (parsed.animations.length > 0) {
           const animDir = targetDir || 'animations';
-          for (let i = 0; i < gltf.animations.length; i++) {
-            const threeClip = gltf.animations[i];
+          for (let i = 0; i < parsed.animations.length; i++) {
+            const clip = parsed.animations[i];
             const clipBaseName =
-              gltf.animations.length === 1
+              parsed.animations.length === 1
                 ? baseName
-                : sanitizeBaseName(threeClip.name || `${baseName}_${i}`);
+                : sanitizeBaseName(clip.name || `${baseName}_${i}`);
             const animPath = joinAssetPath(animDir, `${clipBaseName}.danim`);
 
             // Preserve existing authored notifies/curves/sections if re-importing over an existing .danim
@@ -1661,7 +1615,7 @@ export class DojoAssetManager {
             }
 
             const baked = bakeDanimFromThreeClip(
-              threeClip,
+              clip,
               {
                 name: clipBaseName,
                 sampleRate: 60,
@@ -1681,7 +1635,7 @@ export class DojoAssetManager {
           }
         }
 
-        if (!hasSkinnedMesh && gltf.animations.length === 0) {
+        if (!parsed.hasSkinnedMesh && parsed.animations.length === 0) {
           messages.push(`跳过 ${file.name}（未检测到 SkinnedMesh 或动画轨道）`);
         }
       }

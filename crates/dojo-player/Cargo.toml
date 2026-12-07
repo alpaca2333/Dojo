@@ -1,0 +1,16 @@
+[package]
+name = "dojo-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["multi_threaded"] }
+dojo-schema.workspace = true
+dojo-runtime.workspace = true
+dojo-render.workspace = true
+dojo-vfx-sim.workspace = true
+dojo-vfs.workspace = true
+dojo-script-abi.workspace = true
+dojo-script-qjs.workspace = true
+serde_json.workspace = true

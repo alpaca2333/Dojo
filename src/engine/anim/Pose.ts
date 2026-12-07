@@ -1,21 +1,39 @@
-import * as THREE from 'three';
+import {
+  AnimQuat,
+  AnimVec3,
+  Mat4FromArrayLike,
+  QuatLike,
+  Vec3Like,
+  composeMat4Into,
+  multiplyMat4Into,
+} from './AnimMath';
 import { DojoSkeleton } from './Skeleton';
 
-const _tmpPos = new THREE.Vector3();
-const _tmpRot = new THREE.Quaternion();
-const _tmpScale = new THREE.Vector3();
-const _tmpMat = new THREE.Matrix4();
-const _tmpParentMat = new THREE.Matrix4();
-const _quatA = new THREE.Quaternion();
-const _quatB = new THREE.Quaternion();
-const _quatRef = new THREE.Quaternion();
+const _quatA = new AnimQuat();
+const _quatB = new AnimQuat();
+const _quatRef = new AnimQuat();
+
+export interface SkinnedMeshTargetLike {
+  skeleton: {
+    bones: ReadonlyArray<
+      | {
+          position: { set(x: number, y: number, z: number): unknown };
+          quaternion: {
+            set(x: number, y: number, z: number, w: number): unknown;
+          };
+          scale: { set(x: number, y: number, z: number): unknown };
+        }
+      | undefined
+    >;
+  };
+}
 
 /**
  * Character-space delta transform extracted from the root bone over [t0, t1].
  */
 export class RootMotionDelta {
-  public readonly deltaPos = new THREE.Vector3();
-  public readonly deltaRot = new THREE.Quaternion();
+  public readonly deltaPos = new AnimVec3();
+  public readonly deltaRot = new AnimQuat();
 
   public reset(): void {
     this.deltaPos.set(0, 0, 0);
@@ -104,33 +122,31 @@ export class Pose {
     this.rootMotionDelta.copyFrom(other.rootMotionDelta);
   }
 
-  public getLocalPos(boneIdx: number, out: THREE.Vector3): THREE.Vector3 {
+  public getLocalPos<T extends Vec3Like>(boneIdx: number, out: T): T {
     const i3 = boneIdx * 3;
-    return out.set(
-      this.localPos[i3],
-      this.localPos[i3 + 1],
-      this.localPos[i3 + 2],
-    );
+    out.x = this.localPos[i3];
+    out.y = this.localPos[i3 + 1];
+    out.z = this.localPos[i3 + 2];
+    return out;
   }
 
-  public setLocalPos(boneIdx: number, v: THREE.Vector3): void {
+  public setLocalPos(boneIdx: number, v: Readonly<Vec3Like>): void {
     const i3 = boneIdx * 3;
     this.localPos[i3] = v.x;
     this.localPos[i3 + 1] = v.y;
     this.localPos[i3 + 2] = v.z;
   }
 
-  public getLocalRot(boneIdx: number, out: THREE.Quaternion): THREE.Quaternion {
+  public getLocalRot<T extends QuatLike>(boneIdx: number, out: T): T {
     const i4 = boneIdx * 4;
-    return out.set(
-      this.localRot[i4],
-      this.localRot[i4 + 1],
-      this.localRot[i4 + 2],
-      this.localRot[i4 + 3],
-    );
+    out.x = this.localRot[i4];
+    out.y = this.localRot[i4 + 1];
+    out.z = this.localRot[i4 + 2];
+    out.w = this.localRot[i4 + 3];
+    return out;
   }
 
-  public setLocalRot(boneIdx: number, q: THREE.Quaternion): void {
+  public setLocalRot(boneIdx: number, q: Readonly<QuatLike>): void {
     const i4 = boneIdx * 4;
     this.localRot[i4] = q.x;
     this.localRot[i4 + 1] = q.y;
@@ -138,23 +154,19 @@ export class Pose {
     this.localRot[i4 + 3] = q.w;
   }
 
-  public getComponentMatrix(
+  public getComponentMatrix<T extends Mat4FromArrayLike>(
     boneIdx: number,
-    out: THREE.Matrix4,
-  ): THREE.Matrix4 {
+    out: T,
+  ): T {
     return out.fromArray(this.componentMatrices, boneIdx * 16);
   }
 
-  public getComponentPosition(
-    boneIdx: number,
-    out: THREE.Vector3,
-  ): THREE.Vector3 {
+  public getComponentPosition<T extends Vec3Like>(boneIdx: number, out: T): T {
     const offset = boneIdx * 16;
-    return out.set(
-      this.componentMatrices[offset + 12],
-      this.componentMatrices[offset + 13],
-      this.componentMatrices[offset + 14],
-    );
+    out.x = this.componentMatrices[offset + 12];
+    out.y = this.componentMatrices[offset + 13];
+    out.z = this.componentMatrices[offset + 14];
+    return out;
   }
 
   /**
@@ -163,33 +175,31 @@ export class Pose {
    */
   public computeComponentSpace(skeleton: DojoSkeleton, startBone = 0): void {
     const bones = skeleton.bones;
+    const comp = this.componentMatrices;
     for (let i = startBone; i < this.boneCount; i++) {
       const i3 = i * 3;
       const i4 = i * 4;
-      _tmpPos.set(
+      const i16 = i * 16;
+
+      composeMat4Into(
         this.localPos[i3],
         this.localPos[i3 + 1],
         this.localPos[i3 + 2],
-      );
-      _tmpRot.set(
         this.localRot[i4],
         this.localRot[i4 + 1],
         this.localRot[i4 + 2],
         this.localRot[i4 + 3],
-      );
-      _tmpScale.set(
         this.localScale[i3],
         this.localScale[i3 + 1],
         this.localScale[i3 + 2],
+        comp,
+        i16,
       );
-      _tmpMat.compose(_tmpPos, _tmpRot, _tmpScale);
 
       const parentIdx = bones[i].parentIndex;
       if (parentIdx >= 0) {
-        _tmpParentMat.fromArray(this.componentMatrices, parentIdx * 16);
-        _tmpMat.premultiply(_tmpParentMat);
+        multiplyMat4Into(comp, parentIdx * 16, comp, i16, comp, i16);
       }
-      _tmpMat.toArray(this.componentMatrices, i * 16);
     }
   }
 
@@ -198,7 +208,7 @@ export class Pose {
    * and any socket child attachments stay synchronized.
    */
   public applyToSkinnedMesh(
-    skinnedMesh: THREE.SkinnedMesh,
+    skinnedMesh: SkinnedMeshTargetLike,
     skeleton: DojoSkeleton,
   ): void {
     const threeBones = skinnedMesh.skeleton.bones;

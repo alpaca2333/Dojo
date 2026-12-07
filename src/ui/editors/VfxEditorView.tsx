@@ -22,12 +22,12 @@ import {
   VfxParticleRenderMode,
   cloneVfxDoc,
   createDefaultVfxDoc,
-  dojoVfxAssetCache,
+  dojoVfxDocCache,
   getVfxModuleDef,
-  listProceduralVfxLayerDefs,
+  listProceduralVfxLayerMeta,
   listVfxModules,
   normalizeVfxDoc,
-} from '../../engine/vfx';
+} from '../../engine/vfx/schema';
 import {
   DockPanelDef,
   DojoDockWorkspace,
@@ -556,7 +556,7 @@ export function VfxEditorView({
 
   const proceduralOptions = useMemo(
     () =>
-      listProceduralVfxLayerDefs().map((d) => ({
+      listProceduralVfxLayerMeta().map((d) => ({
         value: d.type,
         label: d.label,
       })),
@@ -598,7 +598,7 @@ export function VfxEditorView({
     try {
       const normalized = normalizeVfxDoc(docRef.current, asset.name);
       await dojoAssetManager.saveVfxDoc(asset.path, normalized);
-      dojoVfxAssetCache.prime(asset.path, normalized);
+      dojoVfxDocCache.prime(asset.path, normalized);
       setDoc(normalized);
       setDirty(false);
       onDirtyChange(asset.path, false);

@@ -624,9 +624,9 @@
     },
     {
       "id": "refraction_ripple",
-      "name": "Refraction (UE Screen Refraction — Disabled until Phase 3)",
+      "name": "Refraction (UE Screen-Space Heat/Energy Shockwave)",
       "kind": "particles",
-      "enabled": false,
+      "enabled": true,
       "maxParticles": 4,
       "space": "local",
       "timing": {
@@ -659,7 +659,7 @@
         },
         {
           "type": "lifetime",
-          "value": 0.4
+          "value": 0.65
         },
         {
           "type": "size",
@@ -667,8 +667,8 @@
         },
         {
           "type": "color",
-          "value": "#ccffe3",
-          "hdr": 1
+          "value": "#d8b4ff",
+          "hdr": 1.1
         }
       ],
       "update": [
@@ -677,7 +677,7 @@
           "curve": [
             [
               0,
-              0
+              0.15
             ],
             [
               0.275,
@@ -694,9 +694,15 @@
           "gradient": [
             [
               0,
-              "#d6fff0",
-              0.14,
-              1
+              "#e8d0ff",
+              0.92,
+              1.1
+            ],
+            [
+              0.55,
+              "#c68cff",
+              0.55,
+              0.9
             ],
             [
               1,
@@ -711,11 +717,22 @@
         "mode": "billboard",
         "material": {
           "preset": "anime_uber",
-          "blend": "additive",
+          "blend": "alpha",
           "doubleSided": true,
           "depthWrite": false,
           "mainTex": "builtin://mask/ring",
-          "opacity": 0.2
+          "distortionTex": "builtin://noise/perlin",
+          "distortionTiling": [
+            2.4,
+            2.4
+          ],
+          "distortionScroll": [
+            0.9,
+            -0.7
+          ],
+          "refractionStrength": 0.055,
+          "chromaticAberration": 0.22,
+          "opacity": 0.92
         }
       }
     },
