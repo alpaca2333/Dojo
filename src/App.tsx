@@ -14,6 +14,7 @@ import {
   AssetEntry,
   dojoAssetManager,
 } from './engine/assets/DojoAssetManager';
+import { ReferenceWorkspace } from './ui/browser/ReferenceWorkspace';
 import { AssetBrowser } from './ui/browser/AssetBrowser';
 import { getAssetEditor } from './ui/editors/AssetEditorRegistry';
 import type { AssetNavRequest, AssetOpenTarget } from './ui/editors/types';
@@ -181,6 +182,11 @@ export function App() {
   });
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [referenceRequest, setReferenceRequest] = useState<{ path: string; seq: number } | null>(null);
+  const viewReferences = useCallback((entry: AssetEntry) => {
+    setDrawerOpen(false);
+    setReferenceRequest(old => ({ path: entry.path, seq: (old?.seq ?? 0) + 1 }));
+  }, []);
   const [drawerHeight, setDrawerHeight] = useState(260);
   const [openTabs, setOpenTabs] = useState<AssetEntry[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>('');
@@ -475,6 +481,12 @@ export function App() {
     [showToast, activateTab],
   );
 
+  const openReferenceLocation = useCallback((path: string, entityId?: string) => {
+    const entry = catalog.entries.find(e => e.path === path);
+    if (entry) handleOpenAsset(entry, entityId ? { entityId } : undefined);
+    else showToast(`Asset no longer available: ${path}`, 'error');
+  }, [catalog, handleOpenAsset, showToast]);
+
   const handleCloseTab = useCallback(
     (assetPath: string) => {
       const label =
@@ -588,6 +600,21 @@ export function App() {
   const isWorldTabActive =
     activeEditorAsset?.kind === 'scene' || activeEditorAsset?.kind === 'prefab';
 
+  const renameDialog = useRef<HTMLDialogElement>(null);
+  const renameAsset = useCallback(async (from: string, to: string) => {
+    // A dirty draft may introduce an edge that is not on disk yet.
+    const open = openTabsRef.current;
+    if (playingSession) throw Error('Stop the play session before renaming assets.');
+    if (open.some(tab => dirtyMap[tab.path])) throw Error('Save or discard unsaved edits before renaming.');
+    const dialog = renameDialog.current;
+    if (!dialog || dialog.open) throw Error('Another rename is running.');
+    dialog.showModal();
+    try {
+      return await dojoAssetManager.renamePath(from, to, open.map(tab => tab.path),
+        open.some(tab => tab.path === CODE_WORKSPACE_TAB_PATH));
+    } finally { dialog.close(); }
+  }, [dirtyMap, playingSession]);
+
   const renderDockedBrowser = useCallback(
     () => (
       <AssetBrowser
@@ -595,6 +622,8 @@ export function App() {
         loading={catalogLoading}
         openAssetPath={activeEditorAsset?.path ?? null}
         mode="docked"
+        onRename={renameAsset}
+        onViewReferences={viewReferences}
         onOpenAsset={handleOpenAsset}
         onRefresh={refreshCatalog}
         onToast={showToast}
@@ -604,6 +633,8 @@ export function App() {
       catalog,
       catalogLoading,
       activeEditorAsset?.path,
+      viewReferences,
+      renameAsset,
       handleOpenAsset,
       refreshCatalog,
       showToast,
@@ -697,6 +728,9 @@ export function App() {
       onDragEnd={() => setIsDraggingFile(false)}
       onDrop={(e) => void handleGlobalDrop(e)}
     >
+      <dialog ref={renameDialog} aria-label="Renaming asset" onCancel={e => e.preventDefault()}>
+        Verifying and updating saved asset references…
+      </dialog>
       {/* Top Studio Bar */}
       <div className="dojo-studio-bar">
         <div className="dojo-studio-left">
@@ -873,6 +907,7 @@ export function App() {
 
       {/* Main Dock Stage (Keep-Alive Tabs: switching tabs never unmounts or reloads editors) */}
       <div className="dojo-main-stage">
+        <ReferenceWorkspace request={referenceRequest} catalog={catalog} openLocation={openReferenceLocation}>
         {engine &&
           openTabs.map((tab) => (
             <KeepAliveAssetEditorTab
@@ -930,6 +965,7 @@ export function App() {
           </div>
         )}
 
+        </ReferenceWorkspace>
         {/* Transient Bottom Content Drawer (UE5 Ctrl/Cmd + Space) */}
         {drawerOpen && (
           <div
@@ -946,6 +982,8 @@ export function App() {
               loading={catalogLoading}
               openAssetPath={activeEditorAsset?.path ?? null}
               mode="drawer"
+              onRename={renameAsset}
+              onViewReferences={viewReferences}
               onOpenAsset={handleOpenAsset}
               onRefresh={refreshCatalog}
               onToast={showToast}

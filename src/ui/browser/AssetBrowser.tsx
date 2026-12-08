@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AssetCatalog,
   AssetEntry,
@@ -14,12 +14,10 @@ import {
   IconClose,
   IconCode,
   IconCompass,
-  IconCube,
   IconDatabase,
   IconDockInLayout,
   IconEdit,
   IconExternal,
-  IconFilm,
   IconFolder,
   IconPlus,
   IconPrefab,
@@ -32,6 +30,7 @@ import {
   IconUeFolder,
   IconUpload,
 } from '../icons/DojoIcons';
+import { assetTypeVisuals } from './assetTypeVisuals';
 import { SegmentedControl } from '../inspector';
 import { mouseNavInterceptor } from '../navigation/mouseNavInterceptor';
 import { useContextMenu } from '../primitives/ContextMenu';
@@ -44,6 +43,8 @@ export interface AssetBrowserProps {
   openAssetPath: string | null;
   mode?: 'drawer' | 'docked';
   onOpenAsset: (entry: AssetEntry) => void;
+  onViewReferences?: (entry: AssetEntry) => void;
+  onRename: (from: string, to: string) => Promise<{ files: number; positions: number }>;
   onRefresh: () => Promise<void>;
   onToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
   onDockInLayout?: () => void;
@@ -53,6 +54,10 @@ export interface AssetBrowserProps {
 type BrowserGridItem =
   | { type: 'folder'; path: string; name: string; count: number }
   | { type: 'asset'; entry: AssetEntry };
+
+function getGridItemKey(item: BrowserGridItem): string {
+  return item.type === 'folder' ? `folder:${item.path}` : `asset:${item.entry.path}`;
+}
 
 type ZoomTier = 'compact' | 'medium' | 'large';
 
@@ -150,114 +155,14 @@ function matchesKindFilter(
   return entry.kind === kindFilter;
 }
 
-function getAssetTypeMeta(kind: AssetEntry['kind']): {
-  accentClass: string;
-  badgeLabel: string;
-  fullTypeLabel: string;
-} {
-  switch (kind) {
-    case 'scene':
-      return {
-        accentClass: 'ue-scene',
-        badgeLabel: 'SCENE',
-        fullTypeLabel: 'Scene / Level',
-      };
-    case 'prefab':
-      return {
-        accentClass: 'ue-prefab',
-        badgeLabel: 'PREFAB',
-        fullTypeLabel: 'Prefab',
-      };
-    case 'script':
-      return {
-        accentClass: 'ue-script',
-        badgeLabel: 'TS',
-        fullTypeLabel: 'TypeScript Script',
-      };
-    case 'model':
-      return {
-        accentClass: 'ue-model',
-        badgeLabel: 'SKM',
-        fullTypeLabel: 'Skeletal Mesh',
-      };
-    case 'animation':
-      return {
-        accentClass: 'ue-anim',
-        badgeLabel: 'ANIM',
-        fullTypeLabel: 'Anim Sequence',
-      };
-    case 'pose_schema':
-      return {
-        accentClass: 'ue-schema',
-        badgeLabel: 'SCHEMA',
-        fullTypeLabel: 'Pose Search Schema',
-      };
-    case 'motion_db':
-      return {
-        accentClass: 'ue-mmdb',
-        badgeLabel: 'MMDB',
-        fullTypeLabel: 'Pose Search DB',
-      };
-    case 'normalization_set':
-      return {
-        accentClass: 'ue-norm',
-        badgeLabel: 'NORM',
-        fullTypeLabel: 'Normalization Set',
-      };
-    case 'motion_chooser':
-      return {
-        accentClass: 'ue-chooser',
-        badgeLabel: 'CHOOSER',
-        fullTypeLabel: 'Motion Chooser',
-      };
-    case 'anim_blueprint':
-      return {
-        accentClass: 'ue-abp',
-        badgeLabel: 'ABP',
-        fullTypeLabel: 'Anim Blueprint',
-      };
-    case 'vfx':
-      return {
-        accentClass: 'ue-vfx',
-        badgeLabel: 'VFX',
-        fullTypeLabel: 'VFX System',
-      };
-  }
-}
-
-function renderAssetTypeIcon(kind: AssetEntry['kind'], size: number) {
-  switch (kind) {
-    case 'scene':
-      return <IconScene size={size} />;
-    case 'prefab':
-      return <IconPrefab size={size} />;
-    case 'script':
-      return <IconCode size={size} />;
-    case 'model':
-      return <IconCube size={size} />;
-    case 'animation':
-      return <IconFilm size={size} />;
-    case 'pose_schema':
-      return <IconSchema size={size} />;
-    case 'normalization_set':
-      return <IconActivity size={size} />;
-    case 'motion_chooser':
-      return <IconCompass size={size} />;
-    case 'anim_blueprint':
-      return <IconBlueprint size={size} />;
-    case 'motion_db':
-      return <IconDatabase size={size} />;
-    case 'vfx':
-      return <IconSparkles size={size} />;
-  }
-}
-
 export const AssetBrowser = memo(function AssetBrowser({
   catalog,
   loading,
   openAssetPath,
   mode = 'drawer',
   onOpenAsset,
+  onViewReferences,
+  onRename,
   onRefresh,
   onToast,
   onDockInLayout,
@@ -279,6 +184,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   const [isDragOver, setIsDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const gridId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const gridWrapRef = useRef<HTMLDivElement | null>(null);
@@ -288,7 +194,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   const [viewport, setViewport] = useState({ width: 800, height: 220 });
   const [scrollTop, setScrollTop] = useState(0);
 
-  const { openContextMenu } = useContextMenu();
+  const { openContextMenu, isOpen: contextMenuOpen } = useContextMenu();
 
   const {
     tier,
@@ -451,9 +357,11 @@ export const AssetBrowser = memo(function AssetBrowser({
       const isActiveInside = Boolean(
         document.activeElement && root.contains(document.activeElement),
       );
-      // Transient drawer takes navigation whenever it is open; docked browser
-      // takes navigation when cursor or keyboard focus is inside it.
-      if (mode !== 'drawer' && !isTargetInside && !isActiveInside) {
+      // Keyboard navigation needs real focus, even in the transient drawer.
+      // Leave the existing mouse/OS navigation priorities unchanged.
+      if (ctx.source === 'keyboard') {
+        if (!isActiveInside) return false;
+      } else if (mode !== 'drawer' && !isTargetInside && !isActiveInside) {
         return false;
       }
 
@@ -646,6 +554,12 @@ export const AssetBrowser = memo(function AssetBrowser({
     return items;
   }, [catalog.folders, catalog.entries, selectedDir, kindFilter, query, folderCounts]);
 
+  const indexByKey = useMemo(
+    () => new Map(gridItems.map((item, index) => [getGridItemKey(item), index])),
+    [gridItems],
+  );
+  const selectedIndex = selectedKey === null ? -1 : indexByKey.get(selectedKey) ?? -1;
+
   // Breadcrumb segments for quick upward navigation
   const breadcrumbs = useMemo(() => {
     const crumbs: { label: string; dir: string }[] = [
@@ -687,7 +601,13 @@ export const AssetBrowser = memo(function AssetBrowser({
     totalRows,
     Math.ceil((scrollTop + viewport.height) / rowStride) + OVERSCAN_ROWS,
   );
-  const visibleSlice = gridItems.slice(startRow * columns, endRow * columns);
+  const startIndex = startRow * columns;
+  const visibleSlice = gridItems.slice(startIndex, endRow * columns);
+  const optionId = (index: number) => `${gridId}-item-${index}`;
+  const activeOptionId =
+    selectedIndex >= startIndex && selectedIndex < startIndex + visibleSlice.length
+      ? optionId(selectedIndex)
+      : undefined;
   const paddingTop = startRow * rowStride;
   const paddingBottom = Math.max(0, (totalRows - endRow) * rowStride);
 
@@ -966,16 +886,18 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleRename = async (entry: AssetEntry) => {
-    const raw = window.prompt('Rename Asset:', entry.name);
+    const raw = window.prompt('Rename asset and update saved direct references:', entry.name);
     if (!raw) return;
-    const clean = raw.trim().replace(/[\\/]+/g, '');
+    const clean = raw.trim();
     if (!clean || clean === entry.name) return;
+    if (/[\\/]/.test(clean)) { onToast('Enter a filename, not a path.', 'error'); return; }
     const nextFile = `${clean}${entry.ext}`;
     const to = entry.dir ? `${entry.dir}/${nextFile}` : nextFile;
     try {
-      await dojoAssetManager.renamePath(entry.path, to);
+      const { files, positions } = await onRename(entry.path, to);
+      setSelectedKey((key) => (key === `asset:${entry.path}` ? `asset:${to}` : key));
       await onRefresh();
-      onToast(`Renamed to ${to}`, 'success');
+      onToast(`Renamed to ${to} · updated ${positions} reference(s) in ${files} file(s)`, 'success');
     } catch (err) {
       onToast(
         `Rename failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -988,7 +910,7 @@ export const AssetBrowser = memo(function AssetBrowser({
     if (!window.confirm(`Delete "${entry.path}" from disk?`)) return;
     try {
       await dojoAssetManager.deletePath(entry.path);
-      if (selectedKey === `asset:${entry.path}`) setSelectedKey(null);
+      setSelectedKey((key) => (key === `asset:${entry.path}` ? null : key));
       await onRefresh();
       onToast(`Deleted ${entry.path}`, 'info');
     } catch (err) {
@@ -1009,7 +931,7 @@ export const AssetBrowser = memo(function AssetBrowser({
     }
     try {
       await dojoAssetManager.deletePath(folderPath);
-      if (selectedKey === `folder:${folderPath}`) setSelectedKey(null);
+      setSelectedKey((key) => (key === `folder:${folderPath}` ? null : key));
       await onRefresh();
       onToast(`Deleted assets/${folderPath}`, 'info');
     } catch (err) {
@@ -1018,6 +940,77 @@ export const AssetBrowser = memo(function AssetBrowser({
         'error',
       );
     }
+  };
+
+  const handleGridKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const grid = e.currentTarget;
+    if (
+      e.target !== grid || grid.ownerDocument.activeElement !== grid ||
+      contextMenuOpen || e.defaultPrevented || e.nativeEvent.isComposing ||
+      e.altKey || e.ctrlKey || e.metaKey || e.shiftKey
+    ) return;
+
+    const item = gridItems[selectedIndex];
+    const lastIndex = gridItems.length - 1;
+    let nextIndex = selectedIndex;
+    switch (e.key) {
+      case 'ArrowLeft':
+        nextIndex = Math.max(0, selectedIndex - 1);
+        break;
+      case 'ArrowRight':
+        nextIndex = Math.min(lastIndex, selectedIndex + 1);
+        break;
+      case 'ArrowUp':
+        nextIndex = selectedIndex < 0 ? 0 : Math.max(selectedIndex % columns, selectedIndex - columns);
+        break;
+      case 'ArrowDown':
+        if (selectedIndex < 0) nextIndex = 0;
+        else if (Math.floor(selectedIndex / columns) < totalRows - 1) {
+          nextIndex = Math.min(lastIndex, selectedIndex + columns);
+        }
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = lastIndex;
+        break;
+      case 'Enter':
+      case 'F2':
+      case 'Delete':
+        // Do not let a grid shortcut also act on the scene/timeline selection.
+        e.preventDefault();
+        e.stopPropagation();
+        if (!item || e.repeat) return;
+        if (e.key === 'Enter') {
+          if (item.type === 'folder') navigateToDir(item.path);
+          else onOpenAsset(item.entry);
+        } else if (e.key === 'F2') {
+          if (item.type === 'asset') void handleRename(item.entry);
+        } else if (item.type === 'folder') {
+          void handleDeleteFolder(item.path);
+        } else {
+          void handleDelete(item.entry);
+        }
+        return;
+      default: return;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+    const next = gridItems[nextIndex];
+    if (!next) return;
+    setSelectedKey(getGridItemKey(next));
+
+    // Scroll using virtual row geometry; the target card need not be mounted yet.
+    const top = GRID_PADDING + Math.floor(nextIndex / columns) * rowStride;
+    const bottom = top + cardHeight;
+    if (top < grid.scrollTop || cardHeight >= grid.clientHeight) {
+      grid.scrollTop = top;
+    } else if (bottom > grid.scrollTop + grid.clientHeight) {
+      grid.scrollTop = bottom - grid.clientHeight;
+    }
+    setScrollTop(grid.scrollTop);
   };
 
   const isExternalFileDrag = (e: React.DragEvent): boolean => {
@@ -1408,6 +1401,12 @@ export const AssetBrowser = memo(function AssetBrowser({
         <div
           ref={gridWrapRef}
           className="dojo-browser-grid-wrap"
+          role="listbox"
+          aria-label="Content Browser assets and folders"
+          aria-activedescendant={activeOptionId}
+          tabIndex={0}
+          onClick={(e) => e.currentTarget.focus({ preventScroll: true })}
+          onKeyDown={handleGridKeyDown}
           onScroll={handleGridScroll}
           onContextMenu={(e) => {
             const folderDisplay = selectedDir
@@ -1534,10 +1533,18 @@ export const AssetBrowser = memo(function AssetBrowser({
                       : `repeat(${columns}, ${tileWidth}px)`,
                 }}
               >
-                {visibleSlice.map((item) => {
+                {visibleSlice.map((item, offset) => {
+                  const key = getGridItemKey(item);
+                  const isSelected = selectedKey === key;
+                  const index = startIndex + offset;
+                  const optionProps = {
+                    id: optionId(index),
+                    role: 'option',
+                    'aria-selected': isSelected,
+                    'aria-setsize': gridItems.length,
+                    'aria-posinset': index + 1,
+                  };
                   if (item.type === 'folder') {
-                    const key = `folder:${item.path}`;
-                    const isSelected = selectedKey === key;
 
                     const onFolderCtxMenu = (e: React.MouseEvent) => {
                       e.stopPropagation();
@@ -1550,6 +1557,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                               {
                                 id: 'open_folder',
                                 label: 'Open Folder',
+                                shortcut: 'Enter',
                                 icon: <IconFolder size={11} />,
                                 onSelect: () => navigateToDir(item.path),
                               },
@@ -1572,6 +1580,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                               {
                                 id: 'delete_folder',
                                 label: 'Delete Folder',
+                                shortcut: 'Del',
                                 icon: <IconTrash size={11} />,
                                 danger: true,
                                 onSelect: () =>
@@ -1587,6 +1596,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                       return (
                         <div
                           key={key}
+                          {...optionProps}
                           className={`dojo-folder-tile compact ${isSelected ? 'selected' : ''}`}
                           style={{ height: cardHeight }}
                           title={`assets/${item.path} (${item.count} items · Double-click to open)`}
@@ -1611,6 +1621,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                     return (
                       <div
                         key={key}
+                        {...optionProps}
                         className={`dojo-folder-tile ${tier} ${isSelected ? 'selected' : ''}`}
                         style={{ height: cardHeight }}
                         title={`assets/${item.path} (${item.count} items · Double-click to open)`}
@@ -1634,11 +1645,8 @@ export const AssetBrowser = memo(function AssetBrowser({
                   }
 
                   const entry = item.entry;
-                  const key = `asset:${entry.path}`;
-                  const isSelected = selectedKey === key;
                   const isOpened = openAssetPath === entry.path;
-                  const { accentClass, badgeLabel, fullTypeLabel } =
-                    getAssetTypeMeta(entry.kind);
+                  const { Icon, accentClass, badgeLabel, fullTypeLabel } = assetTypeVisuals[entry.kind];
 
                   const onAssetCtxMenu = (e: React.MouseEvent) => {
                     e.stopPropagation();
@@ -1651,12 +1659,18 @@ export const AssetBrowser = memo(function AssetBrowser({
                             {
                               id: 'open',
                               label: 'Open in Editor',
+                              shortcut: 'Enter',
                               icon: <IconExternal size={11} />,
                               onSelect: () => onOpenAsset(entry),
                             },
+                            ...(import.meta.env.DEV && onViewReferences ? [{
+                              id: 'references', label: 'View References',
+                              onSelect: () => onViewReferences(entry),
+                            }] : []),
                             {
                               id: 'rename',
                               label: 'Rename...',
+                              shortcut: 'F2',
                               icon: <IconEdit size={11} />,
                               onSelect: () => void handleRename(entry),
                             },
@@ -1672,6 +1686,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                             {
                               id: 'delete',
                               label: 'Delete',
+                              shortcut: 'Del',
                               icon: <IconTrash size={11} />,
                               danger: true,
                               onSelect: () => void handleDelete(entry),
@@ -1705,6 +1720,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                     return (
                       <div
                         key={key}
+                        {...optionProps}
                         draggable
                         onDragStart={onAssetDragStart}
                         className={`dojo-asset-card compact ${accentClass} ${isSelected ? 'selected' : ''}`}
@@ -1718,7 +1734,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                           className={`dojo-asset-card-accent-left ${accentClass}`}
                         />
                         <div
-                          className={`dojo-asset-compact-thumb ${accentClass} ${thumbUrl ? 'has-image' : ''}`}
+                          className={`dojo-asset-compact-thumb asset-type-ink ${accentClass} ${thumbUrl ? 'has-image' : ''}`}
                           style={{
                             width: compactThumbSize,
                             height: compactThumbSize,
@@ -1733,7 +1749,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                               decoding="async"
                             />
                           ) : (
-                            renderAssetTypeIcon(entry.kind, assetIconSize)
+                            <Icon size={assetIconSize} />
                           )}
                         </div>
                         <div className="dojo-asset-compact-body">
@@ -1761,6 +1777,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                   return (
                     <div
                       key={key}
+                      {...optionProps}
                       draggable
                       onDragStart={onAssetDragStart}
                       className={`dojo-asset-card ${tier} ${accentClass} ${isSelected ? 'selected' : ''}`}
@@ -1771,7 +1788,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                       onContextMenu={onAssetCtxMenu}
                     >
                       <div
-                        className={`dojo-asset-card-thumb ${accentClass} ${thumbUrl ? 'has-image' : ''}`}
+                        className={`dojo-asset-card-thumb asset-type-ink ${accentClass} ${thumbUrl ? 'has-image' : ''}`}
                       >
                         {thumbUrl ? (
                           <img
@@ -1782,7 +1799,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                             decoding="async"
                           />
                         ) : (
-                          renderAssetTypeIcon(entry.kind, assetIconSize)
+                          <Icon size={assetIconSize} />
                         )}
 
                         <div className="dojo-asset-thumb-badges">

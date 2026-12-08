@@ -2519,6 +2519,11 @@ body,
   padding: 8px;
 }
 
+.dojo-browser-grid-wrap:focus-visible {
+  outline: 2px solid var(--blue-400);
+  outline-offset: -2px;
+}
+
 .dojo-browser-empty {
   height: 100%;
   display: flex;
@@ -3048,23 +3053,19 @@ body,
   gap: 6px;
 }
 
-.dojo-asset-card-thumb.ue-model,
-.dojo-asset-compact-thumb.ue-model {
+.asset-type-ink.ue-model {
   color: #f1a3f1;
 }
 
-.dojo-asset-card-thumb.ue-anim,
-.dojo-asset-compact-thumb.ue-anim {
+.asset-type-ink.ue-anim {
   color: #72b268;
 }
 
-.dojo-asset-card-thumb.ue-schema,
-.dojo-asset-compact-thumb.ue-schema {
+.asset-type-ink.ue-schema {
   color: #5bc2e8;
 }
 
-.dojo-asset-card-thumb.ue-mmdb,
-.dojo-asset-compact-thumb.ue-mmdb {
+.asset-type-ink.ue-mmdb {
   color: #4aa5cd;
 }
 
@@ -3675,12 +3676,10 @@ body,
   color: #cffafe;
 }
 
-.dojo-asset-card-thumb.ue-norm,
-.dojo-asset-compact-thumb.ue-norm {
+.asset-type-ink.ue-norm {
   color: #c084fc;
 }
-.dojo-asset-card-thumb.ue-chooser,
-.dojo-asset-compact-thumb.ue-chooser {
+.asset-type-ink.ue-chooser {
   color: #22d3ee;
 }
 
@@ -4324,8 +4323,7 @@ body,
   color: #fcd34d;
 }
 
-.dojo-asset-card-thumb.ue-abp,
-.dojo-asset-compact-thumb.ue-abp {
+.asset-type-ink.ue-abp {
   color: #fbbf24;
 }
 
@@ -4339,8 +4337,7 @@ body,
   color: #fda4af;
 }
 
-.dojo-asset-card-thumb.ue-vfx,
-.dojo-asset-compact-thumb.ue-vfx {
+.asset-type-ink.ue-vfx {
   color: #fb7185;
 }
 
@@ -4360,8 +4357,7 @@ body,
   color: #60a5fa;
 }
 
-.dojo-asset-card-thumb.ue-scene,
-.dojo-asset-compact-thumb.ue-scene {
+.asset-type-ink.ue-scene {
   color: #60a5fa;
 }
 
@@ -4375,8 +4371,7 @@ body,
   color: #22d3ee;
 }
 
-.dojo-asset-card-thumb.ue-prefab,
-.dojo-asset-compact-thumb.ue-prefab {
+.asset-type-ink.ue-prefab {
   color: #22d3ee;
 }
 
@@ -4390,8 +4385,7 @@ body,
   color: #34d399;
 }
 
-.dojo-asset-card-thumb.ue-script,
-.dojo-asset-compact-thumb.ue-script {
+.asset-type-ink.ue-script {
   color: #34d399;
 }
 

@@ -1,5 +1,6 @@
 import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import { DojoModelMeta, createDefaultModelMeta } from './ModelMeta';
+import type { ReferencePage, ReferenceQuery } from './AssetReferences';
 import { parseGlbForImport } from './GlbPureParser';
 import {
   DanimAsset,
@@ -239,6 +240,39 @@ async function runWithConcurrency<T>(
 }
 
 export class DojoAssetManager {
+  private readonly referenceListeners = new Set<() => void>();
+
+  public subscribeReferences(listener: () => void): () => void {
+    this.referenceListeners.add(listener);
+    this.ensureEventSource();
+    return () => {
+      this.referenceListeners.delete(listener);
+      this.closeUnusedStream();
+    };
+  }
+
+  private closeUnusedStream() {
+    if (!this.referenceListeners.size && !this.changeListeners.size) {
+      this.eventSource?.close();
+      this.eventSource = null;
+      this.hasConnectedOnce = false;
+    }
+  }
+
+  public async queryReferences(query: ReferenceQuery, signal?: AbortSignal): Promise<ReferencePage> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) params.set(key, String(value));
+    }
+    const res = await fetch(assetApiUrl(`__dojo_assets/references?${params}`), { signal, cache: 'no-store' });
+    if (!res.ok) throw Error(res.status === 409 ? 'Index changed' : `Reference query failed (${res.status})`);
+    return res.json();
+  }
+
+  public async rebuildReferences() {
+    const res = await fetch(assetApiUrl('__dojo_assets/references/rebuild'), { method: 'POST' });
+    if (!res.ok) throw Error(`Index rebuild failed (${res.status})`);
+  }
   private readonly changeListeners = new Set<(event: AssetChangeEvent) => void>();
   private readonly prefabCache = new Map<string, SceneDocument>();
   private eventSource: EventSource | null = null;
@@ -258,11 +292,7 @@ export class DojoAssetManager {
 
     return () => {
       this.changeListeners.delete(listener);
-      if (this.changeListeners.size === 0 && this.eventSource) {
-        this.eventSource.close();
-        this.eventSource = null;
-        this.hasConnectedOnce = false;
-      }
+      this.closeUnusedStream();
     };
   }
 
@@ -282,7 +312,10 @@ export class DojoAssetManager {
     const es = new EventSource(assetApiUrl('__dojo_assets/events'));
     this.eventSource = es;
 
+    const refreshReferences = () => { for (const notify of this.referenceListeners) notify(); };
+    es.addEventListener('references-changed', refreshReferences);
     es.addEventListener('connected', (evt) => {
+      refreshReferences();
       let rev = 0;
       try {
         const parsed = JSON.parse((evt as MessageEvent).data) as {
@@ -530,15 +563,16 @@ export class DojoAssetManager {
     }
   }
 
-  public async renamePath(from: string, to: string): Promise<void> {
+  public async renamePath(from: string, to: string, openPaths: string[], scriptWorkspaceOpen: boolean): Promise<{ files: number; positions: number }> {
     const res = await fetch(assetApiUrl('__dojo_assets/rename'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from, to }),
+      body: JSON.stringify({ from, to, openPaths, scriptWorkspaceOpen }),
     });
-    if (!res.ok) {
-      throw new Error(`Failed to rename "${from}" -> "${to}"`);
-    }
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.error || `Failed to rename "${from}" -> "${to}"`);
+    this.prefabCache.delete(from);
+    return result;
   }
 
   public async saveModelMeta(
@@ -1813,47 +1847,26 @@ export class DojoAssetManager {
   public async findScriptUsages(
     scriptPath: string,
     signal?: AbortSignal,
+    onState?: (state: ReferencePage['state']) => void,
   ): Promise<ScriptUsageRef[]> {
-    const norm = scriptPath.replace(/\\/g, '/').replace(/^\/+/, '');
-    const catalog = await this.listAssets();
-    const candidates = catalog.entries.filter(
-      (e) => e.kind === 'scene' || e.kind === 'prefab',
-    );
-    const usages: ScriptUsageRef[] = [];
-    await runWithConcurrency(
-      candidates,
-      METADATA_FETCH_CONCURRENCY,
-      async (entry) => {
-        try {
-          const doc = await this.loadSceneDoc(entry.path, signal);
-          for (const ent of doc.entities) {
-            const usesScript = ent.components.some(
-              (c) =>
-                c.type === 'script' &&
-                (c.script === norm || c.props?.script === norm),
-            );
-            if (usesScript) {
-              usages.push({
-                assetPath: entry.path,
-                assetName: entry.name,
-                assetKind: entry.kind as 'scene' | 'prefab',
-                entityId: ent.id,
-                entityName: ent.name,
-              });
-            }
-          }
-        } catch {
-          // ignore broken scene files
-        }
-      },
-      signal,
-    );
-    usages.sort((a, b) =>
-      `${a.assetPath}:${a.entityName}`.localeCompare(
-        `${b.assetPath}:${b.entityName}`,
-      ),
-    );
-    return usages;
+    const seen = new Map<string, ScriptUsageRef>();
+    let cursor: string | undefined;
+    do {
+      const page = await this.queryReferences({ path: scriptPath, direction: 'in', usage: 'scriptMount', cursor, limit: 128 }, signal);
+      onState?.(page.state);
+      for (const { sourcePath, entityId, entityName } of page.locations) {
+        if (!entityId) continue;
+        seen.set(`${sourcePath}\0${entityId}`, {
+          assetPath: sourcePath,
+          assetName: sourcePath.split('/').pop()!.replace(/\.d(scene|prefab)\.json$/i, ''),
+          assetKind: sourcePath.endsWith('.dprefab.json') ? 'prefab' : 'scene',
+          entityId,
+          entityName: entityName ?? entityId,
+        });
+      }
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    return [...seen.values()];
   }
 }
 

@@ -15,6 +15,8 @@
     "manifest": "node tools/generate_engine_manifest.mjs",
     "verify:mm": "node tools/verify_motion_matching.mjs",
     "verify:cc": "node tools/verify_character_controller.mjs",
+    "verify:references": "node tools/verify_asset_references.mjs",
+    "verify:rename": "node tools/verify_asset_rename.mjs",
     "verify:scene": "node tools/verify_scene.mjs",
     "verify:native": "cargo run -p dojo-cli -- verify",
     "build:player": "cargo build -p dojo-player --release",

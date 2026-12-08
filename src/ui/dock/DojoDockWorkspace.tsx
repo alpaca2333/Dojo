@@ -93,7 +93,7 @@ interface PersistedWorkspaceState {
 
 const STORAGE_VERSION = 1;
 
-const DOJO_DOCK_THEME: DockviewTheme = {
+export const DOJO_DOCK_THEME: DockviewTheme = {
   name: 'dojo',
   className: 'dockview-theme-dojo',
   colorScheme: 'dark',

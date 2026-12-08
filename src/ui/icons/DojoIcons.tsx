@@ -344,6 +344,14 @@ export function IconFloatWindow({ size = 13, className }: IconProps) {
   );
 }
 
+export function IconFile({ size = 14, className }: IconProps) {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M3.5 1.5h5.8L13 5.2v9.3H3.5z M9 1.8v3.7h3.7" />
+    </svg>
+  );
+}
+
 export function IconFolder({ size = 14, className }: IconProps) {
   return (
     <svg {...baseProps(size, className)}>

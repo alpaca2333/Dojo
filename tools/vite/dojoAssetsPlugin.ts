@@ -4,6 +4,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { transformWithEsbuild, type Plugin } from 'vite';
 import ts from 'typescript';
+import { renameAsset } from './renameAsset';
+import { AssetReferenceIndex, QueryError } from './assetReferenceIndex';
 
 export interface ScannedAssetEntry {
   path: string;
@@ -243,94 +245,6 @@ function getSiblingMetaRelPath(relPath: string): string | null {
     return relPath.slice(0, -5) + '.dmesh.json';
   }
   return null;
-}
-
-function patchSceneAssetReferences(
-  rootDir: string,
-  oldRelPath: string,
-  newRelPath: string,
-): number {
-  const lower = oldRelPath.toLowerCase();
-  const isScript = lower.endsWith('.ts');
-  const isPrefab = lower.endsWith('.dprefab.json');
-  if (!isScript && !isPrefab) return 0;
-
-  let patchedCount = 0;
-  const walkAndPatch = (dir: string) => {
-    if (!fs.existsSync(dir)) return;
-    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (d.name.startsWith('.')) continue;
-      const abs = path.join(dir, d.name);
-      if (d.isDirectory()) {
-        walkAndPatch(abs);
-      } else if (
-        d.isFile() &&
-        (d.name.endsWith('.dscene.json') || d.name.endsWith('.dprefab.json'))
-      ) {
-        try {
-          const rawText = fs.readFileSync(abs, 'utf8');
-          if (!rawText.includes(oldRelPath)) continue;
-          const doc = JSON.parse(rawText) as {
-            entities?: Array<{
-              prefab?: string;
-              overrides?: {
-                self?: { components?: Record<string, unknown> };
-                children?: Record<string, { components?: Record<string, unknown> }>;
-              };
-              components?: Array<{
-                type?: string;
-                script?: string;
-                props?: Record<string, unknown>;
-              }>;
-            }>;
-          };
-          let dirty = false;
-          for (const e of doc.entities ?? []) {
-            if (isPrefab && e.prefab === oldRelPath) {
-              e.prefab = newRelPath;
-              dirty = true;
-            }
-            for (const c of e.components ?? []) {
-              if (isScript && c.script === oldRelPath) {
-                c.script = newRelPath;
-                dirty = true;
-              }
-              if (c.props) {
-                for (const [k, v] of Object.entries(c.props)) {
-                  if (v === oldRelPath) {
-                    c.props[k] = newRelPath;
-                    dirty = true;
-                  }
-                }
-              }
-            }
-            if (isScript && e.overrides?.self?.components && oldRelPath in e.overrides.self.components) {
-              e.overrides.self.components[newRelPath] = e.overrides.self.components[oldRelPath];
-              delete e.overrides.self.components[oldRelPath];
-              dirty = true;
-            }
-            if (isScript && e.overrides?.children) {
-              for (const childPatch of Object.values(e.overrides.children)) {
-                if (childPatch.components && oldRelPath in childPatch.components) {
-                  childPatch.components[newRelPath] = childPatch.components[oldRelPath];
-                  delete childPatch.components[oldRelPath];
-                  dirty = true;
-                }
-              }
-            }
-          }
-          if (dirty) {
-            fs.writeFileSync(abs, JSON.stringify(doc, null, 2) + '\n', 'utf8');
-            patchedCount++;
-          }
-        } catch {
-          // Ignore malformed JSON files during rename patch
-        }
-      }
-    }
-  };
-  walkAndPatch(rootDir);
-  return patchedCount;
 }
 
 function runTsDiagnosticsForScript(
@@ -630,6 +544,13 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
 
       const base = server.config.base;
       const sseClients = new Set<ServerResponse>();
+      const references = new AssetReferenceIndex(rootDir, path.join(server.config.root, '.dojo/asset-reference-index.json'), () => {
+        for (const client of sseClients) client.write('event: references-changed\ndata: {}\n\n');
+      });
+      // Also reconcile on platforms with incomplete or non-recursive fs.watch delivery.
+      const reconcile = setInterval(() => references.change(), 60_000);
+      reconcile.unref();
+      let renaming = false, mutationEpoch = 0;
       const pendingPaths = new Set<string>();
       let revision = 0;
       let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -658,12 +579,14 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
       };
 
       const scheduleBroadcast = (rawRelPath?: string) => {
+        if (!rawRelPath) references.change();
         if (rawRelPath) {
           const normalized = toPosix(rawRelPath).replace(/^\/+/, '');
           const segments = normalized.split('/');
           if (segments.some((s) => s.startsWith('.'))) {
             return;
           }
+          references.change(normalized);
           if (pendingPaths.size < 64) {
             pendingPaths.add(normalized);
           }
@@ -676,12 +599,13 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
 
       const isMiddlewareOnly = Boolean(server.config.server.middlewareMode);
       if (!isMiddlewareOnly) {
+        references.start();
         try {
           watcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
             scheduleBroadcast(typeof filename === 'string' ? filename : undefined);
           });
           watcher.on('error', () => {
-            // Keep dev server alive if watcher encounters transient OS errors
+            references.change();
           });
           watcher.unref?.();
         } catch {
@@ -711,6 +635,8 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
       heartbeatTimer?.unref?.();
 
       const cleanupResources = () => {
+        references.close();
+        clearInterval(reconcile);
         if (debounceTimer) {
           clearTimeout(debounceTimer);
           debounceTimer = null;
@@ -787,6 +713,14 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             return;
           }
 
+          if (pathname === '/__dojo_assets/references' && req.method === 'GET') {
+            try { sendJson(res, 200, references.query(parsed.searchParams)); }
+            catch (e) { if (!(e instanceof QueryError)) throw e; sendJson(res, e.status, { error: e.message }); }
+            return;
+          }
+          if (pathname === '/__dojo_assets/references/rebuild' && req.method === 'POST') {
+            references.rebuild(); sendJson(res, 202, {ok:true}); return;
+          }
           if (pathname === '/__dojo_assets/list' && req.method === 'GET') {
             const payload = scanAssetsDirectory(rootDir);
             sendJson(res, 200, payload);
@@ -811,9 +745,12 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             }
 
             if (req.method === 'PUT') {
+              const epoch = mutationEpoch;
               const body = await readBodyBuffer(req);
+              if (renaming || epoch !== mutationEpoch) { sendJson(res, 409, { error: 'Asset rename in progress; retry save' }); return; }
               fs.mkdirSync(path.dirname(abs), { recursive: true });
               fs.writeFileSync(abs, body);
+              scheduleBroadcast(toPosix(path.relative(rootDir, abs)));
               sendJson(res, 200, {
                 ok: true,
                 path: toPosix(path.relative(rootDir, abs)),
@@ -823,6 +760,7 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             }
 
             if (req.method === 'DELETE') {
+              if (renaming) { sendJson(res, 409, { error: 'Asset rename in progress' }); return; }
               if (!fs.existsSync(abs)) {
                 sendJson(res, 404, { error: 'Path not found' });
                 return;
@@ -842,6 +780,8 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
                   }
                 }
               }
+              scheduleBroadcast(toPosix(path.relative(rootDir, abs)));
+              if (stat.isDirectory()) references.change();
               sendJson(res, 200, { ok: true });
               return;
             }
@@ -867,48 +807,34 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
           if (pathname === '/__dojo_assets/rename' && req.method === 'POST') {
             const body = JSON.parse(
               (await readBodyBuffer(req)).toString('utf8'),
-            ) as { from?: string; to?: string };
-            const fromAbs = resolveInsideRoot(rootDir, body.from ?? '');
-            const toAbs = resolveInsideRoot(rootDir, body.to ?? '');
-            if (
-              !fromAbs ||
-              !toAbs ||
-              fromAbs === rootDir ||
-              toAbs === rootDir
-            ) {
-              sendJson(res, 400, { error: 'Invalid rename path' });
+            ) as { from: string; to: string; openPaths?: string[]; scriptWorkspaceOpen?: boolean };
+            if (renaming || sseClients.size > 1) {
+              sendJson(res, 409, { error: renaming ? 'Another rename is running' : 'Close other connected editors before renaming' });
               return;
             }
-            if (!fs.existsSync(fromAbs)) {
-              sendJson(res, 404, { error: 'Source not found' });
-              return;
-            }
-            fs.mkdirSync(path.dirname(toAbs), { recursive: true });
-            fs.renameSync(fromAbs, toAbs);
-
-            const fromRel = toPosix(path.relative(rootDir, fromAbs));
-            const toRel = toPosix(path.relative(rootDir, toAbs));
-            const fromMetaRel = getSiblingMetaRelPath(fromRel);
-            const toMetaRel = getSiblingMetaRelPath(toRel);
-            if (fromMetaRel && toMetaRel) {
-              const fromMetaAbs = resolveInsideRoot(rootDir, fromMetaRel);
-              const toMetaAbs = resolveInsideRoot(rootDir, toMetaRel);
-              if (fromMetaAbs && toMetaAbs && fs.existsSync(fromMetaAbs)) {
-                fs.renameSync(fromMetaAbs, toMetaAbs);
+            renaming = true;
+            mutationEpoch++;
+            try {
+              const result = await renameAsset(rootDir, path.join(server.config.root, '.tmp'), references,
+                body.from, body.to, body.openPaths, body.scriptWorkspaceOpen, () => {
+                  if (sseClients.size > 1) throw new QueryError(409, 'Another editor connected during rename; close it and retry');
+                });
+              // Publish the whole committed change set, even if it exceeds the normal 64-path SSE batch.
+              for (const p of result.changed) {
+                if (pendingPaths.size === 64 && !pendingPaths.has(p)) {
+                  if (debounceTimer) clearTimeout(debounceTimer);
+                  broadcastChange();
+                }
+                scheduleBroadcast(p);
               }
+              sendJson(res, 200, { ok: true, path: body.to, files: result.files, positions: result.positions });
+            } catch (err) {
+              references.change();
+              sendJson(res, err instanceof QueryError ? err.status : 500, { error: err instanceof Error ? err.message : String(err) });
+            } finally {
+              mutationEpoch++;
+              renaming = false;
             }
-
-            const patchedScenes = patchSceneAssetReferences(
-              rootDir,
-              fromRel,
-              toRel,
-            );
-
-            sendJson(res, 200, {
-              ok: true,
-              path: toRel,
-              patchedScenes,
-            });
             return;
           }
 

@@ -15,8 +15,9 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 - `GET /__dojo_assets/file?path=<relPath>`：读取文件原始字节流，附带基于 `(size, mtimeNs)` 的 `ETag` 与 `Cache-Control: no-cache`（支持 `If-None-Match` 返回 `304`，保证磁盘编辑即时生效的同时避免刷新时重复全量拉取数百个未变更 `.danim`），并挂载流 `error` / 连接 `close` 清理。客户端 `DojoAssetManager` 对批量元数据/动画加载实施有界并发（6/8 路）、瞬态错误指数退避重试、截断校验与 `AbortSignal` 取消，避免高并发连接池耗尽导致 Motion Matching 部分数据库或动作静默缺失。
 - `PUT /__dojo_assets/file?path=<relPath>`：写入或覆写文件（自动递归创建父目录）。
 - `DELETE /__dojo_assets/file?path=<relPath>`：删除文件或目录；删除模型 `.glb/.gltf` 时自动同步清理同级 `.dmesh.json`。
+- `GET /__dojo_assets/references`：从已发布的增量索引查询直接入边、出边或字段位置，不在请求中扫描磁盘；`POST /__dojo_assets/references/rebuild` 重建索引。变更发布通过独立的 `references-changed` SSE 通知查看器，不触发全编辑器资产目录刷新。详见[资产引用查看器](./asset-reference-index.md)。
 - `POST /__dojo_assets/mkdir`：Body `{ path }` 创建子目录。
-- `POST /__dojo_assets/rename`：Body `{ from, to }` 重命名资产；重命名模型时同步重命名同级 `.dmesh.json`，重命名 `.ts` 脚本或 `.dprefab.json` 时自动扫描并修补全部 `.dscene.json` / `.dprefab.json` 中的路径引用。
+- `POST /__dojo_assets/rename`：Body `{ from, to, openPaths?, scriptWorkspaceOpen? }` 在同目录中重命名资产并改写已识别的直接引用，同时处理模型 `.dmesh.json`。操作先校验后提交；冲突返回 `409` 和原因，成功返回 `files` 与 `positions`。边界、标签页保护和失败回滚见[资产重命名](./asset-reference-index.md#5-资产浏览器重命名先校验后提交)。
 - `POST /__dojo_assets/ts-diagnostics`：Body `{ path, content }`，调用 TypeScript Compiler API 对目标脚本执行增量语法与类型校验，返回行/列诊断供 `ScriptEditorView` 展示。
 - `POST /__dojo_assets/open-external`：Body `{ path, line? }`，在外部 IDE 打开指定资产文件，返回 `{ ok, editor?, error?, path }`。候选命令默认 `cursor` → `code`（可用 `DOJO_EXTERNAL_EDITOR` 覆盖），spawn 前先做 PATH 预检、spawn 后监听 `error` 事件：本机无对应 CLI 时仅返回 `ok: false` 并告警，**不会**因未捕获的 `ENOENT` 杀掉 dev server（历史崩溃点）。
 - `GET /__dojo_assets/events`：基于 Node 递归 `fs.watch(assets/, { recursive: true })` 的 Server-Sent Events（SSE）实时变更推送流（200ms 防抖合并批量写入，25s 心跳保活，且在 Vite `middlewareMode` 下自动跳过以保证无头脚本快速退出）；前端 `DojoAssetManager.subscribeAssetChanges()` 订阅后自动触发目录热刷新与脚本 HMR。

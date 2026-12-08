@@ -60,6 +60,7 @@ interface ScriptBuffer {
   diagnostics: ScriptDiagnostic[];
   checkingDiags: boolean;
   usages: ScriptUsageRef[];
+  usageStatus?: string;
   externalChangedBanner: boolean;
 }
 
@@ -167,14 +168,27 @@ export function ScriptEditorView({
     [patchBuffer],
   );
 
+  const usageRequests = useRef(new Map<string, AbortController>());
+  useEffect(() => () => {
+    for (const request of usageRequests.current.values()) request.abort();
+    usageRequests.current.clear();
+  }, []);
   const refreshUsages = useCallback(
     async (path: string) => {
-      if (!path) return;
+      if (!path || !import.meta.env.DEV) return;
+      usageRequests.current.get(path)?.abort();
+      const request = new AbortController();
+      usageRequests.current.set(path, request);
       try {
-        const found = await dojoAssetManager.findScriptUsages(path);
-        patchBuffer(path, { usages: found });
+        let usageStatus = '';
+        const found = await dojoAssetManager.findScriptUsages(path, request.signal, state => {
+          usageStatus = state === 'ready' ? '' : `Reference index: ${state}`;
+        });
+        if (!request.signal.aborted) patchBuffer(path, { usages: found, usageStatus });
       } catch {
-        // ignore usage scan failures
+        if (!request.signal.aborted) patchBuffer(path, { usageStatus: 'Reference index unavailable' });
+      } finally {
+        if (usageRequests.current.get(path) === request) usageRequests.current.delete(path);
       }
     },
     [patchBuffer],
@@ -354,6 +368,11 @@ export function ScriptEditorView({
     },
     onSave: handleSaveActive,
   });
+
+  useEffect(() => {
+    if (!isActive || !import.meta.env.DEV) return;
+    return dojoAssetManager.subscribeReferences(() => { if (activePathRef.current) void refreshUsages(activePathRef.current); });
+  }, [isActive, refreshUsages]);
 
   // Live filesystem sync for all opened scripts when AI or external IDE modifies them on disk
   useEffect(() => {
@@ -543,6 +562,7 @@ export function ScriptEditorView({
   );
   const activeDiagnostics = activeBuffer?.diagnostics ?? [];
   const activeUsages = activeBuffer?.usages ?? [];
+  const usageStatus = activeBuffer?.usageStatus;
 
   // Refresh usages whenever the user switches to a different open script tab
   useEffect(() => {
@@ -1060,7 +1080,7 @@ export function ScriptEditorView({
             alignItems: 'center',
           }}
         >
-          <span>Used By ({activeUsages.length})</span>
+          <span>Used By ({activeUsages.length}){usageStatus && ` · ${usageStatus}`}</span>
           <button
             type="button"
             className="dojo-icon-btn sm"
@@ -1074,7 +1094,7 @@ export function ScriptEditorView({
         <div style={{ flex: 1, minHeight: 0, padding: '4px 6px' }}>
           {activeUsages.length === 0 ? (
             <div className="dojo-browser-empty" style={{ padding: 14 }}>
-              Not attached to any scene or prefab entity yet.
+              {usageStatus || 'No saved scene or prefab mounts found.'}
             </div>
           ) : (
             <VirtualList
@@ -1152,6 +1172,7 @@ export function ScriptEditorView({
     serializedSchema,
     scriptRecord,
     activeUsages,
+    usageStatus,
     catalogByPath,
     onOpenAsset,
     refreshUsages,

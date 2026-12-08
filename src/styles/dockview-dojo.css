@@ -97,16 +97,100 @@
   outline: none !important;
 }
 
+/* Floating window shell.
+   IMPORTANT: keep `overflow: visible` here. dockview renders its resize handles as
+   absolutely positioned children that straddle the container edges (top: -2px, etc.);
+   clipping the shell hides them and makes floating windows impossible to resize.
+   Rounded corners are clipped by the inner titlebar/groupview instead. */
 .dockview-theme-dojo .dv-resize-container {
   border-radius: 6px;
   border: none !important;
   box-shadow: var(--shadow-float);
+  overflow: visible;
+}
+
+.dockview-theme-dojo .dv-resize-container > .dv-floating-titlebar {
+  border-radius: 6px 6px 0 0;
   overflow: hidden;
+}
+
+.dockview-theme-dojo .dv-resize-container:has(> .dv-floating-titlebar) > .dv-groupview {
+  border-radius: 0 0 6px 6px;
 }
 
 .dockview-theme-dojo .dv-floating-titlebar {
   background: var(--gray-elevated-2);
   border-bottom: none !important;
+}
+
+/* dockview 8 declares `--dv-overlay-z-index: var(--dv-overlay-z-index, 999)` on the
+   floating shell itself, a self-reference that computes to an invalid value and
+   leaves the handles at `z-index: auto`. The panel content (`.dv-view`, absolutely
+   positioned, later in DOM order) then paints on top of them, so every edge hit
+   test lands on the panel content and the window cannot be resized. Pin an
+   explicit stacking level on the handles instead. */
+.dockview-theme-dojo .dv-resize-container > [class*='dv-resize-handle'] {
+  z-index: 60;
+}
+
+/* Enlarge floating-window resize hot zones (dockview default is a 4px strip,
+   half of it outside the shell, which is far too thin to grab). */
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-top,
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-bottom {
+  height: 8px;
+  width: calc(100% - 16px);
+  left: 8px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-left,
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-right {
+  width: 8px;
+  height: calc(100% - 16px);
+  top: 8px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-top {
+  top: -4px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-bottom {
+  bottom: -4px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-left {
+  left: -4px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-right {
+  right: -4px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-topleft,
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-topright,
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-bottomleft,
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-bottomright {
+  width: 12px;
+  height: 12px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-topleft {
+  top: -4px;
+  left: -4px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-topright {
+  top: -4px;
+  right: -4px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-bottomleft {
+  bottom: -4px;
+  left: -4px;
+}
+
+.dockview-theme-dojo .dv-resize-container .dv-resize-handle-bottomright {
+  bottom: -4px;
+  right: -4px;
 }
 
 /* Custom Tab Content inside dockview */

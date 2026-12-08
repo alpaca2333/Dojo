@@ -180,6 +180,7 @@ UI 是交付给创作者的**完整产品**，不是工程师的调试笔记或 
 2. **仅两类受控浮层**：
    - **侧边栏 / 底部临时抽屉（Transient Drawer）**：点击侧边栏竖排标签或 `Content Drawer` 时滑出（通过暗色投影与主区拉开景深），点击外部或按 `Esc` 收回；顶部提供图标按钮 **`Dock in Layout`** 一键固定回分栏树。
    - **页面内悬浮窗（In-Window Floating Window）**：仅在用户主动将面板 Tab 拖出布局树时创建，限制在浏览器可视区内移动与缩放，随时可拖回任意 Dock 槽位。
+     - **缩放热区必须可用（硬约束）**：dockview 把缩放手柄（`.dv-resize-handle-*`）作为悬浮窗外壳的绝对定位子元素，向外溢出 2px。外壳必须保持 `overflow: visible`（圆角由内部标题栏/`groupview` 裁剪），且手柄需显式指定 `z-index`（dockview 8 的 `--dv-overlay-z-index` 自引用会失效，手柄落到 `auto` 时会被面板内容覆盖）；同时将边/角热区放大到 `8px` / `12px`，否则悬浮窗实际无法缩放。样式见 `src/styles/dockview-dojo.css` 的 `.dv-resize-container` 段。
 
 ### 4.3 视口面板（Viewport Panel）规范
 - **完全可拖拽与停靠**：Viewport 拥有标准 Tab（如 `Viewport`），支持重排、任意方向拆分停靠、与其它面板合并 Tab 组或拖出悬浮。
