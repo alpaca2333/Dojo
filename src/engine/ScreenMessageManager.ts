@@ -16,6 +16,8 @@ export interface ScreenMessageOptions {
   duration?: number;
   /** Visual severity accent. Default: `'info'`. */
   severity?: ScreenMessageSeverity;
+  /** Multiline diagnostic shown verbatim and available for copying. */
+  diagnostic?: string;
   /** Optional custom CSS color override (e.g. `#fbbf24`). */
   color?: string;
   /**
@@ -35,6 +37,7 @@ export interface ScreenMessageItem {
   readonly key?: string;
   readonly text: string;
   readonly severity: ScreenMessageSeverity;
+  readonly diagnostic?: string;
   readonly color?: string;
   readonly detail?: string;
   readonly progress?: ScreenMessageProgress;
@@ -51,6 +54,7 @@ interface MutableScreenMessage {
   key?: string;
   text: string;
   severity: ScreenMessageSeverity;
+  diagnostic?: string;
   color?: string;
   detail?: string;
   progress?: ScreenMessageProgress;
@@ -81,6 +85,7 @@ export class ScreenMessageManager {
         : rawDuration;
     const severity: ScreenMessageSeverity = options?.severity ?? 'info';
     const key = options?.key;
+    const diagnostic = options?.diagnostic;
     const color = options?.color;
     const detail = options?.detail;
     const progress = clampProgress(options?.progress);
@@ -92,12 +97,14 @@ export class ScreenMessageManager {
         const changed =
           existing.text !== text ||
           existing.severity !== severity ||
+          existing.diagnostic !== diagnostic ||
           existing.color !== color ||
           existing.detail !== detail ||
           existing.progress !== progress ||
           existing.remainingTime !== remainingTime;
         existing.text = text;
         existing.severity = severity;
+        existing.diagnostic = diagnostic;
         existing.color = color;
         existing.detail = detail;
         existing.progress = progress;
@@ -115,6 +122,7 @@ export class ScreenMessageManager {
       key,
       text,
       severity,
+      diagnostic,
       color,
       detail,
       progress,
@@ -179,6 +187,7 @@ export class ScreenMessageManager {
           key: m.key,
           text: m.text,
           severity: m.severity,
+          diagnostic: m.diagnostic,
           color: m.color,
           detail: m.detail,
           progress: m.progress,

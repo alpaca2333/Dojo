@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { DojoEngine, PlayState, WorkspaceMode } from '../../engine/DojoEngine';
 import type { LFPStyleSettings } from '../../engine/render/LFPStyleSettings';
+import { describeConsoleError } from '../../engine/ConsoleStore';
 import type { ScreenMessageProgress } from '../../engine/ScreenMessageManager';
 import { InputKeyMask } from '../../engine/runtime/IDojoRuntimeBridge';
 import {
@@ -25,6 +26,7 @@ const VFX_PATHS = [
 ];
 
 const WASM_BOOT_MESSAGE_KEY = 'native_wasm_boot';
+const WASM_ERROR_MESSAGE_KEY = 'native_wasm_error';
 const WEBGPU_START_WARNING_MS = 30_000;
 const EDITOR_FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
 const EDITOR_LOOK_SENSITIVITY = 0.0045;
@@ -37,10 +39,12 @@ type EditorKeyboardDrag = {
   usedKeys: boolean;
 };
 
-function dismissWasmBootMessageOnFirstTick(engine: DojoEngine): void {
+function dismissWasmBootMessageOnFirstTick(engine: DojoEngine, hasError: () => boolean): void {
   // The bridge's Ready event is queued before Bevy starts its frame loop.
   const warningTimer = window.setTimeout(() => {
-    engine.addScreenMessage('WebGPU has not started yet. See Console.', {
+    if (hasError()) return;
+    engine.addScreenMessage('Still waiting for WebGPU', {
+      diagnostic: 'No first frame was reported within 30 seconds of starting WebGPU.',
       key: WASM_BOOT_MESSAGE_KEY,
       severity: 'warning',
       duration: 0,
@@ -145,6 +149,21 @@ export function useNativeWasmViewport(
     wasmHost.attachToHost(hostEl);
 
     if (!sharedWasmBootPromise) {
+      engine.removeScreenMessage(WASM_ERROR_MESSAGE_KEY);
+      let stage = 'Preparing viewport';
+      const errors = new Set<string>();
+      const reportError = (source: string, message: string) => {
+        // Preserve the first cause instead of replacing it with per-frame validation fallout.
+        if (errors.size >= 5) return;
+        const entry = `[${source}] ${message}`;
+        if (errors.has(entry)) return;
+        errors.add(entry);
+        engine.removeScreenMessage(WASM_BOOT_MESSAGE_KEY);
+        engine.addScreenMessage('WASM / WebGPU error', {
+          key: WASM_ERROR_MESSAGE_KEY, duration: 0, severity: 'error',
+          diagnostic: [...errors].join('\n\n'),
+        });
+      };
       const showProgress = (
         text: string,
         progress: ScreenMessageProgress = 'indeterminate',
@@ -216,7 +235,9 @@ export function useNativeWasmViewport(
           initialSessionId,
           prefabs,
           vfxDocs,
+          onRendererError: reportError,
           onLoadProgress: (progress) => {
+            stage = { download: 'Loading WASM', compile: 'Compiling WASM', renderer: 'Starting WebGPU' }[progress.phase];
             if (progress.phase === 'download') {
               const fraction = progress.fraction;
               showProgress(
@@ -231,14 +252,11 @@ export function useNativeWasmViewport(
             }
           },
         });
-        dismissWasmBootMessageOnFirstTick(engine);
+        dismissWasmBootMessageOnFirstTick(engine, () => errors.size > 0);
       })().catch((err) => {
         sharedWasmBootPromise = null;
-        engine.addScreenMessage('Could not start the viewport. See Console.', {
-          key: WASM_BOOT_MESSAGE_KEY,
-          severity: 'error',
-          duration: 0,
-        });
+        const { message, stack } = describeConsoleError(err);
+        reportError(stage, stack?.includes(message) ? stack : [message, stack].filter(Boolean).join('\n'));
         console.error('[NativeWasmViewport]', err);
       });
     } else {

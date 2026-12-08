@@ -4,12 +4,12 @@
 
 use crate::lfp_style::KeepStandardMaterial;
 use bevy::{
-    pbr::{NotShadowCaster, NotShadowReceiver},
+    asset::RenderAssetUsages,
+    camera::visibility::RenderLayers,
+    light::{NotShadowCaster, NotShadowReceiver},
+    mesh::PrimitiveTopology,
     prelude::*,
-    render::{
-        render_asset::RenderAssetUsages, render_resource::PrimitiveTopology, view::RenderLayers,
-    },
-    transform::TransformSystem,
+    transform::TransformSystems,
 };
 use dojo_schema::{EntityTransformDoc, GizmoModeDoc, GizmoSpaceDoc};
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -834,7 +834,7 @@ impl Plugin for DojoGizmoPlugin {
             .init_resource::<GizmoVisualEntities>()
             .add_systems(
                 PostUpdate,
-                sync_gizmo_visuals.before(TransformSystem::TransformPropagate),
+                sync_gizmo_visuals.before(TransformSystems::Propagate),
             );
     }
 }
@@ -1259,7 +1259,7 @@ fn update_parts_style_and_cull(
             .get(&part.material)
             .is_some_and(|mat| mat.base_color != color)
         {
-            if let Some(mat) = std_mats.get_mut(&part.material) {
+            if let Some(mut mat) = std_mats.get_mut(&part.material) {
                 mat.base_color = color;
             }
         }
@@ -1420,7 +1420,7 @@ mod tests {
         let cam_pos = Vec3::new(0.0, 2.0, 6.0);
         let cam_tr = Transform::from_translation(cam_pos).looking_at(Vec3::ZERO, Vec3::Y);
         let proj = Mat4::perspective_infinite_reverse_rh(48.0_f32.to_radians(), 16.0 / 9.0, 0.1);
-        let view = cam_tr.compute_matrix().inverse();
+        let view = cam_tr.to_matrix().inverse();
         let vp = proj * view;
         let snap = GizmoHitSnapshot {
             visible: true,

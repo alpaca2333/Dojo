@@ -1,13 +1,11 @@
 //! One dynamic mesh for an additive billboard emitter. Geometry is relative to the emitter
 //! so the transparent sort can use its position. Particle style travels with the vertices.
 use bevy::{
+    asset::RenderAssetUsages,
+    camera::primitives::Aabb,
+    mesh::{Indices, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
-    render::{
-        mesh::{Indices, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues},
-        primitives::Aabb,
-        render_asset::RenderAssetUsages,
-        render_resource::VertexFormat,
-    },
+    render::render_resource::VertexFormat,
 };
 
 use crate::VfxUberUniform;

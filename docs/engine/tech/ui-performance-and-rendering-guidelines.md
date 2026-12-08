@@ -59,7 +59,8 @@
 - **方案**：浏览器宿主在聚焦和失焦两种状态都设置 `UpdateMode::Continuous`，让 Web winit 通过 `requestAnimationFrame` 请求下一次重绘，遵循浏览器的后台标签页调度。这不抢占 DOM 焦点，不强制 60 Hz，也不修改阴影、分辨率或原生播放器的调度。
 - **验证**：Chromium 以离屏 WebGPU 目标验证帧调度：页面 rAF 约 60 Hz 时，显式触发画布失焦，改动前约 56 次/秒获取帧纹理，改动后约 60 次/秒且不再创建 Winit 帧定时器。此测试不测 iPad 实屏呈现或 GPU 帧成本。
 
-- **Web 全局鼠标输入**：焦点和鼠标位置是两件事。点击视口后画布可一直持有焦点，winit 默认的 `DeviceEvents::WhenFocused` 会把整个页面（包括 Details 等面板）的鼠标移动转换成原始设备事件。Web 相机和玩法都使用 DOM 桥接，不使用这条原始输入；`dojo-web` 在启动事件循环前设置 `DeviceEvents::Never`，不拦截 DOM 冒泡，也不禁用画布自身的窗口事件或原生播放器输入。
+- **Web 全局鼠标输入**：焦点和鼠标位置是两件事。点击视口后画布可一直持有焦点，winit 默认的 `DeviceEvents::WhenFocused` 会把整个页面（包括 Details 等面板）的鼠标移动转换成原始设备事件。Web 相机和玩法都使用 DOM 桥接，不使用这条原始输入；0.15 宿主在启动事件循环前设置 `DeviceEvents::Never`，不拦截 DOM 冒泡，也不禁用画布自身的窗口事件或原生播放器输入。
+- **0.20 迁移限制**：`WinitPlugin` 现在将事件循环封装在 runner 中，不再提供可设置此选项的 `EventLoop` 资源。连续重绘与 DOM 输入保留；下述原始鼠标回调减负是 0.15 的结果，不能当作 0.20 保证。
 - **验证边界**：动画资产预热后，保持画布焦点、无按键在 Details 内移动约 2.7 秒，两轮全局 winit 移动回调累计用时从 24–26 ms 降至 1–2 ms，不再读取合并采样。画布内左键环绕仍发送相机命令。60 Hz Chromium 离屏测试的帧间隔 p99 前后均约 16.8 ms；该结果验证的是多余输入处理已移除，不是实屏掉帧已消失。
 
 ### 2.7 遥测采样与 React 快照发布分离（`DojoEngine.ts`）
@@ -82,9 +83,9 @@
   3. **空帧 ECS 脏标记扩散与双相机聚类翻倍**：`reconcile_active_viewport_cameras` 每帧无条件写 `Camera.is_active` / `Transform` / `Projection`，`sync_gizmo_visuals` 每帧发 `commands.entity().insert()`；同时 `DojoEditOverlayCamera`（仅渲染无光照 Gizmo 与 2D 图标）未禁用 `ClusterConfig::None`，导致每帧为两台相机各跑一遍完整 PBR 4096-cluster 灯光聚类。
   4. **React 顶层订阅随 `fps` / `frameTimeMs` 抖动级联重绘**：`DojoEngine.tick()` 中 `frameTimeMs` 随浮点 FPS 持续抖动，打破 `snapshotsShallowEqual`，导致静止态仍周期性触发 `App` → `WorldEditorCore` → `DojoDockWorkspace` 全树重渲染（单次 11~16 ms）。
 - **方案**：
-  - **全模式粒子合批与 GPU 时钟**：`vfx_uber.wgsl` / `lightning_arc.wgsl` / `lightning_flare.wgsl` 改用 Bevy 内置 `globals.time`（`params0.x < -0.5` 时走 GPU 时钟，暂停/Seek 时仍传显式 `local_time`），消除运行态仅因时间推进触发的材质写入。`BillboardBatch` 扩展支持全部混合模式与屏幕空间折射（非 Additive 按相机距离从后往前排序）；新增 `MeshBatch`（`crates/dojo-render/src/vfx_particle_batch.rs`）复用同一 `DOJO_VFX_BILLBOARD_BATCH` 顶点属性路径合批小型网格粒子（`windCrescent` 模板由 `36×4` 精简为 `20×2` 保持视觉一致同时减少 3× 顶点上传量）。未合批回退路径与 `Lightning` 采用约等脏检查 + 60 Hz 节流 + `Query` 差分更新。
+  - **全模式粒子合批与 GPU 时钟**：`vfx_uber.wesl` / `lightning_arc.wesl` / `lightning_flare.wesl` 改用 Bevy 内置 `globals.time`（`params0.x < -0.5` 时走 GPU 时钟，暂停/Seek 时仍传显式 `local_time`），消除运行态仅因时间推进触发的材质写入。`BillboardBatch` 扩展支持全部混合模式与屏幕空间折射（非 Additive 按相机距离从后往前排序）；新增 `MeshBatch`（`crates/dojo-render/src/vfx_particle_batch.rs`）复用同一 `DOJO_VFX_BILLBOARD_BATCH` 顶点属性路径合批小型网格粒子（`windCrescent` 模板由 `36×4` 精简为 `20×2` 保持视觉一致同时减少 3× 顶点上传量）。未合批回退路径与 `Lightning` 采用约等脏检查 + 60 Hz 节流 + `Query` 差分更新。
   - **VFX 表达式预编译**：`crates/dojo-vfx-sim/src/expr.rs` 与 `sim.rs` 在实例创建与参数覆盖时一次性将标量曲线、颜色梯度（含线性 HDR 预转换）与更新模块编译为扁平枚举/数组，每帧零 JSON 遍历与零 `powf`。
-  - **相机与 Gizmo 零脏写**：`DojoEditOverlayCamera` 挂载 `ClusterConfig::None`；`reconcile_active_viewport_cameras` 与 `sync_gizmo_visuals` 改为值比对后按需写入。
+  - **相机与 Gizmo 零脏写**：`DojoEditOverlayCamera` 使用最小聚类配置（0.15 为 `None`；0.20 使用 `Single`，避免 GPU 聚类通道创建零尺寸纹理）；`reconcile_active_viewport_cameras` 与 `sync_gizmo_visuals` 改为值比对后按需写入。
   - **FPS 独立叶子订阅**：`DojoEngine` 新增 `subscribeFps` / `getFps`（≤4 Hz 且仅整数变化时推送），`snapshotsShallowEqual` 忽略 `fps` 抖动且 `frameTimeMs` 仅首帧写入；`ViewportPanel` 用 `React.memo` 叶子组件 `<ViewportFpsBadge>` 承载。
 - **验证（160 Hz 实屏 Chrome CDP 100 μs 采样，Playground 场景，`--dev` WASM 同口径对比）**：
   - `prepare_assets::<PreparedMaterial<VfxUberMaterial>>`：**3,597 ms → ~0 ms（-100%）**；`eval_color_expr`：**314 ms → 1.7 ms（-99.5%）**；集群灯光耗时下降 **34%**；静止态 `App`/`WorldEditorCore` React 重绘降至 **0 ms**。
@@ -107,6 +108,12 @@
 ### 2.12 iPad 无远程调试时的同机对照
 
 动画与 VFX 编辑器复用 WASM 画布，但预览内容与时间轴不同。在两个编辑器分别点击视口的 FPS 数字，按提示在 Details 中进行静止 / 无键移动 / 恢复采样。只在采样期间监听页面指针事件和 rAF，不在每帧更新诊断 DOM，也不上传数据。比较同一设备两种模式的页面帧间隔 p99 和引擎 HUD 帧率；事件数用于确认实际输入。它不能测 GPU 呈现时间或替代 Safari Timelines，不应单凭平台差异判定 GPU 或时间轴是根因。
+
+### 2.13 选中描边的像素工作量
+
+- **问题**：选中后，描边合成对整个视口做中心和 12 邻域采样，即使物体只占几个像素。蒙版又继承了场景的 4× MSAA，每个采样点最多读取 4 个深度样本。在高分辨率下，单个小物体也会触发接近全屏的多次读取和混合。
+- **方案**：独立蒙版改为原分辨率、单采样，不改场景 MSAA。用选中静态网格的 AABB 投影并求并集，裁剪合成范围，同时给约 2 像素宽的描边留出保守边距。蒙皮、Morph、无可靠 AABB 或包围盒跨相机平面时保留全视口，以免误裁。没有边缘的片元不写颜色。前景叠放顺序和无选中时跳过通道的行为不变。
+- **验证**：预热的 960×540 Chromium/SwiftShader 测试中，小盒子的合成覆盖从 518,400 降到 4,092 像素/帧（−99.2%），深度蒙版 4× → 1×；选中后无逐帧纹理重建。用同一测试记录选中/未选中的帧间隔 p99，但软件渲染的绝对时间受宿主负载影响，不代表实机帧率；应在报告掉帧的设备上按 §2.8 的口径复测。
 
 ## 3. 取舍与原因
 

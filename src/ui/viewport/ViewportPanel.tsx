@@ -437,43 +437,45 @@ export function ViewportPanel({
         </div>
       )}
 
-      <div
-        ref={hostRef}
-        className={`dojo-viewport-canvas-host${touchEnabled ? ' editor-touch' : isPieViewport ? ' pie-touch' : ''}`}
-        {...touchHandlers}
-        onPointerDown={handleCanvasPointerDown}
-        onPointerUp={(e) => {
-          if (hostRef.current && !didUseCameraFlight(e.nativeEvent)) {
-            onCanvasPointerUp?.(e, hostRef.current);
-          }
-        }}
-        onDragOver={onCanvasDragOver}
-        onDrop={(e) => {
-          if (hostRef.current) {
-            onCanvasDrop?.(e, hostRef.current);
-          }
-        }}
-      >
-        <ScreenMessageOverlay engine={engine} />
-        {!chromeless && isPieViewport && (
-          <PieTouchControls
-            key={snap.activeSceneSessionId}
-            engine={engine}
-            hostRef={hostRef}
-            targetLock={snap.rotationMode === 'strafe'}
-          />
-        )}
-        {!chromeless &&
-          (isPieViewport || (mode === 'playground' && effectiveActive)) &&
-          snap.debugFlags.showMMChooserDebug &&
-          snap.animMode === 'motion_matching' && (
-            <CharacterChooserDebugOverlay
+      <div className="dojo-viewport-stage">
+        <div
+          ref={hostRef}
+          className={`dojo-viewport-canvas-host${touchEnabled ? ' editor-touch' : isPieViewport ? ' pie-touch' : ''}`}
+          {...touchHandlers}
+          onPointerDown={handleCanvasPointerDown}
+          onPointerUp={(e) => {
+            if (hostRef.current && !didUseCameraFlight(e.nativeEvent)) {
+              onCanvasPointerUp?.(e, hostRef.current);
+            }
+          }}
+          onDragOver={onCanvasDragOver}
+          onDrop={(e) => {
+            if (hostRef.current) {
+              onCanvasDrop?.(e, hostRef.current);
+            }
+          }}
+        >
+          {!chromeless && isPieViewport && (
+            <PieTouchControls
+              key={snap.activeSceneSessionId}
               engine={engine}
-              mm={snap.motionMatching}
-              active={effectiveActive}
-              rotationMode={snap.rotationMode}
+              hostRef={hostRef}
+              targetLock={snap.rotationMode === 'strafe'}
             />
           )}
+          {!chromeless &&
+            (isPieViewport || (mode === 'playground' && effectiveActive)) &&
+            snap.debugFlags.showMMChooserDebug &&
+            snap.animMode === 'motion_matching' && (
+              <CharacterChooserDebugOverlay
+                engine={engine}
+                mm={snap.motionMatching}
+                active={effectiveActive}
+                rotationMode={snap.rotationMode}
+              />
+            )}
+        </div>
+        <ScreenMessageOverlay engine={engine} />
       </div>
     </div>
   );

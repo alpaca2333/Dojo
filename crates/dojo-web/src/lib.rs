@@ -1,18 +1,21 @@
 //! Browser WASM entry point (`wasm-bindgen`) mounting Dojo's Rust/Bevy kernel into React `<canvas>`.
 
 #[cfg(target_arch = "wasm32")]
+mod diagnostics;
+
+#[cfg(target_arch = "wasm32")]
 mod web_app {
     use bevy::{
         asset::{AssetMetaCheck, AssetPlugin},
         prelude::*,
         window::WindowResolution,
-        winit::{UpdateMode, WakeUp, WinitSettings},
+        winit::{UpdateMode, WinitSettings},
     };
     use dojo_anim::DanimClip;
     use dojo_runtime::{
         hit_test_gizmo, AssetPreviewWorld, DojoRuntimeConfig, DojoRuntimePlugin, GizmoHitSnapshot,
-        MotionAssetBank, PrefabDocCache, RuntimeCommandQueue, RuntimeEventQueue,
-        RuntimeGizmoState, TelemetryBuffer, VfxRenderSystemState, WebInputState,
+        MotionAssetBank, PrefabDocCache, RuntimeCommandQueue, RuntimeEventQueue, RuntimeGizmoState,
+        TelemetryBuffer, VfxRenderSystemState, WebInputState,
     };
     use dojo_schema::{
         RuntimeCommand, RuntimeEvent, SceneDocument, ViewportInputFrame, TELEMETRY_SLOT_COUNT,
@@ -22,7 +25,6 @@ mod web_app {
     use std::collections::{HashMap, VecDeque};
     use std::sync::Arc;
     use wasm_bindgen::prelude::*;
-    use winit::event_loop::{DeviceEvents, EventLoop};
 
     thread_local! {
         static INBOUND_COMMANDS: RefCell<VecDeque<RuntimeCommand>> = const { RefCell::new(VecDeque::new()) };
@@ -85,7 +87,8 @@ mod web_app {
         let clip = DanimClip::decode(bytes)
             .map_err(|e| JsValue::from_str(&format!("Invalid .danim '{rel_path}': {e}")))?;
         INBOUND_DANIM.with(|cell| {
-            cell.borrow_mut().push((rel_path.to_string(), Arc::new(clip)));
+            cell.borrow_mut()
+                .push((rel_path.to_string(), Arc::new(clip)));
         });
         Ok(())
     }
@@ -93,7 +96,8 @@ mod web_app {
     #[wasm_bindgen]
     pub fn dojo_wasm_register_mm_chooser(rel_path: &str, json: &str) -> Result<(), JsValue> {
         INBOUND_MM_CHOOSERS.with(|cell| {
-            cell.borrow_mut().push((rel_path.to_string(), json.to_string()));
+            cell.borrow_mut()
+                .push((rel_path.to_string(), json.to_string()));
         });
         Ok(())
     }
@@ -101,7 +105,8 @@ mod web_app {
     #[wasm_bindgen]
     pub fn dojo_wasm_register_mm_database(rel_path: &str, json: &str) -> Result<(), JsValue> {
         INBOUND_MM_DATABASES.with(|cell| {
-            cell.borrow_mut().push((rel_path.to_string(), json.to_string()));
+            cell.borrow_mut()
+                .push((rel_path.to_string(), json.to_string()));
         });
         Ok(())
     }
@@ -109,7 +114,8 @@ mod web_app {
     #[wasm_bindgen]
     pub fn dojo_wasm_register_mm_norm_set(rel_path: &str, json: &str) -> Result<(), JsValue> {
         INBOUND_MM_NORM_SETS.with(|cell| {
-            cell.borrow_mut().push((rel_path.to_string(), json.to_string()));
+            cell.borrow_mut()
+                .push((rel_path.to_string(), json.to_string()));
         });
         Ok(())
     }
@@ -117,7 +123,8 @@ mod web_app {
     #[wasm_bindgen]
     pub fn dojo_wasm_register_mm_schema(rel_path: &str, json: &str) -> Result<(), JsValue> {
         INBOUND_MM_SCHEMAS.with(|cell| {
-            cell.borrow_mut().push((rel_path.to_string(), json.to_string()));
+            cell.borrow_mut()
+                .push((rel_path.to_string(), json.to_string()));
         });
         Ok(())
     }
@@ -188,9 +195,35 @@ mod web_app {
         });
     }
 
+    // PbrPlugin registers these embedded modules during build. Replace them under their
+    // original paths before yielding to the browser asset tasks, so StandardMaterial,
+    // material extensions and the depth prepass all resolve the same portable bindings.
+    fn install_web_pbr_shaders(app: &mut App) {
+        use bevy::asset::io::embedded::EmbeddedAssetRegistry;
+        use std::path::Path;
+        let registry = app.world().resource::<EmbeddedAssetRegistry>();
+        for (name, source) in [
+            (
+                "pbr_fragment.wesl",
+                include_bytes!("shaders/bevy_pbr/pbr_fragment.wesl").as_slice(),
+            ),
+            (
+                "pbr_prepass.wesl",
+                include_bytes!("shaders/bevy_pbr/pbr_prepass.wesl").as_slice(),
+            ),
+            (
+                "pbr_prepass_functions.wesl",
+                include_bytes!("shaders/bevy_pbr/pbr_prepass_functions.wesl").as_slice(),
+            ),
+        ] {
+            let path = Path::new("bevy_pbr/render").join(name);
+            registry.insert_asset(path.clone(), &path, source);
+        }
+    }
+
     #[wasm_bindgen]
     pub fn dojo_wasm_start(canvas_selector: &str, assets_base_url: &str) {
-        console_error_panic_hook::set_once();
+        crate::diagnostics::install_panic_hook();
 
         let selector = canvas_selector.to_string();
         let trimmed_root = assets_base_url.trim().trim_end_matches('/');
@@ -209,10 +242,14 @@ mod web_app {
         });
         app.add_plugins(
             DefaultPlugins
+                .set(bevy::log::LogPlugin {
+                    custom_layer: crate::diagnostics::log_layer,
+                    ..default()
+                })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         canvas: Some(selector),
-                        resolution: WindowResolution::new(960.0, 540.0),
+                        resolution: WindowResolution::new(960, 540),
                         fit_canvas_to_parent: false,
                         prevent_default_event_handling: false,
                         ..default()
@@ -225,6 +262,7 @@ mod web_app {
                     ..default()
                 }),
         )
+        .add_plugins(install_web_pbr_shaders)
         .add_plugins(DojoRuntimePlugin {
             config: DojoRuntimeConfig {
                 accept_native_camera_input: false,
@@ -237,13 +275,6 @@ mod web_app {
         })
         .add_systems(First, pump_js_bridge_inbound)
         .add_systems(Last, pump_js_bridge_outbound);
-
-        // Web camera and gameplay input arrive via the DOM bridge. With the default
-        // WhenFocused policy, even pointer moves over React panels become raw device
-        // events while the canvas retains focus. Keep canvas/window events intact.
-        app.world()
-            .non_send_resource::<EventLoop<WakeUp>>()
-            .listen_device_events(DeviceEvents::Never);
 
         OUTBOUND_EVENTS.with(|cell| {
             cell.borrow_mut().push_back(RuntimeEvent::Ready {
@@ -334,7 +365,7 @@ mod web_app {
         });
         PENDING_RESIZE.with(|cell| {
             if let Some((w, h)) = cell.borrow_mut().take() {
-                if let Ok(mut win) = windows.get_single_mut() {
+                if let Ok(mut win) = windows.single_mut() {
                     win.resolution.set(w, h);
                 }
             }

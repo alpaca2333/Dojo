@@ -1,0 +1,40 @@
+# Bevy 0.20：双端渲染内核迁移
+
+**状态：已在浏览器 WebGPU 与原生 Vulkan 软件适配器验证；观察到 GPU 资源创建次数回归，见下表。** 工作区从 Bevy 0.15.3 / wgpu 23 迁移至 Bevy 0.20.1 / wgpu 30。目标是让同一套渲染代码继续承载 WebGPU 编辑器和原生播放器，而不是替换 Dojo 的场景格式、动画管线或 React 编辑器。工作区的 `glam` 与 `bevy_math` 对齐，使动画、物理和渲染之间继续直接交换数学类型。
+
+## 需要保持的行为
+
+- **材质与特效**：旧版 Bevy shader 的 `#import` 不能作为 0.20 的纯 WGSL 加载。使用 WESL 模块，并通过 `constants::MATERIAL_BIND_GROUP` 获取材质绑定组编号。VFX 专用顶点 shader 的句柄与 WESL 导入名必须指向同一份 shader；网格和 billboard 两种管线都要验证。采样器的 WebGPU 特性检查仍按设备缓存，不因改用 `BindGroupBuilder` 而退回每帧枚举设备特性。
+- **相机与折射**：HDR 与屏幕空间透射在 0.20 是独立相机组件。保留编辑视口的深度预通道、HDR、透射和 Bloom，否则编译虽然可能通过，折射或发光的材质仍会显示错误。
+- **场景与描边**：glTF 场景资产使用 `WorldAsset` / `WorldAssetRoot`。选中描边须在动画模型异步加载后仍跟随其轮廓，仅在编辑相机显示，且不被场景前景遮挡、不盖过 Gizmo。不可用禁用描边或替换成包围盒来通过编译。
+
+## iPad WebGPU 的 PBR 着色器兼容性
+
+iPad 实机可以创建 WebGPU 设备、实例化 WASM 并加载 Playground，但在 `pbr_opaque_mesh_pipeline` 编译时报 `'texture_2d<f32>' cannot be used as the type of a 'let'`。Bevy 0.20.1 的 PBR 模块将纹理和采样器绑定赋给局部 `let` 再采样；桌面 Chromium 的成功结果不能覆盖该编译器差异。
+
+`dojo-web` 在启动时覆盖 Bevy 内嵌的 `pbr_fragment`、`pbr_prepass`、`pbr_prepass_functions` 三个 WESL 模块，WebGPU 的非 bindless 材质直接将原绑定传给采样函数。保留 Bevy 模块路径、采样方式和管线布局，不改原生宿主或浏览器 GPU API。覆盖文件取自 `bevy_pbr 0.20.1`；升级时必须对照上游三份源文件重新核对，在 iPad 上验证常规材质、蒙皮材质与选中描边后再决定是否移除覆盖。
+
+修复后的 release 包通过桌面 WebGPU 的 Playground 与两轮 Play/Stop；实际创建的 46 个 shader 模块中检查到 4 个引用 PBR 基色纹理的模块，未再出现该绑定别名。iPad 修复效果须单独回测。
+
+## 验收方法
+
+`cargo tree --locked -p dojo-web --target wasm32-unknown-unknown -i bevy` 与 `cargo tree --locked -p dojo-player -i bevy` 检查两个宿主的实际依赖。`npm run verify:scene` 包含无头原生内核与多轮 PIE 验证，但**不会**编译原生播放器或证明材质可绘制。另需构建 release WASM、构建播放器，在两个宿主加载项目资产，检查模型、LFP 材质、VFX 和适用的编辑态描边。
+
+性能比较须使用相同的浏览器、图形适配器、场景、视口尺寸、构建配置和采样窗口；等待资源完成加载并预热，记录帧间隔 p99 及 `createBuffer`、`createBindGroup`、`createTexture` 计数。没有实际渲染帧的采样作废，不能用 0 FPS 页面的 rAF 当基线。软件适配器数据不可外推到真机。
+
+## 实测记录
+
+从 `b0438f6`（0.15.3）和迁移工作树（0.20.1）分别用相同工具链 `cargo build --locked --release` + `wasm-bindgen 0.2.130 --target web` 生成对照包，两边均未运行 Binaryen。复用相同 Vite 页面和 Chrome 156.0.8078.79 / SwiftShader，每次使用新的浏览器上下文。Playground 编辑态、页面 900×600、画布宿主 462×166、DPR 1；至少 60 次 `getCurrentTexture` 后采集 180 个 rAF 间隔。
+
+| Bevy | 帧间隔 p99 | createBuffer | createBindGroup | createTexture | getCurrentTexture |
+|---|---:|---:|---:|---:|---:|
+| 0.15.3 | 500 ms | 1272 | 6335 | 9 | 181 |
+| 0.20.1 | 400 ms | 1855 | 7982 | 9 | 181 |
+
+**观测到资源创建回归**：相同呈现次数下，buffer 增加 46%，bind group 增加 26%，texture 不变。这些是设备创建调用总量，不是存活资源数或泄漏证明。软件适配器上的 p99 单次未变差，但共享主机负载不恒定，不能据此认定真机帧率提升。
+
+原生 release 播放器在 Xvfb / Mesa 22.3.6 lavapipe（Vulkan）运行 `--assets <仓库绝对路径>/assets --scene scenes/Playground.dscene.json --exit-after-frames 100`，完成 100 帧并正常退出。实际画面显示角色、场景、粒子；日志确认替换了蒙皮网格的 LFP 材质并绑定了 93 骨骼。WebGPU 编辑器显示同一场景，选中 `player_spawn` 时实际呈现黄色角色轮廓，取消选择后完成两轮 Play/Stop。两端均未以硬件 GPU 验证。
+
+**描边调度**：保留单采样深度蒙版与静态网格的投影 AABB 裁剪。蒙版视图必须在 `ExtractCommands` 之后、`PrepareAssets` 之前提交；放到 `CreateViews` 虽能编译，但会错过 0.20 的预通道特化，产生空蒙版。复合阶段在编辑相机色调映射之后、Gizmo 相机之前执行。
+
+迁移前保留的编辑器 WASM（SHA-256 `656502b06d6c612f0aa662069736df375491ccc0bb605ae6cce30e56bb6c0b56`）在 Chrome 156.0.8078.79 / SwiftShader 下做过一次 Playground 静止采样：页面 900×600、DPR 1、画布宿主 462×166，至少获取 50 次帧纹理后采集 180 个 rAF 间隔。结果 p99 为 300 ms，`createBuffer` / `createBindGroup` / `createTexture` 分别为 1272 / 6335 / 9 次。这是旧产物的软件渲染观测，未核实其 release 构建配置；不能把它与不同配置的新包比较来判断回归。

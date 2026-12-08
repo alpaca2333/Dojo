@@ -1,12 +1,8 @@
-#import bevy_pbr::{
-    mesh_view_bindings::{globals, view, view_transmission_texture, view_transmission_sampler},
-    prepass_utils::prepass_depth,
-}
-#ifdef DOJO_VFX_BILLBOARD_BATCH
-#import dojo_render::vfx_billboard::BillboardOutput as VfxVertexOutput
-#else
-#import bevy_pbr::forward_io::VertexOutput as VfxVertexOutput
-#endif
+import bevy_pbr::render::mesh_view_bindings::{globals, view};
+@if(VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
+@if(DEPTH_PREPASS) import bevy_pbr::prepass::utils::prepass_depth;
+@if(DOJO_VFX_BILLBOARD_BATCH) import dojo_render::shaders::vfx_billboard::BillboardOutput as VfxVertexOutput;
+@if(!DOJO_VFX_BILLBOARD_BATCH) import bevy_pbr::render::forward_io::VertexOutput as VfxVertexOutput;
 
 struct VfxUberUniform {
     base_color: vec4<f32>,
@@ -41,22 +37,22 @@ struct VfxUberUniform {
     uv_flip_custom: vec4<f32>,
 };
 
-@group(2) @binding(0)
+@group(constants::MATERIAL_BIND_GROUP) @binding(0)
 var<uniform> vfx: VfxUberUniform;
 
-@group(2) @binding(1)
+@group(constants::MATERIAL_BIND_GROUP) @binding(1)
 var main_tex: texture_2d<f32>;
-@group(2) @binding(2)
+@group(constants::MATERIAL_BIND_GROUP) @binding(2)
 var main_sampler: sampler;
 
-@group(2) @binding(3)
+@group(constants::MATERIAL_BIND_GROUP) @binding(3)
 var dissolve_tex: texture_2d<f32>;
-@group(2) @binding(4)
+@group(constants::MATERIAL_BIND_GROUP) @binding(4)
 var dissolve_sampler: sampler;
 
-@group(2) @binding(5)
+@group(constants::MATERIAL_BIND_GROUP) @binding(5)
 var distortion_tex: texture_2d<f32>;
-@group(2) @binding(6)
+@group(constants::MATERIAL_BIND_GROUP) @binding(6)
 var distortion_sampler: sampler;
 
 const PI: f32 = 3.14159265359;
@@ -89,23 +85,22 @@ fn linearize_reverse_z(ndc_z: f32) -> f32 {
 fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
     let time = select(vfx.params0.x, globals.time, vfx.params0.x < -0.5);
     let hdr_boost = vfx.params0.y;
-#ifdef DOJO_VFX_BILLBOARD_BATCH
-    let base_color = in.color;
-    let opacity = in.style.x;
-    let dissolve_progress = in.style.y;
-    let center_erode = in.style.z;
-    let subtract_threshold = in.style.w;
-    let uv_shift = in.custom_uv.xy;
-    let distortion_strength = in.custom_uv.z;
-#else
-    let base_color = vfx.base_color;
-    let opacity = vfx.params0.z;
-    let dissolve_progress = vfx.dissolve.x;
-    let center_erode = vfx.stylized.x;
-    let subtract_threshold = vfx.stylized2.x;
-    let uv_shift = vfx.uv_flip_custom.zw;
-    let distortion_strength = vfx.distortion_refraction.x;
-#endif
+    var base_color = vfx.base_color;
+    var opacity = vfx.params0.z;
+    var dissolve_progress = vfx.dissolve.x;
+    var center_erode = vfx.stylized.x;
+    var subtract_threshold = vfx.stylized2.x;
+    var uv_shift = vfx.uv_flip_custom.zw;
+    var distortion_strength = vfx.distortion_refraction.x;
+    @if(DOJO_VFX_BILLBOARD_BATCH) {
+        base_color = in.color;
+        opacity = in.style.x;
+        dissolve_progress = in.style.y;
+        center_erode = in.style.z;
+        subtract_threshold = in.style.w;
+        uv_shift = in.custom_uv.xy;
+        distortion_strength = in.custom_uv.z;
+    }
     let posterize_steps = vfx.params0.w;
     let intensity = max(vfx.distortion_refraction.w, 0.0);
     let blend_code = u32(vfx.stylized.z + 0.5);
@@ -118,14 +113,12 @@ fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
     let use_subtract_mask = (flags & 32u) != 0u;
 
     var base_uv = in.uv;
-#ifndef DOJO_VFX_BILLBOARD_BATCH
-    if (vfx.uv_flip_custom.x < -0.5) {
+    @if(!DOJO_VFX_BILLBOARD_BATCH) if (vfx.uv_flip_custom.x < -0.5) {
         base_uv.x = 1.0 - base_uv.x;
     }
-    if (vfx.uv_flip_custom.y < -0.5) {
+    @if(!DOJO_VFX_BILLBOARD_BATCH) if (vfx.uv_flip_custom.y < -0.5) {
         base_uv.y = 1.0 - base_uv.y;
     }
-#endif
     if (vfx.uv_extra.w > 0.5) {
         base_uv = to_polar_uv(base_uv);
     }
@@ -228,7 +221,7 @@ fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
     // Native DepthPrepass soft particles & ground/model intersection glow
     let soft_range = vfx.depth_fresnel.x;
     let inter_width = vfx.depth_fresnel.y;
-    if (soft_range > 0.001 || inter_width > 0.001) {
+    @if(DEPTH_PREPASS) if (soft_range > 0.001 || inter_width > 0.001) {
         let scene_ndc_z = prepass_depth(in.position, 0u);
         let scene_lin = linearize_reverse_z(scene_ndc_z);
         let frag_lin = linearize_reverse_z(in.position.z);
@@ -246,7 +239,7 @@ fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
     rgb *= intensity;
 
     // Screen-space heat/energy refraction (UE M_Refraction via Bevy Transmissive3d view_transmission_texture)
-    if (use_refraction && vfx.distortion_refraction.y > 0.0001) {
+    @if(VIEW_TRANSMISSION_TEXTURE) if (use_refraction && vfx.distortion_refraction.y > 0.0001) {
         if (alpha < 0.003) {
             discard;
         }

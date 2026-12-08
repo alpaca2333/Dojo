@@ -1,14 +1,13 @@
 #![allow(dead_code)]
 use bevy::{
+    mesh::MeshVertexBufferLayoutRef,
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
-    render::{
-        mesh::MeshVertexBufferLayoutRef,
-        render_resource::{
-            AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState,
-            RenderPipelineDescriptor, ShaderRef, ShaderType, SpecializedMeshPipelineError,
-        },
+    render::render_resource::{
+        AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState,
+        RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
     },
+    shader::ShaderRef,
 };
 
 /// Uniform block for `LightningArcMaterial` (1:1 port of `LightningEffect.ts` `RIBBON_VERT`/`RIBBON_FRAG`).
@@ -45,11 +44,11 @@ pub struct LightningArcMaterial {
 
 impl Material for LightningArcMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://dojo_render/shaders/lightning_arc.wgsl".into()
+        "embedded://dojo_render/shaders/lightning_arc.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://dojo_render/shaders/lightning_arc.wgsl".into()
+        Self::vertex_shader()
     }
 
     fn alpha_mode(&self) -> AlphaMode {
@@ -57,7 +56,7 @@ impl Material for LightningArcMaterial {
     }
 
     fn specialize(
-        _pipeline: &MaterialPipeline<Self>,
+        _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
         _key: MaterialPipelineKey<Self>,
@@ -71,7 +70,7 @@ impl Material for LightningArcMaterial {
         descriptor.vertex.buffers = vec![vertex_layout];
         descriptor.primitive.cull_mode = None;
         if let Some(ref mut ds) = descriptor.depth_stencil {
-            ds.depth_write_enabled = false;
+            ds.depth_write_enabled = Some(false);
         }
         if let Some(ref mut frag) = descriptor.fragment {
             for target in frag.targets.iter_mut().flatten() {
@@ -127,11 +126,11 @@ pub struct LightningFlareMaterial {
 
 impl Material for LightningFlareMaterial {
     fn vertex_shader() -> ShaderRef {
-        "embedded://dojo_render/shaders/lightning_flare.wgsl".into()
+        "embedded://dojo_render/shaders/lightning_flare.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://dojo_render/shaders/lightning_flare.wgsl".into()
+        Self::vertex_shader()
     }
 
     fn alpha_mode(&self) -> AlphaMode {
@@ -139,7 +138,7 @@ impl Material for LightningFlareMaterial {
     }
 
     fn specialize(
-        _pipeline: &MaterialPipeline<Self>,
+        _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
         _key: MaterialPipelineKey<Self>,
@@ -152,7 +151,7 @@ impl Material for LightningFlareMaterial {
         descriptor.vertex.buffers = vec![vertex_layout];
         descriptor.primitive.cull_mode = None;
         if let Some(ref mut ds) = descriptor.depth_stencil {
-            ds.depth_write_enabled = false;
+            ds.depth_write_enabled = Some(false);
         }
         if let Some(ref mut frag) = descriptor.fragment {
             for target in frag.targets.iter_mut().flatten() {
@@ -180,13 +179,13 @@ impl Plugin for LightningMaterialPlugin {
     fn build(&self, app: &mut App) {
         crate::register_embedded_shader(
             app,
-            "shaders/lightning_arc.wgsl",
-            include_bytes!("shaders/lightning_arc.wgsl"),
+            "shaders/lightning_arc.wesl",
+            include_bytes!("shaders/lightning_arc.wesl"),
         );
         crate::register_embedded_shader(
             app,
-            "shaders/lightning_flare.wgsl",
-            include_bytes!("shaders/lightning_flare.wgsl"),
+            "shaders/lightning_flare.wesl",
+            include_bytes!("shaders/lightning_flare.wesl"),
         );
         app.add_plugins((
             MaterialPlugin::<LightningArcMaterial>::default(),

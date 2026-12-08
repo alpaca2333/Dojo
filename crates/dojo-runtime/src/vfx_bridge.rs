@@ -3,16 +3,16 @@ use crate::{
     LAYER_EDIT_WORLD, LAYER_PIE_WORLD, LAYER_PREVIEW_WORLD,
 };
 use bevy::{
-    ecs::system::SystemParam,
-    pbr::NotShadowCaster,
-    prelude::*,
-    render::{
-        camera::Exposure,
-        mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+    asset::RenderAssetUsages,
+    camera::{
         primitives::Aabb,
-        render_asset::RenderAssetUsages,
-        view::{NoFrustumCulling, RenderLayers},
+        visibility::{NoFrustumCulling, RenderLayers},
+        Exposure,
     },
+    ecs::system::SystemParam,
+    light::NotShadowCaster,
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+    prelude::*,
 };
 use dojo_anim::FiredNotifyEvent;
 use dojo_render::vfx_particle_batch::{
@@ -30,8 +30,8 @@ use dojo_schema::{
     TELEMETRY_VFX_ACTIVE_PARTICLES,
 };
 use dojo_vfx_sim::{
-    eval_scalar_expr, ParticlePoolSoA, VfxBurstDoc, VfxDocument, VfxInstanceSim, VfxLayerDoc, VfxParamMap, VfxPrng,
-    VfxSpawnDoc, VfxTimingDoc,
+    eval_scalar_expr, ParticlePoolSoA, VfxBurstDoc, VfxDocument, VfxInstanceSim, VfxLayerDoc,
+    VfxParamMap, VfxPrng, VfxSpawnDoc, VfxTimingDoc,
 };
 use glam::Vec3 as GlamVec3;
 use serde_json::{json, Value};
@@ -163,7 +163,10 @@ fn parse_layer_material(mat_val: Option<&Value>, params: &VfxParamMap) -> Parsed
             .and_then(|v| v.as_f64())
             .map(|v| v as f32)
             .unwrap_or(0.0);
-        if let Some(rval) = m.get("refraction").or_else(|| m.get("screenSpaceRefraction")) {
+        if let Some(rval) = m
+            .get("refraction")
+            .or_else(|| m.get("screenSpaceRefraction"))
+        {
             if let Some(b) = rval.as_bool() {
                 if b && refract_strength <= 0.0 {
                     refract_strength = 0.045;
@@ -249,10 +252,7 @@ fn parse_layer_material(mat_val: Option<&Value>, params: &VfxParamMap) -> Parsed
             if let Some(s) = ramp.get("core").and_then(|v| v.as_str()) {
                 uniform.core_color = srgb_hex_to_linear_vec4(s, params, [1.0, 0.96, 1.0]);
             }
-            uniform.params0.y = ramp
-                .get("hdrBoost")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.8) as f32;
+            uniform.params0.y = ramp.get("hdrBoost").and_then(|v| v.as_f64()).unwrap_or(1.8) as f32;
             uniform.params0.w = ramp
                 .get("posterizeSteps")
                 .and_then(|v| v.as_f64())
@@ -283,10 +283,7 @@ fn parse_layer_material(mat_val: Option<&Value>, params: &VfxParamMap) -> Parsed
                 .get("edgeWidth")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.1) as f32;
-            uniform.dissolve.w = diss
-                .get("edgeHdr")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(3.0) as f32;
+            uniform.dissolve.w = diss.get("edgeHdr").and_then(|v| v.as_f64()).unwrap_or(3.0) as f32;
             if let Some(ec) = diss.get("edgeColor").and_then(|v| v.as_str()) {
                 uniform.edge_color = srgb_hex_to_linear_vec4(ec, params, [1.0, 0.94, 0.77]);
             }
@@ -313,7 +310,8 @@ fn parse_layer_material(mat_val: Option<&Value>, params: &VfxParamMap) -> Parsed
             uniform.stylized2.w = so.get("softness").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
         }
         if let Some(fres) = m.get("fresnel") {
-            uniform.depth_fresnel.z = fres.get("power").and_then(|v| v.as_f64()).unwrap_or(2.2) as f32;
+            uniform.depth_fresnel.z =
+                fres.get("power").and_then(|v| v.as_f64()).unwrap_or(2.2) as f32;
             uniform.depth_fresnel.w = fres
                 .get("intensity")
                 .and_then(|v| v.as_f64())
@@ -326,10 +324,8 @@ fn parse_layer_material(mat_val: Option<&Value>, params: &VfxParamMap) -> Parsed
             uniform.depth_fresnel.x = df as f32;
         }
         if let Some(inter) = m.get("intersection") {
-            uniform.depth_fresnel.y = inter
-                .get("width")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.25) as f32;
+            uniform.depth_fresnel.y =
+                inter.get("width").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32;
             let hdr = inter.get("hdr").and_then(|v| v.as_f64()).unwrap_or(2.4) as f32;
             if let Some(ic) = inter.get("color").and_then(|v| v.as_str()) {
                 let c = srgb_hex_to_linear_vec4(ic, params, [0.6, 0.95, 1.0]);
@@ -612,7 +608,7 @@ fn set_vfx_vis_diff(
         if *vis != target {
             *vis = target;
         }
-    } else if let Some(mut ec) = commands.get_entity(entity) {
+    } else if let Ok(mut ec) = commands.get_entity(entity) {
         ec.insert(target);
     }
 }
@@ -635,7 +631,7 @@ fn set_vfx_xform_vis_diff(
         if *vis != target {
             *vis = target;
         }
-    } else if let Some(mut ec) = commands.get_entity(entity) {
+    } else if let Ok(mut ec) = commands.get_entity(entity) {
         ec.insert((next, target));
     }
 }
@@ -1098,7 +1094,10 @@ impl LightningArcVisual {
                     intensity_weight * (1.0 - t).powf(0.65),
                 )
             } else {
-                (0.86 + 0.18 * (std::f32::consts::PI * t).sin(), intensity_weight)
+                (
+                    0.86 + 0.18 * (std::f32::consts::PI * t).sin(),
+                    intensity_weight,
+                )
             };
 
             let w = half_width * width_scale;
@@ -1137,10 +1136,10 @@ impl LightningArcVisual {
         // re-uploading when `boost` actually changes (0 BindGroup rebuilds/frame at steady state).
         if (boost - self.last_boost).abs() > 1e-4 {
             self.last_boost = boost;
-            if let Some(mat) = arc_mats.get_mut(&self.ribbon_mat) {
+            if let Some(mut mat) = arc_mats.get_mut(&self.ribbon_mat) {
                 mat.uniform.core_color.w = boost;
             }
-            if let Some(fmat) = flare_mats.get_mut(&self.flare_mat) {
+            if let Some(mut fmat) = flare_mats.get_mut(&self.flare_mat) {
                 fmat.uniform.core_color.w = boost;
             }
         }
@@ -1185,7 +1184,8 @@ impl LightningArcVisual {
 
         // Stagger dynamic GPU Mesh uploads to 60Hz per arc (avoiding 10 Mesh rebuilds every 160Hz frame)
         self.geo_accum_sec += dt;
-        if self.cached_step_index != -999_999 && self.geo_accum_sec < LIGHTNING_GEO_UPDATE_INTERVAL {
+        if self.cached_step_index != -999_999 && self.geo_accum_sec < LIGHTNING_GEO_UPDATE_INTERVAL
+        {
             return;
         }
         self.geo_accum_sec %= LIGHTNING_GEO_UPDATE_INTERVAL;
@@ -1254,8 +1254,7 @@ impl LightningArcVisual {
             let v_disp = (drift_v + kink_v * 0.58) * disp_scale * env;
             let arch = sin_pi_t * self.spec.arch_height;
 
-            self.main_pts[i] =
-                start + delta * t + arch_dir * arch + right * u_disp + up * v_disp;
+            self.main_pts[i] = start + delta * t + arch_dir * arch + right * u_disp + up * v_disp;
         }
 
         Self::write_strand_into_arrays(
@@ -1295,16 +1294,16 @@ impl LightningArcVisual {
                         );
                 let r = orbit_radius * env * wobble;
 
-                let crackle_u = lightning_smooth_noise_1d(
-                    t * 14.0 + step_index as f32 * 3.7 + t_seed,
-                ) * disp_scale
-                    * 0.2
-                    * env;
-                let crackle_v = lightning_smooth_noise_1d(
-                    t * 14.0 + step_index as f32 * 3.7 + t_seed + 23.1,
-                ) * disp_scale
-                    * 0.2
-                    * env;
+                let crackle_u =
+                    lightning_smooth_noise_1d(t * 14.0 + step_index as f32 * 3.7 + t_seed)
+                        * disp_scale
+                        * 0.2
+                        * env;
+                let crackle_v =
+                    lightning_smooth_noise_1d(t * 14.0 + step_index as f32 * 3.7 + t_seed + 23.1)
+                        * disp_scale
+                        * 0.2
+                        * env;
 
                 self.scratch_pts[i] = base_p
                     + right * (angle.cos() * r + crackle_u)
@@ -1335,12 +1334,11 @@ impl LightningArcVisual {
         for bi in 0..self.spec.branch_count {
             let b_seed = self.spec.seed * 11.3 + branch_step * 7.19 + bi as f32 * 31.7;
             let slot = (bi as f32 + 0.5) / self.spec.branch_count as f32;
-            let attach_t = (0.14 + slot * 0.72 + lightning_hash_signed(b_seed + 1.1) * 0.08)
-                .clamp(0.1, 0.9);
+            let attach_t =
+                (0.14 + slot * 0.72 + lightning_hash_signed(b_seed + 1.1) * 0.08).clamp(0.1, 0.9);
             let attach_p = self.sample_main_point(attach_t);
 
-            let idx_a = ((attach_t * self.spec.segments as f32).floor() as usize)
-                .saturating_sub(1);
+            let idx_a = ((attach_t * self.spec.segments as f32).floor() as usize).saturating_sub(1);
             let idx_b = (idx_a + 2).min(self.spec.segments);
             let local_tan = (self.main_pts[idx_b] - self.main_pts[idx_a]).normalize_or_zero();
 
@@ -1349,7 +1347,7 @@ impl LightningArcVisual {
             let branch_dir = (local_tan
                 + right * (azimuth.cos() * fork_spread)
                 + up * (azimuth.sin() * fork_spread))
-            .normalize_or_zero();
+                .normalize_or_zero();
 
             let branch_right = if branch_dir.y.abs() > 0.92 {
                 Vec3::X.cross(branch_dir).normalize_or_zero()
@@ -1372,10 +1370,9 @@ impl LightningArcVisual {
                     + branch_up * (self.branch_kink_v[i] * kink_scale);
             }
 
-            let branch_fade = smoothstep(0.0, 0.14, branch_frac)
-                * (1.0 - smoothstep(0.72, 1.0, branch_frac));
-            let branch_intensity =
-                (0.32 + lightning_hash01(b_seed + 8.3) * 0.24) * branch_fade;
+            let branch_fade =
+                smoothstep(0.0, 0.14, branch_frac) * (1.0 - smoothstep(0.72, 1.0, branch_frac));
+            let branch_intensity = (0.32 + lightning_hash01(b_seed + 8.3) * 0.24) * branch_fade;
 
             Self::write_strand_into_arrays(
                 self.branch_ranges[bi],
@@ -1392,7 +1389,7 @@ impl LightningArcVisual {
             );
         }
 
-        if let Some(mesh) = meshes.get_mut(&self.ribbon_mesh) {
+        if let Some(mut mesh) = meshes.get_mut(&self.ribbon_mesh) {
             if let Some(VertexAttributeValues::Float32x3(dst)) =
                 mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
             {
@@ -1462,7 +1459,7 @@ impl LightningArcVisual {
             );
         }
 
-        if let Some(fmesh) = meshes.get_mut(&self.flare_mesh) {
+        if let Some(mut fmesh) = meshes.get_mut(&self.flare_mesh) {
             if let Some(VertexAttributeValues::Float32x3(dst)) =
                 fmesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
             {
@@ -1513,7 +1510,16 @@ fn empty_dynamic_mesh() -> Mesh {
     mesh
 }
 
-fn allocate_lightning_ribbon_mesh(spec: &LightningArcSpec) -> (Mesh, usize, usize, StrandRange, Vec<StrandRange>, Vec<StrandRange>) {
+fn allocate_lightning_ribbon_mesh(
+    spec: &LightningArcSpec,
+) -> (
+    Mesh,
+    usize,
+    usize,
+    StrandRange,
+    Vec<StrandRange>,
+    Vec<StrandRange>,
+) {
     let tendril_segments = ((spec.segments as f32 * 0.68).round() as usize).max(16);
     let branch_segments = 12usize;
 
@@ -1725,7 +1731,11 @@ impl VfxRenderSystemState {
                     let scale = comp.prop_f32("scale", 1.0).max(0.05);
                     let intensity = comp.prop_f32("intensity", 1.0).max(0.0);
                     let seed = comp.prop_f32("seed", 1337.0).max(0.0) as u32;
-                    let accent_color = comp.prop_str("accentColor").unwrap_or("").trim().to_string();
+                    let accent_color = comp
+                        .prop_str("accentColor")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
 
                     let (mut doc, using_fallback) = match self.bridge.get_vfx_doc(&vfx_path) {
                         Some(d) => (d.clone(), false),
@@ -1958,7 +1968,9 @@ fn ensure_player_visuals(
             }));
         } else if ldoc.kind == "mesh" {
             let parsed_mat = parse_layer_material(ldoc.effective_material(), &entry.sim.params);
-            let mesh_uri = ldoc.effective_mesh_uri().unwrap_or("builtin://mesh/slashArc");
+            let mesh_uri = ldoc
+                .effective_mesh_uri()
+                .unwrap_or("builtin://mesh/slashArc");
             let mesh_handle = builtins.get_mesh(mesh_uri, meshes);
             let main_tex = builtins.get_texture(&parsed_mat.main_tex_uri, images);
             let dissolve_tex = parsed_mat
@@ -2048,7 +2060,7 @@ fn ensure_player_visuals(
                         color: Color::WHITE,
                         intensity: 0.0,
                         range: distance,
-                        shadows_enabled: false,
+                        shadow_maps_enabled: false,
                         ..default()
                     },
                     Transform::default(),
@@ -2095,7 +2107,7 @@ fn particle_layer_uniform(
     force_exact_time: bool,
 ) -> VfxUberUniform {
     let mut u = parsed.base_uniform;
-    // Negative sentinel (-1.0) tells vfx_uber.wgsl to read Bevy's built-in `globals.time`,
+    // Negative sentinel (-1.0) tells vfx_uber.wesl to read Bevy's built-in `globals.time`,
     // avoiding per-frame WebGPU GPUBuffer/GPUBindGroup recreation in steady-state playback.
     u.params0.x = if !parsed.uses_shader_time {
         0.0
@@ -2122,7 +2134,12 @@ fn particle_uniform(
     rng: &mut VfxPrng,
 ) -> VfxUberUniform {
     let pc = pool.color[i];
-    u.base_color = Vec4::new(u.base_color.x * pc[0], u.base_color.y * pc[1], u.base_color.z * pc[2], pc[3].clamp(0.0, 1.0));
+    u.base_color = Vec4::new(
+        u.base_color.x * pc[0],
+        u.base_color.y * pc[1],
+        u.base_color.z * pc[2],
+        pc[3].clamp(0.0, 1.0),
+    );
     let norm_age = (pool.age[i] / pool.lifetime[i].max(1e-4)).clamp(0.0, 1.0);
     if let Some(expr) = &parsed.distortion_strength_expr {
         u.distortion_refraction.x = eval_scalar_expr(Some(expr), norm_age, &sim.params, rng, 0.04);
@@ -2143,7 +2160,12 @@ fn particle_uniform(
     if parsed.subtract_use_custom1_x {
         u.stylized2.x = pool.custom1[i][0];
     }
-    u.uv_flip_custom = Vec4::new(pool.custom2[i][2], pool.custom2[i][3], pool.custom1[i][1], pool.custom1[i][2]);
+    u.uv_flip_custom = Vec4::new(
+        pool.custom2[i][2],
+        pool.custom2[i][3],
+        pool.custom1[i][1],
+        pool.custom1[i][2],
+    );
     u
 }
 
@@ -2199,7 +2221,9 @@ pub(crate) fn sync_player_visuals(
                 last_uniform,
                 sort_scratch,
             } => {
-                let Some(pool) = &lstate.pool else { continue; };
+                let Some(pool) = &lstate.pool else {
+                    continue;
+                };
                 let count = pool.alive.min(pool.capacity.min(512));
                 if count == 0 {
                     if *visible {
@@ -2208,15 +2232,18 @@ pub(crate) fn sync_player_visuals(
                     }
                     continue;
                 }
-                let Some(mesh) = meshes.get_mut(mesh) else { continue; };
-                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                let Some(mesh) = meshes.get_mut(mesh) else {
+                    continue;
+                };
+                let common =
+                    particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
                 let mat_changed = match last_uniform {
                     Some(ref prev) => !vfx_uniform_approx_eq(prev, &common),
                     None => true,
                 };
                 if mat_changed {
                     *last_uniform = Some(common);
-                    if let Some(mat) = vfx_mats.get_mut(material) {
+                    if let Some(mut mat) = vfx_mats.get_mut(material) {
                         mat.uniform = common;
                     }
                 }
@@ -2230,9 +2257,13 @@ pub(crate) fn sync_player_visuals(
                     // Back-to-front draw order for alpha/premul/multiply blending
                     sort_scratch.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
                 }
-                let mut writer = BillboardBatchWriter::new(mesh, count);
+                let mut writer = BillboardBatchWriter::new(mesh.into_inner(), count);
                 for slot in 0..count {
-                    let i = if needs_sort { sort_scratch[slot].1 } else { slot };
+                    let i = if needs_sort {
+                        sort_scratch[slot].1
+                    } else {
+                        slot
+                    };
                     let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
                     let rel_pos = pos - sim_origin;
                     let sz = pool.size[i].max(0.004);
@@ -2259,7 +2290,8 @@ pub(crate) fn sync_player_visuals(
                         } else {
                             cam_rot
                         };
-                        let stretch_y = sz * (*length_scale + spd * *velocity_scale * 10.0).max(1.0);
+                        let stretch_y =
+                            sz * (*length_scale + spd * *velocity_scale * 10.0).max(1.0);
                         Transform {
                             translation: rel_pos,
                             rotation: rot,
@@ -2268,7 +2300,8 @@ pub(crate) fn sync_player_visuals(
                     } else {
                         facing_billboard(rel_pos, sz, pool.rot[i], cam_rot)
                     };
-                    let uniform = particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
+                    let uniform =
+                        particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
                     writer.write(slot, tr, &uniform);
                 }
                 let next_bounds = writer.bounds();
@@ -2281,7 +2314,7 @@ pub(crate) fn sync_player_visuals(
                 );
                 if let Ok(mut aabb) = aabbs.get_mut(*entity) {
                     *aabb = next_bounds;
-                } else if let Some(mut ec) = commands.get_entity(*entity) {
+                } else if let Ok(mut ec) = commands.get_entity(*entity) {
                     ec.insert(next_bounds);
                 }
                 *visible = true;
@@ -2296,7 +2329,9 @@ pub(crate) fn sync_player_visuals(
                 last_uniform,
                 sort_scratch,
             } => {
-                let Some(pool) = &lstate.pool else { continue; };
+                let Some(pool) = &lstate.pool else {
+                    continue;
+                };
                 let count = pool.alive.min(pool.capacity.min(512));
                 if count == 0 {
                     if *visible {
@@ -2305,15 +2340,18 @@ pub(crate) fn sync_player_visuals(
                     }
                     continue;
                 }
-                let Some(mesh) = meshes.get_mut(mesh) else { continue; };
-                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                let Some(mesh) = meshes.get_mut(mesh) else {
+                    continue;
+                };
+                let common =
+                    particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
                 let mat_changed = match last_uniform {
                     Some(ref prev) => !vfx_uniform_approx_eq(prev, &common),
                     None => true,
                 };
                 if mat_changed {
                     *last_uniform = Some(common);
-                    if let Some(mat) = vfx_mats.get_mut(material) {
+                    if let Some(mut mat) = vfx_mats.get_mut(material) {
                         mat.uniform = common;
                     }
                 }
@@ -2326,9 +2364,13 @@ pub(crate) fn sync_player_visuals(
                     }
                     sort_scratch.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
                 }
-                let mut writer = MeshBatchWriter::new(mesh, template, count);
+                let mut writer = MeshBatchWriter::new(mesh.into_inner(), template, count);
                 for slot in 0..count {
-                    let i = if needs_sort { sort_scratch[slot].1 } else { slot };
+                    let i = if needs_sort {
+                        sort_scratch[slot].1
+                    } else {
+                        slot
+                    };
                     let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
                     let rel_pos = pos - sim_origin;
                     let sz = pool.size[i].max(0.004);
@@ -2338,7 +2380,8 @@ pub(crate) fn sync_player_visuals(
                         rotation: Quat::from_xyzw(q.x, q.y, q.z, q.w),
                         scale: Vec3::splat(sz),
                     };
-                    let uniform = particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
+                    let uniform =
+                        particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
                     writer.write(slot, tr, &uniform);
                 }
                 let next_bounds = writer.bounds();
@@ -2351,7 +2394,7 @@ pub(crate) fn sync_player_visuals(
                 );
                 if let Ok(mut aabb) = aabbs.get_mut(*entity) {
                     *aabb = next_bounds;
-                } else if let Some(mut ec) = commands.get_entity(*entity) {
+                } else if let Ok(mut ec) = commands.get_entity(*entity) {
                     ec.insert(next_bounds);
                 }
                 *visible = true;
@@ -2402,7 +2445,8 @@ pub(crate) fn sync_player_visuals(
                     });
                 }
 
-                let common = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                let common =
+                    particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
                 for (i, slot) in slots.iter_mut().enumerate() {
                     if i >= needed {
                         set_vfx_vis_diff(slot.entity, Visibility::Hidden, visual_xforms, commands);
@@ -2440,7 +2484,8 @@ pub(crate) fn sync_player_visuals(
                         } else {
                             cam_rot
                         };
-                        let stretch_y = sz * (*length_scale + spd * *velocity_scale * 10.0).max(1.0);
+                        let stretch_y =
+                            sz * (*length_scale + spd * *velocity_scale * 10.0).max(1.0);
                         Transform {
                             translation: pos,
                             rotation: rot,
@@ -2476,7 +2521,7 @@ pub(crate) fn sync_player_visuals(
                         }
                     }
                     slot.last_uniform = Some(u);
-                    if let Some(mat) = vfx_mats.get_mut(&slot.material) {
+                    if let Some(mut mat) = vfx_mats.get_mut(&slot.material) {
                         mat.uniform = u;
                     }
                 }
@@ -2500,8 +2545,11 @@ pub(crate) fn sync_player_visuals(
                 }
                 let q = lstate.eval_rot;
                 let layer_rot = Quat::from_xyzw(q.x, q.y, q.z, q.w);
-                let sc = Vec3::new(lstate.eval_scale.x, lstate.eval_scale.y, lstate.eval_scale.z)
-                    * sim.scale;
+                let sc = Vec3::new(
+                    lstate.eval_scale.x,
+                    lstate.eval_scale.y,
+                    lstate.eval_scale.z,
+                ) * sim.scale;
                 let tr = Transform {
                     translation: pos,
                     rotation: sim_rot * layer_rot,
@@ -2520,7 +2568,8 @@ pub(crate) fn sync_player_visuals(
                     *mat_accum_sec %= VFX_MAT_UPDATE_INTERVAL;
                 }
 
-                let mut u = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                let mut u =
+                    particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
                 if let Some(ref ds_expr) = parsed_mat.distortion_strength_expr {
                     u.distortion_refraction.x = eval_scalar_expr(
                         Some(ds_expr),
@@ -2556,7 +2605,7 @@ pub(crate) fn sync_player_visuals(
                     }
                 }
                 *last_uniform = Some(u);
-                if let Some(mat) = vfx_mats.get_mut(material) {
+                if let Some(mut mat) = vfx_mats.get_mut(material) {
                     mat.uniform = u;
                 }
             }
@@ -2594,7 +2643,7 @@ pub(crate) fn sync_player_visuals(
                     let a = i * 2;
                     indices.extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
                 }
-                if let Some(m) = meshes.get_mut(mesh) {
+                if let Some(mut m) = meshes.get_mut(mesh) {
                     m.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
                     m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
                     m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
@@ -2613,7 +2662,8 @@ pub(crate) fn sync_player_visuals(
                     *mat_accum_sec %= VFX_MAT_UPDATE_INTERVAL;
                 }
 
-                let mut u = particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
+                let mut u =
+                    particle_layer_uniform(parsed_mat, sim, lstate.local_time, force_mat_sync);
                 if parsed_mat.use_dissolve {
                     if let Some(ref dexpr) = parsed_mat.dissolve_progress_expr {
                         u.dissolve.x = eval_scalar_expr(
@@ -2631,7 +2681,7 @@ pub(crate) fn sync_player_visuals(
                     }
                 }
                 *last_uniform = Some(u);
-                if let Some(mat) = vfx_mats.get_mut(material) {
+                if let Some(mut mat) = vfx_mats.get_mut(material) {
                     mat.uniform = u;
                 }
             }
@@ -2736,12 +2786,7 @@ fn ensure_lightning_visuals(
             uniform: LightningArcUniform {
                 core_color: Vec4::new(core_lin.x, core_lin.y, core_lin.z, boost),
                 mid_color: Vec4::new(mid_lin.x, mid_lin.y, mid_lin.z, 1.0),
-                outer_color: Vec4::new(
-                    outer_lin.x,
-                    outer_lin.y,
-                    outer_lin.z,
-                    LIGHTNING_HDR_SCALE,
-                ),
+                outer_color: Vec4::new(outer_lin.x, outer_lin.y, outer_lin.z, LIGHTNING_HDR_SCALE),
                 params: Vec4::new(0.0, spec.flow_speed, 0.42, LIGHTNING_FOG_DENSITY),
             },
         });
@@ -2790,7 +2835,7 @@ fn ensure_lightning_visuals(
                     color: Color::linear_rgb(l_lin.x, l_lin.y, l_lin.z),
                     intensity: spec.point_light_intensity * boost * lumens_per_unit * 2.2,
                     range: spec.point_light_distance.max(7.5),
-                    shadows_enabled: false,
+                    shadow_maps_enabled: false,
                     ..default()
                 },
                 Transform::from_translation(mid_pos),
@@ -2926,14 +2971,13 @@ pub fn step_vfx_render_system(
     mut aabbs: Query<&mut Aabb>,
 ) {
     // Clean up any stale visual roots queued on scene reload / PIE exit / hot-doc upgrade / preview reload
-    for old_root in vfx_state.pending_despawn_roots.drain(..) {
-        if let Some(ec) = commands.get_entity(old_root) {
-            ec.despawn_recursive();
-        }
-    }
-    for old_root in preview_world.pending_despawn_roots.drain(..) {
-        if let Some(ec) = commands.get_entity(old_root) {
-            ec.despawn_recursive();
+    for old_root in vfx_state
+        .pending_despawn_roots
+        .drain(..)
+        .chain(preview_world.pending_despawn_roots.drain(..))
+    {
+        if let Ok(mut ec) = commands.get_entity(old_root) {
+            ec.despawn();
         }
     }
 

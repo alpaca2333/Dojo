@@ -1,20 +1,14 @@
 use bevy::{
+    asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
-    render::{
-        render_asset::RenderAssetUsages,
-        render_resource::{Extent3d, TextureDimension, TextureFormat},
-    },
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use dojo_schema::{parse_hex_color_srgb, ComponentDoc};
 
 /// Generates a crisp repeating metric-grid albedo texture for `primitiveMesh` with `shape = "metricGrid"`
 /// matching Three.js `DojoWorld.ts` cool slate floor (`#8b939e`) + 1m minor (`#7d8694`) + 5m major (`#6b7482`) lines.
-pub fn create_metric_grid_texture(
-    base_hex: &str,
-    tile_pixels: u32,
-    sub_divisions: u32,
-) -> Image {
+pub fn create_metric_grid_texture(base_hex: &str, tile_pixels: u32, sub_divisions: u32) -> Image {
     let base = parse_hex_color_srgb(base_hex, [0.545, 0.576, 0.620]);
     let br = base[0] * 255.0;
     let bg = base[1] * 255.0;
@@ -91,7 +85,9 @@ pub fn build_primitive_mesh(comp: &ComponentDoc) -> Mesh {
             .mesh()
             .size(size[0].max(0.01), size[2].max(0.01))
             .build(),
-        "cylinder" => Cylinder::new(radius.max(0.01), height.max(0.01)).mesh().build(),
+        "cylinder" => Cylinder::new(radius.max(0.01), height.max(0.01))
+            .mesh()
+            .build(),
         "sphere" => Sphere::new(radius.max(0.01)).mesh().uv(32, 18),
         "capsule" => {
             let cyl_len = (height - 2.0 * radius).max(0.01);
@@ -106,7 +102,7 @@ pub fn build_primitive_mesh(comp: &ComponentDoc) -> Mesh {
             let major_step = (span / major_divs).max(0.5);
             let repeat_x = (size[0] / major_step).max(1.0);
             let repeat_z = (size[2] / major_step).max(1.0);
-            if let Some(bevy::render::mesh::VertexAttributeValues::Float32x2(uvs)) =
+            if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
                 mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
             {
                 for uv in uvs.iter_mut() {

@@ -1,30 +1,31 @@
 #![allow(dead_code)]
 use bevy::{
-    asset::load_internal_asset,
+    asset::uuid_handle,
     ecs::system::{lifetimeless::SRes, SystemParamItem},
+    mesh::MeshVertexBufferLayoutRef,
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
     render::{
-        mesh::MeshVertexBufferLayoutRef,
         render_asset::RenderAssets,
         render_resource::{
             binding_types::{sampler, texture_2d, uniform_buffer},
-            encase, AsBindGroup, AsBindGroupError, BindGroupLayout, BindGroupLayoutEntries,
-            BindGroupLayoutEntry, BlendComponent, BlendFactor, BlendOperation, BlendState,
-            BufferInitDescriptor, BufferUsages, OwnedBindingResource, RenderPipelineDescriptor,
-            SamplerBindingType, ShaderRef, ShaderStages, ShaderType, SpecializedMeshPipelineError,
-            TextureSampleType, UnpreparedBindGroup, WgpuFeatures,
+            encase, AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout,
+            BindGroupLayoutEntries, BindGroupLayoutEntry, BlendComponent, BlendFactor,
+            BlendOperation, BlendState, BufferInitDescriptor, BufferUsages,
+            RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
+            SpecializedMeshPipelineError, TextureSampleType, TextureViewDimension,
+            UnpreparedBindingResource, WgpuFeatures,
         },
         renderer::RenderDevice,
         texture::GpuImage,
-        RenderApp,
+        GpuResourceAppExt, RenderApp,
     },
+    shader::{Shader, ShaderRef},
 };
 
 use crate::vfx_particle_batch::{PARTICLE_STYLE, PARTICLE_UV};
 
-const BILLBOARD_VERTEX: Handle<Shader> =
-    Handle::weak_from_u128(0xbfd48240_b024_49ab_9c77_461dce8abca9);
+const BILLBOARD_VERTEX: Handle<Shader> = uuid_handle!("bfd48240-b024-49ab-9c77-461dce8abca9");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VfxBlendMode {
@@ -135,28 +136,45 @@ impl From<&VfxUberMaterial> for VfxMaterialKey {
 #[derive(Resource)]
 pub struct VfxDeviceFeatures(WgpuFeatures);
 
+impl FromWorld for VfxDeviceFeatures {
+    fn from_world(world: &mut World) -> Self {
+        Self(world.resource::<RenderDevice>().features())
+    }
+}
+
 impl AsBindGroup for VfxUberMaterial {
     type Data = VfxMaterialKey;
     type Param = (SRes<RenderAssets<GpuImage>>, SRes<VfxDeviceFeatures>);
 
-    fn label() -> Option<&'static str> {
-        Some("VfxUberMaterial")
+    fn label() -> &'static str {
+        "VfxUberMaterial"
     }
 
-    fn unprepared_bind_group(
+    fn bind_group_data(&self) -> Self::Data {
+        self.into()
+    }
+
+    fn build_bind_group(
         &self,
         _layout: &BindGroupLayout,
         render_device: &RenderDevice,
         (images, features): &mut SystemParamItem<'_, '_, Self::Param>,
-    ) -> Result<UnpreparedBindGroup<Self::Data>, AsBindGroupError> {
-        let mut bindings = Vec::with_capacity(7);
+        _force_no_bindless: bool,
+        builder: &mut BindGroupBuilder,
+    ) -> Result<(), AsBindGroupError> {
+        let bindings = &mut builder.binding_resources;
         for (binding, handle) in [
             (1, &self.main_tex),
             (3, &self.dissolve_tex),
             (5, &self.distortion_tex),
         ] {
-            let image = images.get(handle).ok_or(AsBindGroupError::RetryNextUpdate)?;
-            let sample_type = image.texture_format.sample_type(None, Some(features.0));
+            let image = images
+                .get(handle)
+                .ok_or(AsBindGroupError::RetryNextUpdate)?;
+            let sample_type = image
+                .texture_descriptor
+                .format
+                .sample_type(None, Some(features.0));
             if sample_type != Some(TextureSampleType::Float { filterable: true }) {
                 return Err(AsBindGroupError::InvalidSamplerType(
                     binding + 1,
@@ -166,11 +184,17 @@ impl AsBindGroup for VfxUberMaterial {
             }
             bindings.push((
                 binding,
-                OwnedBindingResource::TextureView(image.texture_view.clone()),
+                UnpreparedBindingResource::TextureView(
+                    TextureViewDimension::D2,
+                    image.texture_view.clone(),
+                ),
             ));
             bindings.push((
                 binding + 1,
-                OwnedBindingResource::Sampler(image.sampler.clone()),
+                UnpreparedBindingResource::Sampler(
+                    SamplerBindingType::Filtering,
+                    image.sampler.clone(),
+                ),
             ));
         }
         let mut uniform = encase::UniformBuffer::new(Vec::new());
@@ -180,20 +204,20 @@ impl AsBindGroup for VfxUberMaterial {
             usage: BufferUsages::COPY_DST | BufferUsages::UNIFORM,
             contents: uniform.as_ref(),
         });
-        bindings.push((0, OwnedBindingResource::Buffer(buffer)));
-        Ok(UnpreparedBindGroup {
-            bindings,
-            data: self.into(),
-        })
+        bindings.push((0, UnpreparedBindingResource::Buffer(buffer)));
+        Ok(())
     }
 
-    fn bind_group_layout_entries(_render_device: &RenderDevice) -> Vec<BindGroupLayoutEntry> {
+    fn bind_group_layout_entries(
+        _render_device: &RenderDevice,
+        _force_no_bindless: bool,
+    ) -> Vec<BindGroupLayoutEntry> {
         let texture = texture_2d(TextureSampleType::Float { filterable: true });
         let sampler = sampler(SamplerBindingType::Filtering);
         BindGroupLayoutEntries::sequential(
             ShaderStages::VERTEX_FRAGMENT,
             (
-                uniform_buffer::<VfxUberUniform>(false).visibility(ShaderStages::all()),
+                uniform_buffer::<VfxUberUniform>(false),
                 texture,
                 sampler,
                 texture,
@@ -208,7 +232,7 @@ impl AsBindGroup for VfxUberMaterial {
 
 impl Material for VfxUberMaterial {
     fn fragment_shader() -> ShaderRef {
-        "embedded://dojo_render/shaders/vfx_uber.wgsl".into()
+        "embedded://dojo_render/shaders/vfx_uber.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {
@@ -230,7 +254,7 @@ impl Material for VfxUberMaterial {
     }
 
     fn specialize(
-        _pipeline: &MaterialPipeline<Self>,
+        _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
@@ -253,7 +277,7 @@ impl Material for VfxUberMaterial {
             descriptor.primitive.cull_mode = None;
         }
         if let Some(ref mut ds) = descriptor.depth_stencil {
-            ds.depth_write_enabled = false;
+            ds.depth_write_enabled = Some(false);
         }
         if let Some(ref mut frag) = descriptor.fragment {
             for target in frag.targets.iter_mut().flatten() {
@@ -308,25 +332,24 @@ impl Plugin for VfxUberPlugin {
     fn build(&self, app: &mut App) {
         crate::register_embedded_shader(
             app,
-            "shaders/vfx_uber.wgsl",
-            include_bytes!("shaders/vfx_uber.wgsl"),
+            "shaders/vfx_uber.wesl",
+            include_bytes!("shaders/vfx_uber.wesl"),
         );
-        load_internal_asset!(
-            app,
-            BILLBOARD_VERTEX,
-            "shaders/vfx_billboard.wgsl",
-            Shader::from_wgsl
-        );
+        // Specialization needs a stable handle; WESL imports also need the embedded module name.
+        app.world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .insert(
+                BILLBOARD_VERTEX.id(),
+                Shader::from_wesl(
+                    include_str!("shaders/vfx_billboard.wesl"),
+                    "embedded://dojo_render/shaders/vfx_billboard.wesl",
+                ),
+            )
+            .expect("UUID shader handle");
         app.add_plugins(MaterialPlugin::<VfxUberMaterial>::default());
-    }
-
-    fn finish(&self, app: &mut App) {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-            // The derived bindings query wgpu's features for each of the three samplers
-            // whenever an animated material changes. On WebGPU that re-enumerates JS
-            // feature strings on the frame path. The device's features cannot change.
-            let features = render_app.world().resource::<RenderDevice>().features();
-            render_app.insert_resource(VfxDeviceFeatures(features));
+            // Read JS device features once per render device, not per sampler per material.
+            render_app.init_gpu_resource::<VfxDeviceFeatures>();
         }
     }
 }

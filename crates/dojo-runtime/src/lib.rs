@@ -9,44 +9,47 @@ mod preview_animation;
 pub mod vfx_bridge;
 
 use bevy::{
+    camera::{
+        primitives::Aabb,
+        visibility::{RenderLayers, VisibilitySystems},
+        CameraOutputMode, CameraUpdateSystems, MsaaWriteback,
+    },
     ecs::system::SystemParam,
     prelude::*,
-    render::{
-        camera::{CameraOutputMode, CameraProjection, CameraUpdateSystem},
-        primitives::Aabb,
-        render_resource::BlendState,
-        view::{RenderLayers, VisibilitySystems},
-    },
-    transform::TransformSystem,
+    render::render_resource::BlendState,
+    transform::TransformSystems,
 };
 use dojo_physics::{
     BodyKind, CharacterController, CharacterControllerConfig, PhysicsWorld, RootMotionDelta,
     TriggerEventKind, TriggerOverlapEvent,
 };
 use dojo_render::{
-    camera::OrbitCameraTransformSync,
-    debug_draw::PieDebugDrawBuffer,
-    vfx_gizmo::{VfxGizmoAssets, VfxGizmoBillboard, VfxGizmoBillboardQuery, VfxGizmoQuery, VfxGizmoView},
-};
-use dojo_render::{
     apply_world_fog_to_camera, begin_gizmo_drag_session, doc_from_transform, evaluate_gizmo_drag,
     hit_test_gizmo as render_hit_test_gizmo, pick_entities_along_ray_in_domain, spawn_dojo_camera,
-    spawn_resolved_scene, srgb_to_aces_pre_exposed_color, transform_from_doc,
-    DojoEntityMarker, DojoOrbitCamera, DojoRenderPlugin, GizmoState, LfpStyleGlobalSettings,
-    LfpStyleMaterial, ProceduralSkyMaterial, SelectionOutline,
+    spawn_resolved_scene, srgb_to_aces_pre_exposed_color, transform_from_doc, DojoEntityMarker,
+    DojoOrbitCamera, DojoRenderPlugin, GizmoState, LfpStyleGlobalSettings, LfpStyleMaterial,
+    ProceduralSkyMaterial, SelectionOutline,
 };
-pub use dojo_render::{hit_test_gizmo, GizmoAxis, GizmoHitSnapshot, GizmoState as RuntimeGizmoState};
+use dojo_render::{
+    camera::OrbitCameraTransformSync,
+    debug_draw::PieDebugDrawBuffer,
+    vfx_gizmo::{
+        VfxGizmoAssets, VfxGizmoBillboard, VfxGizmoBillboardQuery, VfxGizmoQuery, VfxGizmoView,
+    },
+};
+pub use dojo_render::{
+    hit_test_gizmo, GizmoAxis, GizmoHitSnapshot, GizmoState as RuntimeGizmoState,
+};
 use dojo_schema::{
     parse_hex_color_srgb, resolve_scene_prefabs, PieScriptTransform, PieScriptTrigger,
     RuntimeCommand, RuntimeEvent, SceneDocument, ViewportInputFrame, ViewportTargetKind,
-    WorldSettingsDoc,
-    INPUT_KEY_CROUCH, INPUT_KEY_JUMP, INPUT_KEY_SPRINT, INPUT_KEY_STRAFE_TOGGLE, INPUT_KEY_WALK,
-    TELEMETRY_ACTIVE_CLIP_DURATION, TELEMETRY_ACTIVE_CLIP_TIME, TELEMETRY_ENTITY_COUNT,
-    TELEMETRY_FPS, TELEMETRY_FRAME_TIME_MS, TELEMETRY_MM_BEST_COST, TELEMETRY_MM_POSE_INDEX,
-    TELEMETRY_MM_SEARCH_TIME_US, TELEMETRY_PIE_ELAPSED_TIME, TELEMETRY_PLAYER_GROUNDED,
-    TELEMETRY_PLAYER_POS_X, TELEMETRY_PLAYER_POS_Y, TELEMETRY_PLAYER_POS_Z,
-    TELEMETRY_PLAYER_SCREEN_VISIBLE, TELEMETRY_PLAYER_SCREEN_X, TELEMETRY_PLAYER_SCREEN_Y,
-    TELEMETRY_PLAYER_SPEED_H, TELEMETRY_SLOT_COUNT,
+    WorldSettingsDoc, INPUT_KEY_CROUCH, INPUT_KEY_JUMP, INPUT_KEY_SPRINT, INPUT_KEY_STRAFE_TOGGLE,
+    INPUT_KEY_WALK, TELEMETRY_ACTIVE_CLIP_DURATION, TELEMETRY_ACTIVE_CLIP_TIME,
+    TELEMETRY_ENTITY_COUNT, TELEMETRY_FPS, TELEMETRY_FRAME_TIME_MS, TELEMETRY_MM_BEST_COST,
+    TELEMETRY_MM_POSE_INDEX, TELEMETRY_MM_SEARCH_TIME_US, TELEMETRY_PIE_ELAPSED_TIME,
+    TELEMETRY_PLAYER_GROUNDED, TELEMETRY_PLAYER_POS_X, TELEMETRY_PLAYER_POS_Y,
+    TELEMETRY_PLAYER_POS_Z, TELEMETRY_PLAYER_SCREEN_VISIBLE, TELEMETRY_PLAYER_SCREEN_X,
+    TELEMETRY_PLAYER_SCREEN_Y, TELEMETRY_PLAYER_SPEED_H, TELEMETRY_SLOT_COUNT,
 };
 use dojo_script_abi::{
     MountedScriptSpec, ScriptEntitySnapshot, ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm,
@@ -59,9 +62,7 @@ pub use player_anim::{
     PlayerControlInput, PlayerMotionMatchingRuntime, DEFAULT_LOCOMOTION_CLIPS,
     DEFAULT_LOCOMOTION_SCHEMA, DEFAULT_MOTION_CHOOSER_PATH,
 };
-pub use preview::{
-    AssetPreviewWorld, MotionMatchingCacheRes, PreviewAssetMode,
-};
+pub use preview::{AssetPreviewWorld, MotionMatchingCacheRes, PreviewAssetMode};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
@@ -348,15 +349,15 @@ impl Plugin for DojoRuntimePlugin {
                     apply_preview_camera_pose.before(OrbitCameraTransformSync),
                     reconcile_active_viewport_cameras
                         .after(OrbitCameraTransformSync)
-                        .before(TransformSystem::TransformPropagate)
-                        .before(CameraUpdateSystem),
+                        .before(TransformSystems::Propagate)
+                        .before(CameraUpdateSystems),
                     sync_edit_vfx_gizmos
                         .after(VisibilitySystems::VisibilityPropagate)
-                        .after(CameraUpdateSystem)
+                        .after(CameraUpdateSystems)
                         .before(VisibilitySystems::CheckVisibility),
                     project_pie_chooser_anchor
-                        .after(TransformSystem::TransformPropagate)
-                        .after(CameraUpdateSystem),
+                        .after(TransformSystems::Propagate)
+                        .after(CameraUpdateSystems),
                 ),
             );
     }
@@ -392,10 +393,9 @@ fn setup_initial_world(
                 order: 1,
                 // Composite editor colors over the already tone-mapped world; don't run the
                 // viewport's ACES curve over the handles or its previous camera output again.
-                hdr: false,
                 is_active: true,
                 clear_color: ClearColorConfig::Custom(Color::NONE),
-                msaa_writeback: false,
+                msaa_writeback: MsaaWriteback::Off,
                 output_mode: CameraOutputMode::Write {
                     blend_state: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     clear_color: ClearColorConfig::None,
@@ -403,9 +403,9 @@ fn setup_initial_world(
                 ..default()
             },
             bevy::core_pipeline::tonemapping::Tonemapping::None,
-            // Overlay camera only renders unlit transform gizmos and 2D VFX icons on LAYER_EDIT_OVERLAY;
-            // disabling clustered lighting saves ~50% of per-frame cluster extraction/assignment CPU.
-            bevy::pbr::ClusterConfig::None,
+            // Minimize clustering for the unlit overlay. In Bevy 0.20 the GPU
+            // cluster pass allocates a texture even for None (zero dimensions).
+            bevy::light::cluster::ClusterConfig::Single,
             Projection::Perspective(PerspectiveProjection {
                 fov: 48.0_f32.to_radians(),
                 near: 0.1,
@@ -520,10 +520,7 @@ fn reconcile_active_viewport_cameras(
                             || a.far != b.far
                     }
                     (Projection::Orthographic(a), Projection::Orthographic(b)) => {
-                        a.scale != b.scale
-                            || a.near != b.near
-                            || a.far != b.far
-                            || a.area != b.area
+                        a.scale != b.scale || a.near != b.near || a.far != b.far || a.area != b.area
                     }
                     _ => true,
                 };
@@ -584,9 +581,7 @@ fn active_camera_entity(
     preview_world: &AssetPreviewWorld,
 ) -> Option<Entity> {
     match active_viewport.target {
-        ViewportTargetKind::Preview => preview_world
-            .camera_entity
-            .or(edit_world.camera_entity),
+        ViewportTargetKind::Preview => preview_world.camera_entity.or(edit_world.camera_entity),
         ViewportTargetKind::Pie => pie_slot
             .active
             .as_ref()
@@ -605,7 +600,7 @@ struct SceneSpawnAssets<'w> {
     lfp_mats: ResMut<'w, Assets<LfpStyleMaterial>>,
     sky_mats: ResMut<'w, Assets<ProceduralSkyMaterial>>,
     lfp_global: ResMut<'w, LfpStyleGlobalSettings>,
-    ambient: ResMut<'w, AmbientLight>,
+    ambient: ResMut<'w, GlobalAmbientLight>,
     prefab_cache: Res<'w, PrefabDocCache>,
     config: Res<'w, DojoRuntimeConfig>,
     preview_world: ResMut<'w, AssetPreviewWorld>,
@@ -631,7 +626,7 @@ struct PickQueries<'w, 's> {
             Option<&'static Aabb>,
         ),
     >,
-    parents: Query<'w, 's, &'static Parent>,
+    parents: Query<'w, 's, &'static ChildOf>,
     children: Query<'w, 's, &'static Children>,
     visibility: Query<'w, 's, &'static Visibility>,
     // Use the scene/preview mesh materials, excluding editor VFX icons that share PBR.
@@ -640,7 +635,10 @@ struct PickQueries<'w, 's> {
         's,
         (),
         (
-            Or<(With<MeshMaterial3d<StandardMaterial>>, With<MeshMaterial3d<LfpStyleMaterial>>)>,
+            Or<(
+                With<MeshMaterial3d<StandardMaterial>>,
+                With<MeshMaterial3d<LfpStyleMaterial>>,
+            )>,
             Without<VfxGizmoBillboard>,
         ),
     >,
@@ -667,7 +665,12 @@ impl PickQueries<'_, '_> {
             if let Ok((_, mesh, transform, _, aabb)) = self.mesh_query.get(root) {
                 if let Some(mesh) = meshes.get(&mesh.0) {
                     if let Some(distance) = dojo_render::picking::mesh_world_hit_distance_in_range(
-                        ray, mesh, transform, aabb, clip.0, nearest.unwrap_or(clip.1),
+                        ray,
+                        mesh,
+                        transform,
+                        aabb,
+                        clip.0,
+                        nearest.unwrap_or(clip.1),
                     ) {
                         *nearest = Some(distance);
                     }
@@ -715,7 +718,7 @@ fn process_runtime_commands(
         match cmd {
             RuntimeCommand::LoadScene { session_id, doc } => {
                 if let Some(old_root) = edit_world.root_entity.take() {
-                    commands.entity(old_root).despawn_recursive();
+                    commands.entity(old_root).despawn();
                 }
                 edit_world.entity_map.clear();
                 if edit_world.session_id != session_id {
@@ -785,8 +788,8 @@ fn process_runtime_commands(
                 script_run_id,
             } => {
                 if let Some(old_pie) = pie_slot.active.take() {
-                    commands.entity(old_pie.root_entity).despawn_recursive();
-                    commands.entity(old_pie.camera_entity).despawn_recursive();
+                    commands.entity(old_pie.root_entity).despawn();
+                    commands.entity(old_pie.camera_entity).despawn();
                 }
                 assets.vfx_state.clear_pie_vfx();
                 web_input.clear();
@@ -1008,8 +1011,8 @@ fn process_runtime_commands(
             }
             RuntimeCommand::ExitPlayMode { session_id } => {
                 if let Some(pie) = pie_slot.active.take() {
-                    commands.entity(pie.root_entity).despawn_recursive();
-                    commands.entity(pie.camera_entity).despawn_recursive();
+                    commands.entity(pie.root_entity).despawn();
+                    commands.entity(pie.camera_entity).despawn();
                 }
                 assets.vfx_state.clear_pie_vfx();
                 web_input.clear();
@@ -1157,37 +1160,36 @@ fn process_runtime_commands(
                 gizmo_state.snap_enabled = enabled;
             }
             RuntimeCommand::GizmoPointerHover { ndc_x, ndc_y } => {
-                if gizmo_state.drag.is_none()
-                    && active_viewport.target == ViewportTargetKind::Edit
+                if gizmo_state.drag.is_none() && active_viewport.target == ViewportTargetKind::Edit
                 {
                     let hit = render_hit_test_gizmo(&gizmo_state.hit_snapshot, ndc_x, ndc_y);
                     if hit != gizmo_state.hovered_axis {
                         gizmo_state.hovered_axis = hit;
-                        ev_queue.outgoing.push_back(RuntimeEvent::GizmoHoverChanged {
-                            axis: hit.map(|a| a.as_str().to_string()),
-                        });
+                        ev_queue
+                            .outgoing
+                            .push_back(RuntimeEvent::GizmoHoverChanged {
+                                axis: hit.map(|a| a.as_str().to_string()),
+                            });
                     }
                 }
             }
             RuntimeCommand::GizmoPointerDown { ndc_x, ndc_y } => {
                 if active_viewport.target == ViewportTargetKind::Edit {
                     let hit = render_hit_test_gizmo(&gizmo_state.hit_snapshot, ndc_x, ndc_y);
-                    if let (Some(axis), Some(sel_id)) =
-                        (hit, edit_world.selected_entity_id.clone())
+                    if let (Some(axis), Some(sel_id)) = (hit, edit_world.selected_entity_id.clone())
                     {
                         if let Some(&ent) = edit_world.entity_map.get(&sel_id) {
                             if let (Ok(local_tr), Ok(gtr)) =
                                 (transforms.get(ent), pick_queries.globals.get(ent))
                             {
-                                let (_, world_rot, world_pos) =
-                                    gtr.to_scale_rotation_translation();
+                                let (_, world_rot, world_pos) = gtr.to_scale_rotation_translation();
                                 let (parent_inv_matrix, parent_world_rot) = pick_queries
                                     .parents
                                     .get(ent)
                                     .ok()
-                                    .and_then(|p| pick_queries.globals.get(p.get()).ok())
+                                    .and_then(|p| pick_queries.globals.get(p.parent()).ok())
                                     .map(|pg| {
-                                        let m = pg.compute_matrix();
+                                        let m = pg.to_matrix();
                                         let (_, pr, _) = pg.to_scale_rotation_translation();
                                         (m.inverse(), pr)
                                     })
@@ -1227,11 +1229,13 @@ fn process_runtime_commands(
                     }
                     gizmo_state.target_world_pos = Some(world_pos);
                     gizmo_state.target_world_rot = world_rot;
-                    ev_queue.outgoing.push_back(RuntimeEvent::EntityTransformPreview {
-                        session_id: edit_world.session_id.clone(),
-                        entity_id: ent_id,
-                        transform: doc_from_transform(&next_local),
-                    });
+                    ev_queue
+                        .outgoing
+                        .push_back(RuntimeEvent::EntityTransformPreview {
+                            session_id: edit_world.session_id.clone(),
+                            entity_id: ent_id,
+                            transform: doc_from_transform(&next_local),
+                        });
                 }
             }
             RuntimeCommand::GizmoPointerUp => {
@@ -1242,15 +1246,15 @@ fn process_runtime_commands(
                             .get(drag.bevy_entity)
                             .map(doc_from_transform)
                             .unwrap_or_else(|_| drag.before_doc.clone());
-                        ev_queue.outgoing.push_back(
-                            RuntimeEvent::EntityTransformCommitted {
+                        ev_queue
+                            .outgoing
+                            .push_back(RuntimeEvent::EntityTransformCommitted {
                                 session_id: edit_world.session_id.clone(),
                                 entity_id: drag.entity_id.clone(),
                                 before: drag.before_doc,
                                 transform: final_doc,
                                 transaction_id: format!("gizmo:{}", drag.entity_id),
-                            },
-                        );
+                            });
                     }
                 }
             }
@@ -1262,11 +1266,13 @@ fn process_runtime_commands(
                     }
                     gizmo_state.target_world_pos = Some(drag.start_world_pos);
                     gizmo_state.target_world_rot = drag.start_world_rot;
-                    ev_queue.outgoing.push_back(RuntimeEvent::EntityTransformPreview {
-                        session_id: edit_world.session_id.clone(),
-                        entity_id: drag.entity_id,
-                        transform: drag.before_doc,
-                    });
+                    ev_queue
+                        .outgoing
+                        .push_back(RuntimeEvent::EntityTransformPreview {
+                            session_id: edit_world.session_id.clone(),
+                            entity_id: drag.entity_id,
+                            transform: drag.before_doc,
+                        });
                 }
             }
             RuntimeCommand::ApplyEntityTransform {
@@ -1325,11 +1331,9 @@ fn process_runtime_commands(
                 delta_pitch,
             } => {
                 if active_viewport.target == ViewportTargetKind::Preview {
-                    assets.preview_camera_poses.orbit(
-                        &active_viewport.id,
-                        delta_yaw,
-                        delta_pitch,
-                    );
+                    assets
+                        .preview_camera_poses
+                        .orbit(&active_viewport.id, delta_yaw, delta_pitch);
                 } else if let Some(ce) = active_camera_entity(
                     &active_viewport,
                     &edit_world,
@@ -1347,7 +1351,8 @@ fn process_runtime_commands(
                 delta_yaw,
                 delta_pitch,
             } => {
-                if active_viewport.target != target || active_viewport.id != id
+                if active_viewport.target != target
+                    || active_viewport.id != id
                     || (delta_yaw == 0.0 && delta_pitch == 0.0)
                 {
                     continue;
@@ -1361,7 +1366,9 @@ fn process_runtime_commands(
                         }
                     }
                     ViewportTargetKind::Preview => {
-                        assets.preview_camera_poses.look(&id, delta_yaw, delta_pitch);
+                        assets
+                            .preview_camera_poses
+                            .look(&id, delta_yaw, delta_pitch);
                     }
                     ViewportTargetKind::Pie => (),
                 }
@@ -1394,15 +1401,24 @@ fn process_runtime_commands(
                 if active_viewport.target == ViewportTargetKind::Preview {
                     let owner = &active_viewport.id;
                     let world = &assets.preview_world;
-                    let root = world.sessions.get(owner)
-                        .filter(|s| world.active_owner_id.as_deref() == Some(owner.as_str())
-                            && s.mode != PreviewAssetMode::Vfx)
+                    let root = world
+                        .sessions
+                        .get(owner)
+                        .filter(|s| {
+                            world.active_owner_id.as_deref() == Some(owner.as_str())
+                                && s.mode != PreviewAssetMode::Vfx
+                        })
                         .map(|s| world.pool[s.slot_index].entity);
-                    assets.preview_camera_poses.pan(owner, delta_x, delta_y, height, |ray, far| {
-                        pick_queries.orbit_surface_distance(
-                            &assets.meshes, root?, ray, (preview::PREVIEW_NEAR, far),
-                        )
-                    });
+                    assets
+                        .preview_camera_poses
+                        .pan(owner, delta_x, delta_y, height, |ray, far| {
+                            pick_queries.orbit_surface_distance(
+                                &assets.meshes,
+                                root?,
+                                ray,
+                                (preview::PREVIEW_NEAR, far),
+                            )
+                        });
                 } else if let Some(ce) = active_camera_entity(
                     &active_viewport,
                     &edit_world,
@@ -1410,14 +1426,28 @@ fn process_runtime_commands(
                     &assets.preview_world,
                 ) {
                     if let Ok((_, mut orbit, _)) = cameras.get_mut(ce) {
-                        if let (ViewportTargetKind::Edit, Some(height), Ok(Projection::Perspective(proj))) =
-                            (active_viewport.target, height, pick_queries.projections.get(ce))
-                        {
-                            orbit.pan_pixels_to_surface(Vec2::new(delta_x, delta_y), height, proj.fov, |ray| {
-                                pick_queries.orbit_surface_distance(
-                                    &assets.meshes, edit_world.root_entity?, ray, (proj.near, proj.far),
-                                )
-                            });
+                        if let (
+                            ViewportTargetKind::Edit,
+                            Some(height),
+                            Ok(Projection::Perspective(proj)),
+                        ) = (
+                            active_viewport.target,
+                            height,
+                            pick_queries.projections.get(ce),
+                        ) {
+                            orbit.pan_pixels_to_surface(
+                                Vec2::new(delta_x, delta_y),
+                                height,
+                                proj.fov,
+                                |ray| {
+                                    pick_queries.orbit_surface_distance(
+                                        &assets.meshes,
+                                        edit_world.root_entity?,
+                                        ray,
+                                        (proj.near, proj.far),
+                                    )
+                                },
+                            );
                         } else {
                             orbit.pan(delta_x, delta_y);
                         }
@@ -1440,7 +1470,9 @@ fn process_runtime_commands(
             }
             RuntimeCommand::ResetCamera => {
                 if active_viewport.target == ViewportTargetKind::Preview {
-                    assets.preview_camera_poses.reset(&active_viewport.id, None, None);
+                    assets
+                        .preview_camera_poses
+                        .reset(&active_viewport.id, None, None);
                 } else if let Some(ce) = active_camera_entity(
                     &active_viewport,
                     &edit_world,
@@ -1457,7 +1489,9 @@ fn process_runtime_commands(
                 distance,
                 pitch,
             } => {
-                assets.preview_camera_poses.reset(&owner_id, distance, pitch);
+                assets
+                    .preview_camera_poses
+                    .reset(&owner_id, distance, pitch);
             }
             RuntimeCommand::PickEntityAt {
                 ndc_x,
@@ -1508,11 +1542,10 @@ fn process_runtime_commands(
                                         if !hits.is_empty() {
                                             // These icons are drawn over opaque geometry. Match that stacking
                                             // in the pick order and only return each entity once.
-                                            let owners: HashSet<_> = hits
-                                                .iter()
-                                                .map(|h| h.entity_id.as_str())
-                                                .collect();
-                                            candidates.retain(|h| !owners.contains(h.entity_id.as_str()));
+                                            let owners: HashSet<_> =
+                                                hits.iter().map(|h| h.entity_id.as_str()).collect();
+                                            candidates
+                                                .retain(|h| !owners.contains(h.entity_id.as_str()));
                                             hits.append(&mut candidates);
                                             candidates = hits;
                                         }
@@ -1722,8 +1755,7 @@ fn step_pie_world(
         || keys.pressed(KeyCode::ControlRight)
         || (web_input.frame.keys_down_mask & INPUT_KEY_WALK) != 0;
     let jump = keys.just_pressed(KeyCode::Space) || (web_pressed & INPUT_KEY_JUMP) != 0;
-    let crouch_toggled =
-        keys.just_pressed(KeyCode::KeyC) || (web_pressed & INPUT_KEY_CROUCH) != 0;
+    let crouch_toggled = keys.just_pressed(KeyCode::KeyC) || (web_pressed & INPUT_KEY_CROUCH) != 0;
     let strafe_toggled = keys.just_pressed(KeyCode::Tab)
         || keys.just_pressed(KeyCode::KeyT)
         || (web_pressed & INPUT_KEY_STRAFE_TOGGLE) != 0;
@@ -1948,8 +1980,7 @@ fn step_pie_world(
 
     if !stepped_physics {
         pie.trigger_events_scratch.clear();
-        pie.physics
-            .step(dt, Some(&mut pie.trigger_events_scratch));
+        pie.physics.step(dt, Some(&mut pie.trigger_events_scratch));
     }
 
     if let Some(host) = &pie.browser_scripts {
@@ -2007,7 +2038,12 @@ fn draw_pie_debug(
         } else {
             Color::srgb(0.98, 0.65, 0.18)
         };
-        draw.wire_capsule(cc.position, cc.capsule_radius, cc.capsule_half_height, color);
+        draw.wire_capsule(
+            cc.position,
+            cc.capsule_radius,
+            cc.capsule_half_height,
+            color,
+        );
     }
     if flags.show_root_motion_trail {
         pie.motion_trail.draw(draw);
@@ -2080,7 +2116,7 @@ fn sync_editor_gizmo_target(
     if let Some(cam_ent) = edit_world.camera_entity {
         if let Ok((orbit, proj)) = cam_q.get(cam_ent) {
             let cam_tr = orbit.compute_transform();
-            let view_proj = proj.get_clip_from_view() * cam_tr.compute_matrix().inverse();
+            let view_proj = proj.get_clip_from_view() * cam_tr.to_matrix().inverse();
             gizmo_state.cam_world_pos = cam_tr.translation;
             gizmo_state.cam_world_rot = cam_tr.rotation;
             gizmo_state.cam_fov_rad = match proj {
@@ -2208,11 +2244,11 @@ mod tests {
         let hidden = world.spawn(Visibility::Hidden).id();
         world.entity_mut(root).add_child(hidden);
         for (parent, z, is_surface) in [
-            (Some(root), -5.0, true), // farther visible surface
-            (Some(root), -1.0, false), // non-surface helper
+            (Some(root), -5.0, true),   // farther visible surface
+            (Some(root), -1.0, false),  // non-surface helper
             (Some(hidden), -1.5, true), // hidden by an ancestor
-            (None, -0.75, true), // mesh outside the active world
-            (Some(root), -3.0, true), // nearest valid surface, just brought into view
+            (None, -0.75, true),        // mesh outside the active world
+            (Some(root), -3.0, true),   // nearest valid surface, just brought into view
         ] {
             let mut entity = world.spawn((
                 Mesh3d(cuboid.clone()),
@@ -2228,10 +2264,16 @@ mod tests {
             }
         }
         let mut state = SystemState::<PickQueries>::new(&mut world);
-        let queries = state.get(&world);
+        let queries = state.get(&world).unwrap();
         let ray = Ray3d::new(Vec3::ZERO, Dir3::NEG_Z);
-        assert_eq!(queries.orbit_surface_distance(&meshes, root, ray, (0.1, 500.0)), Some(2.5));
-        assert_eq!(queries.orbit_surface_distance(&meshes, root, ray, (0.1, 2.0)), None);
+        assert_eq!(
+            queries.orbit_surface_distance(&meshes, root, ray, (0.1, 500.0)),
+            Some(2.5)
+        );
+        assert_eq!(
+            queries.orbit_surface_distance(&meshes, root, ray, (0.1, 2.0)),
+            None
+        );
     }
 
     #[test]

@@ -173,9 +173,7 @@ fn main() {
         }
         let loader_reader = Arc::clone(&reader);
         motion_bytes_loader = Some(Arc::new(move |rel: &str| {
-            loader_reader
-                .read_bytes(rel)
-                .map_err(|e| e.to_string())
+            loader_reader.read_bytes(rel).map_err(|e| e.to_string())
         }));
         effective_assets_dir = unpack_dir;
     } else {
@@ -198,8 +196,11 @@ fn main() {
         .map(|s| format!("Dojo Native — {}", s.name))
         .unwrap_or_else(|| "Dojo Native Player".to_string());
 
-    let vm_factory: dojo_runtime::ScriptVmFactoryFn =
-        Arc::new(|| QuickJsScriptVm::new().ok().map(|vm| Box::new(vm) as Box<dyn ScriptVm>));
+    let vm_factory: dojo_runtime::ScriptVmFactoryFn = Arc::new(|| {
+        QuickJsScriptVm::new()
+            .ok()
+            .map(|vm| Box::new(vm) as Box<dyn ScriptVm>)
+    });
 
     let mut app = App::new();
     app.add_plugins(
@@ -207,7 +208,7 @@ fn main() {
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title,
-                    resolution: WindowResolution::new(1280.0, 720.0),
+                    resolution: WindowResolution::new(1280, 720),
                     present_mode: PresentMode::AutoVsync,
                     ..default()
                 }),
@@ -236,9 +237,9 @@ fn main() {
         struct FrameExitLimit {
             remaining: u32,
         }
-        fn tick_frame_exit(mut limit: ResMut<FrameExitLimit>, mut exit: EventWriter<AppExit>) {
+        fn tick_frame_exit(mut limit: ResMut<FrameExitLimit>, mut exit: MessageWriter<AppExit>) {
             if limit.remaining == 0 {
-                exit.send(AppExit::Success);
+                exit.write(AppExit::Success);
             } else {
                 limit.remaining -= 1;
             }

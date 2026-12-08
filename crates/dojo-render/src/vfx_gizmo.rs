@@ -1,11 +1,12 @@
 //! Editor-only, camera-facing VFX anchors. Drawing and selection share one pixel-space projection.
 
 use bevy::{
+    asset::RenderAssetUsages,
+    camera::visibility::RenderLayers,
     image::{CompressedImageFormats, ImageSampler, ImageType},
+    light::{NotShadowCaster, NotShadowReceiver},
     math::Affine2,
-    pbr::{NotShadowCaster, NotShadowReceiver},
     prelude::*,
-    render::{render_asset::RenderAssetUsages, view::RenderLayers},
 };
 use dojo_schema::PickCandidate;
 
@@ -147,7 +148,7 @@ impl VfxGizmoView {
             return None;
         }
         Some(Self {
-            view_projection: projection * transform.compute_matrix().inverse(),
+            view_projection: projection * transform.to_matrix().inverse(),
             viewport_size,
             units_per_px_over_w: 2.0 / (viewport_size.y * projection.y_axis.y),
             rotation: transform.rotation(),
@@ -254,7 +255,7 @@ mod tests {
     fn atlas_contains_solid_badges_with_transparent_corners() {
         let image = icon_atlas();
         assert_eq!((image.width(), image.height()), (256, 128));
-        let alpha = |x: usize, y: usize| image.data[(y * 256 + x) * 4 + 3];
+        let alpha = |x: usize, y: usize| image.data.as_ref().unwrap()[(y * 256 + x) * 4 + 3];
         for x_offset in [0, 128] {
             assert_eq!(alpha(x_offset, 0), 0);
             assert_eq!(alpha(x_offset + 64, 64), 255);
@@ -296,7 +297,7 @@ mod tests {
             SystemState::<(VfxGizmoQuery, VfxGizmoBillboardQuery, Res<VfxGizmoAssets>)>::new(
                 &mut world,
             );
-        let (anchors, mut billboards, assets) = state.get_mut(&mut world);
+        let (anchors, mut billboards, assets) = state.get_mut(&mut world).unwrap();
         let projection = Mat4::perspective_infinite_reverse_rh(1.0, 1.6, 0.1);
         let view = VfxGizmoView::new(
             Vec2::new(800.0, 500.0),
@@ -340,7 +341,7 @@ mod tests {
             ));
         }
         let mut state = SystemState::<VfxGizmoQuery>::new(&mut world);
-        let anchors = state.get(&world);
+        let anchors = state.get(&world).unwrap();
         let projection = Mat4::perspective_infinite_reverse_rh(1.0, 1.6, 0.1);
         let view = VfxGizmoView::new(
             Vec2::new(800.0, 500.0),

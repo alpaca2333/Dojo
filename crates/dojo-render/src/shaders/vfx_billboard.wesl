@@ -1,6 +1,4 @@
-#define_import_path dojo_render::vfx_billboard
-
-#import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
+import bevy_pbr::render::{mesh_functions, view_transformations::position_world_to_clip};
 
 struct BillboardOutput {
     @builtin(position) position: vec4<f32>,

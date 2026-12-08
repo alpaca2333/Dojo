@@ -1,10 +1,8 @@
 use crate::scene_spawner::DojoEntityMarker;
 use bevy::{
+    camera::primitives::Aabb,
+    mesh::{Indices, VertexAttributeValues},
     prelude::*,
-    render::{
-        mesh::{Indices, VertexAttributeValues},
-        primitives::Aabb,
-    },
 };
 use dojo_schema::PickCandidate;
 use std::collections::HashMap;
@@ -67,7 +65,7 @@ fn ray_intersects_aabb(
 
 fn find_owning_dojo_entity(
     mut current: Entity,
-    parents: &Query<&Parent>,
+    parents: &Query<&ChildOf>,
     markers: &Query<&DojoEntityMarker>,
 ) -> Option<(String, String)> {
     for _ in 0..32 {
@@ -75,7 +73,7 @@ fn find_owning_dojo_entity(
             return Some((m.entity_id.clone(), m.domain_id.clone()));
         }
         if let Ok(p) = parents.get(current) {
-            current = p.get();
+            current = p.parent();
         } else {
             break;
         }
@@ -88,8 +86,14 @@ fn find_owning_dojo_entity(
 pub fn pick_entities_along_ray(
     ray: Ray3d,
     meshes: &Assets<Mesh>,
-    mesh_query: &Query<(Entity, &Mesh3d, &GlobalTransform, &ViewVisibility, Option<&Aabb>)>,
-    parents: &Query<&Parent>,
+    mesh_query: &Query<(
+        Entity,
+        &Mesh3d,
+        &GlobalTransform,
+        &ViewVisibility,
+        Option<&Aabb>,
+    )>,
+    parents: &Query<&ChildOf>,
     markers: &Query<&DojoEntityMarker>,
 ) -> Vec<PickCandidate> {
     pick_entities_along_ray_in_domain(ray, meshes, mesh_query, parents, markers, None)
@@ -99,8 +103,14 @@ pub fn pick_entities_along_ray(
 pub fn pick_entities_along_ray_in_domain(
     ray: Ray3d,
     meshes: &Assets<Mesh>,
-    mesh_query: &Query<(Entity, &Mesh3d, &GlobalTransform, &ViewVisibility, Option<&Aabb>)>,
-    parents: &Query<&Parent>,
+    mesh_query: &Query<(
+        Entity,
+        &Mesh3d,
+        &GlobalTransform,
+        &ViewVisibility,
+        Option<&Aabb>,
+    )>,
+    parents: &Query<&ChildOf>,
     markers: &Query<&DojoEntityMarker>,
     domain_filter: Option<&str>,
 ) -> Vec<PickCandidate> {
@@ -135,7 +145,10 @@ pub fn pick_entities_along_ray_in_domain(
 
     let mut out: Vec<PickCandidate> = best_by_entity
         .into_iter()
-        .map(|(entity_id, distance)| PickCandidate { entity_id, distance })
+        .map(|(entity_id, distance)| PickCandidate {
+            entity_id,
+            distance,
+        })
         .collect();
     out.sort_by(|a, b| a.distance.total_cmp(&b.distance));
     out
@@ -165,7 +178,7 @@ pub fn mesh_world_hit_distance_in_range(
     if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
         return None;
     }
-    let inv = gtr.compute_matrix().inverse();
+    let inv = gtr.to_matrix().inverse();
     let local_origin = inv.transform_point3(ray.origin);
     let local_dir = inv.transform_vector3(ray.direction.as_vec3());
     let dir_len = local_dir.length();
@@ -196,7 +209,11 @@ pub fn mesh_world_hit_distance_in_range(
 
     let mut hit_local_t: Option<f32> = None;
     let mut test_triangle = |a, b, c| {
-        let (v0, v1, v2) = (Vec3::from_array(a), Vec3::from_array(b), Vec3::from_array(c));
+        let (v0, v1, v2) = (
+            Vec3::from_array(a),
+            Vec3::from_array(b),
+            Vec3::from_array(c),
+        );
         if let Some(t) = ray_triangle(local_origin, local_dir_norm, v0, v1, v2)
             .filter(|t| (min_t..=max_t).contains(t))
         {
@@ -206,12 +223,20 @@ pub fn mesh_world_hit_distance_in_range(
     match mesh.indices() {
         Some(Indices::U16(idx)) => {
             for tri in idx.chunks_exact(3) {
-                test_triangle(positions[tri[0] as usize], positions[tri[1] as usize], positions[tri[2] as usize]);
+                test_triangle(
+                    positions[tri[0] as usize],
+                    positions[tri[1] as usize],
+                    positions[tri[2] as usize],
+                );
             }
         }
         Some(Indices::U32(idx)) => {
             for tri in idx.chunks_exact(3) {
-                test_triangle(positions[tri[0] as usize], positions[tri[1] as usize], positions[tri[2] as usize]);
+                test_triangle(
+                    positions[tri[0] as usize],
+                    positions[tri[1] as usize],
+                    positions[tri[2] as usize],
+                );
             }
         }
         None => {
@@ -228,12 +253,19 @@ pub fn mesh_world_hit_distance_in_range(
 pub fn find_orbit_surface_pivot(
     ray: Ray3d,
     meshes: &Assets<Mesh>,
-    mesh_query: &Query<(Entity, &Mesh3d, &GlobalTransform, &ViewVisibility, Option<&Aabb>)>,
-    parents: &Query<&Parent>,
+    mesh_query: &Query<(
+        Entity,
+        &Mesh3d,
+        &GlobalTransform,
+        &ViewVisibility,
+        Option<&Aabb>,
+    )>,
+    parents: &Query<&ChildOf>,
     markers: &Query<&DojoEntityMarker>,
 ) -> Option<Vec3> {
     let hits = pick_entities_along_ray(ray, meshes, mesh_query, parents, markers);
-    hits.first().map(|h| ray.origin + ray.direction.as_vec3() * h.distance)
+    hits.first()
+        .map(|h| ray.origin + ray.direction.as_vec3() * h.distance)
 }
 
 #[cfg(test)]
@@ -247,7 +279,8 @@ mod tests {
         let transform = GlobalTransform::from(Transform::from_scale(Vec3::new(1.0, 2.0, 0.5)));
         // Along a slab boundary, with the first triangle clipped by the near plane.
         let ray = Ray3d::new(Vec3::new(1.0, 0.0, 0.55), Dir3::NEG_Z);
-        let depth = mesh_world_hit_distance_in_range(ray, &mesh, &transform, bounds, 0.1, 3.0).unwrap();
+        let depth =
+            mesh_world_hit_distance_in_range(ray, &mesh, &transform, bounds, 0.1, 3.0).unwrap();
         assert!((depth - 1.05).abs() < 1e-5);
         assert_eq!(
             mesh_world_hit_distance_in_range(ray, &mesh, &transform, bounds, 0.1, 1.0),

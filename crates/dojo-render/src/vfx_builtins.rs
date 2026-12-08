@@ -3,13 +3,11 @@
 
 use crate::fire_magic_flame_mask::{FIRE_MAGIC_FLAME_MASK_B64, FIRE_MAGIC_FLAME_MASK_SIZE};
 use bevy::{
+    asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    mesh::{Indices, PrimitiveTopology},
     prelude::*,
-    render::{
-        mesh::{Indices, PrimitiveTopology},
-        render_asset::RenderAssetUsages,
-        render_resource::{Extent3d, TextureDimension, TextureFormat},
-    },
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
@@ -149,11 +147,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn build_rgba_image(
-    size: u32,
-    wrap_repeat: bool,
-    eval: impl Fn(f32, f32) -> [f32; 4],
-) -> Image {
+fn build_rgba_image(size: u32, wrap_repeat: bool, eval: impl Fn(f32, f32) -> [f32; 4]) -> Image {
     let mut data = vec![0u8; (size * size * 4) as usize];
     let inv = 1.0 / size as f32;
     for y in 0..size {
@@ -255,8 +249,8 @@ fn generate_builtin_texture(uri: &str) -> Image {
                     * periodic_value_noise(u * 0.5, v * 2.5, 8, 11.3)
                     * (0.6 + 0.4 * periodic_value_noise(u * 0.25, v * 5.0, 8, 31.7));
             let a = (along_env * outer_edge * inner_cut * streak).min(1.0);
-            let lum = (along_env * outer_edge * (inner_cut * 0.45 + core_band * 0.85) * streak)
-                .min(1.0);
+            let lum =
+                (along_env * outer_edge * (inner_cut * 0.45 + core_band * 0.85) * streak).min(1.0);
             [lum, lum, lum, a]
         }),
         "builtin://mask/windRibbon" => build_rgba_image(SIZE, false, |u, v| {
@@ -359,7 +353,10 @@ fn generate_builtin_mesh(uri: &str) -> Mesh {
         "builtin://mesh/projectileBullet" => build_projectile_bullet_mesh(),
         "builtin://mesh/ringFlat" => Plane3d::default().mesh().size(2.0, 2.0).build(),
         "builtin://mesh/hemisphere" => build_hemisphere_mesh(1.0, 32, 16),
-        "builtin://mesh/icosphere" => Sphere::new(0.65).mesh().ico(3).unwrap_or_else(|_| Sphere::new(0.65).mesh().uv(24, 16)),
+        "builtin://mesh/icosphere" => Sphere::new(0.65)
+            .mesh()
+            .ico(3)
+            .unwrap_or_else(|_| Sphere::new(0.65).mesh().uv(24, 16)),
         "builtin://mesh/cylinderOpen" => Cylinder::new(0.75, 1.8).mesh().resolution(32).build(),
         "builtin://mesh/coneOpen" => ConicalFrustum {
             radius_top: 0.15,

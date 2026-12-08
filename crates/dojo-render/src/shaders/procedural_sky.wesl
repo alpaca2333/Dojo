@@ -1,7 +1,4 @@
-#import bevy_pbr::{
-    forward_io::VertexOutput,
-    mesh_view_bindings::view,
-}
+import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 
 struct ProceduralSkyUniform {
     zenith_color: vec4<f32>,
@@ -11,7 +8,7 @@ struct ProceduralSkyUniform {
     sun_color: vec4<f32>,
 };
 
-@group(2) @binding(0)
+@group(constants::MATERIAL_BIND_GROUP) @binding(0)
 var<uniform> sky: ProceduralSkyUniform;
 
 @fragment

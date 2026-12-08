@@ -1,14 +1,12 @@
 use bevy::{
-    core_pipeline::{
-        bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
-        prepass::DepthPrepass,
-        tonemapping::Tonemapping,
-    },
+    camera::{visibility::RenderLayers, Hdr},
+    core_pipeline::prepass::DepthPrepass,
     input::mouse::{MouseMotion, MouseWheel},
-    pbr::{DistanceFog, FogFalloff},
+    pbr::{DistanceFog, FogFalloff, ScreenSpaceTransmission},
+    post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
-    render::view::RenderLayers,
-    transform::TransformSystem,
+    render::view::Tonemapping,
+    transform::TransformSystems,
 };
 use dojo_schema::{parse_hex_color_srgb, SkyPreset, WorldSettingsDoc};
 
@@ -44,14 +42,18 @@ const EDITOR_FLY_SPEED: f32 = 8.0; // meters per second
 impl DojoOrbitCamera {
     fn forward(&self) -> Vec3 {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
-        let (sin_pitch, cos_pitch) = self.pitch.clamp(-CAMERA_PITCH_LIMIT, CAMERA_PITCH_LIMIT).sin_cos();
+        let (sin_pitch, cos_pitch) = self
+            .pitch
+            .clamp(-CAMERA_PITCH_LIMIT, CAMERA_PITCH_LIMIT)
+            .sin_cos();
         Vec3::new(-sin_yaw * cos_pitch, -sin_pitch, -cos_yaw * cos_pitch)
     }
 
     pub fn compute_transform(&self) -> Transform {
         let forward = self.forward();
         // A surface-anchored pivot can be closer or farther than the usual dolly bounds.
-        Transform::from_translation(self.target - forward * self.distance).looking_to(forward, Vec3::Y)
+        Transform::from_translation(self.target - forward * self.distance)
+            .looking_to(forward, Vec3::Y)
     }
 
     pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {
@@ -70,8 +72,13 @@ impl DojoOrbitCamera {
     pub fn fly(&mut self, direction: Vec3, level_forward: bool, dt: f32) {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
         let heading = Vec3::new(-sin_yaw, 0.0, -cos_yaw);
-        let forward = if level_forward { heading } else { self.forward() };
-        let offset = heading.cross(Vec3::Y) * direction.x + Vec3::Y * direction.y + forward * direction.z;
+        let forward = if level_forward {
+            heading
+        } else {
+            self.forward()
+        };
+        let offset =
+            heading.cross(Vec3::Y) * direction.x + Vec3::Y * direction.y + forward * direction.z;
         self.target += offset.normalize_or_zero() * (EDITOR_FLY_SPEED * dt);
     }
 
@@ -97,8 +104,8 @@ impl DojoOrbitCamera {
         }
         let view = self.compute_transform();
         let units_per_pixel = 2.0 * self.distance * (vertical_fov * 0.5).tan() / viewport_height;
-        let offset = (-view.right().as_vec3() * delta.x + view.up().as_vec3() * delta.y)
-            * units_per_pixel;
+        let offset =
+            (-view.right().as_vec3() * delta.x + view.up().as_vec3() * delta.y) * units_per_pixel;
         self.target += offset;
         let ray = Ray3d::new(view.translation + offset, view.forward());
         if let Some(depth) = surface_distance(ray) {
@@ -195,12 +202,10 @@ pub fn spawn_dojo_camera_with_projection(
     let transform = orbit.compute_transform();
     commands
         .spawn((
-            Camera3d {
-                screen_space_specular_transmission_steps: 1,
-                ..default()
-            },
+            Camera3d::default(),
+            Hdr,
+            ScreenSpaceTransmission::default(),
             Camera {
-                hdr: true,
                 is_active,
                 clear_color: ClearColorConfig::Custom(clear_color),
                 ..default()
@@ -240,15 +245,15 @@ impl Plugin for DojoCameraPlugin {
                 PostUpdate,
                 sync_orbit_camera_transform
                     .in_set(OrbitCameraTransformSync)
-                    .before(TransformSystem::TransformPropagate),
+                    .before(TransformSystems::Propagate),
             );
     }
 }
 
 fn drive_native_orbit_camera(
     buttons: Res<ButtonInput<MouseButton>>,
-    mut motion_evr: EventReader<MouseMotion>,
-    mut wheel_evr: EventReader<MouseWheel>,
+    mut motion_evr: MessageReader<MouseMotion>,
+    mut wheel_evr: MessageReader<MouseWheel>,
     mut query: Query<(&Camera, &mut DojoOrbitCamera)>,
 ) {
     let mut delta = Vec2::ZERO;
@@ -296,8 +301,8 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((bevy::transform::TransformPlugin, DojoCameraPlugin))
             .init_resource::<ButtonInput<MouseButton>>()
-            .add_event::<MouseMotion>()
-            .add_event::<MouseWheel>()
+            .add_message::<MouseMotion>()
+            .add_message::<MouseWheel>()
             .add_systems(Update, |mut orbits: Query<&mut DojoOrbitCamera>| {
                 for mut orbit in &mut orbits {
                     orbit.target += Vec3::new(0.5, 0.25, 1.0);
@@ -307,10 +312,10 @@ mod tests {
                 PostUpdate,
                 (|source: Query<&Transform, (With<DojoOrbitCamera>, Without<Overlay>)>,
                   mut overlays: Query<&mut Transform, With<Overlay>>| {
-                    *overlays.single_mut() = *source.single();
+                    *overlays.single_mut().unwrap() = *source.single().unwrap();
                 })
                 .after(OrbitCameraTransformSync)
-                .before(TransformSystem::TransformPropagate),
+                .before(TransformSystems::Propagate),
             );
 
         let orbit = DojoOrbitCamera::default();
@@ -348,13 +353,19 @@ mod tests {
 
         orbit.pan_pixels_to_surface(delta, height, fov, |ray| {
             assert!(ray.origin.abs_diff_eq(expected_eye, 1e-5));
-            assert!(ray.direction.as_vec3().abs_diff_eq(initial.forward().as_vec3(), 1e-5));
+            assert!(ray
+                .direction
+                .as_vec3()
+                .abs_diff_eq(initial.forward().as_vec3(), 1e-5));
             Some(depth)
         });
         let anchored = orbit.compute_transform();
         assert_eq!(orbit.distance, depth);
         assert!(anchored.translation.abs_diff_eq(expected_eye, 1e-5));
-        assert!(anchored.forward().as_vec3().abs_diff_eq(initial.forward().as_vec3(), 1e-5));
+        assert!(anchored
+            .forward()
+            .as_vec3()
+            .abs_diff_eq(initial.forward().as_vec3(), 1e-5));
         let anchor = orbit.target;
 
         orbit.pan_pixels_to_surface(Vec2::ZERO, height, fov, |_| panic!("no pan, no ray"));

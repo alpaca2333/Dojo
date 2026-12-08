@@ -4,13 +4,11 @@ use crate::{
 };
 use bevy::{
     asset::{io::Reader, AssetLoader, LoadContext, LoadState},
+    camera::visibility::{NoFrustumCulling, RenderLayers},
     ecs::system::SystemParam,
+    mesh::skinning::SkinnedMesh,
     prelude::*,
-    render::{
-        mesh::skinning::SkinnedMesh,
-        view::{NoFrustumCulling, RenderLayers},
-    },
-    scene::{SceneInstance, SceneSpawner},
+    world_serialization::{WorldInstance, WorldInstanceSpawner},
 };
 use dojo_anim::{CompiledBinding, DanimClip, DojoBone, DojoSkeleton, Pose};
 use dojo_render::DebugDrawBuffer;
@@ -32,7 +30,7 @@ const TRAJECTORY_SEGMENTS: usize = 32;
 #[derive(Asset, TypePath)]
 pub(crate) struct PreviewClip(DanimClip);
 
-#[derive(Default)]
+#[derive(Default, TypePath)]
 pub(crate) struct PreviewClipLoader;
 
 impl AssetLoader for PreviewClipLoader {
@@ -204,7 +202,7 @@ impl Mannequin {
 }
 
 enum PreviewModel {
-    Gltf(Handle<Scene>),
+    Gltf(Handle<WorldAsset>),
     Mannequin(Mannequin),
 }
 
@@ -230,7 +228,7 @@ impl ActorSlot {
         commands.entity(parent).add_child(root);
         let rig = match model {
             PreviewModel::Gltf(scene) => {
-                commands.entity(root).insert(SceneRoot(scene.clone()));
+                commands.entity(root).insert(WorldAssetRoot(scene.clone()));
                 None
             }
             PreviewModel::Mannequin(mannequin) => Some(mannequin.spawn(commands, root)),
@@ -347,7 +345,7 @@ impl SkeletalPreview {
         let model = if let Some(path) = model_path.as_deref() {
             let scene = server.load(format!("{}#Scene0", path.trim_start_matches('/')));
             commands.entity(idle).insert((
-                SceneRoot(scene.clone()),
+                WorldAssetRoot(scene.clone()),
                 RenderLayers::layer(LAYER_PREVIEW_WORLD),
             ));
             PreviewModel::Gltf(scene)
@@ -434,7 +432,7 @@ impl SkeletalPreview {
             .slots
             .drain(self.slots.len().min(count.max(RETAINED_RIGS))..)
         {
-            commands.entity(slot.root).despawn_recursive();
+            commands.entity(slot.root).despawn();
         }
         let prev = std::mem::take(&mut self.actors);
         let mut prev = prev.into_iter();
@@ -468,7 +466,7 @@ impl SkeletalPreview {
 
 #[derive(SystemParam)]
 pub(crate) struct PreviewRigQueries<'w, 's> {
-    instances: Query<'w, 's, &'static SceneInstance>,
+    instances: Query<'w, 's, &'static WorldInstance>,
     skins: Query<'w, 's, &'static SkinnedMesh>,
     meshes: Query<'w, 's, (), With<Mesh3d>>,
     children: Query<'w, 's, &'static Children>,
@@ -480,7 +478,7 @@ impl PreviewRigQueries<'_, '_> {
     fn capture(
         &self,
         commands: &mut Commands,
-        spawner: &SceneSpawner,
+        spawner: &WorldInstanceSpawner,
         root: Entity,
         root_bone: &str,
     ) -> Option<Rig> {
@@ -523,7 +521,7 @@ impl PreviewRigQueries<'_, '_> {
                 parent_index = Some(index);
             }
             if let Ok(children) = self.children.get(entity) {
-                stack.extend(children.iter().rev().map(|&child| (child, parent_index)));
+                stack.extend(children.iter().rev().map(|child| (child, parent_index)));
             }
         }
         let mut skeleton = DojoSkeleton::new(bones);
@@ -572,7 +570,7 @@ fn draw_animation_debug(
     }
     let skeleton = &rig.skeleton;
     rig.pose.compute_component_space(skeleton);
-    let model = placement.compute_matrix();
+    let model = placement.to_matrix();
     let mats = &rig.pose.component_matrices;
     if flags.show_skeleton || flags.show_joint_axes {
         for (i, bone) in skeleton.bones.iter().enumerate() {
@@ -636,7 +634,7 @@ pub(crate) fn step_skeletal_preview(
     mut world: ResMut<AssetPreviewWorld>,
     clips: Res<Assets<PreviewClip>>,
     server: Res<AssetServer>,
-    spawner: Res<SceneSpawner>,
+    spawner: Res<WorldInstanceSpawner>,
     mut queries: PreviewRigQueries,
     mut telemetry: ResMut<TelemetryBuffer>,
     mut debug: ResMut<DebugDrawBuffer>,
@@ -788,7 +786,7 @@ pub(crate) fn step_skeletal_preview(
 mod tests {
     use super::*;
     use crate::{preview::PreviewSessionState, PreviewAssetMode};
-    use bevy::scene::ScenePlugin;
+    use bevy::world_serialization::WorldSerializationPlugin;
 
     const WALK: &str = "animations/locomotion/MM_Walk_F_RM.danim";
     const WALK_BYTES: &[u8] =
@@ -847,20 +845,23 @@ mod tests {
         let after = placement_at(189.0 / clip.doc.sample_rate);
         assert!(before.length() < 4.5 && after.length() > 4.5);
         assert!(after.distance(before) < 0.04);
-        assert!(placement_at(clip.duration())
-            .abs_diff_eq(Vec3::new(6.0103, 0.0, -2.2345), 1e-4));
+        assert!(placement_at(clip.duration()).abs_diff_eq(Vec3::new(6.0103, 0.0, -2.2345), 1e-4));
     }
 
     #[test]
     fn psdb_select_all_evaluates_independent_rigs_past_the_old_limit() {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default(), ScenePlugin))
-            .init_asset::<PreviewClip>()
-            .init_asset_loader::<PreviewClipLoader>()
-            .init_resource::<RuntimeDebugFlags>()
-            .init_resource::<TelemetryBuffer>()
-            .init_resource::<DebugDrawBuffer>()
-            .add_systems(Update, step_skeletal_preview);
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+        ))
+        .init_asset::<PreviewClip>()
+        .init_asset_loader::<PreviewClipLoader>()
+        .init_resource::<RuntimeDebugFlags>()
+        .init_resource::<TelemetryBuffer>()
+        .init_resource::<DebugDrawBuffer>()
+        .add_systems(Update, step_skeletal_preview);
         let world = app.world_mut();
         let parent = world.spawn((Transform::IDENTITY, Visibility::Visible)).id();
         let asset_server = world.resource::<AssetServer>().clone();

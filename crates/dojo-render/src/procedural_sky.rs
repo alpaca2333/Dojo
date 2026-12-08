@@ -1,15 +1,13 @@
 #![allow(dead_code)]
 use crate::camera::DOJO_ACES_PRE_EXPOSURE;
 use bevy::{
+    mesh::MeshVertexBufferLayoutRef,
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
-    render::{
-        mesh::MeshVertexBufferLayoutRef,
-        render_resource::{
-            AsBindGroup, Face, RenderPipelineDescriptor, ShaderRef, ShaderType,
-            SpecializedMeshPipelineError,
-        },
+    render::render_resource::{
+        AsBindGroup, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
     },
+    shader::ShaderRef,
 };
 use dojo_schema::SkyPreset;
 
@@ -31,18 +29,18 @@ pub struct ProceduralSkyMaterial {
 
 impl Material for ProceduralSkyMaterial {
     fn fragment_shader() -> ShaderRef {
-        "embedded://dojo_render/shaders/procedural_sky.wgsl".into()
+        "embedded://dojo_render/shaders/procedural_sky.wesl".into()
     }
 
     fn specialize(
-        _pipeline: &MaterialPipeline<Self>,
+        _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = Some(Face::Front);
         if let Some(ref mut ds) = descriptor.depth_stencil {
-            ds.depth_write_enabled = false;
+            ds.depth_write_enabled = Some(false);
         }
         Ok(())
     }
@@ -102,8 +100,8 @@ impl Plugin for ProceduralSkyPlugin {
     fn build(&self, app: &mut App) {
         crate::register_embedded_shader(
             app,
-            "shaders/procedural_sky.wgsl",
-            include_bytes!("shaders/procedural_sky.wgsl"),
+            "shaders/procedural_sky.wesl",
+            include_bytes!("shaders/procedural_sky.wesl"),
         );
         app.add_plugins(MaterialPlugin::<ProceduralSkyMaterial>::default());
     }

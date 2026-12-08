@@ -1045,6 +1045,14 @@ body,
   padding: 0 6px;
 }
 
+/* Keep interactive diagnostics outside the canvas host's picking, wheel and touch guards. */
+.dojo-viewport-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
 .dojo-viewport-canvas-host {
   flex: 1;
   min-height: 0;
@@ -1132,6 +1140,27 @@ body,
   color: #7dd3fc;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
 }
+
+.dojo-screen-message:has(.dojo-screen-diagnostic) {
+  width: min(460px, 100%);
+  box-sizing: border-box;
+}
+
+.dojo-screen-diagnostic { pointer-events: auto; }
+.dojo-screen-diagnostic textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 4px;
+  resize: none;
+  font: inherit;
+  color: inherit;
+  background: var(--gray-sunken);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.dojo-screen-diagnostic button { min-height: 28px; cursor: pointer; }
+.dojo-screen-diagnostic [role=status] { margin-left: 6px; }
 
 .dojo-screen-message.has-progress {
   min-width: 320px;

@@ -1,18 +1,18 @@
-#import bevy_pbr::{
+import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
-    mesh_view_bindings::{lights, view, clusterable_objects},
+    mesh_view_bindings::{lights, view, clustered_lights as clusterable_objects},
     mesh_view_types::{
         DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
         POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
         POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE,
     },
     clustered_forward as clustering,
-    lighting::getDistanceAttenuation,
+    pbr_lighting::getDistanceAttenuation,
     shadows::{fetch_directional_shadow, fetch_point_shadow, fetch_spot_shadow},
     forward_io::{VertexOutput, FragmentOutput},
-}
+};
 
 struct LfpStyleUniform {
     enabled: f32,
@@ -30,7 +30,7 @@ struct LfpStyleUniform {
     sky_horizon_color: vec4<f32>,
 };
 
-@group(2) @binding(100)
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> lfp: LfpStyleUniform;
 
 const PI: f32 = 3.14159265359;
@@ -93,7 +93,7 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+    pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
 
     var out: FragmentOutput;
 
@@ -147,6 +147,7 @@ fn fragment(
                 pbr_input.world_position,
                 pbr_input.world_normal,
                 view_z,
+                in.position.xy,
             );
         }
 
@@ -168,11 +169,11 @@ fn fragment(
 
     // 2. Clustered Point & Spot lights (LightningShowcase, VFX_Qi_AAAAA, scene point/spot lights)
     let is_orthographic = view.clip_from_view[3].w == 1.0;
-    let cluster_index = clustering::fragment_cluster_index(in.position.xy, view_z, is_orthographic);
-    let offset_and_counts = clustering::unpack_offset_and_counts(cluster_index);
-    let point_start = offset_and_counts[0];
-    let point_end = point_start + offset_and_counts[1];
-    let spot_end = point_end + offset_and_counts[2];
+    let cluster_index = clustering::view_fragment_cluster_index(in.position.xy, view_z, is_orthographic);
+    let ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
+    let point_start = ranges.first_point_light_index_offset;
+    let point_end = ranges.first_spot_light_index_offset;
+    let spot_end = ranges.first_rect_light_index_offset;
 
     for (var i: u32 = point_start; i < point_end; i = i + 1u) {
         let light_id = clustering::get_clusterable_object_id(i);
@@ -186,7 +187,7 @@ fn fragment(
         let L = light_to_frag * inverseSqrt(max(dist_sq, 1e-8));
         var raw_shadow = 1.0;
         if (((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
-            raw_shadow = fetch_point_shadow(light_id, pbr_input.world_position, pbr_input.world_normal);
+            raw_shadow = fetch_point_shadow(light_id, pbr_input.world_position, pbr_input.world_normal, in.position.xy);
         }
         // (*light).color_inverse_square_range.rgb is premultiplied by (lumens / 4*PI) on CPU
         let light_col = (*light).color_inverse_square_range.rgb * (view.exposure * range_atten);
@@ -234,6 +235,7 @@ fn fragment(
                 pbr_input.world_position,
                 pbr_input.world_normal,
                 (*light).shadow_map_near_z,
+                in.position.xy,
             );
         }
         let light_col = (*light).color_inverse_square_range.rgb * (view.exposure * range_atten * spot_atten);

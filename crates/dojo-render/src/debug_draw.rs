@@ -1,4 +1,4 @@
-use bevy::{prelude::*, render::view::RenderLayers};
+use bevy::{camera::visibility::RenderLayers, prelude::*};
 
 pub const MAX_DEBUG_LINES: usize = 65_536;
 pub const LAYER_PIE_OVERLAY: usize = 4;
@@ -42,9 +42,21 @@ impl DebugDrawBuffer {
     }
 
     pub fn axes(&mut self, origin: Vec3, rot: Quat, len: f32) {
-        self.line(origin, origin + rot * Vec3::X * len, Color::srgb(0.95, 0.25, 0.25));
-        self.line(origin, origin + rot * Vec3::Y * len, Color::srgb(0.25, 0.92, 0.35));
-        self.line(origin, origin + rot * Vec3::Z * len, Color::srgb(0.28, 0.56, 0.98));
+        self.line(
+            origin,
+            origin + rot * Vec3::X * len,
+            Color::srgb(0.95, 0.25, 0.25),
+        );
+        self.line(
+            origin,
+            origin + rot * Vec3::Y * len,
+            Color::srgb(0.25, 0.92, 0.35),
+        );
+        self.line(
+            origin,
+            origin + rot * Vec3::Z * len,
+            Color::srgb(0.28, 0.56, 0.98),
+        );
     }
 
     pub fn wire_box(&mut self, center: Vec3, rot: Quat, half_extents: Vec3, color: Color) {
@@ -60,9 +72,18 @@ impl DebugDrawBuffer {
         ];
         let c: [Vec3; 8] = std::array::from_fn(|i| center + rot * (signs[i] * half_extents));
         let edges = [
-            (0, 1), (1, 2), (2, 3), (3, 0),
-            (4, 5), (5, 6), (6, 7), (7, 4),
-            (0, 4), (1, 5), (2, 6), (3, 7),
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+            (0, 4),
+            (1, 5),
+            (2, 6),
+            (3, 7),
         ];
         for (a, b) in edges {
             self.line(c[a], c[b], color);
@@ -150,7 +171,10 @@ impl Plugin for DebugDrawPlugin {
             .init_resource::<PieDebugDrawBuffer>()
             .init_gizmo_group::<PieDebugGizmos>()
             .add_systems(Startup, configure_debug_gizmo_layers)
-            .add_systems(PostUpdate, (flush_debug_draw_gizmos, flush_pie_debug_gizmos));
+            .add_systems(
+                PostUpdate,
+                (flush_debug_draw_gizmos, flush_pie_debug_gizmos),
+            );
     }
 }
 

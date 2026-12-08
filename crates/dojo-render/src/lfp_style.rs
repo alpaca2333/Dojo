@@ -3,7 +3,8 @@ use crate::camera::DOJO_ACES_PRE_EXPOSURE;
 use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderRef, ShaderType},
+    render::render_resource::{AsBindGroup, ShaderType},
+    shader::ShaderRef,
 };
 use dojo_schema::{parse_hex_color_srgb, LfpStyleSettingsDoc, SkyPreset};
 use std::collections::HashMap;
@@ -131,7 +132,7 @@ impl Default for LfpStyleExtension {
 
 impl MaterialExtension for LfpStyleExtension {
     fn fragment_shader() -> ShaderRef {
-        "embedded://dojo_render/shaders/lfp_style.wgsl".into()
+        "embedded://dojo_render/shaders/lfp_style.wesl".into()
     }
 }
 
@@ -174,8 +175,8 @@ impl Plugin for LfpStylePlugin {
     fn build(&self, app: &mut App) {
         crate::register_embedded_shader(
             app,
-            "shaders/lfp_style.wgsl",
-            include_bytes!("shaders/lfp_style.wgsl"),
+            "shaders/lfp_style.wesl",
+            include_bytes!("shaders/lfp_style.wesl"),
         );
         app.init_resource::<LfpStyleGlobalSettings>()
             .add_plugins(MaterialPlugin::<LfpStyleMaterial>::default())
@@ -205,7 +206,7 @@ fn upgrade_standard_materials_to_lfp(
     global: Res<LfpStyleGlobalSettings>,
     std_mats: Res<Assets<StandardMaterial>>,
     mut lfp_mats: ResMut<Assets<LfpStyleMaterial>>,
-    mut material_events: EventReader<AssetEvent<StandardMaterial>>,
+    mut material_events: MessageReader<AssetEvent<StandardMaterial>>,
     mut upgraded: Local<HashMap<AssetId<StandardMaterial>, Handle<LfpStyleMaterial>>>,
     query: Query<
         (

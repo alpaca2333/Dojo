@@ -17,6 +17,7 @@ import {
 interface DojoWasmExports {
   default: (options?: { module_or_path: Response }) => Promise<unknown>;
   dojo_wasm_version: () => string;
+  dojo_wasm_set_error_reporter?: (report?: (source: string, message: string) => void) => void;
   dojo_wasm_gizmo_hit_test?: (ndcX: number, ndcY: number) => string;
   dojo_wasm_register_prefab: (relPath: string, docJson: string) => void;
   dojo_wasm_register_vfx?: (relPath: string, docJson: string) => void;
@@ -314,6 +315,7 @@ export class NativeWasmViewportHost {
       prefabs?: ReadonlyArray<{ path: string; doc: SceneDocument }>;
       vfxDocs?: ReadonlyArray<{ path: string; docJson: string }>;
       onLoadProgress?: (progress: WasmLoadProgress) => void;
+      onRendererError?: (source: string, message: string) => void;
     } = {},
   ): Promise<void> {
     if (this.disposed) return;
@@ -332,6 +334,7 @@ export class NativeWasmViewportHost {
       if (this.disposed) return;
       report?.({ phase: 'renderer' });
       this.wasm = mod;
+      mod.dojo_wasm_set_error_reporter?.(options.onRendererError);
       const baseUrl = (options.assetsBaseUrl ?? this.assetsBaseUrl).replace(/\/+$/, '');
       this.assetsBaseUrl = baseUrl;
 
@@ -1047,6 +1050,7 @@ export class NativeWasmViewportHost {
 
   public dispose(): void {
     this.disposed = true;
+    this.wasm?.dojo_wasm_set_error_reporter?.();
     this.pieScriptRun?.host?.dispose();
     this.pieScriptRun = null;
     if (this.pollRafId) {

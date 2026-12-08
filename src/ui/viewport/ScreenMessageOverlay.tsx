@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from 'react';
+import { memo, useRef, useState, type ReactNode } from 'react';
 import type { DojoEngine } from '../../engine/DojoEngine';
 import { EMPTY_SCREEN_MESSAGES } from '../../engine/ScreenMessageManager';
 import { useEngineSelector } from '../../engine/useEngineSelector';
@@ -56,6 +56,27 @@ function renderScreenMessageRichText(raw: string): ReactNode {
   return parts;
 }
 
+function DiagnosticLog({ text }: { text: string }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [status, setStatus] = useState<'idle' | 'copied' | 'manual'>('idle');
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus('copied');
+    } catch {
+      // Clipboard access can be denied in an embedded editor. Leave all text selected.
+      field.current?.focus();
+      field.current?.select();
+      setStatus('manual');
+    }
+  };
+  return <div className="dojo-screen-diagnostic">
+    <textarea ref={field} aria-label="错误日志" readOnly rows={3} value={text} />
+    <button type="button" onClick={copy}>复制错误信息</button>
+    <span role="status">{status === 'copied' ? '已复制' : status === 'manual' ? '请手动复制选中的日志' : ''}</span>
+  </div>;
+}
+
 /**
  * UE-style On-Screen Message overlay anchored to the top-left of the Viewport.
  * Subscribes via `useEngineSelector` so it only re-renders when messages change.
@@ -92,6 +113,7 @@ export const ScreenMessageOverlay = memo(function ScreenMessageOverlay({
                 </span>
               )}
             </div>
+            {msg.diagnostic && <DiagnosticLog key={msg.diagnostic} text={msg.diagnostic} />}
             {hasProgress && (
               <div
                 className="dojo-screen-message-progress-track"

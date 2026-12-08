@@ -8,13 +8,11 @@ use crate::{
     vfx_gizmo::VfxGizmoAssets,
 };
 use bevy::{
-    pbr::{CascadeShadowConfigBuilder, ExtendedMaterial, NotShadowCaster, NotShadowReceiver},
+    camera::{visibility::RenderLayers, Exposure},
+    light::{CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver},
+    mesh::{skinning::SkinnedMesh, VertexAttributeValues},
+    pbr::ExtendedMaterial,
     prelude::*,
-    render::{
-        camera::Exposure,
-        mesh::{skinning::SkinnedMesh, VertexAttributeValues},
-        view::RenderLayers,
-    },
 };
 use dojo_schema::{
     parse_hex_color_srgb, EntityTransformDoc, ResolvedEntityDoc, SkyPreset, WorldSettingsDoc,
@@ -438,7 +436,7 @@ pub fn spawn_resolved_scene(
     lfp_mats: &mut Assets<LfpStyleMaterial>,
     sky_mats: &mut Assets<ProceduralSkyMaterial>,
     lfp_global: &mut LfpStyleGlobalSettings,
-    ambient: &mut AmbientLight,
+    ambient: &mut GlobalAmbientLight,
     domain_id: &str,
     resolved: &[ResolvedEntityDoc],
     world_settings: &WorldSettingsDoc,
@@ -448,7 +446,10 @@ pub fn spawn_resolved_scene(
     // 0. Pre-scan scene hemisphere light & world sky preset so every LfpStyleMaterial receives
     //    the exact hemisphere sky/ground colors & sky IBL intensity from frame 0.
     let mut env = LfpEnvironmentLighting::default();
-    env.apply_sky_preset(world_settings.sky_preset, world_settings.environment_intensity);
+    env.apply_sky_preset(
+        world_settings.sky_preset,
+        world_settings.environment_intensity,
+    );
     let mut has_hemisphere = false;
 
     for rdoc in resolved {
@@ -551,9 +552,11 @@ pub fn spawn_resolved_scene(
             ))
             .id();
         if let Some(gizmos) = edit_vfx_gizmos {
-            if ent_doc.components.iter().any(|comp| {
-                matches!(comp.kind.as_str(), "vfxPlayer" | "lightningVfx")
-            }) {
+            if ent_doc
+                .components
+                .iter()
+                .any(|comp| matches!(comp.kind.as_str(), "vfxPlayer" | "lightningVfx"))
+            {
                 gizmos.spawn(commands, root_entity, e);
             }
         }
@@ -656,13 +659,13 @@ pub fn spawn_resolved_scene(
                             let visible = comp.prop_bool("visible", true);
                             let offset = comp.prop_vec3("offset", [0.0, 0.0, 0.0]);
                             let rot_deg = comp.prop_vec3("rotation", [0.0, 0.0, 0.0]);
-                            let scale = if comp.props.get("scale").and_then(|v| v.as_f64()).is_some()
-                            {
-                                let s = comp.prop_f32("scale", 1.0);
-                                [s, s, s]
-                            } else {
-                                comp.prop_vec3("scale", [1.0, 1.0, 1.0])
-                            };
+                            let scale =
+                                if comp.props.get("scale").and_then(|v| v.as_f64()).is_some() {
+                                    let s = comp.prop_f32("scale", 1.0);
+                                    [s, s, s]
+                                } else {
+                                    comp.prop_vec3("scale", [1.0, 1.0, 1.0])
+                                };
                             let local_tr = Transform {
                                 translation: Vec3::from_array(offset),
                                 rotation: Quat::from_euler(
@@ -679,11 +682,11 @@ pub fn spawn_resolved_scene(
                                 "Dojo SceneSpawner [{domain_id}]: loading modelMesh '{}' on entity '{}'",
                                 scene_uri, ent_doc.id
                             );
-                            let scene_handle: Handle<Scene> = asset_server.load(scene_uri);
+                            let scene_handle: Handle<WorldAsset> = asset_server.load(scene_uri);
                             let model_child = commands
                                 .spawn((
                                     Name::new(format!("ModelMesh:{}", ent_doc.id)),
-                                    SceneRoot(scene_handle),
+                                    WorldAssetRoot(scene_handle),
                                     ModelMeshMeta {
                                         asset_path: clean.to_string(),
                                         cast_shadow,
@@ -729,7 +732,7 @@ pub fn spawn_resolved_scene(
                                     DirectionalLight {
                                         color,
                                         illuminance: intensity * dir_lux_per_unit,
-                                        shadows_enabled: cast_shadow,
+                                        shadow_maps_enabled: cast_shadow,
                                         shadow_depth_bias: 0.015,
                                         shadow_normal_bias: 0.6,
                                         ..default()
@@ -758,7 +761,7 @@ pub fn spawn_resolved_scene(
                                         color,
                                         intensity: intensity * point_lumens_per_unit,
                                         range,
-                                        shadows_enabled: cast_shadow,
+                                        shadow_maps_enabled: cast_shadow,
                                         ..default()
                                     },
                                     Transform::default(),
@@ -780,7 +783,7 @@ pub fn spawn_resolved_scene(
                                         range,
                                         outer_angle: outer,
                                         inner_angle: outer * 0.7,
-                                        shadows_enabled: cast_shadow,
+                                        shadow_maps_enabled: cast_shadow,
                                         ..default()
                                     },
                                     Transform::default(),
@@ -835,7 +838,7 @@ pub fn propagate_render_layers_to_children(
         let mut tagged_total = 0usize;
         let mut tagged_meshes = 0usize;
 
-        for &child in children.iter() {
+        for child in children.iter() {
             if without_layers.contains(child) {
                 stack.push(child);
             }
@@ -857,7 +860,7 @@ pub fn propagate_render_layers_to_children(
                 tagged_meshes += 1;
             }
             if let Ok(grand_children) = all_children.get(node) {
-                for &gc in grand_children.iter() {
+                for gc in grand_children.iter() {
                     if without_layers.contains(gc) {
                         stack.push(gc);
                     }
@@ -899,7 +902,7 @@ pub fn normalize_skinned_mesh_weights(
             commands.entity(entity).insert(NormalizedSkinWeights);
             continue;
         }
-        let Some(mesh) = meshes.get_mut(asset_id) else {
+        let Some(mut mesh) = meshes.get_mut(asset_id) else {
             continue;
         };
 

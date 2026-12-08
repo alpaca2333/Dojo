@@ -3,11 +3,11 @@ use crate::{
     vfx_bridge::{fallback_procedural_vfx_doc, norm_vfx_path, SceneVfxPlayerEntry},
     LAYER_PREVIEW_OVERLAY, LAYER_PREVIEW_WORLD,
 };
-use bevy::{pbr::ExtendedMaterial, prelude::*, render::view::RenderLayers};
+use bevy::{camera::visibility::RenderLayers, pbr::ExtendedMaterial, prelude::*};
 use dojo_anim::MotionMatchingAssetCache;
 use dojo_render::{
-    camera::spawn_dojo_camera_with_projection, create_metric_grid_texture, lfp_style::LfpStyleUniform,
-    srgb_to_aces_pre_exposed_color, DojoOrbitCamera, LfpStyleExtension,
+    camera::spawn_dojo_camera_with_projection, create_metric_grid_texture,
+    lfp_style::LfpStyleUniform, srgb_to_aces_pre_exposed_color, DojoOrbitCamera, LfpStyleExtension,
     LfpStyleGlobalSettings, LfpStyleMaterial,
 };
 use dojo_schema::{AnimationPreviewClipDoc, PreviewActorClipDoc};
@@ -81,8 +81,8 @@ impl PreviewCameraPoses {
     pub(crate) fn zoom(&mut self, owner: &str, delta: f32) {
         let pose = self.get_mut(owner);
         let distance = pose.distance;
-        pose.distance = (distance * (delta * 0.0012).exp())
-            .clamp(distance.min(0.65), distance.max(24.0));
+        pose.distance =
+            (distance * (delta * 0.0012).exp()).clamp(distance.min(0.65), distance.max(24.0));
     }
 
     pub(crate) fn pan(
@@ -165,7 +165,10 @@ mod camera_tests {
         poses.look("model", -0.4, -1.0);
         let view = poses.by_owner["model"].compute_transform();
         assert!(view.translation.abs_diff_eq(initial.translation, 1e-5));
-        assert!(!view.forward().as_vec3().abs_diff_eq(initial.forward().as_vec3(), 1e-5));
+        assert!(!view
+            .forward()
+            .as_vec3()
+            .abs_diff_eq(initial.forward().as_vec3(), 1e-5));
         assert!(view.forward().y > 0.0);
         let mut expected = view.translation;
         for (axis, world_axis) in [
@@ -178,7 +181,10 @@ mod camera_tests {
             expected += world_axis * 0.8;
             let moved = poses.by_owner["model"].compute_transform();
             assert!(moved.translation.abs_diff_eq(expected, 1e-5));
-            assert!(moved.forward().as_vec3().abs_diff_eq(view.forward().as_vec3(), 1e-5));
+            assert!(moved
+                .forward()
+                .as_vec3()
+                .abs_diff_eq(view.forward().as_vec3(), 1e-5));
         }
         let mut other = studio_orbit();
         poses.apply("animation", &mut other);
@@ -218,12 +224,21 @@ mod camera_tests {
         poses.orbit("db", 0.1, 0.0);
         let mut camera = DojoOrbitCamera::default();
         poses.apply("model", &mut camera);
-        assert_eq!((camera.distance, camera.pitch, camera.yaw), (3.1, 0.22, 0.45));
+        assert_eq!(
+            (camera.distance, camera.pitch, camera.yaw),
+            (3.1, 0.22, 0.45)
+        );
         poses.apply("db", &mut camera);
-        assert_eq!((camera.distance, camera.pitch, camera.yaw), (5.2, 0.42, 0.55));
+        assert_eq!(
+            (camera.distance, camera.pitch, camera.yaw),
+            (5.2, 0.42, 0.55)
+        );
         poses.reset("db", None, None);
         poses.apply("db", &mut camera);
-        assert_eq!((camera.distance, camera.pitch, camera.yaw), (3.1, 0.22, 0.45));
+        assert_eq!(
+            (camera.distance, camera.pitch, camera.yaw),
+            (3.1, 0.22, 0.45)
+        );
         assert_eq!(camera.target, Vec3::new(0.0, 0.96, 0.0));
         poses.zoom("db", 20.0);
         poses.release("db");
@@ -237,13 +252,17 @@ mod camera_tests {
         let initial_transform = initial.compute_transform();
         let units_per_pixel = 2.0 * initial.distance * (PREVIEW_FOV * 0.5).tan() / 720.0;
         let expected_camera = initial_transform.translation
-            + (-initial_transform.right().as_vec3() * 22.0 + initial_transform.up().as_vec3() * 13.0)
+            + (-initial_transform.right().as_vec3() * 22.0
+                + initial_transform.up().as_vec3() * 13.0)
                 * units_per_pixel;
         let mut poses = PreviewCameraPoses::default();
         poses.pan("vfx", 22.0, 13.0, Some(720.0), |_, _| None);
         let camera = &poses.by_owner["vfx"];
         assert!(camera.target.y.abs() < 1e-6);
-        assert!(camera.compute_transform().translation.abs_diff_eq(expected_camera, 1e-5));
+        assert!(camera
+            .compute_transform()
+            .translation
+            .abs_diff_eq(expected_camera, 1e-5));
         assert_eq!((camera.yaw, camera.pitch), (initial.yaw, initial.pitch));
         poses.pan("actor", 22.0, 13.0, Some(720.0), |ray, floor| {
             assert!(floor > 2.0);
@@ -253,7 +272,9 @@ mod camera_tests {
         let actor = &poses.by_owner["actor"];
         assert_eq!(actor.distance, 2.0);
         assert!(actor.target.y > 0.0); // The model is closer than the floor.
-        poses.pan("model", 0.0, 1e4, None, |_, _| panic!("mouse does not re-anchor"));
+        poses.pan("model", 0.0, 1e4, None, |_, _| {
+            panic!("mouse does not re-anchor")
+        });
         assert_eq!(poses.by_owner["model"].target.y, 3.0);
     }
 }
@@ -516,7 +537,7 @@ impl AssetPreviewWorld {
                 DirectionalLight {
                     color: Color::srgb(1.0, 0.97, 0.93),
                     illuminance: 1_500.0,
-                    shadows_enabled: true,
+                    shadow_maps_enabled: true,
                     ..default()
                 },
                 Transform::from_xyz(3.8, 6.4, 4.2).looking_at(Vec3::new(0.0, 0.9, 0.0), Vec3::Y),
@@ -529,7 +550,7 @@ impl AssetPreviewWorld {
                 DirectionalLight {
                     color: Color::srgb(0.75, 0.86, 1.0),
                     illuminance: 500.0,
-                    shadows_enabled: false,
+                    shadow_maps_enabled: false,
                     ..default()
                 },
                 Transform::from_xyz(-4.5, 3.2, 2.8).looking_at(Vec3::new(0.0, 0.9, 0.0), Vec3::Y),
@@ -542,7 +563,7 @@ impl AssetPreviewWorld {
                 DirectionalLight {
                     color: Color::srgb(0.95, 0.96, 1.0),
                     illuminance: 650.0,
-                    shadows_enabled: false,
+                    shadow_maps_enabled: false,
                     ..default()
                 },
                 Transform::from_xyz(-1.8, 4.5, -5.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
@@ -550,7 +571,9 @@ impl AssetPreviewWorld {
             ))
             .id();
 
-        commands.entity(root).add_children(&[floor_ent, key_light, fill_light, rim_light]);
+        commands
+            .entity(root)
+            .add_children(&[floor_ent, key_light, fill_light, rim_light]);
 
         let mut orbit = studio_orbit();
         orbit.accept_native_input = accept_native_input;
@@ -638,7 +661,9 @@ impl AssetPreviewWorld {
             self.pool[idx].in_use = true;
             self.pool[idx].asset_path = asset_path.clone();
             self.pool[idx].time_sec = 0.0;
-            commands.entity(self.pool[idx].entity).insert(Visibility::Visible);
+            commands
+                .entity(self.pool[idx].entity)
+                .insert(Visibility::Visible);
             idx
         } else if self.pool.len() < PREVIEW_SESSION_CAPACITY {
             let slot_ent = commands
@@ -677,10 +702,10 @@ impl AssetPreviewWorld {
         match mode {
             PreviewAssetMode::Model => {
                 let clean = asset_path.trim_start_matches('/');
-                let scene_handle: Handle<Scene> = asset_server.load(format!("{clean}#Scene0"));
+                let scene_handle: Handle<WorldAsset> = asset_server.load(format!("{clean}#Scene0"));
                 let model_ent = commands
                     .spawn((
-                        SceneRoot(scene_handle),
+                        WorldAssetRoot(scene_handle),
                         Transform::default(),
                         RenderLayers::layer(LAYER_PREVIEW_WORLD),
                     ))
@@ -717,14 +742,7 @@ impl AssetPreviewWorld {
                     PreviewAssetMode::PoseSchema => Color::srgb(0.96, 0.84, 0.62),
                     _ => Color::srgb(0.80, 0.84, 0.90),
                 };
-                spawn_stylized_mannequin(
-                    commands,
-                    meshes,
-                    lfp_mats,
-                    lfp_uniform,
-                    tint,
-                    slot_ent,
-                );
+                spawn_stylized_mannequin(commands, meshes, lfp_mats, lfp_uniform, tint, slot_ent);
                 duration_sec = 2.0;
             }
         }
@@ -789,7 +807,7 @@ impl AssetPreviewWorld {
             }
             if let Some(slot) = self.pool.get_mut(sess.slot_index) {
                 slot.in_use = false;
-                commands.entity(slot.entity).despawn_descendants();
+                commands.entity(slot.entity).despawn_children();
                 commands.entity(slot.entity).insert(Visibility::Hidden);
             }
         }
@@ -830,15 +848,18 @@ impl AssetPreviewWorld {
         let Some(sess) = self.sessions.get_mut(owner_id) else {
             return;
         };
-        if !matches!(sess.mode, PreviewAssetMode::MotionDb | PreviewAssetMode::Animation)
-            || sess.skeletal_preview.as_ref().is_some_and(|preview| {
-                preview.matches_model(model_path.as_deref(), &root_bone)
-            })
+        if !matches!(
+            sess.mode,
+            PreviewAssetMode::MotionDb | PreviewAssetMode::Animation
+        ) || sess
+            .skeletal_preview
+            .as_ref()
+            .is_some_and(|preview| preview.matches_model(model_path.as_deref(), &root_bone))
         {
             return;
         }
         let parent = self.pool[sess.slot_index].entity;
-        commands.entity(parent).despawn_descendants();
+        commands.entity(parent).despawn_children();
         sess.skeletal_preview = Some(SkeletalPreview::new(
             commands,
             asset_server,
@@ -859,7 +880,11 @@ impl AssetPreviewWorld {
         owner_id: &str,
         clip: Option<AnimationPreviewClipDoc>,
     ) {
-        let Some(sess) = self.sessions.get_mut(owner_id).filter(|s| s.mode == PreviewAssetMode::Animation) else {
+        let Some(sess) = self
+            .sessions
+            .get_mut(owner_id)
+            .filter(|s| s.mode == PreviewAssetMode::Animation)
+        else {
             return;
         };
         let Some(preview) = &mut sess.skeletal_preview else {

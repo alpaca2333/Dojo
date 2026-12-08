@@ -34,8 +34,8 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-# Core pure-Rust math & serialization (locked to Bevy 0.15.3 compatible versions)
-glam = { version = "0.29", features = ["serde"] }
+# Match bevy_math so core and renderer can exchange transforms directly.
+glam = { version = "0.33.2", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
@@ -48,11 +48,21 @@ rapier3d = { version = "0.22.0", features = ["enhanced-determinism"] }
 
 # Bevy engine core (strictly encapsulated inside dojo-render / dojo-runtime / dojo-web / dojo-player)
 # Platform-specific features (multi_threaded, webgpu, x11) are enabled in dojo-player / dojo-web.
-bevy = { version = "0.15.3", default-features = false, features = [
+bevy = { version = "0.20.1", default-features = false, features = [
+  "std",
+  "async_executor",
+  "bevy_log",
+  "reflect_auto_register",
+  "bevy_gizmos_render",
+  "keyboard",
+  "mouse",
+  "touch",
+  "zstd_rust",
   "bevy_asset",
   "bevy_core_pipeline",
   "bevy_gltf",
   "bevy_pbr",
+  "bevy_post_process",
   "bevy_render",
   "bevy_scene",
   "bevy_state",
