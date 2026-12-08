@@ -17,6 +17,7 @@ import {
   DEFAULT_PLAYGROUND_MODEL_PATH,
   type DojoCharacterAsset,
   type DojoEngine,
+  type EngineSnapshot,
 } from '../../engine/DojoEngine';
 import {
   AssetEntry,
@@ -79,47 +80,51 @@ const NOTIFY_STATE_PRESETS = [
   'TrailVFX',
 ];
 
+// Playback clock, curves and live notifications belong to their own panel subscriptions.
+export function animationEditorSnapshotsEqual(a: EngineSnapshot, b: EngineSnapshot): boolean {
+  return a.bones === b.bones && a.modelMeta?.sockets === b.modelMeta?.sockets &&
+    a.activeClipMatchReport === b.activeClipMatchReport;
+}
+
 function AnimationViewport({ engine }: { engine: DojoEngine }) {
   const active = useTabActivity();
   const current = useEngineSelector(active ? engine : null, (s) => s, (a, b) =>
-    a.debugFlags === b.debugFlags && a.lfpStyle === b.lfpStyle && a.fps === b.fps &&
+    a.debugFlags === b.debugFlags && a.lfpStyle === b.lfpStyle &&
     a.playState === b.playState && a.activeSceneSessionId === b.activeSceneSessionId,
   );
   return <ViewportPanel engine={engine} snap={current ?? engine.getSnapshot()} mode="anim_editor" />;
 }
 
-function AnimationTimelinePanel({ engine, doc, selection, setSelection, mutateDoc }: {
-  engine: DojoEngine;
-  doc: DanimDocument;
-  selection: TimelineSelection;
-  setSelection: (selection: TimelineSelection) => void;
-  mutateDoc: (updater: (doc: DanimDocument) => DanimDocument) => void;
-}) {
+function AnimationNotifyStream({ engine }: { engine: DojoEngine }) {
   const active = useTabActivity();
-  const playback = useEngineSelector(active ? engine : null, (s) => s, (a, b) =>
-    a.currentTime === b.currentTime && a.paused === b.paused && a.timeScale === b.timeScale &&
-    a.activeNotifyStates === b.activeNotifyStates && a.curveValues === b.curveValues,
-  ) ?? engine.getSnapshot();
-  const activeNotifyStateIds = useMemo(
-    () => new Set(playback.activeNotifyStates.map((s) => s.id)),
-    [playback.activeNotifyStates],
+  const snapshot = useEngineSelector(active ? engine : null, (s) => s, (a, b) =>
+    a.activeNotifyStates === b.activeNotifyStates && a.recentNotifyLogs === b.recentNotifyLogs,
   );
+  if (!snapshot) return null;
+  const { activeNotifyStates, recentNotifyLogs } = snapshot;
   return (
-    <AnimTimeline
-      doc={doc}
-      currentTime={playback.currentTime}
-      paused={playback.paused}
-      timeScale={playback.timeScale}
-      selection={selection}
-      activeNotifyStateIds={activeNotifyStateIds}
-      curveValues={playback.curveValues}
-      onSelect={setSelection}
-      onSeek={(time) => engine.seekEditorClip(time)}
-      onTogglePause={() => engine.togglePause()}
-      onStepFrames={(frames) => engine.stepEditorFrames(frames)}
-      onSetTimeScale={(scale) => engine.setTimeScale(scale)}
-      onMutateDoc={mutateDoc}
-    />
+    <div className="dojo-notify-stream">
+      {activeNotifyStates.map((st) => (
+        <div key={st.id} className="dojo-active-state-pill">
+          <span>{st.label || st.type}</span>
+          <span className="dojo-mono">{Math.round(st.progress * 100)}%</span>
+        </div>
+      ))}
+      <div className="dojo-notify-log">
+        {recentNotifyLogs.length === 0 ? (
+          <div className="dojo-inspector-empty">No events fired</div>
+        ) : (
+          recentNotifyLogs.map((log) => (
+            <div key={log.seq} className="dojo-notify-log-row">
+              <span style={{ color: 'var(--blue-300)', fontWeight: 600 }}>{log.label || log.type}</span>
+              <span className="dojo-mono" style={{ color: 'var(--text-muted)' }}>
+                {(log.time ?? 0).toFixed(2)}s
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -585,45 +590,13 @@ export function AnimEditorView({
         </PropertyCategory>
 
         <PropertyCategory title="Live Notifies">
-          <div className="dojo-notify-stream">
-            {snap.activeNotifyStates.map((st) => (
-              <div key={st.id} className="dojo-active-state-pill">
-                <span>{st.label || st.type}</span>
-                <span className="dojo-mono">
-                  {Math.round(st.progress * 100)}%
-                </span>
-              </div>
-            ))}
-
-            <div className="dojo-notify-log">
-              {snap.recentNotifyLogs.length === 0 ? (
-                <div className="dojo-inspector-empty">No events fired</div>
-              ) : (
-                snap.recentNotifyLogs.map((log) => (
-                  <div key={log.seq} className="dojo-notify-log-row">
-                    <span
-                      style={{
-                        color: 'var(--blue-300)',
-                        fontWeight: 600,
-                      }}
-                    >
-                      {log.label || log.type}
-                    </span>
-                    <span className="dojo-mono" style={{ color: 'var(--text-muted)' }}>
-                      {(log.time ?? 0).toFixed(2)}s
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+          <AnimationNotifyStream engine={engine} />
         </PropertyCategory>
       </PropertyInspector>
     );
   }, [
     doc?.editor.previewModelPath,
-    snap.activeNotifyStates,
-    snap.recentNotifyLogs,
+    engine,
     previewModelPath,
     switchingModel,
     modelOptions,
@@ -1481,12 +1454,12 @@ export function AnimEditorView({
       );
     }
     return (
-      <AnimationTimelinePanel
+      <AnimTimeline
         engine={engine}
         doc={doc}
         selection={selection}
-        setSelection={setSelection}
-        mutateDoc={mutateDoc}
+        onSelect={setSelection}
+        onMutateDoc={mutateDoc}
       />
     );
   }, [doc, selection, engine, mutateDoc]);

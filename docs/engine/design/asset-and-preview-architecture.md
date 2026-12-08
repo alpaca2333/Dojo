@@ -61,7 +61,7 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
 
 ### 取舍与原因
 - **共享渲染器 vs 多 Canvas/多 Context**：浏览器对同时活跃的 WebGL Context 数量有限制，且 LFPStyle 后处理管线与着色器缓存较重；单渲染器 + 双独立 Scene 既实现了逻辑与视觉 100% 隔离，又保持了零上下文切换成本与统一着色表现。
-- **预览态 Root Motion 行为**：`AssetPreviewScene` 不依赖物理世界，预览带 Root Motion 的动画时直接累加角色局部变换并在循环回绕或越出舞台半径（4.5m）时自动归位原点。
+- **预览态 Root Motion 行为（迁移前）**：`AssetPreviewScene` 不依赖物理世界，直接累加角色局部变换，并在循环回绕或越出舞台半径时归位。当前 Bevy 单动画预览不再按舞台距离归位。
 - **PSDB 多角色同屏预览对象池**：为对标 UE `FDatabasePreviewActor` 多选对比能力，`AssetPreviewScene` 内置 `multiActorPool`（上限 `MAX_MULTI_PREVIEW_ACTORS = 50`）。通过 `SkeletonUtils.clone()` 复用主模型的 GPU `BufferGeometry` / `Material` / `Texture`，仅克隆独立 `THREE.Skeleton` 与 `Pose` 缓冲；切换选区时零销毁复用池槽位，仅在切换模型或退出销毁时释放 `skeleton.dispose()`（绝不误释共享几何与材质），同时配合 `65536` 线段容量的零分配 `DebugDraw` 与动态阴影视锥适配。
 
 ### 影响范围
@@ -69,9 +69,9 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
 
 ### Bevy 资产 Preview 的操作兼容性
 
-迁移后仍按原版资产预览交互，而不复用场景编辑 / PIE 相机的手感：左键或右键拖拽环绕，中键或 Shift+左键拖拽平移（按下时确定模式），滚轮按指数曲线推拉；右键单击打开视口菜单。`F` 与工具栏的 Focus Camera 共用复位操作。动画与 Pose Search DB 预览中，空格暂停 / 继续，左右方向键逐帧；保留文本编辑和系统组合键。
+资产 Preview 原先将右键拖拽绑定为环绕，不能像 UE 编辑视口那样边转向边移动。现在**按住右键**拖动时以相机位置为轴原地转向；同时 `W/S` 沿视线前进 / 后退，`A/D` 向左 / 右侧移，`Q/E` 沿世界竖直轴下降 / 上升。**按住左键**拖动仍可环绕支点，也可用 `WASDQE` 移动。左键模式的 `WASD` 只沿世界水平面移动，使用相机朝向的水平分量、忽略俯仰，避免看向地面时向下飞；`Q/E` 仍竖直下降 / 上升。中键或 `Shift+左键` 拖拽平移（按下时确定模式），滚轮按指数曲线推拉；只点击右键且未使用飞行按键时打开视口菜单。`F` 与工具栏的 Focus Camera 共用复位操作。动画与 Pose Search DB 预览中，空格暂停 / 继续，左右方向键逐帧；保留文本编辑和系统组合键。
 
-预览使用 42° 垂直视野、原版旋转灵敏度和俯仰范围，默认复位距离为 3.1 m；各资产编辑器可指定初始距离、俯仰。浏览器负责手势和快捷键，Rust 按资产页签 ID 保存镜头，渲染复用同一台 Preview 相机，在同一帧的变换同步前应用当前镜头。切换页签恢复各自的视角，关闭时释放。这些规则不改变场景编辑和 PIE 的相机。触摸沿用一指环绕、双指捏合与按屏幕像素平移；平移后用视线重新定位支点，只考虑该预览的可见模型和舞台，不命中特效或辅助叠层，也不改变当前画面。
+预览保留 42° 垂直视野和 3.1 m 默认复位距离；各资产编辑器可指定初始距离、俯仰。浏览器捕获手势和按键，Rust 按帧推进飞行位移（独立于动画暂停和播放速度），并在同一帧的变换同步前应用到共享 Preview 相机。飞行时同步更新环绕支点，以便继续环绕或推拉；松开用于导航的鼠标键、失焦或切换视口会停止移动，只保存当前页签的镜头，不保存按键状态。这些规则不改变场景编辑和 PIE 的相机。触摸沿用一指环绕、双指捏合与按屏幕像素平移；平移后用视线重新定位支点，只考虑该预览的可见模型和舞台，不命中特效或辅助叠层，也不改变当前画面。
 - `src/engine/DojoEngine.ts`
 - `src/engine/camera/SpringArmCamera.ts`（增加 `enabled` 开关）
 - `src/engine/render/LFPStylePipeline.ts`（`render()` 支持动态切换 `debugOverlayObject`）
@@ -89,9 +89,11 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
 
 ### Bevy 单动画编辑器预览
 
-`.danim` 编辑器复用 PSDB 的蒙皮实例、骨名绑定、程序人偶与资产加载器。单片段模式遵循编辑器的 Loop 和 Root Motion 轴向设置，非循环时停在末帧；长距离根运动在工作室范围内按时间归位，让拖动和播放在同一时刻得到相同姿态。时间轴、空格、逐帧和变速都读写 Bevy 的同一个预览时钟。模型在页签加载时解析一次，换模型或返回页签时保留时间、暂停态与镜头位姿。
+`.danim` 编辑器复用 PSDB 的蒙皮实例、骨名绑定、程序人偶与资产加载器。单片段模式按当前时刻采样相对于首帧的根变换，再应用 Root Motion 轴向设置，保证播放、拖动和逐帧在同一时刻得到相同位置。舞台不限制根位移：旧的 4.5 m 归位规则会在长距离片段中途造成跳变，因此预览保留完整轨迹，即使角色走出当前镜头。自然播放只在 Loop 回绕到片头时回到起点，非循环则停在末帧位置。此行为仅作用于动画编辑器预览，不改变 PSDB 或游戏运行时的根运动。时间轴、空格、逐帧和变速都读写 Bevy 的同一个预览时钟。模型在页签加载时解析一次，换模型或返回页签时保留时间、暂停态与镜头位姿。
 
-浏览器只提交 `.danim` 路径和可编辑的预览参数（如 Loop、轴向、HitboxWindow 与模型挂点），不重发动画轨道。未保存的设置立即生效：Bevy 绘制同一帧的骨骼与判定球；时间轴根据同一个时间评估曲线和 NotifyState，拖动不会触发瞬时 Notify。播放数据走独立时间轴订阅，不让静态 Dock 面板随帧重绘。
+浏览器只提交 `.danim` 路径和可编辑的预览参数（如 Loop、轴向、HitboxWindow 与模型挂点），不重发动画轨道。未保存的设置立即生效：Bevy 绘制同一帧的骨骼与判定球；时间轴根据同一个时间评估曲线和 NotifyState，拖动不会触发瞬时 Notify。
+
+播放、拖动或逐帧改变时间时，仅播放头、时间读数、变化的曲线读值和 NotifyState 高亮各自订阅并更新，静态刻度、轨道和曲线几何不随播放重渲染。保留原预览时钟和遥测频率，不通过降低时间轴刷新率换取视口帧率。隐藏页签停止订阅；「在播放头添加」在执行命令时读取当前时间，而不捕获静态轨道上次渲染的时间。
 
 ---
 
@@ -113,7 +115,7 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
 ### 选定方案
 1. **Shell 级 Keep-Alive 页签宿主机（`src/App.tsx`）**：
    - `Playground` 与所有已打开的资产编辑器页签保持挂载（非激活页签通过 `.dojo-tab-pane.hidden` 隐藏，仅在用户关闭页签时卸载）；
-   - 通过 `KeepAlivePlaygroundTab` / `KeepAliveAssetEditorTab` 自定义 `React.memo` 比较器屏蔽非激活页签的 20Hz/60Hz `snap` 重绘，保证后台页签零 React 渲染开销；
+   - `App` 只订阅状态栏需要的 PIE 会话 ID，不转发完整引擎快照。`KeepAliveAssetEditorTab` 仅为激活页签订阅快照，非激活页签保留最后一份快照；编辑器可注册 `snapshotEqual`，让根组件只响应自己读取的字段，播放进度等高频数据显示由叶子订阅。
    - 通过 `TabActivityContext`（`useTabActivity()`）向子树广播激活态：`ViewportPanel` 据此自动完成单 WebGL `<canvas>` 的挂载/卸载切换；`DojoDockWorkspace` 据此避免隐藏期 0×0 布局覆盖 `localStorage`，并在重新可见时触发一次 `api.layout()` 同步窗口尺寸。
 2. **预览场景归属权与相机记忆（`DojoEngine` + `AssetPreviewScene`）**：
    - `DojoEngine` 维护 `previewOwnerId` 与 `previewCameraByOwner`：切回 `Playground`（World 1）时**绝不清空** `AssetPreviewScene`（World 2）的模型、多选角色、叠加层与相机；

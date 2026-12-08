@@ -59,6 +59,12 @@ body,
   font-family: var(--font-sans);
   font-size: 11.5px;
   user-select: none;
+  /* iPadOS Safari ignores the unprefixed property on some versions and still
+     starts a selection on replaced elements (canvas); keep both plus callout. */
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -1014,6 +1020,23 @@ body,
   background: var(--status-yellow);
 }
 
+.dojo-frame-probe {
+  position: relative;
+}
+
+.dojo-frame-probe-result {
+  position: absolute;
+  z-index: 8;
+  top: 100%;
+  right: 0;
+  width: max-content;
+  padding: 6px 8px;
+  white-space: pre-line;
+  background: var(--gray-tabwell);
+  color: var(--text-primary);
+  font: 12px/1.6 var(--font-mono);
+}
+
 .dojo-viewport-fps {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -1028,19 +1051,37 @@ body,
   position: relative;
   overflow: hidden;
   background: var(--gray-sunken);
+  /* The viewport never scrolls or zooms natively; touch is fully owned by the
+     engine (orbit / dolly / gizmo), so opt out of browser panning everywhere. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .dojo-viewport-canvas-host.editor-touch,
 .dojo-viewport-canvas-host.pie-touch {
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
+/* WebKit can still treat the canvas as an atomic selectable element and paint the
+   blue selection box over it; disable selection and native image drag on the
+   element itself, not only on its ancestors. */
 .dojo-viewport-canvas-host canvas {
   position: absolute;
   inset: 0;
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* Orbit cameras look at the pivot, so it projects to the center of the viewport. */

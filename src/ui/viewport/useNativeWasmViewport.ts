@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type { DojoEngine, PlayState, WorkspaceMode } from '../../engine/DojoEngine';
 import type { LFPStyleSettings } from '../../engine/render/LFPStyleSettings';
 import type { ScreenMessageProgress } from '../../engine/ScreenMessageManager';
@@ -26,7 +26,16 @@ const VFX_PATHS = [
 
 const WASM_BOOT_MESSAGE_KEY = 'native_wasm_boot';
 const WEBGPU_START_WARNING_MS = 30_000;
+const EDITOR_FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
+const EDITOR_LOOK_SENSITIVITY = 0.0045;
 let sharedWasmBootPromise: Promise<void> | null = null;
+
+type EditorKeyboardDrag = {
+  target: 'edit' | 'preview';
+  id: string;
+  levelForward: boolean;
+  usedKeys: boolean;
+};
 
 function dismissWasmBootMessageOnFirstTick(engine: DojoEngine): void {
   // The bridge's Ready event is queued before Bevy starts its frame loop.
@@ -97,20 +106,30 @@ export function useNativeWasmViewport(
   lfpStyle: LFPStyleSettings,
   playState: PlayState,
   activeSceneSessionId: string | null,
-): boolean {
+): (event: PointerEvent) => boolean {
   const enabled = isNativeWasmBackendEnabled();
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const playStateRef = useRef(playState);
   playStateRef.current = playState;
+  const sceneSessionIdRef = useRef(activeSceneSessionId);
+  sceneSessionIdRef.current = activeSceneSessionId;
 
   const dragStateRef = useRef<{
     pointerId: number;
     button: number;
     previewPan: boolean | null;
+    keyboardOnly: boolean;
+    fly: EditorKeyboardDrag | null;
     lastX: number;
     lastY: number;
   } | null>(null);
+  const flightReleaseRef = useRef<PointerEvent | null>(null);
+  const didUseCameraFlight = useCallback((event: PointerEvent) => {
+    const drag = dragStateRef.current;
+    return flightReleaseRef.current === event ||
+      (drag?.pointerId === event.pointerId && drag.fly?.usedKeys === true);
+  }, []);
   const gizmoDragRef = useRef(false);
   const lastHoverAxisRef = useRef<string | null>(null);
 
@@ -278,6 +297,33 @@ export function useNativeWasmViewport(
       );
     };
 
+    const flyKeys = new Set<string>();
+    const getPreviewOwner = () => engine.getPreviewOwnerId() ?? modeRef.current;
+    const getActiveFly = () => {
+      const fly = dragStateRef.current?.fly;
+      if (!fly) return null;
+      const active = fly.target === 'edit'
+        ? isWorldEditActive() && fly.id === (sceneSessionIdRef.current ?? '')
+        : isPreviewMode(modeRef.current) && fly.id === getPreviewOwner();
+      return active ? fly : null;
+    };
+    // Some external keyboards on iPadOS expose a key but no physical key code.
+    const flyKeyCode = (ev: KeyboardEvent) =>
+      ev.code && ev.code !== 'Unidentified' ? ev.code : `Key${ev.key.toUpperCase()}`;
+    const emitCameraMovement = ({ target, id, levelForward }: EditorKeyboardDrag) => {
+      wasmHost.sendCommand({
+        type: 'SetEditorCameraMovement',
+        target,
+        id,
+        levelForward,
+        direction: [
+          Number(flyKeys.has('KeyD')) - Number(flyKeys.has('KeyA')),
+          Number(flyKeys.has('KeyE')) - Number(flyKeys.has('KeyQ')),
+          Number(flyKeys.has('KeyW')) - Number(flyKeys.has('KeyS')),
+        ],
+      });
+    };
+
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.code === 'Escape' && gizmoDragRef.current) {
         ev.preventDefault();
@@ -289,8 +335,23 @@ export function useNativeWasmViewport(
       }
       if (isTextInputFocused()) return;
       const curMode = modeRef.current;
-      if (isPreviewMode(curMode)) {
+      const preview = isPreviewMode(curMode);
+      if (preview || isWorldEditActive()) {
         if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        const code = flyKeyCode(ev);
+        if (EDITOR_FLY_KEYS.has(code)) {
+          const fly = getActiveFly();
+          if (fly) ev.preventDefault();
+          if (!ev.repeat && !flyKeys.has(code)) {
+            flyKeys.add(code);
+            if (fly) {
+              fly.usedKeys = true;
+              emitCameraMovement(fly);
+            }
+          }
+          return;
+        }
+        if (!preview) return;
         if (ev.code === 'KeyF') {
           ev.preventDefault();
           if (!ev.repeat) engine.resetPreviewCamera();
@@ -330,6 +391,10 @@ export function useNativeWasmViewport(
     };
 
     const onKeyUp = (ev: KeyboardEvent) => {
+      if (flyKeys.delete(flyKeyCode(ev))) {
+        const fly = getActiveFly();
+        if (fly) emitCameraMovement(fly);
+      }
       if (!keysDown.has(ev.code)) return;
       keysDown.delete(ev.code);
       wasmHost.setScriptKey(ev.code, false);
@@ -340,11 +405,24 @@ export function useNativeWasmViewport(
       const drag = dragStateRef.current;
       if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return;
       dragStateRef.current = null;
+      if (drag.fly?.usedKeys) {
+        wasmHost.sendCommand({
+          type: 'SetEditorCameraMovement', target: drag.fly.target, id: drag.fly.id, direction: [0, 0, 0],
+        });
+      }
       engine.setEditorCameraInteracting(false);
+    };
+
+    const onFocusIn = () => {
+      if (flyKeys.size === 0 || !isTextInputFocused()) return;
+      flyKeys.clear();
+      const fly = getActiveFly();
+      if (fly) emitCameraMovement(fly);
     };
 
     const onWindowBlur = () => {
       stopCameraDrag();
+      flyKeys.clear();
       if (gizmoDragRef.current) {
         gizmoDragRef.current = false;
         wasmHost.gizmoPointerCancel();
@@ -361,11 +439,12 @@ export function useNativeWasmViewport(
       if (ev.pointerType === 'touch') return;
       if (ev.button !== 0 && ev.button !== 1 && ev.button !== 2) return;
       const preview = isPreviewMode(modeRef.current);
-      if (preview && (dragStateRef.current || (ev.button === 2 && isDevNativeMenuBypass(ev)))) return;
       const isWorldEdit = isWorldEditActive();
-      // In world edit mode, plain LMB first checks for an active 3D Transform Gizmo hit;
-      // otherwise falls through to WorldEditorCore scene entity picking.
-      if (isWorldEdit && ev.button === 0 && !ev.altKey) {
+      const editor = preview || isWorldEdit;
+      if (editor && (dragStateRef.current || gizmoDragRef.current || (ev.button === 2 && isDevNativeMenuBypass(ev)))) return;
+      // Plain LMB reserves mouse input for the gizmo/picker. Camera translation is keyboard-only.
+      const keyboardOnly = isWorldEdit && ev.button === 0 && !ev.altKey;
+      if (keyboardOnly) {
         const ndc = getNdc(ev.clientX, ev.clientY);
         if (ndc) {
           const hitAxis = wasmHost.hitTestGizmo(ndc.x, ndc.y);
@@ -374,17 +453,30 @@ export function useNativeWasmViewport(
             engine.setGizmoDragging(true);
             wasmHost.gizmoPointerDown(ndc.x, ndc.y);
             hostEl.style.cursor = 'grabbing';
+            return;
           }
         }
-        return;
       }
+      const fly: EditorKeyboardDrag | null = editor && (ev.button === 0 || ev.button === 2)
+        ? {
+            target: preview ? 'preview' : 'edit',
+            id: preview ? getPreviewOwner() : sceneSessionIdRef.current ?? '',
+            levelForward: ev.button === 0,
+            usedKeys: flyKeys.size > 0 && !isTextInputFocused(),
+          }
+        : null;
+      const canvas = engine.getCanvasElement();
+      if (fly && canvas && ev.target === canvas) canvas.focus({ preventScroll: true });
       dragStateRef.current = {
         pointerId: ev.pointerId,
         button: ev.button,
         previewPan: preview ? ev.button === 1 || (ev.button === 0 && ev.shiftKey) : null,
+        keyboardOnly,
+        fly,
         lastX: ev.clientX,
         lastY: ev.clientY,
       };
+      if (fly?.usedKeys) emitCameraMovement(fly);
       engine.setEditorCameraInteracting(true);
     };
 
@@ -403,6 +495,21 @@ export function useNativeWasmViewport(
         const dy = ev.clientY - st.lastY;
         st.lastX = ev.clientX;
         st.lastY = ev.clientY;
+        if (st.fly && (!(ev.buttons & (st.button === 0 ? 1 : 2)) || !getActiveFly())) {
+          stopCameraDrag(ev.pointerId);
+          return;
+        }
+        if (st.keyboardOnly || (dx === 0 && dy === 0)) return;
+        if (st.fly && st.button === 2) {
+          wasmHost.sendCommand({
+            type: 'LookEditorCamera',
+            target: st.fly.target,
+            id: st.fly.id,
+            deltaYaw: -dx * EDITOR_LOOK_SENSITIVITY,
+            deltaPitch: dy * EDITOR_LOOK_SENSITIVITY,
+          });
+          return;
+        }
         const pan = st.previewPan ?? (st.button === 1 || (st.button === 0 && ev.shiftKey));
         if (pan) {
           wasmHost.pan(dx, dy);
@@ -431,6 +538,8 @@ export function useNativeWasmViewport(
     };
 
     const onPointerUp = (ev: PointerEvent) => {
+      // Keep the result available for the picker/menu even if this listener runs first.
+      flightReleaseRef.current = didUseCameraFlight(ev) ? ev : null;
       if (gizmoDragRef.current) {
         gizmoDragRef.current = false;
         wasmHost.gizmoPointerUp();
@@ -454,6 +563,7 @@ export function useNativeWasmViewport(
     hostEl.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('focusin', onFocusIn);
     window.addEventListener('blur', onWindowBlur);
 
     return () => {
@@ -464,6 +574,7 @@ export function useNativeWasmViewport(
       hostEl.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('focusin', onFocusIn);
       window.removeEventListener('blur', onWindowBlur);
       if (gizmoDragRef.current) {
         gizmoDragRef.current = false;
@@ -472,6 +583,7 @@ export function useNativeWasmViewport(
       }
       lastHoverAxisRef.current = null;
       hostEl.style.cursor = '';
+      flightReleaseRef.current = null;
       stopCameraDrag();
       keysDown.clear();
       wasmHost.clearScriptKeys();
@@ -483,7 +595,7 @@ export function useNativeWasmViewport(
       });
       wasmHost.detachFromHost(hostEl);
     };
-  }, [enabled, effectiveActive, engine, hostRef]);
+  }, [enabled, effectiveActive, engine, hostRef, didUseCameraFlight]);
 
   // Synchronize active viewport target (edit / pie / preview) cleanly on tab or mode switches
   useEffect(() => {
@@ -504,5 +616,5 @@ export function useNativeWasmViewport(
     getSharedNativeWasmHost()?.setLfpStyle(lfpStyle);
   }, [enabled, effectiveActive, lfpStyle]);
 
-  return enabled;
+  return didUseCameraFlight;
 }

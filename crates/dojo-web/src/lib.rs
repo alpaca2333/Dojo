@@ -6,7 +6,7 @@ mod web_app {
         asset::{AssetMetaCheck, AssetPlugin},
         prelude::*,
         window::WindowResolution,
-        winit::{UpdateMode, WinitSettings},
+        winit::{UpdateMode, WakeUp, WinitSettings},
     };
     use dojo_anim::DanimClip;
     use dojo_runtime::{
@@ -22,6 +22,7 @@ mod web_app {
     use std::collections::{HashMap, VecDeque};
     use std::sync::Arc;
     use wasm_bindgen::prelude::*;
+    use winit::event_loop::{DeviceEvents, EventLoop};
 
     thread_local! {
         static INBOUND_COMMANDS: RefCell<VecDeque<RuntimeCommand>> = const { RefCell::new(VecDeque::new()) };
@@ -231,10 +232,18 @@ mod web_app {
                 auto_enter_play_mode: false,
                 script_bundle_js: None,
                 script_vm_factory: None,
+                motion_bytes_loader: None,
             },
         })
         .add_systems(First, pump_js_bridge_inbound)
         .add_systems(Last, pump_js_bridge_outbound);
+
+        // Web camera and gameplay input arrive via the DOM bridge. With the default
+        // WhenFocused policy, even pointer moves over React panels become raw device
+        // events while the canvas retains focus. Keep canvas/window events intact.
+        app.world()
+            .non_send_resource::<EventLoop<WakeUp>>()
+            .listen_device_events(DeviceEvents::Never);
 
         OUTBOUND_EVENTS.with(|cell| {
             cell.borrow_mut().push_back(RuntimeEvent::Ready {

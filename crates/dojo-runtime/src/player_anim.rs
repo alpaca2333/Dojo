@@ -5,6 +5,9 @@
 //! PIE State Isolation Invariant:
 //! - `MotionAssetBank` & `MotionMatchingCacheRes` store strictly immutable decoded clips and
 //!   `Arc<ReadonlyMotionMatchingBundle>` indices shared read-only across PIE runs.
+//! - Motion Matching bytes stay unloaded until `EnterPlayMode`. The browser fetches the scene's
+//!   `animPipeline.motionAsset`; native reads that same source from disk or `.dpak` on a
+//!   background thread. Edit mode and scenes without a motion source do not load it.
 //! - `PlayerMotionMatchingRuntime` lives strictly inside `PieRuntimeState` (created fresh on
 //!   `EnterPlayMode`, dropped on `ExitPlayMode`).
 
@@ -43,7 +46,7 @@ use glam::{Mat4 as GlamMat4, Quat as GlamQuat, Vec3 as GlamVec3};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// Default GASP Dense 35-DB / 717-clip Chooser source path matching `Player_Mannequin.dprefab.json`.
@@ -69,6 +72,17 @@ pub const DEFAULT_LOCOMOTION_CLIPS: &[&str] = &[
     "animations/GASP/Sprint/M_Neutral_Sprint_Loop_F.danim",
 ];
 
+/// Reads Motion Matching JSON / `.danim` bytes. Native PIE supplies a directory or `.dpak` reader.
+pub type MotionAssetBytesLoader = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+
+fn read_motion_text(
+    read_bytes: &(dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync),
+    rel: &str,
+) -> Result<String, String> {
+    let bytes = read_bytes(rel)?;
+    String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 in {rel}: {e}"))
+}
+
 pub fn normalize_motion_rel(p: &str) -> String {
     let s = p
         .trim()
@@ -79,25 +93,40 @@ pub fn normalize_motion_rel(p: &str) -> String {
     s.strip_prefix("assets/").unwrap_or(&s).to_string()
 }
 
-/// Scans a resolved scene for the player's `animPipeline.props.motionAsset` path.
+/// PIE motion source: an enabled character controller plus an enabled motion-matching pipeline.
+/// Scenes without either do not load a default library.
 pub fn extract_scene_motion_source(resolved: &[ResolvedEntityDoc]) -> Option<String> {
+    let mut has_controller = false;
+    let mut motion_asset = None;
     for r in resolved {
         if !r.entity.enabled {
             continue;
         }
         for comp in &r.entity.components {
-            if !comp.enabled || comp.kind != "animPipeline" {
+            if !comp.enabled {
                 continue;
             }
-            if let Some(p) = comp.prop_str("motionAsset") {
-                let norm = normalize_motion_rel(p);
-                if !norm.is_empty() {
-                    return Some(norm);
+            if comp.kind == "characterController" {
+                has_controller = true;
+            } else if comp.kind == "animPipeline" && motion_asset.is_none() {
+                let mode = comp.prop_str("animMode").unwrap_or("");
+                if !mode.is_empty() && mode != "motion_matching" {
+                    continue;
+                }
+                if let Some(p) = comp.prop_str("motionAsset") {
+                    let norm = normalize_motion_rel(p);
+                    if !norm.is_empty() {
+                        motion_asset = Some(norm);
+                    }
                 }
             }
         }
     }
-    None
+    if has_controller {
+        motion_asset
+    } else {
+        None
+    }
 }
 
 // ===========================================================================
@@ -158,6 +187,8 @@ pub struct MotionAssetBank {
     pub captured_skeleton: Option<Arc<DojoSkeleton>>,
     pub pending_build: Option<PendingMotionBuild>,
     pub last_total_poses: usize,
+    /// Sources whose files have been read and committed for indexing. Not cleared on PIE stop.
+    loaded_sources: HashSet<String>,
 }
 
 impl MotionAssetBank {
@@ -219,6 +250,28 @@ impl MotionAssetBank {
         });
     }
 
+    pub fn has_loaded_source(&self, source_path: &str) -> bool {
+        self.loaded_sources
+            .contains(&normalize_motion_rel(source_path))
+    }
+
+    /// Merges a bank produced on the PIE load thread. Keeps any skeleton already captured here.
+    pub fn absorb_loaded(&mut self, mut other: MotionAssetBank) {
+        self.choosers.extend(other.choosers.drain());
+        self.databases.extend(other.databases.drain());
+        self.normalization_sets
+            .extend(other.normalization_sets.drain());
+        self.schemas.extend(other.schemas.drain());
+        self.clips.extend(other.clips.drain());
+        self.loaded_sources.extend(other.loaded_sources.drain());
+        if other.active_motion_source.is_some() {
+            self.active_motion_source = other.active_motion_source;
+        }
+        if other.pending_build.is_some() {
+            self.pending_build = other.pending_build;
+        }
+    }
+
     /// Loads an entire Motion Matching source from disk (`CHT_GASP_Dense.dchooser.json` ->
     /// all 35 `.dmm.json` + `PSN_GASP_Dense_All.dnorm.json` + 4 `.dschema.json` + all 717 unique
     /// `.danim` clips, parallel-decoded via `std::thread::scope` on Native).
@@ -227,12 +280,25 @@ impl MotionAssetBank {
         assets_dir: &Path,
         motion_source_path: &str,
     ) -> Result<usize, String> {
+        let root = assets_dir.to_path_buf();
+        self.load_motion_source_with(motion_source_path, &move |rel| {
+            std::fs::read(root.join(rel)).map_err(|e| format!("Failed reading {rel}: {e}"))
+        })
+    }
+
+    /// Loads one chooser or database, plus the databases, schemas, normalization sets and clips it
+    /// references. Does not fall back to a default library.
+    pub fn load_motion_source_with(
+        &mut self,
+        motion_source_path: &str,
+        read_bytes: &(dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync),
+    ) -> Result<usize, String> {
         let source_norm = normalize_motion_rel(motion_source_path);
         let mut db_paths_ordered: Vec<String> = Vec::new();
         let mut db_paths_seen: HashSet<String> = HashSet::new();
 
         if source_norm.ends_with(".dchooser.json") {
-            let raw = std::fs::read_to_string(assets_dir.join(&source_norm))
+            let raw = read_motion_text(read_bytes, &source_norm)
                 .map_err(|e| format!("Failed reading chooser {source_norm}: {e}"))?;
             let chooser_doc: PoseSearchChooserDoc = serde_json::from_str(&raw)
                 .map_err(|e| format!("Failed parsing chooser {source_norm}: {e}"))?;
@@ -258,14 +324,14 @@ impl MotionAssetBank {
             let db_rel = db_paths_ordered[idx].clone();
             idx += 1;
             if !self.databases.contains_key(&db_rel) {
-                let raw = std::fs::read_to_string(assets_dir.join(&db_rel))
+                let raw = read_motion_text(read_bytes, &db_rel)
                     .map_err(|e| format!("Failed reading database {db_rel}: {e}"))?;
                 let doc: PoseSearchDatabaseDoc = serde_json::from_str(&raw)
                     .map_err(|e| format!("Failed parsing database {db_rel}: {e}"))?;
                 if let Some(ref np) = doc.normalization_set_path {
                     let norm_np = normalize_motion_rel(np);
                     if !norm_np.is_empty() && norm_set_paths.insert(norm_np.clone()) {
-                        if let Ok(nraw) = std::fs::read_to_string(assets_dir.join(&norm_np)) {
+                        if let Ok(nraw) = read_motion_text(read_bytes, &norm_np) {
                             if let Ok(ndoc) =
                                 serde_json::from_str::<PoseSearchNormalizationSetDoc>(&nraw)
                             {
@@ -312,7 +378,7 @@ impl MotionAssetBank {
 
         for sp in &schema_paths {
             if !self.schemas.contains_key(sp) {
-                let raw = std::fs::read_to_string(assets_dir.join(sp))
+                let raw = read_motion_text(read_bytes, sp)
                     .map_err(|e| format!("Failed reading schema {sp}: {e}"))?;
                 self.register_schema_json(sp, &raw)?;
             }
@@ -333,7 +399,7 @@ impl MotionAssetBank {
                         s.spawn(move || {
                             let mut out = Vec::with_capacity(chunk.len());
                             for rel in chunk {
-                                if let Ok(bytes) = std::fs::read(assets_dir.join(rel)) {
+                                if let Ok(bytes) = read_bytes(rel) {
                                     if let Ok(clip) = DanimClip::decode(&bytes) {
                                         out.push((rel.clone(), Arc::new(clip)));
                                     }
@@ -354,7 +420,7 @@ impl MotionAssetBank {
         } else {
             let mut out = Vec::with_capacity(anim_paths.len());
             for rel in &anim_paths {
-                if let Ok(bytes) = std::fs::read(assets_dir.join(rel)) {
+                if let Ok(bytes) = read_bytes(rel) {
                     if let Ok(clip) = DanimClip::decode(&bytes) {
                         out.push((rel.clone(), Arc::new(clip)));
                     }
@@ -380,6 +446,7 @@ impl MotionAssetBank {
             self.clips.len(),
         );
 
+        self.loaded_sources.insert(source_norm.clone());
         self.commit_motion_source(&source_norm);
         Ok(newly_decoded)
     }
@@ -520,6 +587,107 @@ impl MotionAssetBank {
     }
 }
 
+struct InflightMotionLoad {
+    result: Arc<Mutex<Option<Result<MotionAssetBank, String>>>>,
+}
+
+/// Background native PIE loads. The bank itself stays on the main thread.
+#[derive(Resource, Default)]
+pub struct MotionLoadJobs {
+    inflight: HashMap<String, InflightMotionLoad>,
+}
+
+impl MotionLoadJobs {
+    pub fn is_inflight(&self, source: &str) -> bool {
+        self.inflight.contains_key(source)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn begin(&mut self, source: String, loader: MotionAssetBytesLoader) {
+        if self.inflight.contains_key(&source) {
+            return;
+        }
+        let slot = Arc::new(Mutex::new(None));
+        let thread_slot = Arc::clone(&slot);
+        let thread_source = source.clone();
+        std::thread::spawn(move || {
+            let mut loaded = MotionAssetBank::default();
+            let outcome = loaded
+                .load_motion_source_with(&thread_source, loader.as_ref())
+                .map(|_| loaded);
+            if let Ok(mut guard) = thread_slot.lock() {
+                *guard = Some(outcome);
+            }
+        });
+        self.inflight
+            .insert(source, InflightMotionLoad { result: slot });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn begin(&mut self, _source: String, _loader: MotionAssetBytesLoader) {}
+
+    pub fn poll(&mut self, bank: &mut MotionAssetBank, ev_queue: &mut RuntimeEventQueue) {
+        let mut finished = Vec::new();
+        for (source, job) in &self.inflight {
+            let outcome = job.result.lock().ok().and_then(|mut guard| guard.take());
+            let Some(outcome) = outcome else {
+                continue;
+            };
+            match outcome {
+                Ok(loaded) => bank.absorb_loaded(loaded),
+                Err(reason) => {
+                    warn!("Dojo PIE: motion source '{source}' failed to load: {reason}");
+                    ev_queue.outgoing.push_back(RuntimeEvent::MotionMatchingProgress {
+                        phase: "error".to_string(),
+                        progress: 0.0,
+                        completed: 0,
+                        total: 0,
+                        loaded_bytes: 0,
+                        label: format!("Motion Matching load failed: {reason}"),
+                    });
+                }
+            }
+            finished.push(source.clone());
+        }
+        for source in finished {
+            self.inflight.remove(&source);
+        }
+    }
+}
+
+/// Starts a native background read for the scene's motion source. No-op without a loader,
+/// without a configured source, or when that source is already loaded or in flight.
+pub fn request_pie_motion_load(
+    resolved: &[dojo_schema::ResolvedEntityDoc],
+    loader: Option<&MotionAssetBytesLoader>,
+    bank: &MotionAssetBank,
+    jobs: &mut MotionLoadJobs,
+    ev_queue: &mut RuntimeEventQueue,
+) {
+    let Some(loader) = loader.cloned() else {
+        return;
+    };
+    let Some(source) = extract_scene_motion_source(resolved) else {
+        return;
+    };
+    if bank.has_loaded_source(&source) || jobs.is_inflight(&source) {
+        return;
+    }
+    let label = source.rsplit('/').next().unwrap_or(source.as_str());
+    ev_queue
+        .outgoing
+        .push_back(RuntimeEvent::MotionMatchingProgress {
+            phase: "config".to_string(),
+            progress: 0.02,
+            completed: 0,
+            total: 1,
+            loaded_bytes: 0,
+            label: format!("[1/4] Loading Motion Matching ({label})"),
+        });
+    info!("Dojo PIE: lazily loading motion source '{source}'");
+    jobs.begin(source, loader);
+}
+
 /// Captures a topologically ordered hierarchical `DojoSkeleton` + Bevy `Entity` handles
 /// from any spawned glTF `SceneRoot` beneath `root_search_entity` (matching bone `"root"`).
 pub fn capture_gltf_skeleton_from_entity(
@@ -607,6 +775,7 @@ pub fn capture_gltf_skeleton_from_entity(
 #[allow(clippy::too_many_arguments)]
 pub fn step_motion_bank_build_system(
     mut motion_bank: ResMut<MotionAssetBank>,
+    mut motion_jobs: ResMut<MotionLoadJobs>,
     mut mm_cache: ResMut<MotionMatchingCacheRes>,
     mut ev_queue: ResMut<RuntimeEventQueue>,
     edit_world: Res<EditWorldState>,
@@ -615,6 +784,8 @@ pub fn step_motion_bank_build_system(
     names_q: Query<&Name>,
     bone_transforms: Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
 ) {
+    motion_jobs.poll(&mut motion_bank, &mut ev_queue);
+
     // 1. Capture hierarchical glTF skeleton automatically from PIE or Edit world if not yet known
     if motion_bank.captured_skeleton.is_none() {
         let candidate_roots = [

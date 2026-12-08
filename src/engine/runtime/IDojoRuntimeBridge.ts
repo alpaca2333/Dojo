@@ -151,6 +151,8 @@ export type RuntimeCommand =
   | { type: 'ResetPreviewCamera'; ownerId: string; distance?: number; pitch?: number }
   | { type: 'FocusEntity'; entityId: string }
   | { type: 'OrbitCamera'; deltaYaw: number; deltaPitch: number }
+  | { type: 'LookEditorCamera'; target: 'edit' | 'preview'; id: string; deltaYaw: number; deltaPitch: number }
+  | { type: 'SetEditorCameraMovement'; target: 'edit' | 'preview'; id: string; direction: Vec3Tuple; levelForward?: boolean }
   | { type: 'PanCamera'; deltaX: number; deltaY: number; viewportHeight?: number }
   | { type: 'ZoomCamera'; delta: number }
   | { type: 'PickEntityAt'; ndcX: number; ndcY: number; requestId: number }

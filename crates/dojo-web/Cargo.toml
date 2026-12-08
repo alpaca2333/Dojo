@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { workspace = true, features = ["webgpu"] }
+winit = { version = "0.30", default-features = false }
 dojo-anim.workspace = true
 dojo-schema.workspace = true
 dojo-runtime.workspace = true

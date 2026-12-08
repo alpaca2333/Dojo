@@ -4,7 +4,7 @@ import { SceneEditorView } from './SceneEditorView';
 import { PrefabEditorView } from './PrefabEditorView';
 import { ScriptEditorView } from './ScriptEditorView';
 import { ModelEditorView } from './ModelEditorView';
-import { AnimEditorView } from './AnimEditorView';
+import { AnimEditorView, animationEditorSnapshotsEqual } from './AnimEditorView';
 import { PoseSchemaEditorView } from './PoseSchemaEditorView';
 import { MotionDbEditorView } from './MotionDbEditorView';
 import { NormalizationSetEditorView } from './NormalizationSetEditorView';
@@ -60,6 +60,7 @@ registerAssetEditor({
   title: '动画时间轴编辑器',
   badge: 'DANIM',
   component: AnimEditorView,
+  snapshotEqual: animationEditorSnapshotsEqual,
 });
 
 registerAssetEditor({

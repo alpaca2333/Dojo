@@ -38,22 +38,41 @@ impl Default for DojoOrbitCamera {
     }
 }
 
+const CAMERA_PITCH_LIMIT: f32 = 1.48;
+const EDITOR_FLY_SPEED: f32 = 8.0; // meters per second
+
 impl DojoOrbitCamera {
+    fn forward(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.clamp(-CAMERA_PITCH_LIMIT, CAMERA_PITCH_LIMIT).sin_cos();
+        Vec3::new(-sin_yaw * cos_pitch, -sin_pitch, -cos_yaw * cos_pitch)
+    }
+
     pub fn compute_transform(&self) -> Transform {
-        let pitch = self.pitch.clamp(-1.48, 1.48);
-        let dist = self.distance.clamp(self.min_distance, self.max_distance);
-        let cp = pitch.cos();
-        let offset = Vec3::new(
-            self.yaw.sin() * cp * dist,
-            pitch.sin() * dist,
-            self.yaw.cos() * cp * dist,
-        );
-        Transform::from_translation(self.target + offset).looking_at(self.target, Vec3::Y)
+        let forward = self.forward();
+        // A surface-anchored pivot can be closer or farther than the usual dolly bounds.
+        Transform::from_translation(self.target - forward * self.distance).looking_to(forward, Vec3::Y)
     }
 
     pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {
         self.yaw += delta_yaw;
-        self.pitch = (self.pitch + delta_pitch).clamp(-1.48, 1.48);
+        self.pitch = (self.pitch + delta_pitch).clamp(-CAMERA_PITCH_LIMIT, CAMERA_PITCH_LIMIT);
+    }
+
+    /// Look around from the current eye rather than orbiting the target.
+    pub fn look(&mut self, delta_yaw: f32, delta_pitch: f32) {
+        let eye = self.target - self.forward() * self.distance;
+        self.orbit(delta_yaw, delta_pitch);
+        self.target = eye + self.forward() * self.distance;
+    }
+
+    /// X is right, Y is world up, Z is forward. LMB movement ignores view pitch.
+    pub fn fly(&mut self, direction: Vec3, level_forward: bool, dt: f32) {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let heading = Vec3::new(-sin_yaw, 0.0, -cos_yaw);
+        let forward = if level_forward { heading } else { self.forward() };
+        let offset = heading.cross(Vec3::Y) * direction.x + Vec3::Y * direction.y + forward * direction.z;
+        self.target += offset.normalize_or_zero() * (EDITOR_FLY_SPEED * dt);
     }
 
     pub fn pan(&mut self, delta_x: f32, delta_y: f32) {
@@ -64,9 +83,37 @@ impl DojoOrbitCamera {
         self.target += (-right * delta_x + up * delta_y) * scale;
     }
 
+    /// Move by screen pixels, then project the pivot along the panned view's center ray.
+    /// Re-anchoring changes only the pivot depth, not the eye or viewing direction.
+    pub fn pan_pixels_to_surface(
+        &mut self,
+        delta: Vec2,
+        viewport_height: f32,
+        vertical_fov: f32,
+        surface_distance: impl FnOnce(Ray3d) -> Option<f32>,
+    ) {
+        if delta == Vec2::ZERO {
+            return;
+        }
+        let view = self.compute_transform();
+        let units_per_pixel = 2.0 * self.distance * (vertical_fov * 0.5).tan() / viewport_height;
+        let offset = (-view.right().as_vec3() * delta.x + view.up().as_vec3() * delta.y)
+            * units_per_pixel;
+        self.target += offset;
+        let ray = Ray3d::new(view.translation + offset, view.forward());
+        if let Some(depth) = surface_distance(ray) {
+            self.target = ray.get_point(depth);
+            self.distance = depth;
+        }
+    }
+
     pub fn zoom(&mut self, delta: f32) {
         let factor = (1.0 + delta * 0.0015).clamp(0.75, 1.35);
-        self.distance = (self.distance * factor).clamp(self.min_distance, self.max_distance);
+        let distance = self.distance;
+        self.distance = (distance * factor).clamp(
+            self.min_distance.min(distance),
+            self.max_distance.max(distance),
+        );
     }
 
     pub fn reset(&mut self) {
@@ -285,6 +332,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn touch_pan_uses_the_translated_ray_and_preserves_the_camera_at_close_hits() {
+        let mut orbit = DojoOrbitCamera::default();
+        let initial = orbit.compute_transform();
+        let depth = 0.3; // Within the near clip, but closer than the normal dolly limit.
+        let delta = Vec2::new(25.0, -12.0);
+        let fov = 48.0_f32.to_radians();
+        let height = 540.0;
+        let shift = (-initial.right().as_vec3() * delta.x + initial.up().as_vec3() * delta.y)
+            * (2.0 * orbit.distance * (fov * 0.5).tan() / height);
+        let expected_eye = initial.translation + shift;
+
+        orbit.pan_pixels_to_surface(delta, height, fov, |ray| {
+            assert!(ray.origin.abs_diff_eq(expected_eye, 1e-5));
+            assert!(ray.direction.as_vec3().abs_diff_eq(initial.forward().as_vec3(), 1e-5));
+            Some(depth)
+        });
+        let anchored = orbit.compute_transform();
+        assert_eq!(orbit.distance, depth);
+        assert!(anchored.translation.abs_diff_eq(expected_eye, 1e-5));
+        assert!(anchored.forward().as_vec3().abs_diff_eq(initial.forward().as_vec3(), 1e-5));
+        let anchor = orbit.target;
+
+        orbit.pan_pixels_to_surface(Vec2::ZERO, height, fov, |_| panic!("no pan, no ray"));
+        orbit.pan_pixels_to_surface(Vec2::new(20.0, 0.0), height, fov, |_| None);
+        assert_eq!(orbit.distance, depth);
+        assert!(orbit.target.distance(anchor) > 0.005);
+        orbit.zoom(20.0);
+        assert!(orbit.distance > depth && orbit.distance < orbit.min_distance);
     }
 
     #[test]

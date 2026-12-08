@@ -13,6 +13,7 @@ pub mod picking;
 pub mod primitives;
 pub mod procedural_sky;
 pub mod scene_spawner;
+mod selection_outline;
 pub mod vfx_builtins;
 pub mod vfx_gizmo;
 pub mod vfx_material;
@@ -60,6 +61,7 @@ pub use scene_spawner::{
     doc_from_transform, spawn_resolved_scene, transform_from_doc, DojoEntityMarker, DojoWorldRoot,
     ModelMeshMeta, NormalizedSkinWeights, SpawnedSceneSummary,
 };
+pub use selection_outline::SelectionOutline;
 pub use vfx_builtins::VfxBuiltinAssets;
 pub use vfx_material::{
     VfxBlendMode, VfxUberMaterial, VfxUberPlugin, VfxUberUniform, VFX_FLAG_DISTORTION,
@@ -79,6 +81,7 @@ impl Plugin for DojoRenderPlugin {
                 DojoCameraPlugin,
                 DebugDrawPlugin,
                 DojoGizmoPlugin,
+                selection_outline::SelectionOutlinePlugin,
                 VfxUberPlugin,
                 LightningMaterialPlugin,
             ))

@@ -10,10 +10,10 @@ use bevy::{
     window::{PresentMode, WindowResolution},
 };
 use dojo_runtime::{
-    extract_scene_motion_source, DojoRuntimeConfig, DojoRuntimePlugin, MotionAssetBank,
-    PrefabDocCache, VfxRenderSystemState, DEFAULT_MOTION_CHOOSER_PATH,
+    DojoRuntimeConfig, DojoRuntimePlugin, MotionAssetBytesLoader, PrefabDocCache,
+    VfxRenderSystemState,
 };
-use dojo_schema::{resolve_scene_prefabs, SceneDocument};
+use dojo_schema::SceneDocument;
 use dojo_script_abi::ScriptVm;
 use dojo_script_qjs::QuickJsScriptVm;
 use dojo_vfs::{AssetProvider, DpakReader};
@@ -127,12 +127,12 @@ fn main() {
     let mut initial_scene: Option<SceneDocument> = None;
     let mut prefab_cache = PrefabDocCache::default();
     let mut vfx_state = VfxRenderSystemState::default();
-    let mut motion_bank = MotionAssetBank::default();
     let mut script_bundle_js: Option<String> = None;
+    let motion_bytes_loader: Option<MotionAssetBytesLoader>;
     let effective_assets_dir: PathBuf;
 
     if let Some(ref dpak_file) = pak_path {
-        let reader = DpakReader::open(dpak_file).expect("Failed to open .dpak archive");
+        let reader = Arc::new(DpakReader::open(dpak_file).expect("Failed to open .dpak archive"));
         let entry_scene = reader.entry_scene().to_string();
         if let Ok(raw) = reader.read_string(&entry_scene) {
             initial_scene = serde_json::from_str::<SceneDocument>(&raw).ok();
@@ -157,26 +157,6 @@ fn main() {
                         vfx_state.register_vfx_doc(rel.clone(), doc);
                     }
                 }
-            } else if rel.ends_with(".dchooser.json") {
-                if let Ok(raw) = reader.read_string(&rel) {
-                    let _ = motion_bank.register_chooser_json(&rel, &raw);
-                }
-            } else if rel.ends_with(".dmm.json") {
-                if let Ok(raw) = reader.read_string(&rel) {
-                    let _ = motion_bank.register_database_json(&rel, &raw);
-                }
-            } else if rel.ends_with(".dnorm.json") {
-                if let Ok(raw) = reader.read_string(&rel) {
-                    let _ = motion_bank.register_norm_set_json(&rel, &raw);
-                }
-            } else if rel.ends_with(".dschema.json") {
-                if let Ok(raw) = reader.read_string(&rel) {
-                    let _ = motion_bank.register_schema_json(&rel, &raw);
-                }
-            } else if rel.ends_with(".danim") {
-                if let Ok(bytes) = reader.read_bytes(&rel) {
-                    let _ = motion_bank.register_danim_bytes(&rel, &bytes);
-                }
             } else if rel.ends_with(".glb")
                 || rel.ends_with(".gltf")
                 || rel.ends_with(".png")
@@ -191,14 +171,12 @@ fn main() {
                 }
             }
         }
-        let motion_source = initial_scene
-            .as_ref()
-            .and_then(|s| {
-                let res = resolve_scene_prefabs(s, &|p| prefab_cache.docs.get(p).cloned());
-                extract_scene_motion_source(&res.entities)
-            })
-            .unwrap_or_else(|| DEFAULT_MOTION_CHOOSER_PATH.to_string());
-        motion_bank.commit_motion_source(&motion_source);
+        let loader_reader = Arc::clone(&reader);
+        motion_bytes_loader = Some(Arc::new(move |rel: &str| {
+            loader_reader
+                .read_bytes(rel)
+                .map_err(|e| e.to_string())
+        }));
         effective_assets_dir = unpack_dir;
     } else {
         let abs_assets = std::fs::canonicalize(&assets_dir).unwrap_or_else(|_| assets_dir.clone());
@@ -208,17 +186,10 @@ fn main() {
             .and_then(|raw| serde_json::from_str::<SceneDocument>(&raw).ok());
         prefab_cache = preload_prefabs_from_dir(&abs_assets);
         vfx_state = preload_vfx_from_dir(&abs_assets);
-        let motion_source = initial_scene
-            .as_ref()
-            .and_then(|s| {
-                let res = resolve_scene_prefabs(s, &|p| prefab_cache.docs.get(p).cloned());
-                extract_scene_motion_source(&res.entities)
-            })
-            .unwrap_or_else(|| DEFAULT_MOTION_CHOOSER_PATH.to_string());
-        if let Err(e) = motion_bank.load_motion_source_from_dir(&abs_assets, &motion_source) {
-            warn!("Dojo Player: failed loading motion source '{motion_source}': {e}");
-            motion_bank.load_default_locomotion_from_dir(&abs_assets);
-        }
+        let root = abs_assets.clone();
+        motion_bytes_loader = Some(Arc::new(move |rel: &str| {
+            std::fs::read(root.join(rel)).map_err(|e| format!("Failed reading {rel}: {e}"))
+        }));
         effective_assets_dir = abs_assets;
     }
 
@@ -255,10 +226,10 @@ fn main() {
             auto_enter_play_mode: true,
             script_bundle_js,
             script_vm_factory: Some(vm_factory),
+            motion_bytes_loader,
         },
     })
-    .insert_resource(vfx_state)
-    .insert_resource(motion_bank);
+    .insert_resource(vfx_state);
 
     if let Some(limit) = exit_after_frames {
         #[derive(Resource)]

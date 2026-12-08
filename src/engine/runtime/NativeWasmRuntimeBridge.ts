@@ -34,8 +34,6 @@ interface DojoWasmExports {
   dojo_wasm_start: (canvasSelector: string, assetsBaseUrl: string) => void;
 }
 
-const DEFAULT_MOTION_CHOOSER_PATH =
-  'motion/gasp_dense/CHT_GASP_Dense.dchooser.json';
 const MOTION_FETCH_CONCURRENCY = 16;
 
 interface ChooserJsonLike {
@@ -195,7 +193,11 @@ export class NativeWasmViewportHost {
   private readonly pendingVfxDocs = new Map<string, string>();
   private readonly registeredVfxPaths = new Set<string>();
   private readonly fetchingVfxPaths = new Set<string>();
-  private locomotionPreloadStarted = false;
+  private motionLoadGeneration = 0;
+  private loadingMotionSource: string | null = null;
+  private pendingMotionSource: string | null = null;
+  private motionLoadAbort: AbortController | null = null;
+  private readonly loadedMotionSources = new Set<string>();
   private assetsBaseUrl = `${import.meta.env.BASE_URL}assets`;
   private readonly telemetryView = new Float32Array(TelemetrySlot.SlotCount);
   private readonly eventListeners = new Set<(ev: RuntimeEvent) => void>();
@@ -418,7 +420,7 @@ export class NativeWasmViewportHost {
       }
 
       this.startPolling();
-      this.preloadLocomotionAssets();
+      this.flushPendingMotionSource();
       dojoConsole.info(
         'engine',
         'NativeWasmViewportHost',
@@ -453,8 +455,8 @@ export class NativeWasmViewportHost {
     if (this.disposed) return;
     if (cmd.type === 'LoadScene') {
       this.preloadSceneVfx(cmd.doc);
-    } else if (cmd.type === 'EnterPlayMode') {
-      this.preloadLocomotionAssets();
+    } else if (cmd.type === 'InvalidateAsset') {
+      this.invalidateMotionSourceCache(cmd.assetPath);
     }
     if (!this.wasm || !this.started) {
       if (this.pendingCommands.length >= MAX_PENDING_COMMANDS) {
@@ -470,23 +472,77 @@ export class NativeWasmViewportHost {
     for (const fn of this.eventListeners) fn(ev);
   }
 
-  private preloadLocomotionAssets(): void {
-    if (this.locomotionPreloadStarted || typeof fetch !== 'function' || this.disposed) {
+  /**
+   * Starts fetching one Motion Matching source for PIE. Edit-mode viewport mount does not call this.
+   * A source that already finished, or is still downloading, is not fetched again.
+   */
+  public ensurePieMotionSource(sourcePath: string | null | undefined): void {
+    const norm = sourcePath ? normalizeAssetRelPath(sourcePath) : '';
+    if (!norm) return;
+    if (this.loadedMotionSources.has(norm) || this.loadingMotionSource === norm) return;
+    if (!this.canLoadMotionSource()) {
+      this.pendingMotionSource = norm;
       return;
     }
+    this.pendingMotionSource = null;
+    this.beginMotionSourceLoad(norm);
+  }
+
+  private canLoadMotionSource(): boolean {
     const wasm = this.wasm;
+    return (
+      !!wasm &&
+      this.started &&
+      !this.disposed &&
+      typeof fetch === 'function' &&
+      !!wasm.dojo_wasm_register_danim &&
+      !!wasm.dojo_wasm_register_mm_chooser &&
+      !!wasm.dojo_wasm_register_mm_database &&
+      !!wasm.dojo_wasm_register_mm_norm_set &&
+      !!wasm.dojo_wasm_register_mm_schema &&
+      !!wasm.dojo_wasm_commit_mm_source
+    );
+  }
+
+  private flushPendingMotionSource(): void {
+    const pending = this.pendingMotionSource;
+    if (!pending) return;
+    this.pendingMotionSource = null;
+    this.ensurePieMotionSource(pending);
+  }
+
+  private invalidateMotionSourceCache(assetPath: string): void {
+    const norm = normalizeAssetRelPath(assetPath).toLowerCase();
     if (
-      !wasm?.dojo_wasm_register_danim ||
-      !wasm?.dojo_wasm_register_mm_chooser ||
-      !wasm?.dojo_wasm_register_mm_database ||
-      !wasm?.dojo_wasm_register_mm_norm_set ||
-      !wasm?.dojo_wasm_register_mm_schema ||
-      !wasm?.dojo_wasm_commit_mm_source
+      !norm.endsWith('.danim') &&
+      !norm.endsWith('.dmm.json') &&
+      !norm.endsWith('.dchooser.json') &&
+      !norm.endsWith('.dnorm.json') &&
+      !norm.endsWith('.dschema.json')
     ) {
       return;
     }
-    this.locomotionPreloadStarted = true;
+    this.loadedMotionSources.clear();
+    this.motionLoadGeneration += 1;
+    this.motionLoadAbort?.abort();
+    this.motionLoadAbort = null;
+    this.loadingMotionSource = null;
+  }
+
+  private beginMotionSourceLoad(sourcePath: string): void {
+    const wasm = this.wasm;
+    if (!wasm || this.disposed) return;
+    this.motionLoadAbort?.abort();
+    const abort = new AbortController();
+    this.motionLoadAbort = abort;
+    this.loadingMotionSource = sourcePath;
+    const generation = (this.motionLoadGeneration += 1);
     const base = this.assetsBaseUrl.replace(/\/+$/, '');
+    const sourceName =
+      sourcePath.split('/').pop()?.replace(/\.(dchooser|dmm)\.json$/, '') ?? sourcePath;
+    const signal = abort.signal;
+    const stillCurrent = () =>
+      generation === this.motionLoadGeneration && !this.disposed && !signal.aborted;
 
     void (async () => {
       try {
@@ -495,34 +551,39 @@ export class NativeWasmViewportHost {
           phase: 'config',
           progress: 0.02,
           completed: 0,
-          total: 35,
+          total: 1,
           loadedBytes: 0,
-          label: '[1/4] Loading Config (CHT_GASP_Dense)',
+          label: `[1/4] Loading Config (${sourceName})`,
         });
 
-        // [1/4] Fetch Chooser -> 35 .dmm.json -> .dnorm.json -> 4 .dschema.json
         const fetchRequired = async (path: string) => {
-          const response = await fetch(`${base}/${path}`);
+          const response = await fetch(`${base}/${path}`, { signal });
           if (!response.ok) throw new Error(`${path} (HTTP ${response.status})`);
           return response;
         };
-        const chooserRes = await fetchRequired(DEFAULT_MOTION_CHOOSER_PATH);
-        if (this.disposed) return;
-        const chooserJson = await chooserRes.text();
-        if (this.disposed) return;
-        wasm.dojo_wasm_register_mm_chooser?.(DEFAULT_MOTION_CHOOSER_PATH, chooserJson);
+        const sourceRes = await fetchRequired(sourcePath);
+        if (!stillCurrent()) return;
+        const sourceJson = await sourceRes.text();
+        if (!stillCurrent()) return;
 
-        const chooserDoc = JSON.parse(chooserJson) as ChooserJsonLike;
         const dbPathSet = new Set<string>();
-        for (const table of chooserDoc.tables ?? []) {
-          for (const row of table.rows ?? []) {
-            if (row.output?.type === 'database' && row.output.databasePath) {
-              dbPathSet.add(normalizeAssetRelPath(row.output.databasePath));
+        if (sourcePath.endsWith('.dchooser.json')) {
+          wasm.dojo_wasm_register_mm_chooser?.(sourcePath, sourceJson);
+          const chooserDoc = JSON.parse(sourceJson) as ChooserJsonLike;
+          for (const table of chooserDoc.tables ?? []) {
+            for (const row of table.rows ?? []) {
+              if (row.output?.type === 'database' && row.output.databasePath) {
+                dbPathSet.add(normalizeAssetRelPath(row.output.databasePath));
+              }
             }
           }
-        }
-        if (chooserDoc.fallbackDatabasePath) {
-          dbPathSet.add(normalizeAssetRelPath(chooserDoc.fallbackDatabasePath));
+          if (chooserDoc.fallbackDatabasePath) {
+            dbPathSet.add(normalizeAssetRelPath(chooserDoc.fallbackDatabasePath));
+          }
+        } else if (sourcePath.endsWith('.dmm.json')) {
+          dbPathSet.add(sourcePath);
+        } else {
+          throw new Error(`Unsupported motion source "${sourcePath}"`);
         }
 
         const initialDbPaths = Array.from(dbPathSet);
@@ -642,9 +703,9 @@ export class NativeWasmViewportHost {
           }
         });
 
-        if (this.disposed) return;
+        if (!stillCurrent()) return;
 
-        // [3/4] & [4/4] Commit Chooser bundle to Rust for frame-sliced PCA + KD-Tree build
+        // [3/4] & [4/4] Commit the PIE source to Rust for frame-sliced PCA + KD-Tree build
         this.emitLocalEvent({
           type: 'MotionMatchingProgress',
           phase: 'extracting',
@@ -654,19 +715,29 @@ export class NativeWasmViewportHost {
           loadedBytes,
           label: '[3/4] Preparing feature extraction…',
         });
-        wasm.dojo_wasm_commit_mm_source?.(DEFAULT_MOTION_CHOOSER_PATH);
-      } catch (err) {
-        if (!this.disposed) {
-          this.emitLocalEvent({
-            type: 'MotionMatchingProgress',
-            phase: 'error',
-            progress: 0,
-            completed: 0,
-            total: 0,
-            loadedBytes: 0,
-            label: `Motion Matching load failed: ${err instanceof Error ? err.message : String(err)}`,
-          });
+        wasm.dojo_wasm_commit_mm_source?.(sourcePath);
+        this.loadedMotionSources.add(sourcePath);
+        if (this.loadingMotionSource === sourcePath) {
+          this.loadingMotionSource = null;
+          this.motionLoadAbort = null;
         }
+      } catch (err) {
+        if (this.loadingMotionSource === sourcePath) {
+          this.loadingMotionSource = null;
+          this.motionLoadAbort = null;
+        }
+        if (!stillCurrent()) return;
+        const aborted = err instanceof Error && err.name === 'AbortError';
+        if (aborted) return;
+        this.emitLocalEvent({
+          type: 'MotionMatchingProgress',
+          phase: 'error',
+          progress: 0,
+          completed: 0,
+          total: 0,
+          loadedBytes: 0,
+          label: `Motion Matching load failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
       }
     })();
   }
@@ -999,7 +1070,12 @@ export class NativeWasmViewportHost {
     this.pendingVfxDocs.clear();
     this.registeredVfxPaths.clear();
     this.fetchingVfxPaths.clear();
-    this.locomotionPreloadStarted = false;
+    this.motionLoadGeneration += 1;
+    this.motionLoadAbort?.abort();
+    this.motionLoadAbort = null;
+    this.loadingMotionSource = null;
+    this.pendingMotionSource = null;
+    this.loadedMotionSources.clear();
     this.eventListeners.clear();
   }
 }

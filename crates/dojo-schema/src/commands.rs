@@ -206,9 +206,27 @@ pub enum RuntimeCommand {
     #[serde(rename_all = "camelCase")]
     OrbitCamera { delta_yaw: f32, delta_pitch: f32 },
     #[serde(rename_all = "camelCase")]
+    LookEditorCamera {
+        target: ViewportTargetKind,
+        id: String,
+        delta_yaw: f32,
+        delta_pitch: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetEditorCameraMovement {
+        target: ViewportTargetKind,
+        id: String,
+        /// Right, world up, and forward, respectively. Zero stops flight.
+        direction: Vec3Tuple,
+        /// Use the view heading without its pitch (LMB navigation).
+        #[serde(default)]
+        level_forward: bool,
+    },
+    #[serde(rename_all = "camelCase")]
     PanCamera {
         delta_x: f32,
         delta_y: f32,
+        /// Touch viewport height in CSS pixels; requests surface-anchored screen-space pan.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         viewport_height: Option<f32>,
     },

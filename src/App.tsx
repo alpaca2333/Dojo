@@ -5,18 +5,10 @@ import React, {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from 'react';
-import {
-  DEFAULT_SCENE_PATH,
-  DojoEngine,
-  EMPTY_MM_SNAPSHOT,
-  EngineSnapshot,
-} from './engine/DojoEngine';
+import { DEFAULT_SCENE_PATH, DojoEngine, type EngineSnapshot } from './engine/DojoEngine';
 import { describeConsoleError, dojoConsole } from './engine/ConsoleStore';
-import { EMPTY_ANIM_BLUEPRINT_SNAPSHOT } from './engine/anim/pipeline';
-import { EMPTY_SCREEN_MESSAGES } from './engine/ScreenMessageManager';
-import { DEFAULT_LFP_STYLE_SETTINGS } from './engine/render/LFPStyleSettings';
+import { useEngineSelector } from './engine/useEngineSelector';
 import {
   AssetCatalog,
   AssetEntry,
@@ -55,68 +47,9 @@ import { useMobileViewport } from './ui/mobile/mobileDetection';
 import { MobileViewportShell } from './ui/mobile/MobileViewportShell';
 import { attachDojoMcpBridgeClient } from './engine/mcp/DojoMcpBridgeClient';
 
-const EMPTY_SNAPSHOT: EngineSnapshot = {
-  ready: false,
-  workspaceMode: 'scene_editor',
-  playState: 'edit',
-  activeSceneSessionId: null,
-  activeWorldEntityCount: 0,
-  pieElapsedTime: 0,
-  fps: 0,
-  frameTimeMs: 0,
-  paused: false,
-  timeScale: 1,
-  assetName: 'Loading...',
-  boneCount: 0,
-  bones: [],
-  clips: [],
-  meshSummaries: [],
-  materialNames: [],
-  highlightedBoneName: null,
-  animMode: 'motion_matching',
-  activeStateLabel: '-',
-  manualClipName: '',
-  currentTime: 0,
-  duration: 1,
-  normalizedTime: 0,
-  activeSampleRate: 60,
-  locomotionParam: 0,
-  extractRootMotion: true,
-  lockInPlaceWhenNoExtract: false,
-  enableFootIK: true,
-  enableFootLock: true,
-  rotationMode: 'orient_to_movement',
-  isGrounded: true,
-  position: [0, 0, 0],
-  speedHorizontal: 0,
-  lastRootMotionDelta: [0, 0, 0],
-  lastRootMotionSpeed: 0,
-  activeClipMatchReport: null,
-  activeNotifyStates: [],
-  recentNotifyLogs: [],
-  curveValues: {},
-  debugFlags: {
-    showMesh: true,
-    showSkeleton: false,
-    showJointAxes: false,
-    showSockets: true,
-    showCapsule: false,
-    showRootMotionTrail: true,
-    showIKRays: false,
-    showFootLockDebug: false,
-    showMMTrajectory: true,
-    showMMPoseFeatures: true,
-    showMMChooserDebug: true,
-    showMMSpeedGraph: false,
-    showMMBlockTransition: false,
-  },
-  lfpStyle: { ...DEFAULT_LFP_STYLE_SETTINGS },
-  lightningEnabled: true,
-  lightningIntensity: 1.0,
-  motionMatching: EMPTY_MM_SNAPSHOT,
-  animBlueprint: EMPTY_ANIM_BLUEPRINT_SNAPSHOT,
-  screenMessages: EMPTY_SCREEN_MESSAGES,
-};
+const selectSnapshot = (snap: EngineSnapshot) => snap;
+const selectPlayingSession = (snap: EngineSnapshot) =>
+  snap.playState === 'edit' ? null : snap.activeSceneSessionId;
 
 interface ToastState {
   id: number;
@@ -141,7 +74,6 @@ interface KeepAliveAssetEditorTabProps {
   tab: AssetEntry;
   isActive: boolean;
   engine: DojoEngine;
-  snap: EngineSnapshot;
   catalog: AssetCatalog;
   registerDockRef: (
     tabId: string,
@@ -161,7 +93,6 @@ const KeepAliveAssetEditorTab = memo(
     tab,
     isActive,
     engine,
-    snap,
     catalog,
     registerDockRef,
     onDockStateChange,
@@ -175,6 +106,11 @@ const KeepAliveAssetEditorTab = memo(
     const localDockRef = useRef<DojoDockHandle | null>(null);
     const editorDef = getAssetEditor(tab.kind);
     const EditorComponent = editorDef?.component;
+    // Keep frame telemetry below the app shell, and freeze inactive, mounted tabs.
+    const liveSnap = useEngineSelector(isActive ? engine : null, selectSnapshot, editorDef?.snapshotEqual);
+    const lastSnap = useRef<EngineSnapshot | null>(null);
+    if (liveSnap) lastSnap.current = liveSnap;
+    const snap = liveSnap ?? lastSnap.current ?? engine.getSnapshot();
 
     useEffect(() => {
       registerDockRef(tab.path, localDockRef);
@@ -204,24 +140,6 @@ const KeepAliveAssetEditorTab = memo(
         </div>
       </TabActivityContext.Provider>
     );
-  },
-  (prev, next) => {
-    // Inactive kept-alive editor skips all high-frequency snap re-renders!
-    if (!prev.isActive && !next.isActive) {
-      return (
-        prev.tab === next.tab &&
-        prev.engine === next.engine &&
-        prev.catalog === next.catalog &&
-        prev.registerDockRef === next.registerDockRef &&
-        prev.onDockStateChange === next.onDockStateChange &&
-        prev.onDirtyChange === next.onDirtyChange &&
-        prev.onCatalogRefresh === next.onCatalogRefresh &&
-        prev.onToast === next.onToast &&
-        prev.onOpenAsset === next.onOpenAsset &&
-        prev.navRequest === next.navRequest
-      );
-    }
-    return false;
   },
 );
 
@@ -505,10 +423,7 @@ export function App() {
     return () => window.removeEventListener('mousedown', onDown, true);
   }, [drawerOpen]);
 
-  const snap = useSyncExternalStore(
-    engine ? engine.subscribe : () => () => {},
-    engine ? engine.getSnapshot : () => EMPTY_SNAPSHOT,
-  );
+  const playingSession = useEngineSelector(engine, selectPlayingSession);
 
   const handleDirtyChange = useCallback((assetPath: string, dirty: boolean) => {
     setDirtyMap((prev) => {
@@ -750,7 +665,7 @@ export function App() {
     return (
       <div className="dojo-shell dojo-shell-mobile">
         {engine ? (
-          <MobileViewportShell engine={engine} snap={snap} />
+          <MobileViewportShell engine={engine} />
         ) : (
           <div className="dojo-mobile-loading">Loading Dojo…</div>
         )}
@@ -764,8 +679,7 @@ export function App() {
   const activeIsPlaying =
     isWorldTabActive &&
     activeEditorAsset &&
-    snap.activeSceneSessionId === activeEditorAsset.path &&
-    snap.playState !== 'edit';
+    playingSession === activeEditorAsset.path;
 
   return (
     <div
@@ -966,7 +880,6 @@ export function App() {
               tab={tab}
               isActive={activeTabId === tab.path}
               engine={engine}
-              snap={snap}
               catalog={catalog}
               registerDockRef={registerDockRef}
               onDockStateChange={handleDockStateChange}
@@ -1070,11 +983,11 @@ export function App() {
             </span>
           ) : isWorldTabActive ? (
             <span className="dojo-status-hint">
-              Q/W/E/R Gizmo · RMB+WASD Fly · Alt+LMB Orbit · F Focus · Ctrl+Z/Y Undo · Cmd+S Save
+              Q/W/E/R Gizmo · RMB Look · LMB/RMB+WASDQE Move · Alt+LMB Orbit · F Focus · Cmd+S Save
             </span>
           ) : (
             <span className="dojo-status-hint">
-              LMB Orbit · MMB Pan · Wheel Zoom · F Focus · Cmd+S Save
+              RMB Look · LMB Orbit · LMB/RMB+WASDQE Move · MMB Pan · Wheel Zoom · F Focus · Cmd+S Save
             </span>
           )}
         </div>

@@ -432,6 +432,30 @@ export function createProceduralMannequinAsset(): DojoCharacterAsset {
   };
 }
 
+/** Motion source to fetch when entering PIE. Edit mode must not call this to preload. */
+function extractPieMotionAssetPath(doc: SceneDocument): string | null {
+  const { entities } = resolveScenePrefabs(doc, (p) =>
+    dojoAssetManager.getCachedPrefabDoc(p),
+  );
+  let hasController = false;
+  let motionAsset: string | null = null;
+  for (const entity of entities) {
+    if (entity.enabled === false) continue;
+    for (const comp of entity.components ?? []) {
+      if (comp.enabled === false) continue;
+      if (comp.type === 'characterController') hasController = true;
+      if (comp.type !== 'animPipeline' || motionAsset) continue;
+      const mode = comp.props?.animMode;
+      if (typeof mode === 'string' && mode.length > 0 && mode !== 'motion_matching') continue;
+      const raw = comp.props?.motionAsset;
+      if (typeof raw !== 'string') continue;
+      const norm = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/^assets\//, '');
+      if (norm) motionAsset = norm;
+    }
+  }
+  return hasController && motionAsset ? motionAsset : null;
+}
+
 function buildSessionEntities(doc: SceneDocument): {
   entities: SceneSessionEntitySummary[];
   hasPlayer: boolean;
@@ -1130,21 +1154,16 @@ export class DojoEngine implements IDojoRuntimeBridge {
     factor: number,
     viewportHeight: number,
   ): void {
-    if (this.isInPreviewMode()) {
-      if (Number.isFinite(factor) && factor > 0 && factor !== 1) {
-        // Preview wheel zoom is exponential; convert the touch span ratio to its wheel equivalent.
+    // Dolly first so the surface ray uses the camera's final pose for the combined gesture.
+    if (Number.isFinite(factor) && factor > 0 && factor !== 1) {
+      if (this.isInPreviewMode()) {
         this.wasmHost?.zoom(Math.log(factor) / 0.0012);
+      } else if (Math.abs(factor - 1) > 1e-4) {
+        this.wasmHost?.zoom((factor - 1) * 400);
       }
-      if (dx !== 0 || dy !== 0) {
-        this.wasmHost?.pan(dx, dy, viewportHeight);
-      }
-      return;
     }
     if (dx !== 0 || dy !== 0) {
-      this.wasmHost?.pan(dx, dy);
-    }
-    if (Number.isFinite(factor) && Math.abs(factor - 1) > 1e-4) {
-      this.wasmHost?.zoom((factor - 1) * 400);
+      this.wasmHost?.pan(dx, dy, viewportHeight);
     }
   }
 
@@ -1185,6 +1204,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
 
     if (session.playState === 'playing') return;
     session.playState = 'playing';
+    this.wasmHost?.ensurePieMotionSource(extractPieMotionAssetPath(session.doc));
     session.pieElapsedTime = 0;
     this.paused = false;
     // Install referenced prefabs before Rust resolves PIE entity IDs and script bindings.

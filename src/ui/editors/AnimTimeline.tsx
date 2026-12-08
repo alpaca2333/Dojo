@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import type { DojoEngine } from '../../engine/DojoEngine';
 import {
   DanimDocument,
   DanimFloatCurve,
@@ -10,8 +11,6 @@ import {
   IconChevronDown,
   IconLoop,
   IconMagnet,
-  IconPause,
-  IconPlay,
   IconPlus,
   IconStepBack,
   IconStepForward,
@@ -21,6 +20,14 @@ import { SpinBox } from '../inspector';
 import { useContextMenu } from '../primitives/ContextMenu';
 import { PopoverMenu } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
+import {
+  TimelineCurveValue,
+  TimelineNotifyState,
+  TimelinePlayhead,
+  TimelinePlayPause,
+  TimelineSpeed,
+  TimelineTime,
+} from './AnimTimelinePlayback';
 
 export type TimelineSelection =
   | { kind: 'notify'; id: string }
@@ -31,38 +38,31 @@ export type TimelineSelection =
   | null;
 
 export interface AnimTimelineProps {
+  engine: DojoEngine;
   doc: DanimDocument;
-  currentTime: number;
-  paused: boolean;
-  timeScale: number;
   selection: TimelineSelection;
-  activeNotifyStateIds: Set<string>;
-  curveValues: Record<string, number>;
   onSelect: (sel: TimelineSelection) => void;
-  onSeek: (time: number) => void;
-  onTogglePause: () => void;
-  onStepFrames: (delta: number) => void;
-  onSetTimeScale: (scale: number) => void;
   onMutateDoc: (updater: (prev: DanimDocument) => DanimDocument) => void;
 }
 
-const TIME_SCALES = [0.1, 0.25, 0.5, 1.0];
 const LABEL_COL_W = 168;
 const CURVE_ROW_H = 54;
 
-export function AnimTimeline({
+function groupByTrack<T extends { trackId: string }>(items: readonly T[]) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const row = groups.get(item.trackId);
+    if (row) row.push(item);
+    else groups.set(item.trackId, [item]);
+  }
+  return groups;
+}
+
+export const AnimTimeline = React.memo(function AnimTimeline({
+  engine,
   doc,
-  currentTime,
-  paused,
-  timeScale,
   selection,
-  activeNotifyStateIds,
-  curveValues,
   onSelect,
-  onSeek,
-  onTogglePause,
-  onStepFrames,
-  onSetTimeScale,
   onMutateDoc,
 }: AnimTimelineProps) {
   const [zoom, setZoom] = useState(1.0);
@@ -74,7 +74,7 @@ export function AnimTimeline({
   const duration = Math.max(doc.duration, 1e-4);
   const sampleRate = Math.max(1, doc.sampleRate);
   const totalFrames = Math.max(1, doc.frameCount - 1);
-  const currentFrame = Math.min(totalFrames, Math.round(currentTime * sampleRate));
+  const onSeek = (time: number) => engine.seekEditorClip(time);
 
   const clampAndSnap = (rawTime: number): number => {
     let t = Math.max(0, Math.min(duration, rawTime));
@@ -123,6 +123,8 @@ export function AnimTimeline({
     () => [...doc.sections].sort((a, b) => a.time - b.time),
     [doc.sections],
   );
+  const notifiesByTrack = useMemo(() => groupByTrack(doc.notifies), [doc.notifies]);
+  const statesByTrack = useMemo(() => groupByTrack(doc.notifyStates), [doc.notifyStates]);
 
   // Pointer scrubbing on ruler or playhead (always pauses playback immediately)
   const startScrub = (e: React.PointerEvent<HTMLElement>) => {
@@ -318,7 +320,7 @@ export function AnimTimeline({
   };
 
   const addNotifyAtCurrentTime = (trackId?: string) => {
-    addNotifyAtTime(currentTime, trackId);
+    addNotifyAtTime(engine.getPreviewCurrentTime(), trackId);
   };
 
   const addNotifyStateAtTime = (
@@ -375,7 +377,7 @@ export function AnimTimeline({
   };
 
   const addNotifyStateAtCurrentTime = (trackId?: string) => {
-    addNotifyStateAtTime(currentTime, trackId);
+    addNotifyStateAtTime(engine.getPreviewCurrentTime(), trackId);
   };
 
   const duplicateNotify = (source: DanimNotify) => {
@@ -468,7 +470,7 @@ export function AnimTimeline({
     onSelect({ kind: 'syncMarker', id });
   };
 
-  const addSyncMarker = () => addSyncMarkerAtTime(currentTime);
+  const addSyncMarker = () => addSyncMarkerAtTime(engine.getPreviewCurrentTime());
 
   const deleteSyncMarker = (id: string) => {
     onMutateDoc((prev) => ({
@@ -498,7 +500,7 @@ export function AnimTimeline({
     onSelect({ kind: 'section', id });
   };
 
-  const addSection = () => addSectionAtTime(currentTime);
+  const addSection = () => addSectionAtTime(engine.getPreviewCurrentTime());
 
   const deleteSection = (id: string) => {
     onMutateDoc((prev) => ({
@@ -604,7 +606,6 @@ export function AnimTimeline({
     }
   };
 
-  const playheadPct = timeToPercent(currentTime);
   const laneWidthPercent = `${Math.round(zoom * 100)}%`;
 
   return (
@@ -626,56 +627,25 @@ export function AnimTimeline({
             <button
               type="button"
               className="dojo-icon-btn sm"
-              onClick={() => onStepFrames(-1)}
+              onClick={() => engine.stepEditorFrames(-1)}
             >
               <IconStepBack size={11} />
             </button>
           </RichTooltip>
 
-          <RichTooltip simpleText="Play / Pause (Space)">
-            <button
-              type="button"
-              className={`dojo-icon-btn sm ${paused ? '' : 'active'}`}
-              onClick={onTogglePause}
-            >
-              {paused ? <IconPlay size={13} /> : <IconPause size={13} />}
-            </button>
-          </RichTooltip>
+          <TimelinePlayPause engine={engine} />
 
           <RichTooltip simpleText="Next Frame (Right)">
             <button
               type="button"
               className="dojo-icon-btn sm"
-              onClick={() => onStepFrames(1)}
+              onClick={() => engine.stepEditorFrames(1)}
             >
               <IconStepForward size={11} />
             </button>
           </RichTooltip>
 
-          <PopoverMenu
-            minWidth={96}
-            sections={[
-              {
-                title: 'Speed',
-                items: TIME_SCALES.map((s) => ({
-                  id: String(s),
-                  label: `${s}x`,
-                  active: Math.abs(timeScale - s) < 0.01,
-                  onSelect: () => onSetTimeScale(s),
-                })),
-              },
-            ]}
-            trigger={({ open, toggle }) => (
-              <button
-                type="button"
-                className={`dojo-btn subtle compact dojo-mono ${open ? 'active' : ''}`}
-                onClick={toggle}
-              >
-                <span>{timeScale}x</span>
-                <IconChevronDown size={10} />
-              </button>
-            )}
-          />
+          <TimelineSpeed engine={engine} />
 
           <RichTooltip simpleText="Loop">
             <button
@@ -689,19 +659,7 @@ export function AnimTimeline({
             </button>
           </RichTooltip>
 
-          <span
-            className="dojo-mono"
-            style={{
-              padding: '2px 7px',
-              borderRadius: 3,
-              background: 'var(--gray-sunken)',
-              color: 'var(--text-secondary)',
-              fontSize: 10.5,
-            }}
-          >
-            {currentTime.toFixed(3)}s / {duration.toFixed(3)}s · F{currentFrame}/
-            {totalFrames}
-          </span>
+          <TimelineTime engine={engine} duration={duration} sampleRate={sampleRate} totalFrames={totalFrames} />
         </div>
 
         <div className="dojo-tl-group">
@@ -890,12 +848,14 @@ export function AnimTimeline({
                             id: 'add_key_playhead',
                             label: 'Add Keyframe at Playhead',
                             icon: <IconPlus size={11} />,
-                            onSelect: () =>
+                            onSelect: () => {
+                              const { currentTime, curveValues } = engine.getSnapshot();
                               addCurveKeyAt(
                                 crv.id,
                                 clampAndSnap(currentTime),
                                 Number((curveValues[crv.name] ?? 0.5).toFixed(3)),
-                              ),
+                              );
+                            },
                           },
                           {
                             id: 'remove_curve',
@@ -918,9 +878,7 @@ export function AnimTimeline({
                   <span title={crv.name}>{crv.name}</span>
                 </div>
                 <div className="dojo-tl-track-ops">
-                  <span className="dojo-mono" style={{ fontSize: 10.5, color: 'var(--blue-400)' }}>
-                    {(curveValues[crv.name] ?? 0).toFixed(2)}
-                  </span>
+                  <TimelineCurveValue engine={engine} name={crv.name} />
                   <RichTooltip simpleText="Remove Curve">
                     <button
                       type="button"
@@ -1132,12 +1090,8 @@ export function AnimTimeline({
 
               {/* Notify & NotifyState Lanes */}
               {doc.editor.tracks.map((trk) => {
-                const trackNotifies = doc.notifies.filter(
-                  (n) => n.trackId === trk.id,
-                );
-                const trackStates = doc.notifyStates.filter(
-                  (ns) => ns.trackId === trk.id,
-                );
+                const trackNotifies = notifiesByTrack.get(trk.id);
+                const trackStates = statesByTrack.get(trk.id);
                 return (
                   <div
                     key={trk.id}
@@ -1219,7 +1173,7 @@ export function AnimTimeline({
                       });
                     }}
                   >
-                    {trackStates.map((ns) => {
+                    {trackStates?.map((ns) => {
                       const leftPct = timeToPercent(ns.startTime);
                       const widthPct = Math.max(
                         1.2,
@@ -1228,11 +1182,12 @@ export function AnimTimeline({
                       const selected =
                         selection?.kind === 'notifyState' &&
                         selection.id === ns.id;
-                      const active = activeNotifyStateIds.has(ns.id);
                       return (
-                        <div
+                        <TimelineNotifyState
                           key={ns.id}
-                          className={`dojo-tl-state ${selected ? 'selected' : ''} ${active ? 'active' : ''}`}
+                          engine={engine}
+                          notifyId={ns.id}
+                          className={selected ? 'selected' : ''}
                           style={{
                             left: `${leftPct}%`,
                             width: `${widthPct}%`,
@@ -1294,11 +1249,11 @@ export function AnimTimeline({
                               startDragNotifyState(e, ns, 'right')
                             }
                           />
-                        </div>
+                        </TimelineNotifyState>
                       );
                     })}
 
-                    {trackNotifies.map((n) => {
+                    {trackNotifies?.map((n) => {
                       const selected =
                         selection?.kind === 'notify' && selection.id === n.id;
                       return (
@@ -1570,25 +1525,11 @@ export function AnimTimeline({
 
               <div className="dojo-tl-lane add-track-row" />
 
-              {/* Playhead Cursor Line */}
-              <div
-                className="dojo-tl-playhead"
-                style={{ left: `${playheadPct}%` }}
-              >
-                <div
-                  className="dojo-tl-playhead-head"
-                  title="Drag to scrub"
-                  onPointerDown={startScrub}
-                />
-                <div
-                  className="dojo-tl-playhead-hit"
-                  onPointerDown={startScrub}
-                />
-              </div>
+              <TimelinePlayhead engine={engine} duration={duration} onScrub={startScrub} />
             </div>
           </div>
         </div>
       </div>
     </div>
   );
-}
+});

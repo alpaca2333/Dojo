@@ -39,4 +39,6 @@ export interface RegisteredAssetEditor {
   title: string;
   badge: string;
   component: ComponentType<AssetEditorProps>;
+  /** Compare only the snapshot fields read by the editor root. Live panels can subscribe separately. */
+  snapshotEqual?: (previous: EngineSnapshot, next: EngineSnapshot) => boolean;
 }

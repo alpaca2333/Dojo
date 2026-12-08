@@ -39,16 +39,30 @@ fn ray_triangle(origin: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3) -> Option
 }
 
 /// Slab test against local AABB for fast broad-phase rejection.
-fn ray_aabb(origin: Vec3, inv_dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
-    let t1 = (min - origin) * inv_dir;
-    let t2 = (max - origin) * inv_dir;
-    let tmin = t1.min(t2).max_element().max(0.0);
-    let tmax = t1.max(t2).min_element();
-    if tmax >= tmin {
-        Some(tmin)
-    } else {
-        None
+fn ray_intersects_aabb(
+    origin: Vec3,
+    dir: Vec3,
+    min: Vec3,
+    max: Vec3,
+    mut near: f32,
+    mut far: f32,
+) -> bool {
+    for axis in 0..3 {
+        if dir[axis] == 0.0 {
+            if origin[axis] < min[axis] || origin[axis] > max[axis] {
+                return false;
+            }
+        } else {
+            let a = (min[axis] - origin[axis]) / dir[axis];
+            let b = (max[axis] - origin[axis]) / dir[axis];
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+            if near > far {
+                return false;
+            }
+        }
     }
+    true
 }
 
 fn find_owning_dojo_entity(
@@ -135,21 +149,44 @@ pub fn mesh_world_hit_distance(
     gtr: &GlobalTransform,
     aabb: Option<&Aabb>,
 ) -> Option<f32> {
-    let ray_origin = ray.origin;
-    let ray_dir = ray.direction.as_vec3();
-    let world_from_local = gtr.compute_matrix();
-    let inv = world_from_local.inverse();
-    let local_origin = inv.transform_point3(ray_origin);
-    let local_dir = inv.transform_vector3(ray_dir);
+    mesh_world_hit_distance_in_range(ray, mesh, gtr, aabb, 0.0, f32::INFINITY)
+}
+
+/// Finds the nearest triangle in the given world-space depth range, ignoring clipped hits.
+pub fn mesh_world_hit_distance_in_range(
+    ray: Ray3d,
+    mesh: &Mesh,
+    gtr: &GlobalTransform,
+    aabb: Option<&Aabb>,
+    near: f32,
+    far: f32,
+) -> Option<f32> {
+    use bevy::render::render_resource::PrimitiveTopology;
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+        return None;
+    }
+    let inv = gtr.compute_matrix().inverse();
+    let local_origin = inv.transform_point3(ray.origin);
+    let local_dir = inv.transform_vector3(ray.direction.as_vec3());
     let dir_len = local_dir.length();
-    if dir_len < 1e-7 {
+    if !dir_len.is_finite() || dir_len < 1e-7 {
         return None;
     }
     let local_dir_norm = local_dir / dir_len;
+    let min_t = near * dir_len;
+    let max_t = far * dir_len;
 
-    if let Some(aabb) = aabb {
-        let inv_d = local_dir_norm.map(|d| if d.abs() > 1e-8 { 1.0 / d } else { f32::INFINITY });
-        ray_aabb(local_origin, inv_d, Vec3::from(aabb.min()), Vec3::from(aabb.max()))?;
+    if aabb.is_some_and(|bounds| {
+        !ray_intersects_aabb(
+            local_origin,
+            local_dir_norm,
+            bounds.min().into(),
+            bounds.max().into(),
+            min_t,
+            max_t,
+        )
+    }) {
+        return None;
     }
 
     let VertexAttributeValues::Float32x3(positions) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
@@ -160,7 +197,9 @@ pub fn mesh_world_hit_distance(
     let mut hit_local_t: Option<f32> = None;
     let mut test_triangle = |a, b, c| {
         let (v0, v1, v2) = (Vec3::from_array(a), Vec3::from_array(b), Vec3::from_array(c));
-        if let Some(t) = ray_triangle(local_origin, local_dir_norm, v0, v1, v2) {
+        if let Some(t) = ray_triangle(local_origin, local_dir_norm, v0, v1, v2)
+            .filter(|t| (min_t..=max_t).contains(t))
+        {
             hit_local_t = Some(hit_local_t.map_or(t, |prev| prev.min(t)));
         }
     };
@@ -182,8 +221,7 @@ pub fn mesh_world_hit_distance(
         }
     }
 
-    let world_hit = world_from_local.transform_point3(local_origin + local_dir_norm * hit_local_t?);
-    Some((world_hit - ray_origin).length())
+    Some(hit_local_t? / dir_len)
 }
 
 /// Projects camera center ray onto visible geometry to determine an orbit surface pivot.
@@ -196,4 +234,24 @@ pub fn find_orbit_surface_pivot(
 ) -> Option<Vec3> {
     let hits = pick_entities_along_ray(ray, meshes, mesh_query, parents, markers);
     hits.first().map(|h| ray.origin + ray.direction.as_vec3() * h.distance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_ray_rejects_out_of_range_triangles_and_returns_world_depth() {
+        let mesh = Mesh::from(Cuboid::from_length(2.0));
+        let bounds = Some(&Aabb::from_min_max(Vec3::NEG_ONE, Vec3::ONE));
+        let transform = GlobalTransform::from(Transform::from_scale(Vec3::new(1.0, 2.0, 0.5)));
+        // Along a slab boundary, with the first triangle clipped by the near plane.
+        let ray = Ray3d::new(Vec3::new(1.0, 0.0, 0.55), Dir3::NEG_Z);
+        let depth = mesh_world_hit_distance_in_range(ray, &mesh, &transform, bounds, 0.1, 3.0).unwrap();
+        assert!((depth - 1.05).abs() < 1e-5);
+        assert_eq!(
+            mesh_world_hit_distance_in_range(ray, &mesh, &transform, bounds, 0.1, 1.0),
+            None,
+        );
+    }
 }

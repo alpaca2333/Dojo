@@ -82,6 +82,24 @@ if (isMobile) {
 - 停止 PIE 或离开活动视口时卸载监听及 HUD；重新进入从隐藏状态开始。切换状态归属视口 UI，不写入引擎运行态。
 - 控件在画布容器内布局，矮视口使用紧凑尺寸。仅控件本身接收点击，其他区域仍可与画布交互；移动端独立试玩外壳有可控角色时直接显示控件，不等待首次触摸。
 
+### 3.3 iPad Safari 选中高亮屏蔽
+
+**问题**：iPad / iPadOS Safari 在桌面外壳（横屏 iPad 宽度常超过 `1024px` 尺寸守卫）中用手指拖拽 Viewport 时，浏览器会把整块 WebGPU `<canvas>` 当作可选中元素，在视口上绘制蓝色选区框。这与相机拖拽、双指推拉、Gizmo 拖拽在视觉上完全重叠，手指一停也无法取消。
+
+**根因**：
+
+- `touch-action: none` 只约束浏览器的平移 / 缩放，**不约束文本或元素选择**；
+- `user-select` 只写了无前缀版本（旧版 iPadOS 忽略），且 WebKit 对“替换元素”（canvas / img）的选择高亮存在继承缺口，父级 `user-select: none` 未必生效；
+- 触摸选择是异步产生的（`selectionchange` 在手指抬起后才到达），仅靠 `preventDefault` 在部分版本仍会漏。
+
+**分层方案**（三层叠加，任一层单独都不够）：
+
+1. **基础样式**（`src/styles.css`）：`html / body / #root` 与 `.dojo-viewport-canvas-host`、host 内 `canvas` 同时声明无前缀与 `-webkit-` 前缀的 `user-select: none`，并加 `-webkit-touch-callout: none`（长按呼出菜单）、`-webkit-user-drag: none`（原生图片 / 画布拖拽）、`-webkit-tap-highlight-color: transparent`；host 的 `touch-action: none` 从触摸模式类提升为无条件基础样式（视口本就不允许原生滚动 / 缩放）。`html / body` 额外加 `overscroll-behavior: none` 关掉橡皮筋。
+2. **事件守卫**（`src/ui/viewport/useViewportSelectionGuard.ts`）：在 host 上以捕获阶段拦截 `selectstart` / `dragstart`，并拦截 iOS 的 `gesturestart` / `gesturechange`（避免双指推拉视口时叠加浏览器缩放）。
+3. **兜底清理**：只有“从视口开始的触摸手势”期间，监听 `document` 的 `selectionchange` 并 `removeAllRanges()`；`pointerup / pointercancel / blur` 结束时再清一次。
+
+**边界**：守卫只作用于视口 host 且仅对触摸手势生效，Inspector 输入框、代码编辑器等视口外文本选择不受影响；`contextmenu` 仍由 `ContextMenu` 的全局兜底统一处理，避免和 `Shift + 右键` 的开发期原生菜单旁路冲突。
+
 ## 4. 触屏移动输入
 
 ### 4.1 引擎输入契约（`DojoEngine`）
@@ -168,6 +186,7 @@ src/ui/mobile/MobileViewportShell.tsx  # 仅 Viewport 的移动端外壳
 src/ui/mobile/MobilePlayerControls.tsx # 共用触屏 HUD 和步态状态
 src/ui/mobile/PieTouchControls.tsx     # 活动 PIE 视口的输入切换
 src/ui/viewport/ViewportPanel.tsx      # 挂载 PIE 触屏 HUD / 移动端 chromeless
+src/ui/viewport/useViewportSelectionGuard.ts # iPad Safari 选中高亮 / 手势缩放守卫
 src/ui/icons/DojoIcons.tsx             # 新增 IconJump
 src/engine/DojoEngine.ts               # setVirtualMoveInput / setVirtualMoveGait / requestJump
 src/engine/camera/SpringArmCamera.ts   # 触摸 / coarse pointer 禁用指针锁定

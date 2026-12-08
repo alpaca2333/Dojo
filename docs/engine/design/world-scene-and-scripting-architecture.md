@@ -40,8 +40,8 @@
 
 ### 选定方案
 - `DojoEngine` 保持单 `WebGLRenderer` + 单 `LFPStylePipeline`，按 `SceneSession` 管理每个打开的场景/预制体页签：
-  - **Edit World**：加载 `SceneDocument`，支持自由飞行/Orbit 相机、可见实体网格拾取、`TransformControls` Gizmo（`Q/W/E/R` + 吸附）与资产拖拽落地，不推进物理和普通脚本；**Edit 预览态零预加载 Motion Matching 资产**（仅加载场景实体实际引用的模型）。
-  - **PIE World**：点击 Play 时深拷贝当前 `SceneDocument` 实例化独立 `DojoWorld(mode = 'play')` 运行 Rapier 物理、触发器信号（`onTriggerEnter/Exit`）与脚本；仅当场景存在带 `characterController` / `animPipeline` 的主角实体时，按组件配置的模型、动画蓝图与 Motion Matching 资产**懒加载并缓存复用**；Stop 时完整释放 PIE 世界（含 Rapier WASM 与 GPU 资源），零污染恢复 Edit 态；
+  - **Edit World**：加载 `SceneDocument`，支持自由飞行/Orbit 相机、可见实体网格拾取、`TransformControls` Gizmo（`Q/W/E/R` + 吸附）与资产拖拽落地，不推进物理和普通脚本；**Edit 预览态零预加载 Motion Matching 资产**（视口挂载与 LoadScene 不下载 Chooser / Database / `.danim`，仅加载场景实体实际引用的模型）。
+  - **PIE World**：点击 Play 时深拷贝当前 `SceneDocument` 实例化独立 `DojoWorld(mode = 'play')` 运行 Rapier 物理、触发器信号（`onTriggerEnter/Exit`）与脚本；仅当展开后的场景同时有启用的 `characterController` 与 `animPipeline.motionAsset`（且动作模式为 Motion Matching）时，按该路径**懒加载并按源缓存复用**，没有动作源不回退到默认 GASP 库；Stop 时完整释放 PIE 世界（含 Rapier WASM 与 GPU 资源），零污染恢复 Edit 态，已解码的只读动作库保留到下次 PIE；
   - **Headless Mode**：`DojoWorld(mode = 'headless')` 跳过渲染与模型 GPU 加载，直接运行真实 Rapier 物理与 TS 脚本，供自动化确定性测试使用。
 
 ### 影响范围
@@ -89,13 +89,23 @@
 - **特效对象**：Scene / Prefab 编辑态为每个带 `vfxPlayer` 或 `lightningVfx` 组件的可见实体，在其世界原点绘制一个面向相机、固定屏幕尺寸的实心紫色圆形徽章，内有浅色星芒，选中时显示钴蓝圆环。同一实体只画一个；图标与播放状态无关，不受场景几何遮挡。点击图标优先命中所属实体，再回退到普通网格；选中对象仍遵循现有的 Prefab 实例选择规则。图标不参与资产放置、相机支点或物理，PIE / 资产预览不显示，脚本和动画临时生成的特效也不生成图标。
 - **取舍**：图标在编辑叠层渲染，共享一个面片和一张内嵌的常态／选中态图集。拾取复用同一投影和稍宽的命中范围。Rust 只遍历已标记的特效锚点，不逐帧跨 WASM 传坐标或新增 UI 元素。图集源是 `crates/dojo-render/icons/vfx-gizmo.svg`，修改后用 `rsvg-convert crates/dojo-render/icons/vfx-gizmo.svg -o crates/dojo-render/icons/vfx-gizmo.png` 更新 PNG。
 
+### 鼠标与键盘导航
+
+Scene / Prefab 编辑视口在 WASM 中使用与资产 Preview 相同的飞行相机，而不是把鼠标右键拖动当成环绕：右键拖动原地转向，`W/S` 沿视线前后移。按住左键也可用 `WASD` 沿水平面移动（不沿俯仰），两侧按住时 `Q/E` 都沿世界竖直轴升降。左键未飞行时照常点选或操作 Gizmo；环绕仍用 `Alt+左键`。飞行按键只在对应鼠标键按住时接管，避免触发 Gizmo 快捷键或在松手时弹菜单、误选物体。支持平板外接鼠标与键盘，按实际指针事件路由，不改变触摸和 PIE 操作。
+
+### 选中描边
+
+- **问题**：Gizmo 只指出物体的轴心，不容易看清选中的网格，尤其是多个网格组成的 Prefab，或被场景几何挡住的物体。
+- **选定方案**：在 Scene / Prefab 编辑视口里，视口拾取、`Select at Cursor` 和 Outliner 共用同一个选中状态。选中物体及其子层级中未隐藏的不透明／遮罩网格显示黄色外轮廓。描边和 Gizmo 一样画在场景前景，即使物体完全被挡住也能看见轮廓，但不会填充表面；两者重叠时 Gizmo 手柄在最上层。无网格的实体仍沿用 Gizmo 或特效徽章。取消选择、隐藏网格、切换到资产预览或播放 PIE 时不显示描边。
+- **取舍与范围**：描边是编辑视口反馈，不写入资产，也不改动材质、拾取规则或游戏画面。渲染实现见[原生运行时渲染管线](native-single-kernel-runtime.md#4-wgsl-渲染管线cratesdojo-render)。
+
 ### 触屏编辑视口
 
 触屏没有鼠标右键或滚轮。Scene / Prefab 编辑态与[资产预览](asset-and-preview-architecture.md)使用同一套视口手势：
 
 - 单指轻点 Scene / Prefab 视口沿用实体拾取；滑动超过 4 CSS px 即围绕当前相机焦点旋转，不必长按，拖回原处也不会选中物体。
 - 双指同向拖动按两指中点的位移平移相机；捏合／张开按两指间距变化沿视线推远／拉近相机，不改变 FOV。两种动作可同时进行，同一帧合并两指事件，避免把平移误判为缩放。另一指加入后，本次手势不再触发拾取；抬起一指后，剩余手指可绕新支点继续旋转。
-- 为避免支点标记看似贴在物体上、实际悬空，双指平移后从相机位置沿正前方发射射线，取最近的可见实体表面或工作室地面作为支点。命中只调整支点深度，不移动相机或改变朝向；没有命中时保留平移后的支点。仅平移触发查询，复用随场景/模型加载维护的网格索引，不在帧循环里扫描资产。隐藏网格、辅助线、天空和粒子不参与。
+- WASM 迁移后，Scene / Prefab 的双指平移也在 Rust 中执行支点吸附，与 Preview 共用相机逻辑。同帧先推拉、再平移；从平移后的相机位置沿视口中心发射射线，在裁剪范围内取最近的可见实体表面（Preview 也可命中工作室地面）。命中只调整支点深度，不移动相机或改变朝向；没有命中时保留平移后的支点。仅双指中点发生位移时查询，遍历当前场景或预览的 ECS 层级，用网格 AABB 筛选后再查三角面，不扫描资产表或建立全局命中列表。隐藏网格、辅助线、天空和粒子不参与。
 - 单指旋转或双指平移／缩放期间，视口中心显示支点标记。相机沿同一条射线看向支点，所以标记留在屏幕中心。标记不拦截输入，手势结束或取消时隐藏。
 - 单指按中当前选中物体的 Gizmo 手柄时，优先平移／旋转／缩放物体；未命中手柄才交给拾取或相机。`ViewportTools` 复用鼠标的手柄拾取和变换提交，成功拖动只记一次撤销；取消触摸时恢复起始变换。拖手柄期间其他手指不会转动或缩放相机。
 - `ViewportPanel` 仅在编辑画布内接管这些触摸手势，避免浏览器抢占缩放；工具栏、鼠标和触控笔输入不改动。PIE 则按[当前输入切换触屏 HUD](../../project/design/mobile-touch-controls.md#32-编辑器-pie按实际输入切换触屏-hud)。

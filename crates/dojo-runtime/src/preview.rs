@@ -17,7 +17,7 @@ use std::collections::HashMap;
 const PREVIEW_SESSION_CAPACITY: usize = 50;
 const PREVIEW_FOV: f32 = 42.0_f32.to_radians();
 const STUDIO_FLOOR_SIZE: f32 = 24.0;
-const PREVIEW_NEAR: f32 = 0.05;
+pub(crate) const PREVIEW_NEAR: f32 = 0.05;
 const PREVIEW_FAR: f32 = 100.0;
 const PREVIEW_MIN_PITCH: f32 = -0.55;
 const PREVIEW_MAX_PITCH: f32 = 1.42;
@@ -63,7 +63,19 @@ impl PreviewCameraPoses {
     pub(crate) fn orbit(&mut self, owner: &str, yaw: f32, pitch: f32) {
         let pose = self.get_mut(owner);
         pose.yaw += yaw;
-        pose.pitch = (pose.pitch + pitch).clamp(PREVIEW_MIN_PITCH, PREVIEW_MAX_PITCH);
+        // An existing fly pose may be outside the orbit range. Don't snap on the first orbit.
+        pose.pitch = (pose.pitch + pitch).clamp(
+            PREVIEW_MIN_PITCH.min(pose.pitch),
+            PREVIEW_MAX_PITCH.max(pose.pitch),
+        );
+    }
+
+    pub(crate) fn look(&mut self, owner: &str, yaw: f32, pitch: f32) {
+        self.get_mut(owner).look(yaw, pitch);
+    }
+
+    pub(crate) fn fly(&mut self, owner: &str, direction: Vec3, level_forward: bool, dt: f32) {
+        self.get_mut(owner).fly(direction, level_forward, dt);
     }
 
     pub(crate) fn zoom(&mut self, owner: &str, delta: f32) {
@@ -79,27 +91,20 @@ impl PreviewCameraPoses {
         x: f32,
         y: f32,
         viewport_height: Option<f32>,
-        surface_distance: impl FnOnce(Ray3d, f32) -> f32,
+        surface_distance: impl FnOnce(Ray3d, f32) -> Option<f32>,
     ) {
         let pose = self.get_mut(owner);
-        match viewport_height.filter(|height| height.is_finite() && *height > 0.0) {
+        match viewport_height {
             Some(height) => {
-                let transform = pose.compute_transform();
-                let units_per_pixel = 2.0 * pose.distance * (PREVIEW_FOV * 0.5).tan() / height;
-                pose.target += (-transform.right().as_vec3() * x + transform.up().as_vec3() * y)
-                    * units_per_pixel;
-                // Re-anchor to the visible surface without moving the camera or changing its angle.
-                let translated = pose.compute_transform();
-                let ray = Ray3d::new(translated.translation, translated.forward());
-                let nearest = surface_distance(ray, studio_floor_hit(ray).unwrap_or(f32::INFINITY));
-                if nearest.is_finite() {
-                    pose.target = ray.get_point(nearest);
-                    pose.distance = nearest;
-                }
+                pose.pan_pixels_to_surface(Vec2::new(x, y), height, PREVIEW_FOV, |ray| {
+                    let floor = studio_floor_hit(ray);
+                    surface_distance(ray, floor.unwrap_or(PREVIEW_FAR)).or(floor)
+                });
             }
             None => {
+                let old_y = pose.target.y;
                 pose.pan(x, y);
-                pose.target.y = pose.target.y.clamp(0.1, 3.0);
+                pose.target.y = pose.target.y.clamp(0.1_f32.min(old_y), 3.0_f32.max(old_y));
             }
         }
     }
@@ -127,12 +132,9 @@ fn studio_floor_hit(ray: Ray3d) -> Option<f32> {
     // Use the logical stage (y = 0), not the grid plane slightly below it.
     let distance = -ray.origin.y / y;
     let point = ray.get_point(distance);
-    (preview_clip_contains(distance) && point.x.abs().max(point.z.abs()) <= STUDIO_FLOOR_SIZE * 0.5)
+    ((PREVIEW_NEAR..=PREVIEW_FAR).contains(&distance)
+        && point.x.abs().max(point.z.abs()) <= STUDIO_FLOOR_SIZE * 0.5)
         .then_some(distance)
-}
-
-pub(crate) fn preview_clip_contains(distance: f32) -> bool {
-    (PREVIEW_NEAR..=PREVIEW_FAR).contains(&distance)
 }
 
 #[cfg(test)]
@@ -154,6 +156,59 @@ mod camera_tests {
         assert_eq!(poses.by_owner["model"].distance, 0.65);
         poses.orbit("model", 0.0, -50.0);
         assert_eq!(poses.by_owner["model"].pitch, PREVIEW_MIN_PITCH);
+    }
+
+    #[test]
+    fn preview_fly_looks_in_place_and_moves_in_the_new_view_direction() {
+        let mut poses = PreviewCameraPoses::default();
+        let initial = studio_orbit().compute_transform();
+        poses.look("model", -0.4, -1.0);
+        let view = poses.by_owner["model"].compute_transform();
+        assert!(view.translation.abs_diff_eq(initial.translation, 1e-5));
+        assert!(!view.forward().as_vec3().abs_diff_eq(initial.forward().as_vec3(), 1e-5));
+        assert!(view.forward().y > 0.0);
+        let mut expected = view.translation;
+        for (axis, world_axis) in [
+            (Vec3::Z, view.forward().as_vec3()),
+            (-Vec3::X, view.left().as_vec3()),
+            (-Vec3::Y, Vec3::NEG_Y),
+            (Vec3::Y, Vec3::Y),
+        ] {
+            poses.fly("model", axis, false, 0.1);
+            expected += world_axis * 0.8;
+            let moved = poses.by_owner["model"].compute_transform();
+            assert!(moved.translation.abs_diff_eq(expected, 1e-5));
+            assert!(moved.forward().as_vec3().abs_diff_eq(view.forward().as_vec3(), 1e-5));
+        }
+        let mut other = studio_orbit();
+        poses.apply("animation", &mut other);
+        assert_eq!(other.compute_transform(), initial);
+    }
+
+    #[test]
+    fn level_preview_flight_keeps_wasd_horizontal_and_qe_vertical() {
+        let mut poses = PreviewCameraPoses::default();
+        for pitch in [-1.2, 1.2] {
+            let owner = "model";
+            poses.reset(owner, None, None);
+            poses.look(owner, 1.0, pitch);
+            let start = poses.by_owner[owner].compute_transform();
+            let forward = start.forward().as_vec3();
+            let heading = Vec3::new(forward.x, 0.0, forward.z).normalize();
+            for (axis, expected) in [
+                (Vec3::Z, heading),
+                (Vec3::NEG_Z, -heading),
+                (Vec3::X, heading.cross(Vec3::Y)),
+                (Vec3::NEG_X, -heading.cross(Vec3::Y)),
+                (Vec3::Y, Vec3::Y),
+                (Vec3::NEG_Y, Vec3::NEG_Y),
+            ] {
+                let before = poses.by_owner[owner].compute_transform().translation;
+                poses.fly(owner, axis, true, 0.1);
+                let after = poses.by_owner[owner].compute_transform().translation;
+                assert!((after - before).abs_diff_eq(expected * 0.8, 1e-5));
+            }
+        }
     }
 
     #[test]
@@ -185,11 +240,19 @@ mod camera_tests {
             + (-initial_transform.right().as_vec3() * 22.0 + initial_transform.up().as_vec3() * 13.0)
                 * units_per_pixel;
         let mut poses = PreviewCameraPoses::default();
-        poses.pan("vfx", 22.0, 13.0, Some(720.0), |_, floor| floor);
+        poses.pan("vfx", 22.0, 13.0, Some(720.0), |_, _| None);
         let camera = &poses.by_owner["vfx"];
         assert!(camera.target.y.abs() < 1e-6);
         assert!(camera.compute_transform().translation.abs_diff_eq(expected_camera, 1e-5));
         assert_eq!((camera.yaw, camera.pitch), (initial.yaw, initial.pitch));
+        poses.pan("actor", 22.0, 13.0, Some(720.0), |ray, floor| {
+            assert!(floor > 2.0);
+            assert!(ray.origin.abs_diff_eq(expected_camera, 1e-5));
+            Some(2.0)
+        });
+        let actor = &poses.by_owner["actor"];
+        assert_eq!(actor.distance, 2.0);
+        assert!(actor.target.y > 0.0); // The model is closer than the floor.
         poses.pan("model", 0.0, 1e4, None, |_, _| panic!("mouse does not re-anchor"));
         assert_eq!(poses.by_owner["model"].target.y, 3.0);
     }

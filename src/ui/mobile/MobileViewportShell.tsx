@@ -1,9 +1,5 @@
-import { memo, useEffect } from 'react';
-import {
-  DEFAULT_SCENE_PATH,
-  type DojoEngine,
-  type EngineSnapshot,
-} from '../../engine/DojoEngine';
+import { memo, useEffect, useSyncExternalStore } from 'react';
+import { DEFAULT_SCENE_PATH, type DojoEngine } from '../../engine/DojoEngine';
 import { dojoAssetManager } from '../../engine/assets/DojoAssetManager';
 import { ViewportPanel } from '../viewport/ViewportPanel';
 import { MobilePlayerControls } from './MobilePlayerControls';
@@ -14,7 +10,6 @@ const MOBILE_SCENE_STATUS_KEY = 'mobile_scene_status';
 
 export interface MobileViewportShellProps {
   engine: DojoEngine;
-  snap: EngineSnapshot;
 }
 
 /**
@@ -23,8 +18,9 @@ export interface MobileViewportShellProps {
  */
 export const MobileViewportShell = memo(function MobileViewportShell({
   engine,
-  snap,
 }: MobileViewportShellProps) {
+  const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
+
   useEffect(() => {
     const abort = new AbortController();
     engine.setWorkspaceMode('scene_editor');

@@ -21,8 +21,10 @@ import { useTabActivity } from '../editors/useAssetEditorLifecycle';
 import { PieTouchControls } from '../mobile/PieTouchControls';
 import { CharacterChooserDebugOverlay } from './CharacterChooserDebugOverlay';
 import { ScreenMessageOverlay } from './ScreenMessageOverlay';
+import { PointerFrameProbe } from './PointerFrameProbe';
 import { useEditorViewportTouch } from './useEditorViewportTouch';
 import { useNativeWasmViewport } from './useNativeWasmViewport';
+import { useViewportSelectionGuard } from './useViewportSelectionGuard';
 
 const ViewportFpsBadge = React.memo(function ViewportFpsBadge({
   engine,
@@ -90,7 +92,8 @@ export function ViewportPanel({
   const touchEnabled =
     effectiveActive && !chromeless && mode !== 'playground' && !isPieViewport;
   const touchHandlers = useEditorViewportTouch(engine, touchEnabled, hostRef, isWorldEditor, onCanvasTap);
-  useNativeWasmViewport(
+  useViewportSelectionGuard(hostRef);
+  const didUseCameraFlight = useNativeWasmViewport(
     hostRef,
     engine,
     mode,
@@ -275,9 +278,8 @@ export function ViewportPanel({
     }
   }, [engine, mode]);
 
-  // In editor viewports, distinguish RMB orbit drag (> 4px) from RMB single click
-  // on pointerup so macOS (which fires contextmenu on mousedown) never pops a menu
-  // while orbiting the camera. Playground / active PIE play mode keeps pure camera control.
+  // Open the menu only for a right-click, not a camera drag or keyboard flight.
+  // Decide on pointerup because macOS fires contextmenu on mousedown.
   const handleCanvasPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (hostRef.current) {
@@ -302,6 +304,7 @@ export function ViewportPanel({
         window.removeEventListener('pointermove', onMove, true);
         window.removeEventListener('pointerup', onUp, true);
         window.removeEventListener('pointercancel', onCancel, true);
+        window.removeEventListener('blur', cleanup);
         if (cleanupRmbRef.current === cleanup) {
           cleanupRmbRef.current = null;
         }
@@ -309,6 +312,10 @@ export function ViewportPanel({
 
       const onMove = (ev: PointerEvent) => {
         if (ev.pointerId !== pointerId) return;
+        if (!(ev.buttons & 2)) {
+          cleanup(); // Pointerup can wait for another pressed mouse button to be released.
+          return;
+        }
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) {
           dragged = true;
         }
@@ -317,7 +324,10 @@ export function ViewportPanel({
       const onUp = (ev: PointerEvent) => {
         if (ev.pointerId !== pointerId) return;
         cleanup();
-        if (dragged || Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) return;
+        if (
+          dragged || didUseCameraFlight(ev) ||
+          Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4
+        ) return;
         const sceneSection = hostRef.current && getCanvasContextMenuSection?.(ev, hostRef.current);
         openContextMenuAt(ev.clientX, ev.clientY, {
           sections: [
@@ -349,6 +359,7 @@ export function ViewportPanel({
       window.addEventListener('pointermove', onMove, true);
       window.addEventListener('pointerup', onUp, true);
       window.addEventListener('pointercancel', onCancel, true);
+      window.addEventListener('blur', cleanup);
     },
     [
       chromeless,
@@ -356,6 +367,7 @@ export function ViewportPanel({
       snap.playState,
       onCanvasPointerDown,
       getCanvasContextMenuSection,
+      didUseCameraFlight,
       openContextMenuAt,
       handleResetCamera,
       viewModeSections,
@@ -416,7 +428,11 @@ export function ViewportPanel({
                 <IconCameraReset size={13} />
               </button>
             </RichTooltip>
-            <ViewportFpsBadge engine={engine} />
+            {effectiveActive && (mode === 'anim_editor' || mode === 'vfx_editor') ? (
+              <PointerFrameProbe key={mode} engine={engine}>
+                <ViewportFpsBadge engine={engine} />
+              </PointerFrameProbe>
+            ) : <ViewportFpsBadge engine={engine} />}
           </div>
         </div>
       )}
@@ -427,7 +443,7 @@ export function ViewportPanel({
         {...touchHandlers}
         onPointerDown={handleCanvasPointerDown}
         onPointerUp={(e) => {
-          if (hostRef.current) {
+          if (hostRef.current && !didUseCameraFlight(e.nativeEvent)) {
             onCanvasPointerUp?.(e, hostRef.current);
           }
         }}

@@ -556,15 +556,6 @@ fn mask_animation_root(mut placement: Transform, [xz, y, yaw]: [bool; 3]) -> Tra
     } else {
         Quat::IDENTITY
     };
-    // Recenter long animation previews on the studio stage. Derive it from time so seeking,
-    // playback and frame stepping all agree, regardless of the previous position.
-    let planar = Vec2::new(placement.translation.x, placement.translation.z);
-    let distance = planar.length();
-    if distance > 4.5 {
-        let factor = (distance % 4.5) / distance;
-        placement.translation.x *= factor;
-        placement.translation.z *= factor;
-    }
     placement
 }
 
@@ -835,6 +826,29 @@ mod tests {
         assert!(masked
             .rotation
             .abs_diff_eq(Quat::from_rotation_y(0.4), 1e-5));
+    }
+
+    #[test]
+    fn crouch_box_preview_preserves_root_motion_past_the_old_stage_radius() {
+        let clip = DanimClip::decode(include_bytes!(
+            "../../../assets/animations/GASP/Crouch/M_Neutral_Crouch_Box_B_LL_Lfoot.danim"
+        ))
+        .unwrap();
+        let start = clip.sample_root_transform(0.0);
+        let placement_at = |time| {
+            mask_animation_root(
+                relative_root(start, clip.sample_root_transform(time)),
+                [true, false, true],
+            )
+            .translation
+        };
+        // Adjacent samples on either side of the old 4.5 m wrap point.
+        let before = placement_at(188.0 / clip.doc.sample_rate);
+        let after = placement_at(189.0 / clip.doc.sample_rate);
+        assert!(before.length() < 4.5 && after.length() > 4.5);
+        assert!(after.distance(before) < 0.04);
+        assert!(placement_at(clip.duration())
+            .abs_diff_eq(Vec3::new(6.0103, 0.0, -2.2345), 1e-4));
     }
 
     #[test]

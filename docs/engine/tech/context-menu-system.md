@@ -65,7 +65,7 @@ export interface ContextMenuApi {
 - **macOS**：`contextmenu` 在右键 `mousedown` 时立即触发；**Windows / Linux**：`contextmenu` 在 `mouseup` 后触发。
 - **3D 视口拖拽与单击区分**：
   - 引擎层（`SpringArmCamera`、`AssetPreviewScene`）均在 canvas 上监听 `contextmenu` 并调用 `e.preventDefault()`（命中 `isDevNativeMenuBypass` 时放行），同时在 `Shift + RMB`（DEV）时不触发相机 Orbit 拖拽。
-  - `ViewportPanel` 在 `.dojo-viewport-canvas-host` 监听 `pointerdown (button === 2)`，随后在 `window` 上追踪 `pointermove` 与 `pointerup`（兼容 canvas `setPointerCapture`）。若总位移 `Math.hypot(dx, dy) <= 4` 且为非 Playground 编辑模式，在 `pointerup` 调用 `openContextMenuAt(e.clientX, e.clientY, ...)`。
+  - `ViewportPanel` 在 `.dojo-viewport-canvas-host` 监听 `pointerdown (button === 2)`，随后在 `window` 上追踪 `pointermove` 与 `pointerup`（兼容 canvas `setPointerCapture`）。非 Playground 编辑视口仅在指针与起点距离未超过 `4px` 且未使用 Preview 飞行按键时，在 `pointerup` 调用 `openContextMenuAt(e.clientX, e.clientY, ...)`；指针取消或失焦时不弹菜单。
 - **时间轴拖拽防冲突**：`AnimTimeline` 中所有拖拽/刷帧 `onPointerDown` 处理器均限定 `e.button === 0`，防止右键点击 Notify / Keyframe 时误触发拖拽。
 
 ### 3. 浮层协调与定位防溢出

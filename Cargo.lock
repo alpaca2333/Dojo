@@ -1726,6 +1726,7 @@ dependencies = [
  "dojo-vfx-sim",
  "serde_json",
  "wasm-bindgen",
+ "winit",
 ]
 
 [[package]]
