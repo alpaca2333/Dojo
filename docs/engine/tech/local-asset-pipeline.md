@@ -25,7 +25,7 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 
 ### 子路径部署与玩法脚本
 
-门户等部署可能使用非根路径的 Vite `base`（例如 `/a/dojo-dev/`）。资产插件只在**匹配自己的路由时**去掉此前缀，不改写原始请求 URL。`.ts` 是由 Vite 转换的 ESM，不是静态文件；如果代理中间件提前剥掉其前缀，Vite 会返回 404，PIE 里的玩法脚本也不会运行。注册表优先用 Vite glob 加载脚本，开发态热重载和动态加载的 URL 同样使用 `import.meta.env.BASE_URL`。`npm run verify:scene` 在非根路径下验证脚本 ESM、带时间戳的脚本请求及预制体静态路由。
+门户等部署可能使用非根路径的 Vite `base`（例如 `/a/dojo-dev/`），且网关只转发该前缀。浏览器因此不能请求站点根上的 `/__dojo_assets/*`；`DojoAssetManager` 的列表、读写、目录操作和 SSE 都使用 `import.meta.env.BASE_URL`。资产插件只在**匹配自己的路由时**去掉此前缀，不改写原始请求 URL。`.ts` 是由 Vite 转换的 ESM，不是静态文件；如果代理中间件提前剥掉其前缀，Vite 会返回 404，PIE 里的玩法脚本也不会运行。注册表优先用 Vite glob 加载脚本，开发态热重载和动态加载的 URL 同样使用 `import.meta.env.BASE_URL`。`npm run verify:scene` 在非根路径下验证脚本 ESM、带时间戳的脚本请求及预制体静态路由。
 
 ### 玩法脚本开发态错误隔离（屏蔽 Vite Error Overlay）
 

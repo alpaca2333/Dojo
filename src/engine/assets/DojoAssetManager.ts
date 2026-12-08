@@ -58,6 +58,13 @@ import {
 } from '../scene/SceneTypes';
 import { createScriptTemplate } from '../scripting/ScriptRegistry';
 
+/** A prefix-only gateway never forwards a site-root `/__dojo_assets` request. */
+function assetApiUrl(pathAndQuery: string): string {
+  const base = import.meta.env.BASE_URL || '/';
+  const normBase = base.endsWith('/') ? base : `${base}/`;
+  return `${normBase}${pathAndQuery.replace(/^\/+/, '')}`;
+}
+
 export type AssetKind =
   | 'scene'
   | 'prefab'
@@ -272,7 +279,7 @@ export class DojoAssetManager {
   private ensureEventSource(): void {
     if (this.eventSource || typeof EventSource === 'undefined') return;
 
-    const es = new EventSource('/__dojo_assets/events');
+    const es = new EventSource(assetApiUrl('__dojo_assets/events'));
     this.eventSource = es;
 
     es.addEventListener('connected', (evt) => {
@@ -326,7 +333,7 @@ export class DojoAssetManager {
   }
 
   public async listAssets(): Promise<AssetCatalog> {
-    const res = await fetch('/__dojo_assets/list', { cache: 'no-store' });
+    const res = await fetch(assetApiUrl('__dojo_assets/list'), { cache: 'no-store' });
     if (!res.ok) {
       throw new Error(`Failed to list assets (${res.status})`);
     }
@@ -338,7 +345,7 @@ export class DojoAssetManager {
     onProgress?: (progress: ByteDownloadProgress) => void,
     signal?: AbortSignal,
   ): Promise<ArrayBuffer> {
-    const url = `/__dojo_assets/file?path=${encodeURIComponent(relPath)}`;
+    const url = assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(relPath)}`);
     let lastError: unknown = null;
 
     for (let attempt = 0; attempt <= FETCH_MAX_RETRIES; attempt++) {
@@ -436,7 +443,7 @@ export class DojoAssetManager {
     relPath: string,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    const url = `/__dojo_assets/file?path=${encodeURIComponent(relPath)}`;
+    const url = assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(relPath)}`);
     let lastError: unknown = null;
 
     for (let attempt = 0; attempt <= FETCH_MAX_RETRIES; attempt++) {
@@ -483,7 +490,7 @@ export class DojoAssetManager {
         ? new Uint8Array(bytes).buffer
         : bytes;
     const res = await fetch(
-      `/__dojo_assets/file?path=${encodeURIComponent(relPath)}`,
+      assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(relPath)}`),
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/octet-stream' },
@@ -503,7 +510,7 @@ export class DojoAssetManager {
   }
 
   public async createFolder(relPath: string): Promise<void> {
-    const res = await fetch('/__dojo_assets/mkdir', {
+    const res = await fetch(assetApiUrl('__dojo_assets/mkdir'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: relPath }),
@@ -515,7 +522,7 @@ export class DojoAssetManager {
 
   public async deletePath(relPath: string): Promise<void> {
     const res = await fetch(
-      `/__dojo_assets/file?path=${encodeURIComponent(relPath)}`,
+      assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(relPath)}`),
       { method: 'DELETE' },
     );
     if (!res.ok) {
@@ -524,7 +531,7 @@ export class DojoAssetManager {
   }
 
   public async renamePath(from: string, to: string): Promise<void> {
-    const res = await fetch('/__dojo_assets/rename', {
+    const res = await fetch(assetApiUrl('__dojo_assets/rename'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ from, to }),
@@ -741,11 +748,7 @@ export class DojoAssetManager {
 
   public getAssetFileUrl(relPath: string): string {
     const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-    const base =
-      (import.meta as ImportMeta & { env?: { BASE_URL?: string } }).env
-        ?.BASE_URL ?? '/';
-    const normBase = base.endsWith('/') ? base : `${base}/`;
-    return `${normBase}__dojo_assets/file?path=${encodeURIComponent(clean)}`;
+    return assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(clean)}`);
   }
 
   public async loadVfxDoc(
@@ -1776,7 +1779,7 @@ export class DojoAssetManager {
     content: string,
   ): Promise<ScriptDiagnostic[]> {
     try {
-      const res = await fetch('/__dojo_assets/ts-diagnostics', {
+      const res = await fetch(assetApiUrl('__dojo_assets/ts-diagnostics'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: assetPath, content }),
@@ -1794,7 +1797,7 @@ export class DojoAssetManager {
     line?: number,
   ): Promise<boolean> {
     try {
-      const res = await fetch('/__dojo_assets/open-external', {
+      const res = await fetch(assetApiUrl('__dojo_assets/open-external'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: assetPath, line }),
