@@ -60,4 +60,5 @@ Dojo 的 React 编辑器与 Rust/Bevy WebGPU WASM 视口共享主线程，以下
 - **页签保活与资产编辑器生命周期规范**：所有已打开的页签由 `App.tsx` 保活（非激活页签通过 `React.memo` 冻结高频 `snap` 更新）。**任何既有或新增的资产编辑器都必须使用 `src/ui/editors/useAssetEditorLifecycle.ts`**，将一次性磁盘加载（`loadAsset`）与切页激活恢复（`onActivate`）解耦，禁止在依赖 `isActive` 的 `useEffect` 中重载资产或重建索引（详见 `docs/engine/design/asset-and-preview-architecture.md` 第 4 节）。
 - **PIE 运行态严格隔离红线**：禁止在长生命周期宿主（`DojoEngine`）上存放任何单次 PIE 可变运行态（控制器、动画管线、Motion Matching 实例、计时器、或缓存 `Entity`/`CharacterController`/`PhysicsWorld` 引用的 scratch 对象）。昂贵编译资产必须进入只读缓存（如 `MotionMatchingAssetCache`），所有可变运行态必须收敛在「Play 创建、Stop 销毁」的短生命周期容器（`DojoWorld`、`PlayerSimulationRuntime`）中，并通过 `npm run verify:scene` 的多轮 PIE 确定性测试校验（详见 `docs/engine/design/world-scene-and-scripting-architecture.md` 第 2.1 节）。
 - **帧循环热路径 `O(1)` 与零分配**：`tick()`、3D Debug Overlay、Pose Search 查询等每帧执行代码禁止线性扫描全量资产表，必须通过索引 `Map` 访问并复用临时数学对象。
+- **渲染热路径先比较、后写入**：同步相机、Gizmo 或 VFX 时，值未变就不要写 Bevy 组件，也不要调用 `Assets::get_mut()` 更新未变的材质。即使写回相同值，也可能触发变更检测，导致 WebGPU 重建缓冲区和绑定组，增加 JS 分配与 GC 停顿。仅随时间变化的视觉效果优先使用 shader 时钟；暂停或 Seek 时再传显式时间。复测时对比预热后同一场景的资源重建次数与帧间隔 p99，不只看平均 FPS（见 `docs/engine/tech/ui-performance-and-rendering-guidelines.md` §2.9）。
 
