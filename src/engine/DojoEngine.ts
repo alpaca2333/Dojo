@@ -168,6 +168,7 @@ export interface DebugFlags {
   showSockets: boolean;
   showCapsule: boolean;
   showRootMotionTrail: boolean;
+  showRootTrajectory: boolean;
   showIKRays: boolean;
   showFootLockDebug: boolean;
   showMMTrajectory: boolean;
@@ -433,11 +434,15 @@ export function createProceduralMannequinAsset(): DojoCharacterAsset {
   };
 }
 
-/** Motion source to fetch when entering PIE. Edit mode must not call this to preload. */
+/** Motion or State Machine blueprint source to fetch when entering PIE. Edit mode must not call this to preload. */
 function extractPieMotionAssetPath(doc: SceneDocument): string | null {
   const { entities } = resolveScenePrefabs(doc, (p) =>
     dojoAssetManager.getCachedPrefabDoc(p),
   );
+  const normRel = (raw: unknown): string =>
+    typeof raw === 'string'
+      ? raw.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/^assets\//, '')
+      : '';
   let hasController = false;
   let motionAsset: string | null = null;
   for (const entity of entities) {
@@ -447,11 +452,19 @@ function extractPieMotionAssetPath(doc: SceneDocument): string | null {
       if (comp.type === 'characterController') hasController = true;
       if (comp.type !== 'animPipeline' || motionAsset) continue;
       const mode = comp.props?.animMode;
+      if (mode === 'state_machine') {
+        const bp = normRel(comp.props?.blueprintAsset ?? comp.props?.blueprint);
+        if (bp) motionAsset = bp;
+        continue;
+      }
       if (typeof mode === 'string' && mode.length > 0 && mode !== 'motion_matching') continue;
-      const raw = comp.props?.motionAsset;
-      if (typeof raw !== 'string') continue;
-      const norm = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/^assets\//, '');
-      if (norm) motionAsset = norm;
+      const norm = normRel(comp.props?.motionAsset);
+      if (norm) {
+        motionAsset = norm;
+        continue;
+      }
+      const bp = normRel(comp.props?.blueprintAsset ?? comp.props?.blueprint);
+      if (bp) motionAsset = bp;
     }
   }
   return hasController && motionAsset ? motionAsset : null;
@@ -535,6 +548,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
     showSockets: false,
     showCapsule: false,
     showRootMotionTrail: false,
+    showRootTrajectory: true,
     showIKRays: false,
     showFootLockDebug: false,
     showMMTrajectory: true,
@@ -658,6 +672,15 @@ export class DojoEngine implements IDojoRuntimeBridge {
   private cachedMatchReport: SkeletonMatchReport | null = null;
   private cachedPosTuple: [number, number, number] = [0, 0, 0];
 
+  // Parsed GLB model metadata cache + model load progress debounce
+  private readonly modelAssetCache = new Map<string, DojoCharacterAsset>();
+  private readonly modelLoadInFlight = new Map<string, Promise<DojoCharacterAsset>>();
+  private modelLoadProgressTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingModelLoadStatus: { pending: number; activePath: string | null } = {
+    pending: 0,
+    activePath: null,
+  };
+
   private snapshot: EngineSnapshot;
 
   constructor() {
@@ -676,12 +699,21 @@ export class DojoEngine implements IDojoRuntimeBridge {
         dojoMotionAssetCache.invalidateByAssetPaths(changedPaths);
         if (changedPaths.length === 0) {
           dojoVfxDocCache.invalidate();
+          this.modelAssetCache.clear();
+          this.wasmHost?.sendCommand({ type: 'InvalidateAsset', assetPath: '' });
           return;
         }
         for (const p of changedPaths) {
           const norm = p.replace(/\\/g, '/').replace(/^\/+/, '');
-          if (norm.toLowerCase().endsWith('.dvfx.json')) {
+          const lower = norm.toLowerCase();
+          if (lower.endsWith('.dvfx.json')) {
             dojoVfxDocCache.invalidate(norm);
+          } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+            this.modelAssetCache.delete(norm);
+          } else if (lower.endsWith('.dmesh.json')) {
+            const stem = norm.slice(0, -'.dmesh.json'.length);
+            this.modelAssetCache.delete(`${stem}.glb`);
+            this.modelAssetCache.delete(`${stem}.gltf`);
           }
           this.wasmHost?.sendCommand({
             type: 'InvalidateAsset',
@@ -738,6 +770,12 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.unsubscribeWasmEvents = null;
     this.unsubscribeAssetChanges?.();
     this.unsubscribeAssetChanges = null;
+    if (this.modelLoadProgressTimer !== null) {
+      clearTimeout(this.modelLoadProgressTimer);
+      this.modelLoadProgressTimer = null;
+    }
+    this.modelAssetCache.clear();
+    this.modelLoadInFlight.clear();
     this.screenMessages.clear();
     const activeSession = this.getActiveSceneSession();
     if (activeSession && activeSession.playState !== 'edit') {
@@ -815,6 +853,31 @@ export class DojoEngine implements IDojoRuntimeBridge {
     return this.sceneSessions.get(sessionId) ?? null;
   }
 
+  private async ensureScenePrefabsRegistered(doc: SceneDocument): Promise<void> {
+    const prefabs = await dojoAssetManager.loadReferencedPrefabs(doc).catch(() => []);
+    for (const { path, doc: prefabDoc } of prefabs) {
+      this.wasmHost?.registerPrefab(path, prefabDoc);
+    }
+  }
+
+  private registerCachedScenePrefabs(doc: SceneDocument): void {
+    const seen = new Set<string>();
+    const walk = (current: SceneDocument) => {
+      for (const entity of current.entities) {
+        const raw = entity.prefab;
+        if (!raw) continue;
+        const clean = raw.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        const prefab = dojoAssetManager.getCachedPrefabDoc(clean);
+        if (!prefab) continue;
+        this.wasmHost?.registerPrefab(clean, prefab);
+        walk(prefab);
+      }
+    };
+    walk(doc);
+  }
+
   public async openSceneSession(
     sessionId: string,
     kind: 'scene' | 'prefab',
@@ -831,8 +894,11 @@ export class DojoEngine implements IDojoRuntimeBridge {
       ) => void;
     },
   ): Promise<SceneSession> {
-    await dojoAssetManager.preloadAllPrefabs().catch(() => {});
     const cloned = cloneSceneDoc(doc);
+    // Load & register only the prefabs referenced by this scene (recursively) BEFORE LoadScene,
+    // avoiding a redundant full catalog scan and guaranteeing every prefab (e.g. Player_SchoolGirl)
+    // is present in Rust's PrefabDocCache on the very first Edit Mode render.
+    await this.ensureScenePrefabsRegistered(cloned);
     const { entities, hasPlayer } = buildSessionEntities(cloned);
     const lfpStyle: LFPStyleSettings = {
       ...DEFAULT_LFP_STYLE_SETTINGS,
@@ -874,6 +940,10 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.workspaceMode = workspaceMode;
     const session = this.sceneSessions.get(sessionId);
     if (session) {
+      this.registerCachedScenePrefabs(session.doc);
+      if (session.kind === 'prefab') {
+        this.wasmHost?.registerPrefab(session.id, session.doc);
+      }
       this.wasmHost?.loadScene(session.id, session.doc);
       this.wasmHost?.setLfpStyle(session.lfpStyle);
       this.wasmHost?.selectEntity(session.id, session.selectedEntityId);
@@ -918,6 +988,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
     const session = this.sceneSessions.get(sessionId);
     if (!session) return;
     const cloned = cloneSceneDoc(doc);
+    await this.ensureScenePrefabsRegistered(cloned);
     const { entities, hasPlayer } = buildSessionEntities(cloned);
     session.doc = cloned;
     session.entities = entities;
@@ -1207,20 +1278,8 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.wasmHost?.ensurePieMotionSource(extractPieMotionAssetPath(session.doc));
     session.pieElapsedTime = 0;
     this.paused = false;
-    // Install referenced prefabs before Rust resolves PIE entity IDs and script bindings.
-    const seen = new Set<string>();
-    const registerPrefabs = (doc: SceneDocument) => {
-      for (const entity of doc.entities) {
-        const path = entity.prefab;
-        if (!path || seen.has(path)) continue;
-        seen.add(path);
-        const prefab = dojoAssetManager.getCachedPrefabDoc(path);
-        if (!prefab) continue;
-        this.wasmHost?.registerPrefab(path, prefab);
-        registerPrefabs(prefab);
-      }
-    };
-    registerPrefabs(session.doc);
+    // Ensure referenced prefabs are installed before Rust resolves PIE entity IDs and script bindings.
+    await this.ensureScenePrefabsRegistered(session.doc);
     this.wasmHost?.loadScene(id, session.doc);
     this.wasmHost?.enterPlayMode(id);
     this.wasmHost?.setActiveViewport('pie', id);
@@ -1316,51 +1375,82 @@ export class DojoEngine implements IDojoRuntimeBridge {
     onProgress?: (progress: ByteDownloadProgress) => void,
     signal?: AbortSignal,
   ): Promise<DojoCharacterAsset> {
-    const buffer = await dojoAssetManager.readFileArrayBuffer(
-      modelPath,
-      onProgress,
-      signal,
-    );
-    if (signal?.aborted) throw createAbortError();
-
-    const parsed = parseGlbForImport(buffer);
-    const fileName = modelPath.split('/').pop() ?? modelPath;
-    const baseName = fileName.replace(/\.(glb|gltf)$/i, '');
-    const skeleton = parsed.skeleton ?? createFallbackRootSkeleton();
-
-    let rawMeta: Partial<DojoModelMeta> | undefined;
-    try {
-      const metaText = await dojoAssetManager.readFileText(
-        getModelMetaPath(modelPath),
-        signal,
-      );
-      if (metaText) {
-        rawMeta = JSON.parse(metaText) as Partial<DojoModelMeta>;
-      }
-    } catch (err) {
-      if (isAbortError(err) || signal?.aborted) throw createAbortError();
-      rawMeta = undefined;
+    const normPath = modelPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const cached = this.modelAssetCache.get(normPath);
+    if (cached) {
+      return cached;
     }
 
-    const meta = rawMeta
-      ? normalizeModelMeta(rawMeta, baseName, skeleton)
-      : createDefaultModelMeta(baseName, skeleton);
+    const existingInFlight = this.modelLoadInFlight.get(normPath);
+    if (existingInFlight && !onProgress) {
+      const result = await existingInFlight;
+      if (signal?.aborted) throw createAbortError();
+      return result;
+    }
 
-    const clips = parsed.animations.map((rawClip) =>
-      DojoAnimClip.fromThreeClip(rawClip, {
-        rootBoneName: meta.rootBone || 'root',
-      }),
-    );
+    const loadPromise = (async (): Promise<DojoCharacterAsset> => {
+      const buffer = await dojoAssetManager.readFileArrayBuffer(
+        normPath,
+        onProgress,
+        signal,
+      );
+      if (signal?.aborted) throw createAbortError();
 
-    return {
-      name: meta.name || baseName,
-      assetPath: modelPath,
-      skeleton,
-      clips,
-      meta,
-      meshSummaries: parsed.meshSummaries,
-      materialNames: parsed.materialNames,
-    };
+      // Share the fetched GLB bytes directly with Bevy's WASM PreloadedAssetReader so
+      // SpawnPreview / SetPreviewModel doesn't download the same multi-MB GLB a second time.
+      this.wasmHost?.preloadAssetBytes(normPath, new Uint8Array(buffer));
+
+      const parsed = parseGlbForImport(buffer);
+      const fileName = normPath.split('/').pop() ?? normPath;
+      const baseName = fileName.replace(/\.(glb|gltf)$/i, '');
+      const skeleton = parsed.skeleton ?? createFallbackRootSkeleton();
+
+      let rawMeta: Partial<DojoModelMeta> | undefined;
+      try {
+        const metaText = await dojoAssetManager.readFileText(
+          getModelMetaPath(normPath),
+          signal,
+        );
+        if (metaText) {
+          rawMeta = JSON.parse(metaText) as Partial<DojoModelMeta>;
+        }
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) throw createAbortError();
+        rawMeta = undefined;
+      }
+
+      const meta = rawMeta
+        ? normalizeModelMeta(rawMeta, baseName, skeleton)
+        : createDefaultModelMeta(baseName, skeleton);
+
+      const clips = parsed.animations.map((rawClip) =>
+        DojoAnimClip.fromThreeClip(rawClip, {
+          rootBoneName: meta.rootBone || 'root',
+        }),
+      );
+
+      const asset: DojoCharacterAsset = {
+        name: meta.name || baseName,
+        assetPath: normPath,
+        skeleton,
+        clips,
+        meta,
+        meshSummaries: parsed.meshSummaries,
+        materialNames: parsed.materialNames,
+      };
+      this.modelAssetCache.set(normPath, asset);
+      return asset;
+    })();
+
+    if (!existingInFlight) {
+      this.modelLoadInFlight.set(normPath, loadPromise);
+      void loadPromise.finally(() => {
+        if (this.modelLoadInFlight.get(normPath) === loadPromise) {
+          this.modelLoadInFlight.delete(normPath);
+        }
+      });
+    }
+    return loadPromise;
   }
 
   public mountPreviewCharacter(
@@ -2154,6 +2244,58 @@ export class DojoEngine implements IDojoRuntimeBridge {
           duration: ev.phase === 'ready' ? 4.5 : ev.phase === 'error' ? 6.0 : 0,
         });
         this.rebuildAndNotifySnapshot();
+        break;
+      }
+      case 'ModelLoadStatus': {
+        this.pendingModelLoadStatus = {
+          pending: ev.pending,
+          activePath: ev.activePath,
+        };
+        if (ev.failedPath) {
+          const shortName = ev.failedPath.split('/').pop() ?? ev.failedPath;
+          dojoConsole.error(
+            'assets',
+            'ModelLoader',
+            `Failed to load model "${ev.failedPath}": ${ev.error ?? 'Unknown error'}`,
+            { assetPath: ev.failedPath },
+          );
+          this.screenMessages.add(`Failed to load model: ${shortName}`, {
+            key: 'model_load_error',
+            severity: 'error',
+            detail: ev.error ?? undefined,
+            duration: 8.0,
+          });
+        }
+        if (ev.pending <= 0) {
+          if (this.modelLoadProgressTimer !== null) {
+            clearTimeout(this.modelLoadProgressTimer);
+            this.modelLoadProgressTimer = null;
+          }
+          this.screenMessages.remove('model_load_progress');
+          this.rebuildAndNotifySnapshot();
+        } else {
+          const showPending = () => {
+            this.modelLoadProgressTimer = null;
+            if (this.isDisposed || this.pendingModelLoadStatus.pending <= 0) return;
+            const path = this.pendingModelLoadStatus.activePath ?? '';
+            const shortName = path.split('/').pop()?.replace(/\.(glb|gltf)$/i, '') || 'model';
+            const label =
+              this.pendingModelLoadStatus.pending > 1
+                ? `Loading models (${this.pendingModelLoadStatus.pending} remaining): ${shortName}…`
+                : `Loading model: ${shortName}…`;
+            this.screenMessages.add(label, {
+              key: 'model_load_progress',
+              severity: 'info',
+              progress: 'indeterminate',
+              duration: 0,
+            });
+            this.rebuildAndNotifySnapshot();
+          };
+          if (this.modelLoadProgressTimer === null) {
+            // Brief 120ms debounce prevents flashing a banner on instant cached model spawns.
+            this.modelLoadProgressTimer = setTimeout(showPending, 120);
+          }
+        }
         break;
       }
       case 'GizmoHoverChanged': {

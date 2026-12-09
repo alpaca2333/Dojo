@@ -6,27 +6,141 @@ import type { ScreenMessageProgress } from '../../engine/ScreenMessageManager';
 import { InputKeyMask } from '../../engine/runtime/IDojoRuntimeBridge';
 import {
   ensureSharedNativeWasmHost,
+  extractSceneModelPaths,
+  extractScenePrefabPaths,
   extractSceneVfxPaths,
   getSharedNativeWasmHost,
+  getSharedWasmBootPromise,
   isNativeWasmBackendEnabled,
+  setSharedWasmBootPromise,
+  triggerNativeWasmFullReload,
 } from '../../engine/runtime/NativeWasmRuntimeBridge';
 import type { SceneDocument } from '../../engine/scene/SceneTypes';
 import { isDevNativeMenuBypass } from '../primitives/ContextMenu';
 
 export { getSharedNativeWasmHost, isNativeWasmBackendEnabled };
 
-const PREFAB_PATHS = [
-  'prefabs/Player_Mannequin.dprefab.json',
-  'prefabs/SlidingGate.dprefab.json',
-  'prefabs/LightningShowcase.dprefab.json',
-];
-
-const VFX_PATHS = [
-  'vfx/VFX_Qi_AAAAA.dvfx.json',
-];
-
 const WASM_BOOT_MESSAGE_KEY = 'native_wasm_boot';
 const WASM_ERROR_MESSAGE_KEY = 'native_wasm_error';
+const MODEL_PREFETCH_GRACE_MS = 250;
+
+async function prepareInitialViewportAssets(
+  base: string,
+  engine: DojoEngine,
+  onLateModelBytes: (path: string, bytes: Uint8Array) => void,
+): Promise<{
+  initialScene: SceneDocument | null;
+  initialSessionId: string;
+  prefabs: Array<{ path: string; doc: SceneDocument }>;
+  vfxDocs: Array<{ path: string; docJson: string }>;
+  preloadedAssets: Array<{ path: string; bytes: Uint8Array }>;
+}> {
+  const activeSession = engine.getActiveSceneSession();
+  let initialScene: SceneDocument | null = activeSession?.doc ?? null;
+  let initialSessionId = activeSession?.id ?? 'scenes/Playground.dscene.json';
+  if (!initialScene) {
+    try {
+      const res = await fetch(`${base}/scenes/Playground.dscene.json`);
+      if (res.ok) {
+        initialScene = (await res.json()) as SceneDocument;
+        initialSessionId = 'scenes/Playground.dscene.json';
+      }
+    } catch {
+      // ignore missing fallback scene
+    }
+  }
+
+  // Dynamically discover and parallel-fetch ALL prefabs referenced by the initial scene (recursively).
+  const prefabs: Array<{ path: string; doc: SceneDocument }> = [];
+  const visitedPrefabs = new Set<string>();
+  const walkPrefabs = async (doc: SceneDocument | null): Promise<void> => {
+    if (!doc) return;
+    const refs = extractScenePrefabPaths(doc).filter((p) => !visitedPrefabs.has(p));
+    if (refs.length === 0) return;
+    for (const p of refs) visitedPrefabs.add(p);
+    const loadedDocs: SceneDocument[] = [];
+    await Promise.all(
+      refs.map(async (p) => {
+        try {
+          const res = await fetch(`${base}/${p}`);
+          if (res.ok) {
+            const pDoc = (await res.json()) as SceneDocument;
+            prefabs.push({ path: p, doc: pDoc });
+            loadedDocs.push(pDoc);
+          }
+        } catch {
+          // ignore missing optional prefab
+        }
+      }),
+    );
+    if (loadedDocs.length > 0) {
+      await Promise.all(loadedDocs.map((child) => walkPrefabs(child)));
+    }
+  };
+  await walkPrefabs(initialScene);
+
+  // Extract all VFX docs and GLB models from the scene + resolved prefabs and fetch in parallel.
+  const vfxPathSet = new Set<string>();
+  const modelPathSet = new Set<string>();
+  for (const p of extractSceneVfxPaths(initialScene)) vfxPathSet.add(p);
+  for (const m of extractSceneModelPaths(initialScene)) modelPathSet.add(m);
+  for (const prefab of prefabs) {
+    for (const p of extractSceneVfxPaths(prefab.doc)) vfxPathSet.add(p);
+    for (const m of extractSceneModelPaths(prefab.doc)) modelPathSet.add(m);
+  }
+
+  const preloadedAssets: Array<{ path: string; bytes: Uint8Array }> = [];
+  let finishedPrepare = false;
+  const modelPrefetchPromise = Promise.all(
+    Array.from(modelPathSet).map(async (modelPath) => {
+      try {
+        const res = await fetch(`${base}/${modelPath}`, { priority: 'high' } as RequestInit);
+        if (!res.ok) return;
+        const buf = await res.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        if (finishedPrepare) {
+          onLateModelBytes(modelPath, bytes);
+        } else {
+          preloadedAssets.push({ path: modelPath, bytes });
+        }
+      } catch {
+        // Bevy AssetServer falls back to HttpWasmAssetReader if prefetch fails.
+      }
+    }),
+  );
+
+  const vfxDocs: Array<{ path: string; docJson: string }> = [];
+  await Promise.all(
+    Array.from(vfxPathSet).map(async (v) => {
+      try {
+        const res = await fetch(`${base}/${v}`);
+        if (res.ok) {
+          vfxDocs.push({ path: v, docJson: await res.text() });
+        }
+      } catch {
+        // ignore missing optional VFX doc
+      }
+    }),
+  );
+
+  // Give in-flight GLB prefetches a brief grace window if WASM already finished compiling;
+  // on localhost/LAN the GLB fetch completes well before WASM finishes compiling.
+  if (modelPathSet.size > 0) {
+    await Promise.race([
+      modelPrefetchPromise,
+      new Promise<void>((resolve) => window.setTimeout(resolve, MODEL_PREFETCH_GRACE_MS)),
+    ]);
+  }
+  finishedPrepare = true;
+
+  return {
+    initialScene,
+    initialSessionId,
+    prefabs,
+    vfxDocs,
+    preloadedAssets,
+  };
+}
 const WEBGPU_START_WARNING_MS = 30_000;
 const EDITOR_FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
 const EDITOR_LOOK_SENSITIVITY = 0.0045;
@@ -152,7 +266,8 @@ export function useNativeWasmViewport(
     // Synchronously attach canvas + ResizeObserver to this active viewport host
     wasmHost.attachToHost(hostEl);
 
-    if (!sharedWasmBootPromise) {
+    const existingBootPromise = getSharedWasmBootPromise() ?? sharedWasmBootPromise;
+    if (!existingBootPromise) {
       engine.removeScreenMessage(WASM_ERROR_MESSAGE_KEY);
       let stage = 'Preparing viewport';
       const errors = new Set<string>();
@@ -178,57 +293,15 @@ export function useNativeWasmViewport(
         progress,
         detail,
       });
-      sharedWasmBootPromise = (async () => {
+      const bootPromise = (async () => {
         dojoConsole.info('wasm', 'NativeWasmViewport', 'Preparing viewport…');
         showProgress('Preparing viewport…');
         const base = `${import.meta.env.BASE_URL}assets`;
-        const prefabs: Array<{ path: string; doc: SceneDocument }> = [];
-        for (const p of PREFAB_PATHS) {
-          try {
-            const res = await fetch(`${base}/${p}`);
-            if (res.ok) {
-              prefabs.push({ path: p, doc: (await res.json()) as SceneDocument });
-            }
-          } catch {
-            // ignore missing optional prefab
-          }
-        }
-        const activeSession = engine.getActiveSceneSession();
-        let initialScene: SceneDocument | null = activeSession?.doc ?? null;
-        let initialSessionId = activeSession?.id ?? 'scenes/Playground.dscene.json';
-        if (!initialScene) {
-          try {
-            const res = await fetch(`${base}/scenes/Playground.dscene.json`);
-            if (res.ok) {
-              initialScene = (await res.json()) as SceneDocument;
-              initialSessionId = 'scenes/Playground.dscene.json';
-            }
-          } catch {
-            // ignore
-          }
-        }
-
-        const vfxPathSet = new Set<string>(VFX_PATHS);
-        for (const p of extractSceneVfxPaths(initialScene)) {
-          vfxPathSet.add(p);
-        }
-        for (const prefab of prefabs) {
-          for (const p of extractSceneVfxPaths(prefab.doc)) {
-            vfxPathSet.add(p);
-          }
-        }
-
-        const vfxDocs: Array<{ path: string; docJson: string }> = [];
-        for (const v of vfxPathSet) {
-          try {
-            const res = await fetch(`${base}/${v}`);
-            if (res.ok) {
-              vfxDocs.push({ path: v, docJson: await res.text() });
-            }
-          } catch {
-            // ignore missing optional VFX doc
-          }
-        }
+        // Start fetching the scene, recursively referenced prefabs, VFX docs, and GLB models
+        // IN PARALLEL with downloading & streaming-compiling dojo_web_bg.wasm.
+        const prepareAssets = prepareInitialViewportAssets(base, engine, (modelPath, bytes) => {
+          wasmHost.preloadAssetBytes(modelPath, bytes);
+        });
 
         const currentHost =
           hostRef.current && hostRef.current.isConnected
@@ -236,10 +309,7 @@ export function useNativeWasmViewport(
             : hostEl;
         await wasmHost.mount(currentHost, {
           assetsBaseUrl: base,
-          initialScene,
-          initialSessionId,
-          prefabs,
-          vfxDocs,
+          prepareAssets,
           onRendererError: reportError,
           onLoadProgress: (progress) => {
             stage = { download: 'Loading WASM', compile: 'Compiling WASM', renderer: 'Starting WebGPU' }[progress.phase];
@@ -260,12 +330,16 @@ export function useNativeWasmViewport(
         dismissWasmBootMessageOnFirstTick(engine, () => errors.size > 0);
       })().catch((err) => {
         sharedWasmBootPromise = null;
+        setSharedWasmBootPromise(null);
         const { message, stack } = describeConsoleError(err);
         reportError(stage, stack?.includes(message) ? stack : [message, stack].filter(Boolean).join('\n'));
         console.error('[NativeWasmViewport]', err);
       });
+      sharedWasmBootPromise = bootPromise;
+      setSharedWasmBootPromise(bootPromise);
     } else {
-      void sharedWasmBootPromise.then(() => {
+      sharedWasmBootPromise = existingBootPromise;
+      void existingBootPromise.then(() => {
         if (hostRef.current && hostRef.current.isConnected) {
           wasmHost.attachToHost(hostRef.current);
         }
@@ -640,4 +714,17 @@ export function useNativeWasmViewport(
   }, [enabled, effectiveActive, lfpStyle]);
 
   return didUseCameraFlight;
+}
+
+if (import.meta.hot) {
+  import.meta.hot.accept(() => {
+    triggerNativeWasmFullReload('Native WASM viewport hook updated via HMR');
+  });
+  import.meta.hot.dispose(() => {
+    if (getSharedWasmBootPromise() ?? sharedWasmBootPromise) {
+      triggerNativeWasmFullReload(
+        'Native WASM viewport hook disposed during active WebGPU session',
+      );
+    }
+  });
 }

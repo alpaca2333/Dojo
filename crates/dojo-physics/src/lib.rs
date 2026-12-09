@@ -237,4 +237,72 @@ mod tests {
             cc.position.z
         );
     }
+
+    #[test]
+    fn verify_fixed_accel_decel_and_turn_rate() {
+        let mut physics = load_playground_physics();
+        // Exact BP_LFPCharacter_LianQiShi CharMoveComp + C02_LianQiShi_BasicAttr values
+        let cfg = CharacterControllerConfig {
+            run_speed: 6.0,
+            acceleration: 40.96,
+            deceleration: 20.48,
+            ground_friction: 8.0,
+            braking_friction: 2.0,
+            turn_rate_deg: 640.0,
+            ..CharacterControllerConfig::default()
+        };
+        let mut cc = CharacterController::new(&mut physics, Some("player".to_string()), cfg);
+        cc.teleport(&mut physics, -10.0, 0.0, -10.0);
+
+        let dt = 1.0 / 60.0;
+        // 1) Accelerate forward (+Z): 0 -> 6.0 m/s at 40.96 m/s^2 takes ~0.146s (~9 frames)
+        for _ in 0..6 {
+            cc.update(&mut physics, dt, Vec3::Z, true, false, false, RootMotionDelta::default(), false, Some(6.0), None, None, None);
+            physics.step(dt, None);
+        }
+        let spd_6 = cc.velocity.x.hypot(cc.velocity.z);
+        assert!((spd_6 - 40.96 * 6.0 * dt).abs() < 0.25, "expected accel ~4.10 m/s, got {spd_6:.3}");
+
+        for _ in 0..6 {
+            cc.update(&mut physics, dt, Vec3::Z, true, false, false, RootMotionDelta::default(), false, Some(6.0), None, None, None);
+            physics.step(dt, None);
+        }
+        let spd_top = cc.velocity.x.hypot(cc.velocity.z);
+        assert!((spd_top - 6.0).abs() < 0.1, "expected clamped run speed 6.0 m/s, got {spd_top:.3}");
+
+        // 2) Turn 90 deg right (+X) at constant 640 deg/s + GroundFriction=8.0
+        cc.update(&mut physics, dt, Vec3::X, true, false, false, RootMotionDelta::default(), false, Some(6.0), None, None, None);
+        let fwd1 = cc.quaternion * Vec3::Z;
+        let yaw1_deg = fwd1.x.atan2(fwd1.z).to_degrees();
+        assert!((yaw1_deg - (640.0 * dt)).abs() < 0.2, "expected 1-frame yaw {:.2} deg, got {:.2}", 640.0 * dt, yaw1_deg);
+
+        for _ in 0..9 {
+            cc.update(&mut physics, dt, Vec3::X, true, false, false, RootMotionDelta::default(), false, Some(6.0), None, None, None);
+            physics.step(dt, None);
+        }
+        let fwd_done = cc.quaternion * Vec3::Z;
+        assert!((fwd_done.x.atan2(fwd_done.z).to_degrees() - 90.0).abs() < 0.5);
+        let spd_after_turn = cc.velocity.x.hypot(cc.velocity.z);
+        assert!((spd_after_turn - 6.0).abs() < 0.1, "GroundFriction=8 should keep speed ~6.0 m/s after turn, got {spd_after_turn:.3}");
+
+        // 3) UE ApplyVelocityBraking (BrakingDeceleration=20.48, BrakingFriction=2.0):
+        //    6.0 -> 0 in ~0.23s (~14 frames)
+        let mut expected_spd = spd_after_turn;
+        for _ in 0..7 {
+            cc.update(&mut physics, dt, Vec3::ZERO, false, false, false, RootMotionDelta::default(), false, Some(6.0), None, None, None);
+            physics.step(dt, None);
+            expected_spd = (expected_spd - (2.0 * expected_spd + 20.48) * dt).max(0.0);
+        }
+        let spd_mid = cc.velocity.x.hypot(cc.velocity.z);
+        assert!(
+            (spd_mid - expected_spd).abs() < 0.15,
+            "expected UE braking curve ~{expected_spd:.3} m/s, got {spd_mid:.3}"
+        );
+
+        for _ in 0..10 {
+            cc.update(&mut physics, dt, Vec3::ZERO, false, false, false, RootMotionDelta::default(), false, Some(6.0), None, None, None);
+            physics.step(dt, None);
+        }
+        assert!(cc.velocity.x.hypot(cc.velocity.z) < 0.01, "expected full stop");
+    }
 }

@@ -81,6 +81,7 @@ import {
 } from '../../inspector';
 import { ConsolePanel, ConsoleTabIcon } from '../../panels/ConsolePanel';
 import { useContextMenu } from '../../primitives/ContextMenu';
+import { useDialog } from '../../primitives/Dialog';
 import { PopoverMenu, PopoverMenuSection } from '../../primitives/PopoverMenu';
 import { RichTooltip } from '../../primitives/RichTooltip';
 import { VirtualList } from '../../primitives/VirtualList';
@@ -175,6 +176,7 @@ export function WorldEditorCore({
   selectedIdRef.current = selectedEntityId;
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
   const { openContextMenu } = useContextMenu();
+  const dialog = useDialog();
 
   const dirty = useMemo(() => {
     if (!doc) return false;
@@ -706,7 +708,13 @@ export function WorldEditorCore({
       if (!current) return;
       const root = current.entities.find((e) => e.id === entityId);
       if (!root) return;
-      const name = window.prompt('Save Entity as Prefab Name:', root.name);
+      const name = await dialog.prompt({
+        title: 'Save Entity as Prefab',
+        label: 'Prefab Name',
+        defaultValue: root.name,
+        confirmLabel: 'Save',
+        validate: (value) => (value.trim() ? null : 'Prefab name cannot be empty.'),
+      });
       if (!name || !name.trim()) return;
 
       // Collect entity + descendants
@@ -761,7 +769,7 @@ export function WorldEditorCore({
         );
       }
     },
-    [executeCommand, onCatalogRefresh, onToast],
+    [dialog, executeCommand, onCatalogRefresh, onToast],
   );
 
   const handleCreateAndAttachScript = useCallback(
@@ -770,7 +778,14 @@ export function WorldEditorCore({
       const suggested = entity
         ? entity.name.replace(/[^a-zA-Z0-9]+/g, '') + 'Behavior'
         : 'NewBehavior';
-      const raw = window.prompt('New Script Name (.ts):', suggested);
+      const raw = await dialog.prompt({
+        title: 'New Script',
+        label: 'Script Name',
+        defaultValue: suggested,
+        suffix: '.ts',
+        confirmLabel: 'Create',
+        validate: (value) => (value.trim() ? null : 'Script name cannot be empty.'),
+      });
       if (!raw || !raw.trim()) return;
       try {
         const createdPath = await dojoAssetManager.createScriptAsset(
@@ -797,7 +812,7 @@ export function WorldEditorCore({
         );
       }
     },
-    [authoredById, executeCommand, onCatalogRefresh, onOpenAsset, onToast],
+    [authoredById, dialog, executeCommand, onCatalogRefresh, onOpenAsset, onToast],
   );
 
   // Viewport picking and drops still target the instance root; Outliner can inspect its children.
@@ -1263,14 +1278,24 @@ export function WorldEditorCore({
                               label: 'Rename...',
                               disabled: isPlaying,
                               onSelect: () => {
-                                const next = window.prompt('Rename Entity:', entity.name);
-                                if (next && next.trim()) {
-                                  executeCommand({
-                                    type: 'scene.renameEntity',
-                                    entityId: entity.id,
-                                    name: next.trim(),
+                                void dialog
+                                  .prompt({
+                                    title: 'Rename Entity',
+                                    label: 'Entity Name',
+                                    defaultValue: entity.name,
+                                    confirmLabel: 'Rename',
+                                    validate: (value) =>
+                                      value.trim() ? null : 'Entity name cannot be empty.',
+                                  })
+                                  .then((next) => {
+                                    if (next && next.trim()) {
+                                      executeCommand({
+                                        type: 'scene.renameEntity',
+                                        entityId: entity.id,
+                                        name: next.trim(),
+                                      });
+                                    }
                                   });
-                                }
                               },
                             },
                             {

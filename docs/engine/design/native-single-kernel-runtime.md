@@ -142,6 +142,26 @@ Dojo 同时承载两种不可妥协的运行形态：
 - **取舍与原因**：下载仅记录阶段切换，不逐 chunk / 百分比刷日志；挂载不等于首帧就绪。渲染错误沿用直接回调，一次启动最多记录前五条不同错误，不接管全局 `console`，也不收集第三方全部 tracing 输出。
 - **影响范围**：共享 WASM 宿主、视口启动反馈与 Console / MCP 分类；普通切页只移动 Canvas，不重复启动日志。现有运行时、资产与脚本日志保留原分类。
 
+### 7.4 场景 Prefab 动态注册、并行模型预取与句柄常驻
+
+- **背景 / 问题**：冷启动视口曾依赖硬编码 `PREFAB_PATHS` 串行拉取 Prefab / 场景 / VFX 后才开始下载 WASM，且编辑态 `openSceneSession` / `activateSceneSession` / `reloadSceneSession` 未向 WASM 注册场景引用的 Prefab（仅 `enterPlayMode` 注册），导致未列入硬编码表的 Prefab（如 `Player_SchoolGirl.dprefab.json`）在编辑态无法解析展开、模型位空白；同时 Bevy 侧未跨场景/页签/预览保留强 `Handle<WorldAsset>`，切换或重载会释放并重新解码整份 `.glb` 与嵌入贴图，且冷加载期缺少模型就绪状态提示。
+- **选定方案**：
+  1. **并行冷启动与内存 `AssetReader`**：移除硬编码 `PREFAB_PATHS`，启动视口时与 `dojo_web_bg.wasm` 下载/流式编译并行解析初始场景、递归拉取其引用的全部 Prefab、VFX 文档及 `modelMesh` `.glb` 字节，并通过 `dojo_wasm_preload_asset_bytes` 注入 `crates/dojo-web` 的 `PreloadedWasmAssetReader`（消费后即释放原始字节，未命中透明回退 `HttpWasmAssetReader`）。
+  2. **编辑/PIE 全路径 Prefab 保障与去重**：`DojoEngine` 在 `openSceneSession`、`activateSceneSession`、`reloadSceneSession` 与 `enterPlayMode` 发送 `LoadScene` 前统一递归加载并注册所引用的 Prefab；`NativeWasmViewportHost` 对重复 `LoadScene` / 未变更 Prefab 去重，并将 PIE `.danim` 拉取并发限制为 6 路，避免与模型争抢 HTTP/1.1 连接。`DojoEngine.loadModel` 缓存解析结果并将 `.glb` 字节共享给 WASM，消除资产编辑器的二次下载。
+  3. **强句柄缓存与就绪反馈**：`dojo-render` 的 `ModelAssetCache` 在 Edit / PIE / Preview 间保留强 `Handle<WorldAsset>`（收到 `InvalidateAsset` 时失效，保持热更新），`track_model_load_status` 仅在状态变化时上报 `RuntimeEvent::ModelLoadStatus`（零稳态开销），前端经 120ms 防抖后通过 Screen Message 提示模型加载进度或错误。
+- **取舍与原因**：未对单个角色模型做特判，所有 `.dprefab.json` 与 `.glb` 资产统一受益；模型预取对慢网设 250ms 宽限窗口，不阻塞 WASM 首帧启动。
+- **影响范围**：`crates/dojo-web/src/lib.rs`、`crates/dojo-render/src/scene_spawner.rs`、`crates/dojo-runtime/src/{lib,preview,preview_animation}.rs`、`crates/dojo-schema/src/commands.rs`、`src/engine/{DojoEngine,assets/DojoAssetManager,runtime/NativeWasmRuntimeBridge,runtime/IDojoRuntimeBridge}.ts`、`src/ui/viewport/useNativeWasmViewport.ts`。
+
+### 7.5 开发态 WASM 重建与 Vite HMR 隔离
+
+- **背景 / 问题**：Bevy/winit WebGPU 运行时在浏览器中是单页生命周期单例，绑定单一 `<canvas id="dojo-native-wgpu-canvas">` 与单个 `GPUDevice`。开发态后台重编 WASM 时：`wasm-pack` 直接覆写 `src/engine/wasm/pkg/` 且 `wasm-opt` 阶段耗时数十秒；同时 `dojo_web.js` 的变更会沿 `NativeWasmRuntimeBridge.ts` 向上冒泡至 React Fast Refresh 边界（`ViewportPanel.tsx` / `App.tsx`），导致 Vite 在同一 JS Realm 内热重估桥接模块并在同一 `<canvas>` 上启动第二个 Bevy/WebGPU `GPUDevice`，引发 `[TextureView] is associated with [Device], and cannot be used with [Device]` 校验崩溃。
+- **选定方案**：
+  1. **暂存构建与原子发布**：`npm run build:wasm` / `build:wasm:release` 通过 `tools/build_wasm.mjs` 先在 `.tmp/wasm-staging/` 完成 `wasm-pack` 与 `wasm-opt`，校验产物完整（含 `\0asm` 魔数与 `dojo_wasm_start` 导出）后再按同文件系统临时文件 `rename` 原子替换 `src/engine/wasm/pkg/`（`.wasm` 先于 `.js`）。
+  2. **Vite HMR 全页刷新边界与无缓存**：`tools/vite/dojoWasmHmrPlugin.ts` 拦截 `src/engine/wasm/pkg/**`、`NativeWasmRuntimeBridge.ts` 与 `useNativeWasmViewport.ts` 的 `handleHotUpdate`（返回 `[]` 阻断局部 HMR）；等待 `.js` 与 `.wasm` 均校验通过且防抖稳定后统一清理模块图缓存并发送单次 `full-reload`，同时对开发态 `src/engine/wasm/pkg/` 请求强制 `Cache-Control: no-store`（前端 `fetch` 在 `DEV` 下亦传 `cache: 'no-store'`）；`vite.config.ts` 忽略 `.tmp/` 与 `target/`。纯 React UI 组件仍保留无刷新 Fast Refresh。
+  3. **浏览器运行时双启兜底**：`NativeWasmRuntimeBridge.ts` 与 `useNativeWasmViewport.ts` 将宿主/启动态登记到 `globalThis[Symbol.for('dojo.nativeWasmRuntimeState')]` 并增加 `import.meta.hot` `accept`/`dispose` 边界；任何上游依赖冒泡或异常二次挂载都会拒绝再次调用 `dojo_wasm_start`，改为触发单次整页刷新。
+- **取舍与原因**：优先在编译发布、Vite 服务与运行时三层彻底隔离，而非尝试在 Bevy/winit WASM 内部实现未受上游支持的进程内重启；UI 面板热更新体验不受影响。
+- **影响范围**：`tools/build_wasm.mjs`、`tools/vite/dojoWasmHmrPlugin.ts`、`vite.config.ts`、`package.json`、`src/engine/runtime/NativeWasmRuntimeBridge.ts`、`src/ui/viewport/useNativeWasmViewport.ts`。
+
 ## 8. 常用命令与验证门禁
 
 - **原生 6 套件无头验证**：`npm run verify:native`（或 `cargo run -p dojo-cli -- verify`）

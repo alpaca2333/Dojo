@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "name": "SK_BP_LFPCharacter_LianQiShi_Merged",
+  "rootBone": "root",
+  "pelvisBone": "pelvis",
+  "ik": {
+    "enabled": true,
+    "soleHeight": 0.105,
+    "leftLeg": {
+      "upper": "thigh_l",
+      "mid": "calf_l",
+      "end": "foot_l",
+      "toe": "ball_l"
+    },
+    "rightLeg": {
+      "upper": "thigh_r",
+      "mid": "calf_r",
+      "end": "foot_r",
+      "toe": "ball_r"
+    }
+  },
+  "sockets": [
+    {
+      "id": "sock_weapon_r",
+      "name": "weapon_r",
+      "boneName": "hand_r",
+      "position": [
+        0,
+        0,
+        0.08
+      ],
+      "rotationEulerDeg": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": "sock_katana_weapon_01",
+      "name": "katana_weapon_01",
+      "boneName": "hand_r",
+      "position": [
+        -0.1148,
+        0.0274,
+        -0.0097
+      ],
+      "rotationEulerDeg": [
+        0.31,
+        -2.29,
+        179.99
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": "sock_katana_sheath",
+      "name": "katana_sheath",
+      "boneName": "hand_l",
+      "position": [
+        0.1342,
+        -0.0293,
+        0.0098
+      ],
+      "rotationEulerDeg": [
+        0.31,
+        2.29,
+        -179.99
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    }
+  ]
+}

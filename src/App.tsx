@@ -44,6 +44,7 @@ import { PopoverMenu, PopoverMenuSection } from './ui/primitives/PopoverMenu';
 import { FullscreenToggle } from './ui/primitives/FullscreenToggle';
 import { ReloadButton } from './ui/primitives/ReloadButton';
 import { useContextMenu } from './ui/primitives/ContextMenu';
+import { useDialog } from './ui/primitives/Dialog';
 import { RichTooltip } from './ui/primitives/RichTooltip';
 import { useAnimationImportMesh } from './ui/browser/useAnimationImportMesh';
 import { mouseNavInterceptor } from './ui/navigation/mouseNavInterceptor';
@@ -176,6 +177,7 @@ function renderTabIcon(kind: AssetEntry['kind']) {
 
 export function App() {
   const { selectSkeletalMesh, meshDialog } = useAnimationImportMesh();
+  const dialog = useDialog();
   const [engine, setEngine] = useState<DojoEngine | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const isMobile = useMobileViewport();
@@ -494,21 +496,25 @@ export function App() {
   }, [catalog, handleOpenAsset, showToast]);
 
   const handleCloseTab = useCallback(
-    (assetPath: string) => {
+    async (assetPath: string) => {
       const label =
         assetPath === CODE_WORKSPACE_TAB_PATH ? 'Code workspace' : assetPath;
-      if (
-        dirtyMap[assetPath] &&
-        !window.confirm(`"${label}" has unsaved changes. Close anyway?`)
-      ) {
-        return;
+      if (dirtyMap[assetPath]) {
+        const confirmed = await dialog.confirm({
+          title: 'Unsaved Changes',
+          message: `"${label}" has unsaved changes. Close anyway?`,
+          confirmLabel: 'Close Anyway',
+          danger: true,
+        });
+        if (!confirmed) return;
       }
       setOpenTabs((prev) => {
         const next = prev.filter((t) => t.path !== assetPath);
-        if (activeTabId === assetPath) {
+        setActiveTabId((cur) => {
+          if (cur !== assetPath) return cur;
           const fallback = next[next.length - 1];
-          setActiveTabId(fallback ? fallback.path : '');
-        }
+          return fallback ? fallback.path : '';
+        });
         return next;
       });
       setDirtyMap((prev) => {
@@ -517,21 +523,22 @@ export function App() {
         return copy;
       });
     },
-    [activeTabId, dirtyMap],
+    [dirtyMap, dialog],
   );
 
   const handleCloseOtherTabs = useCallback(
-    (keepPath: string) => {
+    async (keepPath: string) => {
       const toClose = openTabs.filter((t) => t.path !== keepPath);
       if (toClose.length === 0) return;
       const dirtyOthers = toClose.filter((t) => dirtyMap[t.path]);
-      if (
-        dirtyOthers.length > 0 &&
-        !window.confirm(
-          `${dirtyOthers.length} tab(s) have unsaved changes. Close them anyway?`,
-        )
-      ) {
-        return;
+      if (dirtyOthers.length > 0) {
+        const confirmed = await dialog.confirm({
+          title: 'Unsaved Changes',
+          message: `${dirtyOthers.length} tab(s) have unsaved changes. Close them anyway?`,
+          confirmLabel: 'Close Anyway',
+          danger: true,
+        });
+        if (!confirmed) return;
       }
       setOpenTabs((prev) => prev.filter((t) => t.path === keepPath));
       setActiveTabId(keepPath);
@@ -541,24 +548,25 @@ export function App() {
         return copy;
       });
     },
-    [openTabs, dirtyMap],
+    [openTabs, dirtyMap, dialog],
   );
 
-  const handleCloseAllTabs = useCallback(() => {
+  const handleCloseAllTabs = useCallback(async () => {
     if (openTabs.length === 0) return;
     const dirtyCount = openTabs.filter((t) => dirtyMap[t.path]).length;
-    if (
-      dirtyCount > 0 &&
-      !window.confirm(
-        `${dirtyCount} tab(s) have unsaved changes. Close all tabs anyway?`,
-      )
-    ) {
-      return;
+    if (dirtyCount > 0) {
+      const confirmed = await dialog.confirm({
+        title: 'Unsaved Changes',
+        message: `${dirtyCount} tab(s) have unsaved changes. Close all tabs anyway?`,
+        confirmLabel: 'Close All',
+        danger: true,
+      });
+      if (!confirmed) return;
     }
     setOpenTabs([]);
     setActiveTabId('');
     setDirtyMap({});
-  }, [openTabs, dirtyMap]);
+  }, [openTabs, dirtyMap, dialog]);
 
   const isExternalFileDrag = (e: React.DragEvent): boolean => {
     const dt = e.dataTransfer;
@@ -766,8 +774,20 @@ export function App() {
       onDragEnd={() => setIsDraggingFile(false)}
       onDrop={(e) => void handleGlobalDrop(e)}
     >
-      <dialog ref={renameDialog} aria-label="Renaming asset" onCancel={e => e.preventDefault()}>
-        Renaming asset and updating references. Unsaved edits stay unsaved…
+      <dialog
+        ref={renameDialog}
+        className="dojo-modal"
+        aria-label="Renaming asset"
+        onCancel={e => e.preventDefault()}
+      >
+        <header className="dojo-modal-header">
+          <h2>Renaming Asset</h2>
+        </header>
+        <div className="dojo-modal-body">
+          <p className="dojo-modal-message">
+            Renaming asset and updating references. Unsaved edits stay unsaved…
+          </p>
+        </div>
       </dialog>
       {/* Top Studio Bar */}
       <div className="dojo-studio-bar">

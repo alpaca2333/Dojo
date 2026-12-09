@@ -61,7 +61,7 @@
 对标 UE 5.8 `AnimNode_FootPlacement`，`FootLockPipelineNode` 采用以下机制：
 1. **信号源 `auto`（曲线优先 + 运动学回退）**：
    - 718 / 718 个 GASP `.danim` 全部自带 `contact_l` / `contact_r`（0..1），68 个特殊动画自带 `disableleftfootik` / `disablerightfootik`；
-   - 存在曲线时直接读取并用**滞回阈值**（锁 `>= 0.70`、解 `<= 0.35`）防抖；无曲线的外部/程序化动画自动回退到脚部离地高度 + 水平速率判定；同时支持手动切换 `curve` / `kinematic` 对比。
+   - 存在曲线时直接读取并用**滞回阈值**（锁 `>= 0.70`、解 `<= 0.35`）防抖；无曲线的外部/程序化动画自动回退到运动学判定（`pivot_ball` 模式下直接以 `ball` 离地高度为准，且当片段自带 Root Motion 增量时按片段自身 Root Motion 参考系计算脚掌水平速率，避免 `kinematic_cmc` 速度偏差掩盖支撑脚触地）；同时支持手动切换 `curve` / `kinematic` 对比。
 2. **默认 `pivot_ball` 锁定模式**：
    - 默认在世界空间锁定前脚掌骨骼 `ball_l` / `ball_r`，并由 `ball -> foot` 向量反推脚踝目标（无脚掌骨时自动回退脚踝），使蹬地时脚跟自然抬起；
    - 同步保留 `lock_pos_rot`（全锁世界位置与朝向）与 `lock_pos_only`（仅锁脚踝世界位置、保留动画自身脚部旋转）供实时切换对比。
@@ -73,3 +73,27 @@
 
 ### 取舍与原因
 - 解锁残差捕获在 Component Space 而非 World Space，是因为角色移动时残差会随角色同步衰减回运动中的 FK 脚，避免释放期间脚被拖在世界后方产生滞后感。
+
+---
+
+## 4. 决策 4：动画蓝图有限状态机节点（`state_machine`）
+
+### 背景 / 问题
+除 GASP 大规模 Motion Matching 库外，业务角色（例如从 UE 迁移的 `ABP_SchoolGirl_EmptyHand`）常采用传统有限状态机驱动起步 / 冲刺循环 / 急停 / 战斗待机等状态切换，并依赖 Conduit 入口路由、条件表达式与 UE 风格的 `AutomaticRule`（按剩余时长自动衔接下一个状态）。此前 `.dabp.json` 缺少状态机节点，也未接入单内核 Rust/Bevy PIE 运行时。
+
+### 选定方案
+- **数据格式（`AnimBlueprintTypes.ts` ↔ `dojo-anim/src/state_machine.rs`）**：新增 Phase 1 姿态源节点 `type: 'state_machine'`，内置 `entryStateId`、`maxTransitionsPerFrame`、`driveMode`、`states[]`（支持普通 `.danim` 片段状态、`isConduit` 路由节点以及 `syncGroup` 脚步同步组）以及 `transitions[]`（支持优先级排序、`duration`、`crossfade` / `inertialization`、`automaticRule` + `automaticRuleTriggerTime` 与多条件 AND 规则）。
+- **单内核零 GC 求值（`AnimStateMachineController`）**：`crossfade` 模式采用**双状态同步推进 + Hermite Cubic 权重混合**（同时推进并混合离场态与入场态的局部姿态和 Root Motion 增量，而非冻结离场帧），`inertialization` 模式复用 `PoseInertializer`；同 `syncGroup` 状态间按 `.danim` 的 `syncMarkers[]`（如 `LeftFoot` / `RightFoot`）实施 UE 同款 **Marker-Based Sync Group**（入场即对齐相位，混合期内由权重更高者担任 Leader 逐帧驱动 Follower，消除起步→循环脚步错相）；在 `dojo-runtime` 中从 `.dabp.json` 可达子图完整解析并应用 `foot_lock` / `ground_foot_ik` / `leg_ik_solver` 节点启用态、参数与曲线名，与 Motion Matching 共享 `RootMotionSteerer`、`CharacterController` 与 Phase 2 锁脚/地形 IK 管线。
+- **编辑器与资产引用集成**：`AnimBlueprintEditorView` 支持对 `state_machine` 节点双击、点击节点 `Edit` 按钮或在 Details 点击 `Open State Machine Graph` 展开进入子图视图（`StateMachineGraphCanvas`），通过顶部面包屑 `AnimGraph / <StateMachine>` 与 `Esc` 返回主图；子图渲染 `Entry` 入口连线、普通状态与 `Conduit` 节点、双向偏移的转换箭头及可点击规则徽章，支持节点拖拽（持久化至 `states[].position`）、从外圈边界或 `+` 句柄拖拽新建转换与重设 `Entry`、自动分层排版与适配视图，并在 `StateMachineInspector` 中按选中上下文编辑状态机全局参数、状态/Conduit 属性（含 ID 安全重命名级联与 `.danim` 快捷预览/跳转）以及转换条件；`referenceExtractors.ts` 与 `dojo-cli` 自动追踪 `state_machine` 节点引用的 `.danim` 资产闭包。
+
+### 取舍与原因
+- 将状态机作为 `.dabp.json` 内的声明式节点而非独立资产后缀，既复用既有 `AnimBlueprint` 编辑器、热重载与两阶段后处理链路，又确保 Web WASM 与 Native 双端使用同一份 Rust 求值实现。
+
+### 影响范围
+- `src/engine/anim/pipeline/AnimBlueprintTypes.ts`、`AnimBlueprintCompiler.ts`
+- `crates/dojo-anim/src/state_machine.rs`、`crates/dojo-runtime/src/player_anim.rs`、`crates/dojo-web/src/lib.rs`、`crates/dojo-cli/src/main.rs`
+- `src/engine/runtime/NativeWasmRuntimeBridge.ts`、`src/engine/DojoEngine.ts`、`src/engine/scene/ComponentRegistry.ts`
+- `src/ui/editors/StateMachineGraphCanvas.tsx`、`src/ui/editors/StateMachineInspector.tsx`、`src/ui/editors/AnimBlueprintEditorView.tsx`
+- `tools/vite/referenceExtractors.ts`
+- `assets/motion/ABP_SchoolGirl_EmptyHand.dabp.json`、`assets/prefabs/Player_SchoolGirl.dprefab.json`、`assets/scenes/SchoolGirl_Locomotion.dscene.json`
+

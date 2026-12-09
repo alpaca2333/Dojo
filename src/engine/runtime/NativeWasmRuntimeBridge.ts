@@ -19,6 +19,8 @@ interface DojoWasmExports {
   dojo_wasm_version: () => string;
   dojo_wasm_set_error_reporter?: (report?: (source: string, message: string) => void) => void;
   dojo_wasm_gizmo_hit_test?: (ndcX: number, ndcY: number) => string;
+  dojo_wasm_preload_asset_bytes?: (relPath: string, bytes: Uint8Array) => void;
+  dojo_wasm_evict_preloaded_asset?: (relPath: string) => void;
   dojo_wasm_register_prefab: (relPath: string, docJson: string) => void;
   dojo_wasm_register_vfx?: (relPath: string, docJson: string) => void;
   dojo_wasm_register_danim?: (relPath: string, bytes: Uint8Array) => void;
@@ -26,6 +28,7 @@ interface DojoWasmExports {
   dojo_wasm_register_mm_database?: (relPath: string, json: string) => void;
   dojo_wasm_register_mm_norm_set?: (relPath: string, json: string) => void;
   dojo_wasm_register_mm_schema?: (relPath: string, json: string) => void;
+  dojo_wasm_register_anim_blueprint?: (relPath: string, json: string) => void;
   dojo_wasm_commit_mm_source?: (sourcePath: string) => void;
   dojo_wasm_send_command: (cmdJson: string) => void;
   dojo_wasm_set_input?: (inputJson: string) => void;
@@ -35,7 +38,7 @@ interface DojoWasmExports {
   dojo_wasm_start: (canvasSelector: string, assetsBaseUrl: string) => void;
 }
 
-const MOTION_FETCH_CONCURRENCY = 16;
+const MOTION_FETCH_CONCURRENCY = 6;
 
 interface ChooserJsonLike {
   fallbackDatabasePath?: string;
@@ -95,7 +98,7 @@ async function fetchWasmWithProgress(
   report: (progress: WasmLoadProgress) => void,
 ): Promise<Response> {
   const url = new URL('../wasm/pkg/dojo_web_bg.wasm', import.meta.url);
-  const response = await fetch(url);
+  const response = await fetch(url, import.meta.env?.DEV ? { cache: 'no-store' } : undefined);
   if (!response.ok) throw new Error(`WASM download failed (HTTP ${response.status})`);
   if (!response.body) return response;
 
@@ -155,6 +158,93 @@ export function extractSceneVfxPaths(doc: SceneDocument | null | undefined): str
   return Array.from(seen);
 }
 
+/**
+ * Collects unique normalized `.dprefab.json` paths referenced directly by entities in a scene/prefab document.
+ */
+export function extractScenePrefabPaths(doc: SceneDocument | null | undefined): string[] {
+  if (!doc || !Array.isArray(doc.entities)) return [];
+  const seen = new Set<string>();
+  for (const entity of doc.entities) {
+    if (!entity || typeof entity.prefab !== 'string') continue;
+    const norm = normalizeAssetRelPath(entity.prefab);
+    if (norm) seen.add(norm);
+  }
+  return Array.from(seen);
+}
+
+/**
+ * Collects unique normalized `.glb`/`.gltf` model paths referenced by `modelMesh` components in a scene/prefab document.
+ */
+export function extractSceneModelPaths(doc: SceneDocument | null | undefined): string[] {
+  if (!doc || !Array.isArray(doc.entities)) return [];
+  const seen = new Set<string>();
+  for (const entity of doc.entities) {
+    if (!entity || !Array.isArray(entity.components)) continue;
+    for (const comp of entity.components) {
+      if (!comp || comp.type !== 'modelMesh') continue;
+      const props = comp.props;
+      if (!props) continue;
+      const raw =
+        (typeof props.asset === 'string' && props.asset) ||
+        (typeof props.modelPath === 'string' && props.modelPath) ||
+        (typeof props.path === 'string' && props.path) ||
+        (typeof props.model === 'string' && props.model) ||
+        '';
+      const norm = normalizeAssetRelPath(raw);
+      if (norm) seen.add(norm);
+    }
+  }
+  return Array.from(seen);
+}
+
+const NATIVE_WASM_GLOBAL_STATE_KEY = Symbol.for('dojo.nativeWasmRuntimeState');
+
+interface BrowserNativeWasmState {
+  host: NativeWasmViewportHost | null;
+  bootPromise: Promise<void> | null;
+  booting: boolean;
+  started: boolean;
+  reloading: boolean;
+}
+
+function isBrowserRuntime(): boolean {
+  return typeof window !== 'undefined' && typeof document !== 'undefined';
+}
+
+function getBrowserWasmState(): BrowserNativeWasmState | null {
+  if (!isBrowserRuntime()) return null;
+  const store = globalThis as Record<PropertyKey, unknown>;
+  let state = store[NATIVE_WASM_GLOBAL_STATE_KEY] as BrowserNativeWasmState | undefined;
+  if (!state) {
+    state = {
+      host: null,
+      bootPromise: null,
+      booting: false,
+      started: false,
+      reloading: false,
+    };
+    store[NATIVE_WASM_GLOBAL_STATE_KEY] = state;
+  }
+  return state;
+}
+
+export function triggerNativeWasmFullReload(reason: string): void {
+  const state = getBrowserWasmState();
+  if (!state || state.reloading) return;
+  state.reloading = true;
+  dojoConsole.info('wasm', 'NativeWasmViewportHost', `${reason}; reloading page cleanly.`);
+  window.location.reload();
+}
+
+export function getSharedWasmBootPromise(): Promise<void> | null {
+  return getBrowserWasmState()?.bootPromise ?? null;
+}
+
+export function setSharedWasmBootPromise(promise: Promise<void> | null): void {
+  const state = getBrowserWasmState();
+  if (state) state.bootPromise = promise;
+}
+
 let sharedNativeWasmHost: NativeWasmViewportHost | null = null;
 
 export function isNativeWasmBackendEnabled(): boolean {
@@ -162,13 +252,21 @@ export function isNativeWasmBackendEnabled(): boolean {
 }
 
 export function getSharedNativeWasmHost(): NativeWasmViewportHost | null {
-  return sharedNativeWasmHost;
+  return sharedNativeWasmHost ?? getBrowserWasmState()?.host ?? null;
 }
 
 export function ensureSharedNativeWasmHost(): NativeWasmViewportHost | null {
   if (!isNativeWasmBackendEnabled()) return null;
+  const browserState = getBrowserWasmState();
   if (!sharedNativeWasmHost) {
-    sharedNativeWasmHost = new NativeWasmViewportHost();
+    if (browserState?.host) {
+      sharedNativeWasmHost = browserState.host;
+    } else {
+      sharedNativeWasmHost = new NativeWasmViewportHost();
+      if (browserState) {
+        browserState.host = sharedNativeWasmHost;
+      }
+    }
   }
   return sharedNativeWasmHost;
 }
@@ -184,6 +282,7 @@ export class NativeWasmViewportHost {
   private parkingContainer: HTMLDivElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private pollRafId = 0;
+  private mountPromise: Promise<void> | null = null;
   private started = false;
   private disposed = false;
   private lastW = 0;
@@ -194,9 +293,14 @@ export class NativeWasmViewportHost {
   private readonly pendingCommands: RuntimeCommand[] = [];
   private readonly pendingPicks = new Map<number, PendingPickEntry>();
   private readonly pendingPrefabs = new Map<string, SceneDocument>();
+  private readonly registeredPrefabJsons = new Map<string, string>();
   private readonly pendingVfxDocs = new Map<string, string>();
   private readonly registeredVfxPaths = new Set<string>();
   private readonly fetchingVfxPaths = new Set<string>();
+  private readonly pendingAssetBytes = new Map<string, Uint8Array>();
+  private readonly preloadedAssetPaths = new Set<string>();
+  private readonly fetchingModelPaths = new Set<string>();
+  private lastLoadedSceneKey: string | null = null;
   private motionLoadGeneration = 0;
   private loadingMotionSource: string | null = null;
   private pendingMotionSource: string | null = null;
@@ -317,6 +421,18 @@ export class NativeWasmViewportHost {
       initialSessionId?: string;
       prefabs?: ReadonlyArray<{ path: string; doc: SceneDocument }>;
       vfxDocs?: ReadonlyArray<{ path: string; docJson: string }>;
+      preloadedAssets?: ReadonlyArray<{ path: string; bytes: Uint8Array }>;
+      /**
+       * Optional promise resolving initial scene, prefabs, VFX docs, and prefetched model bytes
+       * IN PARALLEL with WASM download and streaming compilation.
+       */
+      prepareAssets?: Promise<{
+        initialScene?: SceneDocument | null;
+        initialSessionId?: string;
+        prefabs?: ReadonlyArray<{ path: string; doc: SceneDocument }>;
+        vfxDocs?: ReadonlyArray<{ path: string; docJson: string }>;
+        preloadedAssets?: ReadonlyArray<{ path: string; bytes: Uint8Array }>;
+      }>;
       onLoadProgress?: (progress: WasmLoadProgress) => void;
       onRendererError?: (source: string, message: string) => void;
     } = {},
@@ -324,7 +440,27 @@ export class NativeWasmViewportHost {
     if (this.disposed) return;
 
     this.attachToHost(hostEl);
+    if (this.started) return;
+    if (this.mountPromise) return this.mountPromise;
 
+    const browserState = getBrowserWasmState();
+    if (browserState) {
+      if (browserState.reloading) {
+        return new Promise<void>(() => {});
+      }
+      // Bevy/winit WASM owns a process-lifetime WebGPU GPUDevice bound to #dojo-native-wgpu-canvas.
+      // Never allow a second instance to configure a new Device onto the same canvas.
+      if ((browserState.booting || browserState.started) && browserState.host && browserState.host !== this) {
+        triggerNativeWasmFullReload(
+          'Detected a duplicate WebGPU WASM mount while a Bevy runtime is already active on this page',
+        );
+        return new Promise<void>(() => {});
+      }
+      browserState.host = this;
+      browserState.booting = true;
+    }
+
+    const run = (async () => {
     try {
       let lastPhase: WasmLoadProgress['phase'] | undefined;
       const report = (progress: WasmLoadProgress) => {
@@ -347,7 +483,11 @@ export class NativeWasmViewportHost {
       } else {
         await mod.default();
       }
-      if (this.disposed) return;
+      if (this.disposed || browserState?.reloading) return;
+
+      const prepared = options.prepareAssets ? await options.prepareAssets : undefined;
+      if (this.disposed || browserState?.reloading) return;
+
       report({ phase: 'renderer' });
       this.wasm = mod;
       const rendererErrors = new Set<string>();
@@ -361,19 +501,29 @@ export class NativeWasmViewportHost {
       const baseUrl = (options.assetsBaseUrl ?? this.assetsBaseUrl).replace(/\/+$/, '');
       this.assetsBaseUrl = baseUrl;
 
-      if (options.prefabs) {
-        for (const p of options.prefabs) {
-          mod.dojo_wasm_register_prefab(p.path, JSON.stringify(p.doc));
+      const initialPrefabs = [...(options.prefabs ?? []), ...(prepared?.prefabs ?? [])];
+      for (const p of initialPrefabs) {
+        const norm = normalizeAssetRelPath(p.path);
+        const json = JSON.stringify(p.doc);
+        if (norm && this.registeredPrefabJsons.get(norm) !== json) {
+          mod.dojo_wasm_register_prefab(norm, json);
+          this.registeredPrefabJsons.set(norm, json);
         }
       }
       if (this.pendingPrefabs.size > 0) {
         for (const [pPath, pDoc] of this.pendingPrefabs) {
-          mod.dojo_wasm_register_prefab(pPath, JSON.stringify(pDoc));
+          const norm = normalizeAssetRelPath(pPath);
+          const json = JSON.stringify(pDoc);
+          if (norm && this.registeredPrefabJsons.get(norm) !== json) {
+            mod.dojo_wasm_register_prefab(norm, json);
+            this.registeredPrefabJsons.set(norm, json);
+          }
         }
         this.pendingPrefabs.clear();
       }
-      if (options.vfxDocs && mod.dojo_wasm_register_vfx) {
-        for (const v of options.vfxDocs) {
+      const initialVfxDocs = [...(options.vfxDocs ?? []), ...(prepared?.vfxDocs ?? [])];
+      if (initialVfxDocs.length > 0 && mod.dojo_wasm_register_vfx) {
+        for (const v of initialVfxDocs) {
           const norm = normalizeAssetRelPath(v.path);
           mod.dojo_wasm_register_vfx(norm, v.docJson);
           this.registeredVfxPaths.add(norm);
@@ -385,6 +535,25 @@ export class NativeWasmViewportHost {
           this.registeredVfxPaths.add(vPath);
         }
         this.pendingVfxDocs.clear();
+      }
+      const initialPreloadedAssets = [
+        ...(options.preloadedAssets ?? []),
+        ...(prepared?.preloadedAssets ?? []),
+      ];
+      if (mod.dojo_wasm_preload_asset_bytes) {
+        for (const asset of initialPreloadedAssets) {
+          const norm = normalizeAssetRelPath(asset.path);
+          if (!norm || asset.bytes.byteLength === 0) continue;
+          mod.dojo_wasm_preload_asset_bytes(norm, asset.bytes);
+          this.preloadedAssetPaths.add(norm);
+        }
+        if (this.pendingAssetBytes.size > 0) {
+          for (const [aPath, aBytes] of this.pendingAssetBytes) {
+            mod.dojo_wasm_preload_asset_bytes(aPath, aBytes);
+            this.preloadedAssetPaths.add(aPath);
+          }
+          this.pendingAssetBytes.clear();
+        }
       }
 
       // Guarantee the canvas is connected in `document` before winit queries `#dojo-native-wgpu-canvas`
@@ -409,6 +578,13 @@ export class NativeWasmViewportHost {
       }
 
       if (!this.started) {
+        if (browserState?.reloading) return;
+        if (browserState?.started) {
+          triggerNativeWasmFullReload(
+            'WebGPU WASM runtime already started on this page before dojo_wasm_start',
+          );
+          return;
+        }
         this.started = true;
         try {
           mod.dojo_wasm_start(`#${NATIVE_WGPU_CANVAS_ID}`, baseUrl);
@@ -420,23 +596,39 @@ export class NativeWasmViewportHost {
             throw err;
           }
         }
+        if (browserState) {
+          browserState.started = true;
+        }
       }
 
       // If a newer LoadScene command was already queued before boot finished, prefer it;
       // otherwise load the initial fallback scene before flushing queued commands.
+      const resolvedInitialScene = prepared?.initialScene ?? options.initialScene ?? null;
+      const resolvedInitialSessionId =
+        prepared?.initialSessionId ?? options.initialSessionId ?? 'default';
       const hasQueuedScene = this.pendingCommands.some((c) => c.type === 'LoadScene');
-      if (options.initialScene && !hasQueuedScene) {
-        this.preloadSceneVfx(options.initialScene);
+      if (resolvedInitialScene && !hasQueuedScene) {
+        this.preloadSceneVfx(resolvedInitialScene);
+        this.preloadSceneModels(resolvedInitialScene);
+        const sceneKey = `${resolvedInitialSessionId}\0${JSON.stringify(resolvedInitialScene)}`;
+        this.lastLoadedSceneKey = sceneKey;
         this.sendCommandNow({
           type: 'LoadScene',
-          sessionId: options.initialSessionId ?? 'default',
-          doc: options.initialScene,
+          sessionId: resolvedInitialSessionId,
+          doc: resolvedInitialScene,
         });
       }
 
       if (this.pendingCommands.length > 0) {
         const queued = this.pendingCommands.splice(0, this.pendingCommands.length);
         for (const cmd of queued) {
+          if (cmd.type === 'LoadScene') {
+            const sceneKey = `${cmd.sessionId}\0${JSON.stringify(cmd.doc)}`;
+            if (sceneKey === this.lastLoadedSceneKey) {
+              continue;
+            }
+            this.lastLoadedSceneKey = sceneKey;
+          }
           this.sendCommandNow(cmd);
         }
       }
@@ -453,6 +645,10 @@ export class NativeWasmViewportHost {
         `Mounted Rust/Bevy WebGPU WASM kernel v${mod.dojo_wasm_version()}; waiting for first frame`,
       );
     } catch (err) {
+      this.mountPromise = null;
+      if (browserState && browserState.host === this && !this.started) {
+        browserState.booting = false;
+      }
       const { message, stack } = describeConsoleError(err);
       dojoConsole.error(
         'wasm',
@@ -462,6 +658,10 @@ export class NativeWasmViewportHost {
       );
       throw err;
     }
+    })();
+
+    this.mountPromise = run;
+    return run;
   }
 
   private sendCommandNow(cmd: RuntimeCommand): void {
@@ -481,8 +681,33 @@ export class NativeWasmViewportHost {
     if (this.disposed) return;
     if (cmd.type === 'LoadScene') {
       this.preloadSceneVfx(cmd.doc);
+      this.preloadSceneModels(cmd.doc);
+      const sceneKey = `${cmd.sessionId}\0${JSON.stringify(cmd.doc)}`;
+      if (this.wasm && this.started && sceneKey === this.lastLoadedSceneKey) {
+        return;
+      }
+      if (!this.wasm || !this.started) {
+        // Coalesce superseded LoadScene commands queued while WASM is still booting.
+        for (let i = this.pendingCommands.length - 1; i >= 0; i--) {
+          if (this.pendingCommands[i].type === 'LoadScene') {
+            this.pendingCommands.splice(i, 1);
+          }
+        }
+      } else {
+        this.lastLoadedSceneKey = sceneKey;
+      }
     } else if (cmd.type === 'InvalidateAsset') {
       this.invalidateMotionSourceCache(cmd.assetPath);
+      this.evictPreloadedAsset(cmd.assetPath);
+      const lower = normalizeAssetRelPath(cmd.assetPath).toLowerCase();
+      if (
+        !lower ||
+        lower.endsWith('.dprefab.json') ||
+        lower.endsWith('.glb') ||
+        lower.endsWith('.gltf')
+      ) {
+        this.lastLoadedSceneKey = null;
+      }
     }
     if (!this.wasm || !this.started) {
       if (this.pendingCommands.length >= MAX_PENDING_COMMANDS) {
@@ -544,7 +769,8 @@ export class NativeWasmViewportHost {
       !norm.endsWith('.dmm.json') &&
       !norm.endsWith('.dchooser.json') &&
       !norm.endsWith('.dnorm.json') &&
-      !norm.endsWith('.dschema.json')
+      !norm.endsWith('.dschema.json') &&
+      !norm.endsWith('.dabp.json')
     ) {
       return;
     }
@@ -564,8 +790,8 @@ export class NativeWasmViewportHost {
     this.loadingMotionSource = sourcePath;
     const generation = (this.motionLoadGeneration += 1);
     const base = this.assetsBaseUrl.replace(/\/+$/, '');
-    const sourceName =
-      sourcePath.split('/').pop()?.replace(/\.(dchooser|dmm)\.json$/, '') ?? sourcePath;
+        const sourceName =
+          sourcePath.split('/').pop()?.replace(/\.(dchooser|dmm|dabp)\.json$/, '') ?? sourcePath;
     const signal = abort.signal;
     const stillCurrent = () =>
       generation === this.motionLoadGeneration && !this.disposed && !signal.aborted;
@@ -593,7 +819,25 @@ export class NativeWasmViewportHost {
         if (!stillCurrent()) return;
 
         const dbPathSet = new Set<string>();
-        if (sourcePath.endsWith('.dchooser.json')) {
+        const blueprintClipPaths = new Set<string>();
+        if (sourcePath.endsWith('.dabp.json')) {
+          wasm.dojo_wasm_register_anim_blueprint?.(sourcePath, sourceJson);
+          const bpDoc = JSON.parse(sourceJson) as {
+            nodes?: Array<{
+              type?: string;
+              params?: { states?: Array<{ isConduit?: boolean; clipPath?: string }> };
+            }>;
+          };
+          for (const node of bpDoc.nodes ?? []) {
+            if (node.type === 'state_machine') {
+              for (const st of node.params?.states ?? []) {
+                if (!st.isConduit && st.clipPath) {
+                  blueprintClipPaths.add(normalizeAssetRelPath(st.clipPath));
+                }
+              }
+            }
+          }
+        } else if (sourcePath.endsWith('.dchooser.json')) {
           wasm.dojo_wasm_register_mm_chooser?.(sourcePath, sourceJson);
           const chooserDoc = JSON.parse(sourceJson) as ChooserJsonLike;
           for (const table of chooserDoc.tables ?? []) {
@@ -615,7 +859,7 @@ export class NativeWasmViewportHost {
         const initialDbPaths = Array.from(dbPathSet);
         const normSetPaths = new Set<string>();
         const schemaPaths = new Set<string>();
-        const animPathSet = new Set<string>();
+        const animPathSet = new Set<string>(blueprintClipPaths);
         let loadedDbs = 0;
 
         await runWithConcurrency(initialDbPaths, MOTION_FETCH_CONCURRENCY, async (dbPath) => {
@@ -731,6 +975,25 @@ export class NativeWasmViewportHost {
 
         if (!stillCurrent()) return;
 
+        if (sourcePath.endsWith('.dabp.json')) {
+          wasm.dojo_wasm_commit_mm_source?.(sourcePath);
+          this.loadedMotionSources.add(sourcePath);
+          if (this.loadingMotionSource === sourcePath) {
+            this.loadingMotionSource = null;
+            this.motionLoadAbort = null;
+          }
+          this.emitLocalEvent({
+            type: 'MotionMatchingProgress',
+            phase: 'ready',
+            progress: 1.0,
+            completed: totalClips,
+            total: totalClips,
+            loadedBytes,
+            label: `State Machine Ready (${sourceName}, ${totalClips} clips)`,
+          });
+          return;
+        }
+
         // [3/4] & [4/4] Commit the PIE source to Rust for frame-sliced PCA + KD-Tree build
         this.emitLocalEvent({
           type: 'MotionMatchingProgress',
@@ -793,6 +1056,57 @@ export class NativeWasmViewportHost {
     }
   }
 
+  public preloadAssetBytes(relPath: string, bytes: Uint8Array): void {
+    if (this.disposed) return;
+    const norm = normalizeAssetRelPath(relPath);
+    if (!norm || bytes.byteLength === 0) return;
+    this.preloadedAssetPaths.add(norm);
+    if (!this.wasm?.dojo_wasm_preload_asset_bytes) {
+      this.pendingAssetBytes.set(norm, bytes);
+      return;
+    }
+    this.wasm.dojo_wasm_preload_asset_bytes(norm, bytes);
+  }
+
+  public evictPreloadedAsset(relPath: string): void {
+    const norm = normalizeAssetRelPath(relPath);
+    if (!norm) {
+      this.preloadedAssetPaths.clear();
+      this.pendingAssetBytes.clear();
+      this.registeredPrefabJsons.clear();
+    } else {
+      this.preloadedAssetPaths.delete(norm);
+      this.pendingAssetBytes.delete(norm);
+      this.registeredPrefabJsons.delete(norm);
+    }
+    this.wasm?.dojo_wasm_evict_preloaded_asset?.(norm);
+  }
+
+  private preloadSceneModels(doc: SceneDocument): void {
+    if (typeof fetch !== 'function') return;
+    const paths = extractSceneModelPaths(doc);
+    const base = this.assetsBaseUrl.replace(/\/+$/, '');
+    for (const modelPath of paths) {
+      if (this.preloadedAssetPaths.has(modelPath) || this.fetchingModelPaths.has(modelPath)) {
+        continue;
+      }
+      this.fetchingModelPaths.add(modelPath);
+      void fetch(`${base}/${modelPath}`, { priority: 'high' } as RequestInit)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .then((buf) => {
+          if (buf && !this.disposed) {
+            this.preloadAssetBytes(modelPath, new Uint8Array(buf));
+          }
+        })
+        .catch(() => {
+          // Bevy AssetServer will still fall back to HttpWasmAssetReader if prefetch fails.
+        })
+        .finally(() => {
+          this.fetchingModelPaths.delete(modelPath);
+        });
+    }
+  }
+
   public setInput(frame: Partial<ViewportInputFrame>): void {
     if (!this.wasm?.dojo_wasm_set_input || this.disposed) return;
     try {
@@ -804,11 +1118,19 @@ export class NativeWasmViewportHost {
 
   public registerPrefab(relPath: string, doc: SceneDocument): void {
     if (this.disposed) return;
-    if (!this.wasm) {
-      this.pendingPrefabs.set(relPath, doc);
+    const norm = normalizeAssetRelPath(relPath);
+    if (!norm) return;
+    const json = JSON.stringify(doc);
+    if (this.registeredPrefabJsons.get(norm) === json) {
       return;
     }
-    this.wasm.dojo_wasm_register_prefab(relPath, JSON.stringify(doc));
+    this.lastLoadedSceneKey = null;
+    if (!this.wasm) {
+      this.pendingPrefabs.set(norm, doc);
+      return;
+    }
+    this.wasm.dojo_wasm_register_prefab(norm, json);
+    this.registeredPrefabJsons.set(norm, json);
   }
 
   public registerVfx(relPath: string, docJson: string): void {
@@ -1107,9 +1429,14 @@ export class NativeWasmViewportHost {
     this.parkingContainer = null;
     this.pendingCommands.length = 0;
     this.pendingPrefabs.clear();
+    this.registeredPrefabJsons.clear();
     this.pendingVfxDocs.clear();
     this.registeredVfxPaths.clear();
     this.fetchingVfxPaths.clear();
+    this.pendingAssetBytes.clear();
+    this.preloadedAssetPaths.clear();
+    this.fetchingModelPaths.clear();
+    this.lastLoadedSceneKey = null;
     this.motionLoadGeneration += 1;
     this.motionLoadAbort?.abort();
     this.motionLoadAbort = null;
@@ -1121,3 +1448,17 @@ export class NativeWasmViewportHost {
 }
 
 export { NativeWasmViewportHost as NativeWasmRuntimeBridge };
+
+if (import.meta.hot) {
+  import.meta.hot.accept(() => {
+    triggerNativeWasmFullReload('Native WASM runtime bridge updated via HMR');
+  });
+  import.meta.hot.dispose(() => {
+    const state = getBrowserWasmState();
+    if (state && (state.booting || state.started)) {
+      triggerNativeWasmFullReload(
+        'Native WASM runtime bridge disposed during active WebGPU session',
+      );
+    }
+  });
+}

@@ -10,6 +10,7 @@ export type AnimNodeSpace = 'local' | 'component';
 
 export type AnimBlueprintNodeType =
   | 'motion_matching'
+  | 'state_machine'
   | 'locomotion_blendspace'
   | 'clip_player'
   | 'inertialization'
@@ -18,6 +19,73 @@ export type AnimBlueprintNodeType =
   | 'ground_foot_ik'
   | 'leg_ik_solver'
   | 'output_pose';
+
+export type AnimStateConditionVar =
+  | 'isMoving'
+  | 'isGrounded'
+  | 'isSprinting'
+  | 'isCrouching'
+  | 'speed2D'
+  | 'speedY'
+  | 'stateTime'
+  | 'remainingTime'
+  | 'remainingRatio';
+
+export type AnimStateConditionOp =
+  | 'isTrue'
+  | 'isFalse'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte';
+
+export interface AnimStateConditionDef {
+  variable: AnimStateConditionVar;
+  op: AnimStateConditionOp;
+  value?: number;
+}
+
+export type AnimStateBlendMode = 'crossfade' | 'inertialization';
+
+export interface AnimStateDef {
+  id: string;
+  name: string;
+  /** Conduit states evaluate outgoing transitions immediately without playing a clip */
+  isConduit?: boolean;
+  /** Relative path under assets/ to `.danim` clip (empty for conduit states) */
+  clipPath?: string;
+  loop?: boolean;
+  playRate?: number;
+  startPosition?: number;
+  resetOnEntry?: boolean;
+  /** Optional Sync Group name (e.g. "Foot") for UE-style marker-based phase synchronization across states */
+  syncGroup?: string;
+  position?: [number, number];
+}
+
+export interface AnimStateTransitionDef {
+  id: string;
+  fromStateId: string;
+  toStateId: string;
+  /** Lower priority number wins when multiple transitions are true simultaneously (UE convention) */
+  priority?: number;
+  /** Crossfade / inertialization blend duration in seconds */
+  duration: number;
+  blendMode?: AnimStateBlendMode;
+  /** UE bAutomaticRuleBasedOnSequencePlayerInState: triggers when remaining time <= triggerTime (or <= duration when < 0) */
+  automaticRule?: boolean;
+  automaticRuleTriggerTime?: number;
+  /** Logical AND conditions; empty array evaluates true */
+  conditions: AnimStateConditionDef[];
+}
+
+export interface StateMachineNodeParams {
+  entryStateId: string;
+  maxTransitionsPerFrame?: number;
+  driveMode?: MotionMatchingDriveMode;
+  states: AnimStateDef[];
+  transitions: AnimStateTransitionDef[];
+}
 
 export type FootLockMode = 'pivot_ball' | 'lock_pos_rot' | 'lock_pos_only';
 export type FootLockSignalSource = 'auto' | 'curve' | 'kinematic';
@@ -92,6 +160,7 @@ export interface OutputPoseNodeParams {
 
 export interface AnimBlueprintNodeParamsMap {
   motion_matching: MotionMatchingNodeParams;
+  state_machine: StateMachineNodeParams;
   locomotion_blendspace: LocomotionBlendSpaceNodeParams;
   clip_player: ClipPlayerNodeParams;
   inertialization: InertializationNodeParams;
@@ -208,6 +277,36 @@ export const ANIM_NODE_TYPE_CATALOG: Record<
       driveMode: 'steered_root_motion',
       searchMode: 'pca_kdtree',
       enablePlayRateWarping: true,
+    }),
+  },
+  state_machine: {
+    type: 'state_machine',
+    title: 'State Machine',
+    shortTag: 'SM',
+    category: 'source',
+    phase: 'pre_physics',
+    space: 'local',
+    description:
+      'Finite State Machine with clip states, conduits, conditional/automatic transitions, and smooth crossfade or inertialization blending.',
+    inputs: [],
+    outputs: [{ name: 'pose', label: 'Pose', space: 'local' }],
+    createDefaultParams: (): StateMachineNodeParams => ({
+      entryStateId: 'state_idle',
+      maxTransitionsPerFrame: 3,
+      driveMode: 'steered_root_motion',
+      states: [
+        {
+          id: 'state_idle',
+          name: 'Idle',
+          clipPath: '',
+          loop: true,
+          playRate: 1.0,
+          startPosition: 0,
+          resetOnEntry: true,
+          position: [80, 120],
+        },
+      ],
+      transitions: [],
     }),
   },
   locomotion_blendspace: {

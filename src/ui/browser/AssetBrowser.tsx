@@ -34,6 +34,7 @@ import { assetTypeVisuals } from './assetTypeVisuals';
 import { SegmentedControl } from '../inspector';
 import { mouseNavInterceptor } from '../navigation/mouseNavInterceptor';
 import { useContextMenu } from '../primitives/ContextMenu';
+import { useDialog } from '../primitives/Dialog';
 import { PopoverMenu } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
 import { useAnimationImportMesh } from './useAnimationImportMesh';
@@ -170,6 +171,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   onClose,
 }: AssetBrowserProps) {
   const { selectSkeletalMesh, meshDialog } = useAnimationImportMesh();
+  const dialog = useDialog();
   const [navHistory, setNavHistory] = useState<{ stack: string[]; index: number }>({
     stack: [''],
     index: 0,
@@ -637,7 +639,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleCreateFolder = async (baseDir: string = selectedDir) => {
-    const raw = window.prompt('New Folder Name:');
+    const raw = await dialog.prompt({
+      title: 'New Folder',
+      label: 'Folder Name',
+      placeholder: 'NewFolder',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Folder name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -656,7 +664,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleCreateSchema = async (baseDir: string = selectedDir) => {
-    const raw = window.prompt('New Pose Search Schema Name:', 'PSS_NewSchema');
+    const raw = await dialog.prompt({
+      title: 'New Pose Search Schema',
+      label: 'Schema Name',
+      defaultValue: 'PSS_NewSchema',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -679,10 +693,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleCreateDatabase = async (baseDir: string = selectedDir) => {
-    const raw = window.prompt(
-      'New Motion Matching Database Name:',
-      'PSD_NewDatabase',
-    );
+    const raw = await dialog.prompt({
+      title: 'New Motion Matching Database',
+      label: 'Database Name',
+      defaultValue: 'PSD_NewDatabase',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -711,10 +728,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   const handleCreateNormalizationSet = async (
     baseDir: string = selectedDir,
   ) => {
-    const raw = window.prompt(
-      'New Normalization Set Name:',
-      'PSN_NewNormalizationSet',
-    );
+    const raw = await dialog.prompt({
+      title: 'New Normalization Set',
+      label: 'Normalization Set Name',
+      defaultValue: 'PSN_NewNormalizationSet',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -737,10 +757,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleCreateMotionChooser = async (baseDir: string = selectedDir) => {
-    const raw = window.prompt(
-      'New Motion Matching Chooser Name:',
-      'CHT_NewChooser',
-    );
+    const raw = await dialog.prompt({
+      title: 'New Motion Matching Chooser',
+      label: 'Chooser Name',
+      defaultValue: 'CHT_NewChooser',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -766,7 +789,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleCreateScene = async (baseDir: string = selectedDir) => {
-    const raw = window.prompt('New Scene Name:', 'NewScene');
+    const raw = await dialog.prompt({
+      title: 'New Scene',
+      label: 'Scene Name',
+      defaultValue: 'NewScene',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -789,7 +818,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleCreatePrefab = async (baseDir: string = selectedDir) => {
-    const raw = window.prompt('New Prefab Name:', 'NewPrefab');
+    const raw = await dialog.prompt({
+      title: 'New Prefab',
+      label: 'Prefab Name',
+      defaultValue: 'NewPrefab',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -812,7 +847,14 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleCreateScript = async (baseDir: string = selectedDir) => {
-    const raw = window.prompt('New TypeScript Script Name:', 'NewBehavior');
+    const raw = await dialog.prompt({
+      title: 'New TypeScript Script',
+      label: 'Script Name',
+      defaultValue: 'NewBehavior',
+      suffix: '.ts',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -835,10 +877,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleCreateAnimBlueprint = async (baseDir: string = selectedDir) => {
-    const raw = window.prompt(
-      'New Animation Blueprint Name:',
-      'ABP_NewLocomotion',
-    );
+    const raw = await dialog.prompt({
+      title: 'New Animation Blueprint',
+      label: 'Animation Blueprint Name',
+      defaultValue: 'ABP_NewLocomotion',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -866,7 +911,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleCreateVfx = async (baseDir: string = selectedDir) => {
-    const raw = window.prompt('New VFX System Name:', 'VFX_NewEffect');
+    const raw = await dialog.prompt({
+      title: 'New VFX System',
+      label: 'VFX System Name',
+      defaultValue: 'VFX_NewEffect',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
     if (!raw) return;
     const clean = raw.trim().replace(/[\\/]+/g, '');
     if (!clean) return;
@@ -889,7 +940,20 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleRename = async (entry: AssetEntry) => {
-    const raw = window.prompt('Rename asset and update references (unsaved edits stay unsaved):', entry.name);
+    const raw = await dialog.prompt({
+      title: 'Rename Asset',
+      message: 'Rename asset and update references (unsaved edits stay unsaved).',
+      label: 'Asset Name',
+      defaultValue: entry.name,
+      suffix: entry.ext,
+      confirmLabel: 'Rename',
+      validate: (value) => {
+        const clean = value.trim();
+        if (!clean) return 'Name cannot be empty.';
+        if (/[\\/]/.test(clean)) return 'Enter a filename, not a path.';
+        return null;
+      },
+    });
     if (!raw) return;
     const clean = raw.trim();
     if (!clean || clean === entry.name) return;
@@ -910,7 +974,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleDelete = async (entry: AssetEntry) => {
-    if (!window.confirm(`Delete "${entry.path}" from disk?`)) return;
+    const confirmed = await dialog.confirm({
+      title: 'Delete Asset',
+      message: `Delete "${entry.path}" from disk?`,
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await dojoAssetManager.deletePath(entry.path);
       setSelectedKey((key) => (key === `asset:${entry.path}` ? null : key));
@@ -925,13 +995,13 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleDeleteFolder = async (folderPath: string) => {
-    if (
-      !window.confirm(
-        `Delete folder "assets/${folderPath}" and all contents from disk?`,
-      )
-    ) {
-      return;
-    }
+    const confirmed = await dialog.confirm({
+      title: 'Delete Folder',
+      message: `Delete folder "assets/${folderPath}" and all contents from disk?`,
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await dojoAssetManager.deletePath(folderPath);
       setSelectedKey((key) => (key === `folder:${folderPath}` ? null : key));

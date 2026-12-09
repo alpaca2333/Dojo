@@ -1,0 +1,372 @@
+{
+  "version": 1,
+  "name": "ABP_SchoolGirl_EmptyHand",
+  "description": "SchoolGirl EmptyHand two-phase locomotion Animation Blueprint ported 1:1 from UE ABP_SchoolGirl_EmptyHand (Conduit -> FightIdle / Sprint_Start / Sprint / SprintStop / Idle + Foot Locking + Ground Foot IK + Soft-IK Leg Solver).",
+  "previewModelPath": "models/SchoolGirl/SK_BP_LFPCharacter_LianQiShi_Merged.glb",
+  "previewAnimPath": "animations/SchoolGirl/SchoolGirl_Fight_Idle_Root.danim",
+  "nodes": [
+    {
+      "id": "node_locomotion_sm",
+      "type": "state_machine",
+      "label": "Locomotion",
+      "enabled": true,
+      "position": [
+        -110,
+        131
+      ],
+      "params": {
+        "entryStateId": "conduit_entry",
+        "maxTransitionsPerFrame": 3,
+        "driveMode": "kinematic_cmc",
+        "states": [
+          {
+            "id": "conduit_entry",
+            "name": "Conduit",
+            "isConduit": true,
+            "clipPath": "",
+            "loop": true,
+            "playRate": 1,
+            "startPosition": 0,
+            "resetOnEntry": true,
+            "position": [
+              -220,
+              -120
+            ]
+          },
+          {
+            "id": "state_fight_idle",
+            "name": "FightIdle",
+            "isConduit": false,
+            "clipPath": "animations/SchoolGirl/SchoolGirl_Fight_Idle_Root.danim",
+            "loop": true,
+            "playRate": 1,
+            "startPosition": 0,
+            "resetOnEntry": true,
+            "position": [
+              100,
+              380
+            ]
+          },
+          {
+            "id": "state_idle",
+            "name": "Idle",
+            "isConduit": false,
+            "clipPath": "animations/SchoolGirl/SchoolGirl_Idle_Pose.danim",
+            "loop": true,
+            "playRate": 1,
+            "startPosition": 0,
+            "resetOnEntry": true,
+            "position": [
+              110,
+              0
+            ]
+          },
+          {
+            "id": "state_sprint_start",
+            "name": "Sprint_Start",
+            "isConduit": false,
+            "clipPath": "animations/SchoolGirl/SchoolGirl_Run_F_Start_Root.danim",
+            "loop": false,
+            "playRate": 1.3,
+            "startPosition": 0,
+            "resetOnEntry": true,
+            "syncGroup": "Foot",
+            "position": [
+              350,
+              -200
+            ]
+          },
+          {
+            "id": "state_sprint",
+            "name": "Sprint",
+            "isConduit": false,
+            "clipPath": "animations/SchoolGirl/SchoolGirl_Sprint_1_Root.danim",
+            "loop": true,
+            "playRate": 1,
+            "startPosition": 0,
+            "resetOnEntry": true,
+            "syncGroup": "Foot",
+            "position": [
+              650,
+              16
+            ]
+          },
+          {
+            "id": "state_sprint_stop",
+            "name": "SprintStop",
+            "isConduit": false,
+            "clipPath": "animations/SchoolGirl/SchoolGirl_Run_F_Stop_Root.danim",
+            "loop": false,
+            "playRate": 1.4,
+            "startPosition": 0,
+            "resetOnEntry": true,
+            "position": [
+              368,
+              240
+            ]
+          }
+        ],
+        "transitions": [
+          {
+            "id": "tr_conduit_to_fight_idle",
+            "fromStateId": "conduit_entry",
+            "toStateId": "state_fight_idle",
+            "priority": 1,
+            "duration": 0.2,
+            "blendMode": "crossfade",
+            "automaticRule": false,
+            "automaticRuleTriggerTime": -1,
+            "conditions": [
+              {
+                "variable": "isMoving",
+                "op": "isFalse"
+              }
+            ]
+          },
+          {
+            "id": "tr_conduit_to_sprint",
+            "fromStateId": "conduit_entry",
+            "toStateId": "state_sprint",
+            "priority": 1,
+            "duration": 0.2,
+            "blendMode": "crossfade",
+            "automaticRule": false,
+            "automaticRuleTriggerTime": -1,
+            "conditions": [
+              {
+                "variable": "isMoving",
+                "op": "isTrue"
+              }
+            ]
+          },
+          {
+            "id": "tr_fight_idle_to_sprint_start",
+            "fromStateId": "state_fight_idle",
+            "toStateId": "state_sprint_start",
+            "priority": 1,
+            "duration": 0.2,
+            "blendMode": "crossfade",
+            "automaticRule": false,
+            "automaticRuleTriggerTime": -1,
+            "conditions": [
+              {
+                "variable": "isMoving",
+                "op": "isTrue"
+              }
+            ]
+          },
+          {
+            "id": "tr_idle_to_sprint_start",
+            "fromStateId": "state_idle",
+            "toStateId": "state_sprint_start",
+            "priority": 1,
+            "duration": 0.2,
+            "blendMode": "crossfade",
+            "automaticRule": false,
+            "automaticRuleTriggerTime": -1,
+            "conditions": [
+              {
+                "variable": "isMoving",
+                "op": "isTrue"
+              }
+            ]
+          },
+          {
+            "id": "tr_sprint_start_to_sprint",
+            "fromStateId": "state_sprint_start",
+            "toStateId": "state_sprint",
+            "priority": 1,
+            "duration": 0.5,
+            "blendMode": "crossfade",
+            "automaticRule": true,
+            "automaticRuleTriggerTime": -1,
+            "conditions": []
+          },
+          {
+            "id": "tr_sprint_start_to_sprint_stop",
+            "fromStateId": "state_sprint_start",
+            "toStateId": "state_sprint_stop",
+            "priority": 1,
+            "duration": 0.15,
+            "blendMode": "crossfade",
+            "automaticRule": false,
+            "automaticRuleTriggerTime": -1,
+            "conditions": [
+              {
+                "variable": "isMoving",
+                "op": "isFalse"
+              }
+            ]
+          },
+          {
+            "id": "tr_sprint_to_sprint_stop",
+            "fromStateId": "state_sprint",
+            "toStateId": "state_sprint_stop",
+            "priority": 1,
+            "duration": 0.15,
+            "blendMode": "crossfade",
+            "automaticRule": false,
+            "automaticRuleTriggerTime": -1,
+            "conditions": [
+              {
+                "variable": "isMoving",
+                "op": "isFalse"
+              }
+            ]
+          },
+          {
+            "id": "tr_sprint_stop_to_idle",
+            "fromStateId": "state_sprint_stop",
+            "toStateId": "state_idle",
+            "priority": 1,
+            "duration": 0.3,
+            "blendMode": "crossfade",
+            "automaticRule": true,
+            "automaticRuleTriggerTime": -1,
+            "conditions": []
+          },
+          {
+            "id": "tr_sprint_stop_to_sprint_start",
+            "fromStateId": "state_sprint_stop",
+            "toStateId": "state_sprint_start",
+            "priority": 1,
+            "duration": 0.1,
+            "blendMode": "crossfade",
+            "automaticRule": false,
+            "automaticRuleTriggerTime": -1,
+            "conditions": [
+              {
+                "variable": "isMoving",
+                "op": "isTrue"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "node_inertial",
+      "type": "inertialization",
+      "label": "Transition Smoothing",
+      "enabled": true,
+      "position": [
+        229,
+        122
+      ],
+      "params": {
+        "mode": "crossfade",
+        "blendTime": 0.15
+      }
+    },
+    {
+      "id": "node_foot_lock",
+      "type": "foot_lock",
+      "label": "Foot Locking",
+      "enabled": true,
+      "position": [
+        549,
+        133
+      ],
+      "params": {
+        "mode": "pivot_ball",
+        "signalSource": "auto",
+        "leftContactCurve": "contact_l",
+        "rightContactCurve": "contact_r",
+        "leftDisableCurve": "disableleftfootik",
+        "rightDisableCurve": "disablerightfootik",
+        "lockThreshold": 0.7,
+        "unlockThreshold": 0.35,
+        "kinematicSpeedThreshold": 1.05,
+        "kinematicHeightThreshold": 0.06,
+        "unplantRadius": 0.38,
+        "unplantAngleDeg": 45,
+        "releaseDuration": 0.12,
+        "lockWeight": 1
+      }
+    },
+    {
+      "id": "node_ground_ik",
+      "type": "ground_foot_ik",
+      "label": "Ground Foot IK",
+      "enabled": true,
+      "position": [
+        820,
+        120
+      ],
+      "params": {
+        "rayStartOffset": 0.9,
+        "rayLength": 1.45,
+        "maxFootOffset": 0.38,
+        "footSmoothSpeed": 18,
+        "pelvisSmoothSpeed": 14,
+        "disablePelvisCurve": "disablepelvisadjustment",
+        "alignFootToSlope": true,
+        "weight": 1
+      }
+    },
+    {
+      "id": "node_leg_ik",
+      "type": "leg_ik_solver",
+      "label": "Leg IK Solver",
+      "enabled": true,
+      "position": [
+        1080,
+        120
+      ],
+      "params": {
+        "softExtensionStart": 0.94,
+        "maxExtensionRatio": 0.996,
+        "useDynamicKneePole": true,
+        "weight": 1
+      }
+    },
+    {
+      "id": "node_output",
+      "type": "output_pose",
+      "label": "Output Pose",
+      "enabled": true,
+      "position": [
+        1340,
+        120
+      ],
+      "params": {}
+    }
+  ],
+  "connections": [
+    {
+      "id": "conn_1",
+      "fromNodeId": "node_locomotion_sm",
+      "fromPin": "pose",
+      "toNodeId": "node_inertial",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_2",
+      "fromNodeId": "node_inertial",
+      "fromPin": "pose",
+      "toNodeId": "node_foot_lock",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_4",
+      "fromNodeId": "node_ground_ik",
+      "fromPin": "pose",
+      "toNodeId": "node_leg_ik",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_5",
+      "fromNodeId": "node_leg_ik",
+      "fromPin": "pose",
+      "toNodeId": "node_output",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_o8zce3u3",
+      "fromNodeId": "node_foot_lock",
+      "fromPin": "pose",
+      "toNodeId": "node_ground_ik",
+      "toPin": "pose"
+    }
+  ]
+}

@@ -19,9 +19,12 @@ import {
   LocomotionBlendSpaceNodeParams,
   MotionMatchingNodeParams,
   PoseBlendNodeParams,
+  StateMachineNodeParams,
   compileAnimBlueprint,
   generateBlueprintId,
 } from '../../engine/anim/pipeline/schema';
+import { StateMachineInspector } from './StateMachineInspector';
+import { StateMachineGraphCanvas } from './StateMachineGraphCanvas';
 import { DockPanelDef, DojoDockWorkspace } from '../dock/DojoDockWorkspace';
 import { ViewportPanel } from '../viewport/ViewportPanel';
 import {
@@ -37,9 +40,11 @@ import {
   TextField,
 } from '../inspector';
 import {
+  IconArrowLeft,
   IconBlueprint,
   IconBolt,
   IconChevronDown,
+  IconChevronRight,
   IconCube,
   IconFolder,
   IconPause,
@@ -61,6 +66,7 @@ const PIN_START_Y = NODE_HEADER_H + 16;
 
 const SPAWNABLE_NODE_TYPES: AnimBlueprintNodeType[] = [
   'motion_matching',
+  'state_machine',
   'locomotion_blendspace',
   'clip_player',
   'inertialization',
@@ -141,6 +147,13 @@ export function AnimBlueprintEditorView({
     'node_foot_lock',
   );
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
+  const [activeSmNodeId, setActiveSmNodeId] = useState<string | null>(null);
+  const [selectedSmStateId, setSelectedSmStateId] = useState<string | null>(
+    null,
+  );
+  const [selectedSmTransId, setSelectedSmTransId] = useState<string | null>(
+    null,
+  );
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 24, y: 24 });
   const [zoom, setZoom] = useState<number>(0.88);
   const [pendingWire, setPendingWire] = useState<PendingWireState | null>(null);
@@ -188,6 +201,11 @@ export function AnimBlueprintEditorView({
     () => catalog.entries.filter((e) => e.kind === 'animation'),
     [catalog.entries],
   );
+  const animEntryByPath = useMemo(() => {
+    const map = new Map<string, (typeof animEntries)[number]>();
+    for (const e of animEntries) map.set(e.path, e);
+    return map;
+  }, [animEntries]);
   const motionSourceEntries = useMemo(
     () =>
       catalog.entries.filter(
@@ -319,8 +337,14 @@ export function AnimBlueprintEditorView({
       setDoc(loadedDoc);
       setDirty(false);
       onDirtyChange(asset.path, false);
-      const footLock = loadedDoc.nodes.find((n) => n.type === 'foot_lock');
-      setSelectedNodeId(footLock?.id ?? loadedDoc.nodes[0]?.id ?? null);
+      setActiveSmNodeId(null);
+      setSelectedSmStateId(null);
+      setSelectedSmTransId(null);
+      const initialNode =
+        loadedDoc.nodes.find((n) => n.type === 'state_machine') ??
+        loadedDoc.nodes.find((n) => n.type === 'foot_lock') ??
+        loadedDoc.nodes[0];
+      setSelectedNodeId(initialNode?.id ?? null);
     },
     onActivate: async (ctx, signal) => {
       const current = docRef.current;
@@ -372,7 +396,7 @@ export function AnimBlueprintEditorView({
 
   // Delete selected node or connection on Delete/Backspace when canvas focused
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || activeSmNodeId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLInputElement ||
@@ -409,7 +433,7 @@ export function AnimBlueprintEditorView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isActive, selectedConnId, selectedNodeId, nodeById, mutateDoc]);
+  }, [isActive, activeSmNodeId, selectedConnId, selectedNodeId, nodeById, mutateDoc]);
 
   const screenToGraph = useCallback(
     (clientX: number, clientY: number): { x: number; y: number } => {
@@ -492,8 +516,13 @@ export function AnimBlueprintEditorView({
         ),
       }));
       if (selectedNodeId === nodeId) setSelectedNodeId(null);
+      if (activeSmNodeId === nodeId) {
+        setActiveSmNodeId(null);
+        setSelectedSmStateId(null);
+        setSelectedSmTransId(null);
+      }
     },
-    [nodeById, mutateDoc, selectedNodeId],
+    [nodeById, mutateDoc, selectedNodeId, activeSmNodeId],
   );
 
   const handleDeleteConnection = useCallback(
@@ -667,6 +696,97 @@ export function AnimBlueprintEditorView({
     [selectedNodeId, mutateDoc],
   );
 
+  const activeSmNode = useMemo(() => {
+    if (!activeSmNodeId) return null;
+    const node = nodeById.get(activeSmNodeId);
+    return node && node.type === 'state_machine' ? node : null;
+  }, [activeSmNodeId, nodeById]);
+
+  const openStateMachineGraph = useCallback(
+    (
+      nodeId: string,
+      focus?: { stateId?: string; transitionId?: string },
+    ) => {
+      setSelectedNodeId(nodeId);
+      setSelectedConnId(null);
+      setActiveSmNodeId(nodeId);
+      setSelectedSmStateId(focus?.stateId ?? null);
+      setSelectedSmTransId(focus?.transitionId ?? null);
+    },
+    [],
+  );
+
+  const closeStateMachineGraph = useCallback(() => {
+    setActiveSmNodeId(null);
+    setSelectedSmStateId(null);
+    setSelectedSmTransId(null);
+  }, []);
+
+  const patchStateMachineParams = useCallback(
+    (nodeId: string, patch: Partial<StateMachineNodeParams>) => {
+      mutateDoc((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) =>
+          n.id === nodeId && n.type === 'state_machine'
+            ? {
+                ...n,
+                params: {
+                  ...(n.params as StateMachineNodeParams),
+                  ...patch,
+                },
+              }
+            : n,
+        ),
+      }));
+    },
+    [mutateDoc],
+  );
+
+  const handlePatchActiveSmParams = useCallback(
+    (patch: Partial<StateMachineNodeParams>) => {
+      if (!activeSmNodeId) return;
+      patchStateMachineParams(activeSmNodeId, patch);
+    },
+    [activeSmNodeId, patchStateMachineParams],
+  );
+
+  const handleOpenActiveSmGraph = useCallback(
+    (focus?: { stateId?: string; transitionId?: string }) => {
+      if (!activeSmNodeId) return;
+      openStateMachineGraph(activeSmNodeId, focus);
+    },
+    [activeSmNodeId, openStateMachineGraph],
+  );
+
+  const handlePreviewClip = useCallback(
+    (clipPath: string) => {
+      void handlePreviewAnimChange(clipPath);
+    },
+    [handlePreviewAnimChange],
+  );
+
+  const handleOpenClipAsset = useCallback(
+    (clipPath: string) => {
+      const norm = clipPath.replace(/^\/+/, '').replace(/^assets\//, '');
+      const entry = animEntryByPath.get(norm) ?? animEntryByPath.get(clipPath);
+      if (entry) {
+        onOpenAsset(entry);
+      } else {
+        onToast(`Clip asset not found in catalog: ${clipPath}`, 'error');
+      }
+    },
+    [animEntryByPath, onOpenAsset, onToast],
+  );
+
+  const activeRuntimeStateName = useMemo(() => {
+    const mm = snap.motionMatching;
+    if (!mm?.active || mm.schemaName !== 'StateMachine') return null;
+    const normSrc = (mm.sourcePath ?? '').replace(/^assets\//, '');
+    const normAsset = asset.path.replace(/^assets\//, '');
+    if (normSrc && normSrc !== normAsset) return null;
+    return mm.winningDatabaseName || null;
+  }, [snap.motionMatching, asset.path]);
+
   const addNodeMenuSections = useMemo(
     () => [
       {
@@ -712,10 +832,33 @@ export function AnimBlueprintEditorView({
       );
     }
 
+    if (activeSmNode) {
+      return (
+        <StateMachineGraphCanvas
+          smNodeId={activeSmNode.id}
+          smNodeLabel={activeSmNode.label || 'State Machine'}
+          params={activeSmNode.params as StateMachineNodeParams}
+          isActive={isActive}
+          selectedStateId={selectedSmStateId}
+          selectedTransitionId={selectedSmTransId}
+          activeRuntimeStateName={activeRuntimeStateName}
+          onBackToAnimGraph={closeStateMachineGraph}
+          onSelectState={setSelectedSmStateId}
+          onSelectTransition={setSelectedSmTransId}
+          onPatchParams={handlePatchActiveSmParams}
+          onOpenClipAsset={handleOpenClipAsset}
+        />
+      );
+    }
+
     return (
       <div className="dojo-abp-root">
         <div className="dojo-abp-toolbar">
           <div className="dojo-abp-toolbar-left">
+            <span className="dojo-abp-breadcrumb-current">
+              <span>AnimGraph</span>
+            </span>
+            <span className="dojo-sm-toolbar-divider" />
             <PopoverMenu
               sections={addNodeMenuSections}
               trigger={({ open, toggle }) => (
@@ -940,6 +1083,11 @@ export function AnimBlueprintEditorView({
               } else if (node.type === 'motion_matching') {
                 const p = node.params as MotionMatchingNodeParams;
                 summaryLine = p.driveMode.replace('_root_motion', ' RM');
+              } else if (node.type === 'state_machine') {
+                const p = node.params as StateMachineNodeParams;
+                const sc = (p.states ?? []).filter((s) => !s.isConduit).length;
+                const tc = (p.transitions ?? []).length;
+                summaryLine = `${sc} states · ${tc} transitions`;
               } else if (node.type === 'inertialization') {
                 const p = node.params as InertializationNodeParams;
                 summaryLine = `${p.mode} · ${p.blendTime.toFixed(2)}s`;
@@ -952,15 +1100,20 @@ export function AnimBlueprintEditorView({
                 <div
                   key={node.id}
                   className={`dojo-abp-node cat-${meta.category} ${
-                    isSelected ? 'selected' : ''
-                  } ${!node.enabled ? 'bypassed' : ''} ${
-                    !isReachable ? 'unreachable' : ''
-                  }`}
+                    node.type === 'state_machine' ? 'expandable' : ''
+                  } ${isSelected ? 'selected' : ''} ${
+                    !node.enabled ? 'bypassed' : ''
+                  } ${!isReachable ? 'unreachable' : ''}`}
                   style={{
                     left: node.position[0],
                     top: node.position[1],
                     width: NODE_WIDTH,
                   }}
+                  title={
+                    node.type === 'state_machine'
+                      ? 'Double-click to open State Machine graph'
+                      : undefined
+                  }
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     setSelectedNodeId(node.id);
@@ -975,6 +1128,12 @@ export function AnimBlueprintEditorView({
                       };
                     }
                   }}
+                  onDoubleClick={(e) => {
+                    if (node.type === 'state_machine') {
+                      e.stopPropagation();
+                      openStateMachineGraph(node.id);
+                    }
+                  }}
                   onContextMenu={(e) => {
                     e.stopPropagation();
                     setSelectedNodeId(node.id);
@@ -983,6 +1142,16 @@ export function AnimBlueprintEditorView({
                         {
                           title: node.label || meta.title,
                           items: [
+                            ...(node.type === 'state_machine'
+                              ? [
+                                  {
+                                    id: 'open_sm_graph',
+                                    label: 'Open State Machine Graph',
+                                    onSelect: () =>
+                                      openStateMachineGraph(node.id),
+                                  },
+                                ]
+                              : []),
                             ...(node.type !== 'output_pose'
                               ? [
                                   {
@@ -1090,7 +1259,24 @@ export function AnimBlueprintEditorView({
                   </div>
 
                   <div className="dojo-abp-node-footer">
-                    <span>{summaryLine}</span>
+                    <span className="dojo-abp-node-footer-text">
+                      {summaryLine}
+                    </span>
+                    {node.type === 'state_machine' && (
+                      <button
+                        type="button"
+                        className="dojo-abp-node-open-btn"
+                        title="Open State Machine Sub-Graph"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openStateMachineGraph(node.id);
+                        }}
+                      >
+                        <span>Edit</span>
+                        <IconChevronRight size={9} />
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -1103,6 +1289,15 @@ export function AnimBlueprintEditorView({
     loading,
     doc,
     compiled,
+    isActive,
+    activeSmNode,
+    selectedSmStateId,
+    selectedSmTransId,
+    activeRuntimeStateName,
+    closeStateMachineGraph,
+    handlePatchActiveSmParams,
+    handleOpenClipAsset,
+    openStateMachineGraph,
     addNodeMenuSections,
     handleAutoLayout,
     zoom,
@@ -1129,6 +1324,72 @@ export function AnimBlueprintEditorView({
       return (
         <PropertyInspector searchable={false}>
           <div className="dojo-inspector-empty">No blueprint loaded</div>
+        </PropertyInspector>
+      );
+    }
+
+    if (activeSmNode) {
+      const hasSubSelection =
+        selectedSmStateId !== null || selectedSmTransId !== null;
+      return (
+        <PropertyInspector searchable={false}>
+          {hasSubSelection ? (
+            <div className="dojo-sm-inspector-nav">
+              <button
+                type="button"
+                className="dojo-sm-inspector-back"
+                onClick={() => {
+                  setSelectedSmStateId(null);
+                  setSelectedSmTransId(null);
+                }}
+              >
+                <IconArrowLeft size={10} />
+                <span>{activeSmNode.label || 'State Machine'}</span>
+              </button>
+            </div>
+          ) : (
+            <PropertyCategory title="Node · State Machine">
+              <PropertyRow label="Label">
+                <TextField
+                  value={activeSmNode.label ?? 'State Machine'}
+                  onChange={(label) =>
+                    mutateDoc((prev) => ({
+                      ...prev,
+                      nodes: prev.nodes.map((n) =>
+                        n.id === activeSmNode.id ? { ...n, label } : n,
+                      ),
+                    }))
+                  }
+                />
+              </PropertyRow>
+              <PropertyRow label="Enabled">
+                <BoolToggle
+                  checked={activeSmNode.enabled}
+                  onChange={(enabled) =>
+                    mutateDoc((prev) => ({
+                      ...prev,
+                      nodes: prev.nodes.map((n) =>
+                        n.id === activeSmNode.id ? { ...n, enabled } : n,
+                      ),
+                    }))
+                  }
+                />
+              </PropertyRow>
+            </PropertyCategory>
+          )}
+          <StateMachineInspector
+            params={activeSmNode.params as StateMachineNodeParams}
+            animOptions={animOptions}
+            inSubGraph={true}
+            selectedStateId={selectedSmStateId}
+            selectedTransitionId={selectedSmTransId}
+            onSelectState={setSelectedSmStateId}
+            onSelectTransition={setSelectedSmTransId}
+            onOpenGraph={handleOpenActiveSmGraph}
+            onPatchParams={handlePatchActiveSmParams}
+            onOpenClipAsset={handleOpenClipAsset}
+            onPreviewClip={handlePreviewClip}
+          />
         </PropertyInspector>
       );
     }
@@ -1343,6 +1604,22 @@ export function AnimBlueprintEditorView({
             </PropertyCategory>
           );
         })()}
+
+        {selNode.type === 'state_machine' && (
+          <StateMachineInspector
+            params={selNode.params as StateMachineNodeParams}
+            animOptions={animOptions}
+            inSubGraph={false}
+            selectedStateId={null}
+            selectedTransitionId={null}
+            onSelectState={setSelectedSmStateId}
+            onSelectTransition={setSelectedSmTransId}
+            onOpenGraph={(focus) => openStateMachineGraph(selNode.id, focus)}
+            onPatchParams={(patch) => patchStateMachineParams(selNode.id, patch)}
+            onOpenClipAsset={handleOpenClipAsset}
+            onPreviewClip={handlePreviewClip}
+          />
+        )}
 
         {selNode.type === 'locomotion_blendspace' && (() => {
           const p = selNode.params as LocomotionBlendSpaceNodeParams;
@@ -1736,6 +2013,15 @@ export function AnimBlueprintEditorView({
   }, [
     doc,
     compiled,
+    activeSmNode,
+    selectedSmStateId,
+    selectedSmTransId,
+    openStateMachineGraph,
+    handleOpenActiveSmGraph,
+    handlePatchActiveSmParams,
+    patchStateMachineParams,
+    handleOpenClipAsset,
+    handlePreviewClip,
     selectedNodeId,
     nodeById,
     mutateDoc,

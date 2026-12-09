@@ -558,10 +558,16 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
       let revision = 0;
       let debounceTimer: ReturnType<typeof setTimeout> | null = null;
       let watcher: fs.FSWatcher | null = null;
+      let cachedListPayload: string | null = null;
+
+      const invalidateListCache = () => {
+        cachedListPayload = null;
+      };
 
       const broadcastChange = () => {
         debounceTimer = null;
         revision += 1;
+        invalidateListCache();
         const paths = Array.from(pendingPaths);
         pendingPaths.clear();
         if (sseClients.size === 0) return;
@@ -582,6 +588,7 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
       };
 
       const scheduleBroadcast = (rawRelPath?: string) => {
+        invalidateListCache();
         if (!rawRelPath) references.change();
         if (rawRelPath) {
           const normalized = toPosix(rawRelPath).replace(/^\/+/, '');
@@ -731,8 +738,22 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             references.rebuild(); sendJson(res, 202, {ok:true}); return;
           }
           if (pathname === '/__dojo_assets/list' && req.method === 'GET') {
+            if (watcher && cachedListPayload !== null) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(cachedListPayload);
+              return;
+            }
             const payload = scanAssetsDirectory(rootDir);
-            sendJson(res, 200, payload);
+            const body = JSON.stringify(payload);
+            if (watcher) {
+              cachedListPayload = body;
+            }
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(body);
             return;
           }
 
@@ -806,6 +827,7 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
               return;
             }
             fs.mkdirSync(abs, { recursive: true });
+            invalidateListCache();
             sendJson(res, 200, {
               ok: true,
               path: toPosix(path.relative(rootDir, abs)),

@@ -39,7 +39,7 @@ pub use camera::{
     apply_world_fog_to_camera, spawn_dojo_camera, srgb_to_aces_pre_exposed_color,
     DojoCameraPlugin, DojoOrbitCamera, DOJO_ACES_PRE_EXPOSURE,
 };
-pub use debug_draw::{DebugDrawBuffer, DebugDrawPlugin};
+pub use debug_draw::{DebugDrawBuffer, DebugDrawPlugin, PreviewDebugDrawBuffer};
 pub use gizmo::{
     begin_gizmo_drag_session, evaluate_gizmo_drag, hit_test_gizmo, DojoGizmoPlugin, GizmoAxis,
     GizmoDragSession, GizmoHitSnapshot, GizmoState,
@@ -59,7 +59,7 @@ pub use primitives::{build_primitive_mesh, create_metric_grid_texture};
 pub use procedural_sky::{ProceduralSkyMaterial, ProceduralSkyPlugin};
 pub use scene_spawner::{
     doc_from_transform, spawn_resolved_scene, transform_from_doc, DojoEntityMarker, DojoWorldRoot,
-    ModelMeshMeta, NormalizedSkinWeights, SpawnedSceneSummary,
+    ModelAssetCache, ModelMeshMeta, ModelMeshReady, NormalizedSkinWeights, SpawnedSceneSummary,
 };
 pub use selection_outline::SelectionOutline;
 pub use vfx_builtins::VfxBuiltinAssets;
@@ -73,7 +73,8 @@ pub struct DojoRenderPlugin;
 
 impl Plugin for DojoRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VfxBuiltinAssets>()
+        app.init_resource::<ModelAssetCache>()
+            .init_resource::<VfxBuiltinAssets>()
             .init_resource::<vfx_gizmo::VfxGizmoAssets>()
             .add_plugins((
                 LfpStylePlugin,

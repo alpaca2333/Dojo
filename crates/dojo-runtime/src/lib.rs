@@ -28,7 +28,7 @@ use dojo_render::{
     hit_test_gizmo as render_hit_test_gizmo, pick_entities_along_ray_in_domain, spawn_dojo_camera,
     spawn_resolved_scene, srgb_to_aces_pre_exposed_color, transform_from_doc, DojoEntityMarker,
     DojoOrbitCamera, DojoRenderPlugin, GizmoState, LfpStyleGlobalSettings, LfpStyleMaterial,
-    ProceduralSkyMaterial, SelectionOutline,
+    ModelAssetCache, ModelMeshMeta, ModelMeshReady, ProceduralSkyMaterial, SelectionOutline,
 };
 use dojo_render::{
     camera::OrbitCameraTransformSync,
@@ -39,6 +39,7 @@ use dojo_render::{
 };
 pub use dojo_render::{
     hit_test_gizmo, GizmoAxis, GizmoHitSnapshot, GizmoState as RuntimeGizmoState,
+    ModelAssetCache as RuntimeModelAssetCache,
 };
 use dojo_schema::{
     parse_hex_color_srgb, resolve_scene_prefabs, PieScriptTransform, PieScriptTrigger,
@@ -76,8 +77,7 @@ pub const LAYER_EDIT_WORLD: usize = 0;
 pub const LAYER_PIE_WORLD: usize = 1;
 pub const LAYER_PREVIEW_WORLD: usize = 2;
 pub const LAYER_EDIT_OVERLAY: usize = dojo_render::gizmo::DEFAULT_GIZMO_OVERLAY_LAYER;
-pub use dojo_render::debug_draw::LAYER_PIE_OVERLAY;
-pub const LAYER_PREVIEW_OVERLAY: usize = 5;
+pub use dojo_render::debug_draw::{LAYER_PIE_OVERLAY, LAYER_PREVIEW_OVERLAY};
 
 pub type ScriptVmFactoryFn = Arc<dyn Fn() -> Option<Box<dyn ScriptVm>> + Send + Sync>;
 
@@ -170,6 +170,7 @@ pub struct RuntimeDebugFlags {
     pub show_mesh: bool,
     pub show_capsule: bool,
     pub show_root_motion_trail: bool,
+    pub show_root_trajectory: bool,
     pub show_ik_rays: bool,
     pub show_foot_lock_debug: bool,
     pub show_skeleton: bool,
@@ -186,6 +187,7 @@ impl Default for RuntimeDebugFlags {
             show_mesh: true,
             show_capsule: false,
             show_root_motion_trail: false,
+            show_root_trajectory: true,
             show_ik_rays: false,
             show_foot_lock_debug: false,
             show_skeleton: false,
@@ -337,6 +339,7 @@ impl Plugin for DojoRuntimePlugin {
                     draw_pie_debug,
                     preview_animation::step_skeletal_preview,
                     step_vfx_render_system,
+                    track_model_load_status,
                     sync_editor_gizmo_target,
                     sync_edit_selection_outline,
                     update_telemetry,
@@ -607,6 +610,7 @@ fn viewport_ray_at_ndc(
 #[derive(SystemParam)]
 struct SceneSpawnAssets<'w> {
     asset_server: Res<'w, AssetServer>,
+    model_cache: ResMut<'w, ModelAssetCache>,
     meshes: ResMut<'w, Assets<Mesh>>,
     images: ResMut<'w, Assets<Image>>,
     std_mats: ResMut<'w, Assets<StandardMaterial>>,
@@ -761,6 +765,12 @@ fn process_runtime_commands(
                 let resolved = resolve_scene_prefabs(&doc, &|path| {
                     assets.prefab_cache.docs.get(path).cloned()
                 });
+                for issue in &resolved.issues {
+                    warn!(
+                        "Dojo LoadScene [{session_id}] prefab resolve issue [{}]: {}",
+                        issue.code, issue.message
+                    );
+                }
                 let ws = doc
                     .world_settings
                     .clone()
@@ -778,6 +788,7 @@ fn process_runtime_commands(
                 let summary = spawn_resolved_scene(
                     &mut commands,
                     &assets.asset_server,
+                    &mut assets.model_cache,
                     &mut assets.meshes,
                     &mut assets.images,
                     &mut assets.std_mats,
@@ -833,6 +844,12 @@ fn process_runtime_commands(
                 let resolved = resolve_scene_prefabs(&doc, &|path| {
                     assets.prefab_cache.docs.get(path).cloned()
                 });
+                for issue in &resolved.issues {
+                    warn!(
+                        "Dojo EnterPlayMode [{session_id}] prefab resolve issue [{}]: {}",
+                        issue.code, issue.message
+                    );
+                }
                 player_anim::request_pie_motion_load(
                     &resolved.entities,
                     assets.config.motion_bytes_loader.as_ref(),
@@ -851,6 +868,10 @@ fn process_runtime_commands(
                 let mut player_entity_id = None;
                 let mut player_cc = None;
                 let mut player_sprint_speed = 7.0_f32;
+                let mut player_extract_rm = true;
+                let mut player_enable_foot_ik = true;
+                let mut player_enable_foot_lock = true;
+                let pie_motion_source = extract_scene_motion_source(&resolved.entities);
                 let mut entity_meta = Vec::with_capacity(resolved.entities.len());
                 let mut mounts = Vec::new();
 
@@ -881,6 +902,11 @@ fn process_runtime_commands(
                                 run_speed: comp.prop_f32("runSpeed", 5.0),
                                 jump_speed: comp.prop_f32("jumpSpeed", 6.8),
                                 turn_speed: comp.prop_f32("turnSpeed", 12.0),
+                                acceleration: comp.prop_f32("acceleration", 6.8),
+                                deceleration: comp.prop_f32("deceleration", 17.5),
+                                ground_friction: comp.prop_f32("groundFriction", 5.0),
+                                braking_friction: comp.prop_f32("brakingFriction", 0.8),
+                                turn_rate_deg: comp.prop_f32("turnRateDeg", 0.0),
                             };
                             player_sprint_speed = comp.prop_f32("sprintSpeed", 7.0);
                             let mut cc =
@@ -889,6 +915,10 @@ fn process_runtime_commands(
                             cc.teleport(&mut physics, p[0], p[1], p[2]);
                             player_entity_id = Some(e.id.clone());
                             player_cc = Some(cc);
+                        } else if comp.kind == "animPipeline" {
+                            player_extract_rm = comp.prop_bool("extractRootMotion", true);
+                            player_enable_foot_ik = comp.prop_bool("enableFootIK", true);
+                            player_enable_foot_lock = comp.prop_bool("enableFootLock", true);
                         } else if comp.kind == "script" {
                             if let Some(ref sp) = comp.script {
                                 if !sp.is_empty() {
@@ -923,6 +953,7 @@ fn process_runtime_commands(
                 let summary = spawn_resolved_scene(
                     &mut commands,
                     &assets.asset_server,
+                    &mut assets.model_cache,
                     &mut assets.meshes,
                     &mut assets.images,
                     &mut assets.std_mats,
@@ -985,11 +1016,15 @@ fn process_runtime_commands(
                         .as_ref()
                         .map(|cc| (cc.walk_speed, cc.run_speed))
                         .unwrap_or((2.0, 5.0));
-                    Some(PlayerMotionMatchingRuntime::new(
+                    Some(PlayerMotionMatchingRuntime::with_pipeline(
                         ent,
                         walk_spd,
                         run_spd,
                         player_sprint_speed,
+                        pie_motion_source.clone(),
+                        player_extract_rm,
+                        player_enable_foot_ik,
+                        player_enable_foot_lock,
                     ))
                 });
 
@@ -1161,6 +1196,9 @@ fn process_runtime_commands(
                 }
                 if let Some(v) = flags.show_root_motion_trail {
                     debug_flags.show_root_motion_trail = v;
+                }
+                if let Some(v) = flags.show_root_trajectory {
+                    debug_flags.show_root_trajectory = v;
                 }
                 if let Some(v) = flags.show_ik_rays {
                     debug_flags.show_ik_rays = v;
@@ -1645,6 +1683,7 @@ fn process_runtime_commands(
                 assets.preview_world.spawn_or_resume(
                     &mut commands,
                     &assets.asset_server,
+                    &mut assets.model_cache,
                     &mut assets.meshes,
                     &mut assets.lfp_mats,
                     &assets.lfp_global,
@@ -1677,6 +1716,7 @@ fn process_runtime_commands(
                 assets.preview_world.set_preview_model(
                     &mut commands,
                     &assets.asset_server,
+                    &mut assets.model_cache,
                     &mut assets.meshes,
                     &mut assets.std_mats,
                     &owner_id,
@@ -1744,8 +1784,75 @@ fn process_runtime_commands(
             }
             RuntimeCommand::InvalidateAsset { asset_path } => {
                 assets.mm_cache.0.invalidate_path(&asset_path);
+                assets.motion_bank.invalidate_asset(&asset_path);
+                assets.model_cache.invalidate(&asset_path);
             }
         }
+    }
+}
+
+#[derive(Default)]
+struct ModelLoadTracker {
+    last_pending: usize,
+    last_active_path: Option<String>,
+}
+
+/// Tracks pending `ModelMeshMeta` / `WorldAssetRoot` entities and emits `RuntimeEvent::ModelLoadStatus`
+/// strictly on state transitions. Zero-cost steady state once all spawned models carry `ModelMeshReady`.
+fn track_model_load_status(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut ev_queue: ResMut<RuntimeEventQueue>,
+    mut tracker: Local<ModelLoadTracker>,
+    pending_models: Query<(Entity, &ModelMeshMeta, &WorldAssetRoot), Without<ModelMeshReady>>,
+) {
+    let mut pending = 0usize;
+    let mut active_path: Option<String> = None;
+    let mut failed_path: Option<String> = None;
+    let mut failed_error: Option<String> = None;
+
+    for (entity, meta, scene_root) in &pending_models {
+        let load_failed = matches!(
+            asset_server.get_load_state(scene_root.0.id()),
+            Some(bevy::asset::LoadState::Failed(_))
+        ) || matches!(
+            asset_server.get_recursive_dependency_load_state(scene_root.0.id()),
+            Some(bevy::asset::RecursiveDependencyLoadState::Failed(_))
+        );
+        if load_failed {
+            commands.entity(entity).insert(ModelMeshReady);
+            if failed_path.is_none() {
+                let err_msg = match asset_server.get_recursive_dependency_load_state(scene_root.0.id()) {
+                    Some(bevy::asset::RecursiveDependencyLoadState::Failed(err)) => err.to_string(),
+                    _ => match asset_server.get_load_state(scene_root.0.id()) {
+                        Some(bevy::asset::LoadState::Failed(err)) => err.to_string(),
+                        _ => "Unknown glTF load error".to_string(),
+                    },
+                };
+                warn!("Dojo glTF load failed '{}': {}", meta.asset_path, err_msg);
+                failed_path = Some(meta.asset_path.clone());
+                failed_error = Some(err_msg);
+            }
+            continue;
+        }
+        pending += 1;
+        if active_path.is_none() {
+            active_path = Some(meta.asset_path.clone());
+        }
+    }
+
+    if pending != tracker.last_pending
+        || active_path != tracker.last_active_path
+        || failed_path.is_some()
+    {
+        tracker.last_pending = pending;
+        tracker.last_active_path = active_path.clone();
+        ev_queue.outgoing.push_back(RuntimeEvent::ModelLoadStatus {
+            pending,
+            active_path,
+            failed_path,
+            error: failed_error,
+        });
     }
 }
 

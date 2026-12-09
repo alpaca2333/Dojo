@@ -191,6 +191,13 @@ export type RuntimeEvent =
       total: number;
       loadedBytes: number;
       label: string;
+    }
+  | {
+      type: 'ModelLoadStatus';
+      pending: number;
+      activePath: string | null;
+      failedPath: string | null;
+      error: string | null;
     };
 
 /**

@@ -15,9 +15,9 @@
           -10
         ],
         "rotation": [
-          -52,
-          34,
-          0
+          -109.34,
+          46.18,
+          80.34
         ],
         "scale": [
           1,
@@ -31,7 +31,7 @@
           "enabled": true,
           "props": {
             "lightType": "directional",
-            "color": "#c8923c",
+            "color": "#8b71d0",
             "intensity": 2.3,
             "castShadow": true,
             "shadowRange": 24,
@@ -68,7 +68,7 @@
           "enabled": true,
           "props": {
             "lightType": "hemisphere",
-            "color": "#c9e0ff",
+            "color": "#c7d0ff",
             "groundColor": "#5f6876",
             "intensity": 0.75,
             "castShadow": false
@@ -142,31 +142,6 @@
       "tags": [
         "ground"
       ]
-    },
-    {
-      "id": "player_spawn",
-      "name": "Player",
-      "parentId": null,
-      "enabled": true,
-      "transform": {
-        "position": [
-          0,
-          0,
-          0
-        ],
-        "rotation": [
-          0,
-          0,
-          0
-        ],
-        "scale": [
-          1,
-          1,
-          1
-        ]
-      },
-      "components": [],
-      "prefab": "prefabs/Player_Mannequin.dprefab.json"
     },
     {
       "id": "gym_obstacles",
@@ -1315,6 +1290,31 @@
           }
         }
       ]
+    },
+    {
+      "id": "player_schoolgirl",
+      "name": "Player_SchoolGirl",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          -1.0715125,
+          2.3841858e-7,
+          -2.3971775
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": "prefabs/Player_SchoolGirl.dprefab.json"
     }
   ],
   "worldSettings": {

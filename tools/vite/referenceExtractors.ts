@@ -250,9 +250,15 @@ export async function extractReferences(
     if (!suffix.endsWith('.dnorm.json')) add(doc.previewModelPath, '/previewModelPath', 'preview');
     if (suffix.endsWith('.dabp.json')) {
       add(doc.previewAnimPath, '/previewAnimPath', 'preview');
-      for (const [i, n] of doc.nodes.entries())
-        if (n.type === 'motion_matching')
+      for (const [i, n] of doc.nodes.entries()) {
+        if (n.type === 'motion_matching') {
           add(n.params?.sourcePath, `/nodes/${i}/params/sourcePath`, 'motionSource', { nodeId: n.id });
+        } else if (n.type === 'state_machine' && Array.isArray(n.params?.states)) {
+          for (const [j, s] of n.params.states.entries()) {
+            add(s?.clipPath, `/nodes/${i}/params/states/${j}/clipPath`, 'animation', { nodeId: n.id });
+          }
+        }
+      }
     } else if (suffix.endsWith('.dmm.json')) {
       for (const k of ['schemaPath', 'normalizationSetPath']) add(doc[k], `/${k}`, 'database');
       for (const [i, a] of doc.assets.entries()) add(a.animPath, `/assets/${i}/animPath`, 'animation');

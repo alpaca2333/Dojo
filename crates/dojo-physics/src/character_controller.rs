@@ -41,6 +41,16 @@ pub struct CharacterControllerConfig {
     pub run_speed: f32,
     pub jump_speed: f32,
     pub turn_speed: f32,
+    /// Horizontal acceleration (m/s^2) in kinematic CMC mode (UE `MaxAcceleration * 0.01`).
+    pub acceleration: f32,
+    /// Horizontal braking deceleration (m/s^2) in kinematic CMC mode (UE `BrakingDecelerationWalking * 0.01`).
+    pub deceleration: f32,
+    /// Ground friction redirecting velocity toward input direction (UE `GroundFriction`).
+    pub ground_friction: f32,
+    /// Separate braking friction applied during deceleration (UE `BrakingFriction * BrakingFrictionFactor`).
+    pub braking_friction: f32,
+    /// Fixed constant yaw turn rate (deg/s, UE `RotationRate.Yaw`). When `<= 0.0`, uses exponential `turn_speed` slerp.
+    pub turn_rate_deg: f32,
 }
 
 impl Default for CharacterControllerConfig {
@@ -52,6 +62,11 @@ impl Default for CharacterControllerConfig {
             run_speed: 4.4,
             jump_speed: 6.6,
             turn_speed: 12.0,
+            acceleration: 6.8,
+            deceleration: 17.5,
+            ground_friction: 5.0,
+            braking_friction: 0.8,
+            turn_rate_deg: 0.0,
         }
     }
 }
@@ -76,6 +91,11 @@ pub struct CharacterController {
     pub run_speed: f32,
     pub jump_speed: f32,
     pub turn_speed: f32,
+    pub acceleration: f32,
+    pub deceleration: f32,
+    pub ground_friction: f32,
+    pub braking_friction: f32,
+    pub turn_rate_deg: f32,
 
     vertical_velocity: f32,
     capsule_bottom_y: f32,
@@ -154,6 +174,11 @@ impl CharacterController {
             run_speed: config.run_speed,
             jump_speed: config.jump_speed,
             turn_speed: config.turn_speed,
+            acceleration: if config.acceleration > 0.0 { config.acceleration } else { 6.8 },
+            deceleration: if config.deceleration > 0.0 { config.deceleration } else { 17.5 },
+            ground_friction: config.ground_friction.max(0.0),
+            braking_friction: config.braking_friction.max(0.0),
+            turn_rate_deg: config.turn_rate_deg,
             vertical_velocity: 0.0,
             capsule_bottom_y: TARGET_FLOOR_DIST,
             kinematic_horiz_vel: Vec3::ZERO,
@@ -242,15 +267,32 @@ impl CharacterController {
                 }
                 self.quaternion = self.quaternion.slerp(tq, slerp_factor).normalize();
             } else {
-                let eff_turn = turn_speed_override.unwrap_or(self.turn_speed);
-                if input_len > 0.01 && !lock_steering && eff_turn > 0.0 {
+                if input_len > 0.01 && !lock_steering {
                     let target_yaw = move_input_dir.x.atan2(move_input_dir.z);
-                    let mut tq = Quat::from_axis_angle(Vec3::Y, target_yaw);
-                    let slerp_factor = 1.0 - (-eff_turn * dt).exp();
-                    if self.quaternion.dot(tq) < 0.0 {
-                        tq = -tq;
+                    if self.turn_rate_deg > 0.0 && turn_speed_override.is_none() {
+                        let fwd = self.quaternion * Vec3::Z;
+                        let cur_yaw = fwd.x.atan2(fwd.z);
+                        let mut diff = target_yaw - cur_yaw;
+                        while diff > std::f32::consts::PI {
+                            diff -= std::f32::consts::TAU;
+                        }
+                        while diff < -std::f32::consts::PI {
+                            diff += std::f32::consts::TAU;
+                        }
+                        let max_step = self.turn_rate_deg.to_radians() * dt;
+                        let next_yaw = cur_yaw + diff.clamp(-max_step, max_step);
+                        self.quaternion = Quat::from_axis_angle(Vec3::Y, next_yaw);
+                    } else {
+                        let eff_turn = turn_speed_override.unwrap_or(self.turn_speed);
+                        if eff_turn > 0.0 {
+                            let mut tq = Quat::from_axis_angle(Vec3::Y, target_yaw);
+                            let slerp_factor = 1.0 - (-eff_turn * dt).exp();
+                            if self.quaternion.dot(tq) < 0.0 {
+                                tq = -tq;
+                            }
+                            self.quaternion = self.quaternion.slerp(tq, slerp_factor).normalize();
+                        }
                     }
-                    self.quaternion = self.quaternion.slerp(tq, slerp_factor).normalize();
                 }
             }
 
@@ -305,41 +347,48 @@ impl CharacterController {
         input_len: f32,
         target_speed: f32,
     ) {
+        // 1:1 UE UCharacterMovementComponent::CalcVelocity + ApplyVelocityBraking
         if input_len > 0.01 {
             let cur_spd = self.kinematic_horiz_vel.x.hypot(self.kinematic_horiz_vel.z);
             let dir_x = move_input_dir.x / input_len;
             let dir_z = move_input_dir.z / input_len;
-            let ground_friction = 5.0;
-            let accel = 6.8 * input_len;
-            let fric = (dt * ground_friction).min(1.0);
+            let fric = (dt * self.ground_friction).min(1.0);
             self.kinematic_horiz_vel.x -= (self.kinematic_horiz_vel.x - dir_x * cur_spd) * fric;
             self.kinematic_horiz_vel.z -= (self.kinematic_horiz_vel.z - dir_z * cur_spd) * fric;
+            let accel = self.acceleration * input_len;
             self.kinematic_horiz_vel.x += dir_x * accel * dt;
             self.kinematic_horiz_vel.z += dir_z * accel * dt;
             let next_len = self.kinematic_horiz_vel.x.hypot(self.kinematic_horiz_vel.z);
-            if next_len > target_speed {
-                let s = target_speed / next_len;
+            let max_spd = target_speed * input_len;
+            if next_len > max_spd && next_len > 1e-5 {
+                let s = max_spd / next_len;
                 self.kinematic_horiz_vel.x *= s;
                 self.kinematic_horiz_vel.z *= s;
             }
+            self.kinematic_horiz_vel.y = 0.0;
             return;
         }
 
-        let cur_spd = self.kinematic_horiz_vel.x.hypot(self.kinematic_horiz_vel.z);
-        if cur_spd > 0.01 {
-            let braking_decel = 17.5;
-            let braking_friction = 0.8;
+        const MAX_BRAKING_SUBSTEP: f32 = 1.0 / 33.0;
+        let mut remaining = dt;
+        while remaining > 1e-6 {
+            let step = remaining.min(MAX_BRAKING_SUBSTEP);
+            remaining -= step;
+            let cur_spd = self.kinematic_horiz_vel.x.hypot(self.kinematic_horiz_vel.z);
+            if cur_spd <= 0.01 {
+                self.kinematic_horiz_vel = Vec3::ZERO;
+                break;
+            }
             let prev_x = self.kinematic_horiz_vel.x;
             let prev_z = self.kinematic_horiz_vel.z;
-            let rev_x = (-braking_decel * prev_x) / cur_spd;
-            let rev_z = (-braking_decel * prev_z) / cur_spd;
-            self.kinematic_horiz_vel.x += (-braking_friction * prev_x + rev_x) * dt;
-            self.kinematic_horiz_vel.z += (-braking_friction * prev_z + rev_z) * dt;
+            let rev_x = (-self.deceleration * prev_x) / cur_spd;
+            let rev_z = (-self.deceleration * prev_z) / cur_spd;
+            self.kinematic_horiz_vel.x += (-self.braking_friction * prev_x + rev_x) * step;
+            self.kinematic_horiz_vel.z += (-self.braking_friction * prev_z + rev_z) * step;
             if self.kinematic_horiz_vel.x * prev_x + self.kinematic_horiz_vel.z * prev_z <= 0.0 {
                 self.kinematic_horiz_vel = Vec3::ZERO;
+                break;
             }
-        } else {
-            self.kinematic_horiz_vel = Vec3::ZERO;
         }
     }
 

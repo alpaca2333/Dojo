@@ -337,7 +337,7 @@ pub enum FootLockRuntimeState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct FootLockParams {
     pub mode: FootLockMode,
     pub signal_source: FootLockSignalSource,
@@ -459,6 +459,7 @@ pub struct FootLockLegState {
     active_weight: f32,
     blocked_until_uncontact: bool,
     prev_fk_pivot_world_pos: Vec3,
+    prev_fk_pivot_comp_pos: Vec3,
     has_prev_fk_pivot: bool,
     pub lock_alpha: f32,
 }
@@ -480,6 +481,7 @@ impl Default for FootLockLegState {
             active_weight: 0.0,
             blocked_until_uncontact: false,
             prev_fk_pivot_world_pos: Vec3::ZERO,
+            prev_fk_pivot_comp_pos: Vec3::ZERO,
             has_prev_fk_pivot: false,
             lock_alpha: 0.0,
         }
@@ -657,25 +659,45 @@ impl FootLockState {
         let fk_foot_world_quat = (ctx.char_world_quat * fk_foot_comp_quat).normalize();
 
         let use_ball_pivot = p.mode == FootLockMode::PivotBall && ball_idx.is_some();
-        let (fk_ball_comp_pos, fk_ball_world_pos, fk_pivot_world_pos) =
+        let (fk_ball_comp_pos, fk_ball_world_pos, fk_pivot_comp_pos, fk_pivot_world_pos) =
             if let (true, Some(bi)) = (use_ball_pivot, ball_idx) {
                 let bcp = pose.component_position(bi);
                 let bwp = char_world_mat.transform_point3(bcp);
-                (bcp, bwp, bwp)
+                (bcp, bwp, bcp, bwp)
             } else {
-                (fk_foot_comp_pos, fk_foot_world_pos, fk_foot_world_pos)
+                (
+                    fk_foot_comp_pos,
+                    fk_foot_world_pos,
+                    fk_foot_comp_pos,
+                    fk_foot_world_pos,
+                )
             };
 
         target.fk_foot_world_pos = fk_foot_world_pos;
         target.fk_pivot_world_pos = fk_pivot_world_pos;
 
+        // Kinematic foot speed: when the clip carries authored root motion (e.g. baked RM clips
+        // driven by `kinematic_cmc` or steered RM where capsule velocity diverges from clip speed),
+        // measure the pivot speed in the clip's own root-motion frame so speed mismatch does not
+        // mask planted stances. For in-place / idle clips (zero RM delta), use world-space speed.
         let mut fk_pivot_speed_xz = 0.0_f32;
         if leg.has_prev_fk_pivot && dt > 1e-5 {
-            let vx = (fk_pivot_world_pos.x - leg.prev_fk_pivot_world_pos.x) / dt;
-            let vz = (fk_pivot_world_pos.z - leg.prev_fk_pivot_world_pos.z) / dt;
-            fk_pivot_speed_xz = vx.hypot(vz);
+            let rm_pos = pose.root_motion_delta.delta_pos;
+            let rm_rot = pose.root_motion_delta.delta_rot;
+            let has_authored_rm =
+                rm_pos.length_squared() > 1e-8 || (1.0 - rm_rot.w.abs()) > 1e-6;
+            if has_authored_rm {
+                let authored_curr = rm_pos + rm_rot * fk_pivot_comp_pos;
+                let authored_delta = authored_curr - leg.prev_fk_pivot_comp_pos;
+                fk_pivot_speed_xz = authored_delta.x.hypot(authored_delta.z) / dt;
+            } else {
+                let vx = (fk_pivot_world_pos.x - leg.prev_fk_pivot_world_pos.x) / dt;
+                let vz = (fk_pivot_world_pos.z - leg.prev_fk_pivot_world_pos.z) / dt;
+                fk_pivot_speed_xz = vx.hypot(vz);
+            }
         }
         leg.prev_fk_pivot_world_pos = fk_pivot_world_pos;
+        leg.prev_fk_pivot_comp_pos = fk_pivot_comp_pos;
         leg.has_prev_fk_pivot = true;
 
         let curve_disabled = disable_val.map(|v| v >= 0.5).unwrap_or(false);
@@ -705,15 +727,16 @@ impl FootLockState {
                     sig >= lock_thresh && near_ground_for_entry
                 }
         } else {
-            let foot_height = (fk_foot_comp_pos.y - ctx.sole_height).max(0.0);
             let speed_thresh = p.kinematic_speed_threshold.max(0.05);
             let height_thresh = p.kinematic_height_threshold.max(0.02);
             let wl = !curve_disabled
                 && ctx.is_grounded
                 && if leg.state == FootLockRuntimeState::Locked {
-                    foot_height <= height_thresh * 1.65 && fk_pivot_speed_xz <= speed_thresh * 1.9
+                    pivot_height_above_ground <= height_thresh * 1.65
+                        && fk_pivot_speed_xz <= speed_thresh * 1.9
                 } else {
-                    foot_height <= height_thresh && fk_pivot_speed_xz <= speed_thresh
+                    pivot_height_above_ground <= height_thresh
+                        && fk_pivot_speed_xz <= speed_thresh
                 };
             target.contact_value = if wl { 1.0 } else { 0.0 };
             target.used_curve = false;
@@ -966,7 +989,7 @@ impl FootLockState {
 // ===========================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct GroundFootIkParams {
     pub ray_start_offset: f32,
     pub ray_length: f32,
@@ -1214,7 +1237,7 @@ impl GroundFootIkState {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct LegIkSolverParams {
     pub soft_extension_start: f32,
     pub max_extension_ratio: f32,

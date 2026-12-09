@@ -34,6 +34,7 @@ pub struct DebugFlagsPatch {
     pub show_sockets: Option<bool>,
     pub show_capsule: Option<bool>,
     pub show_root_motion_trail: Option<bool>,
+    pub show_root_trajectory: Option<bool>,
     #[serde(rename = "showIKRays", alias = "showIkRays")]
     pub show_ik_rays: Option<bool>,
     pub show_foot_lock_debug: Option<bool>,
@@ -385,6 +386,13 @@ pub enum RuntimeEvent {
         loaded_bytes: u64,
         label: String,
     },
+    #[serde(rename_all = "camelCase")]
+    ModelLoadStatus {
+        pending: usize,
+        active_path: Option<String>,
+        failed_path: Option<String>,
+        error: Option<String>,
+    },
 }
 
 /// Fixed offsets into the 60Hz shared `Float32Array` telemetry buffer (`TelemetrySlot` in TS).
@@ -416,7 +424,7 @@ mod tests {
     #[test]
     fn debug_flags_accept_editor_acronyms_and_partial_updates() {
         let command = serde_json::from_str::<RuntimeCommand>(
-            r#"{"type":"SetDebugFlags","flags":{"showIKRays":true,"showMMTrajectory":false,"showMMPoseFeatures":false,"showMMChooserDebug":true}}"#,
+            r#"{"type":"SetDebugFlags","flags":{"showIKRays":true,"showMMTrajectory":false,"showMMPoseFeatures":false,"showMMChooserDebug":true,"showRootTrajectory":false}}"#,
         )
         .unwrap();
         let RuntimeCommand::SetDebugFlags { flags } = command else {
@@ -426,6 +434,7 @@ mod tests {
         assert_eq!(flags.show_mm_trajectory, Some(false));
         assert_eq!(flags.show_mm_pose_features, Some(false));
         assert_eq!(flags.show_mm_chooser_debug, Some(true));
+        assert_eq!(flags.show_root_trajectory, Some(false));
         assert_eq!(flags.show_capsule, None);
     }
 }

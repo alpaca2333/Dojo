@@ -38,6 +38,52 @@ pub struct ModelMeshMeta {
     pub receive_shadow: bool,
 }
 
+/// Marker attached to a `ModelMeshMeta` entity once its glTF scene descendants have been spawned
+/// and tagged with `RenderLayers` (or failed to load).
+#[derive(Component, Debug, Default)]
+pub struct ModelMeshReady;
+
+/// Retains strong `Handle<WorldAsset>` references for loaded glTF/GLB models across scene loads,
+/// Edit <-> PIE transitions, and preview tab switches so Bevy's `AssetServer` never drops and
+/// re-decodes already-loaded models (and their embedded PNG textures / GPU resources).
+#[derive(Resource, Default)]
+pub struct ModelAssetCache {
+    pub scenes: HashMap<String, Handle<WorldAsset>>,
+}
+
+impl ModelAssetCache {
+    pub fn normalize_key(raw_path: &str) -> String {
+        let mut s = raw_path.trim().replace('\\', "/");
+        while let Some(stripped) = s.strip_prefix("./") {
+            s = stripped.to_string();
+        }
+        s = s.trim_start_matches('/').to_string();
+        if let Some(stripped) = s.strip_prefix("assets/") {
+            s = stripped.to_string();
+        }
+        s
+    }
+
+    pub fn load_scene(&mut self, asset_server: &AssetServer, raw_path: &str) -> Handle<WorldAsset> {
+        let key = Self::normalize_key(raw_path);
+        if let Some(existing) = self.scenes.get(&key) {
+            return existing.clone();
+        }
+        let handle: Handle<WorldAsset> = asset_server.load(format!("{key}#Scene0"));
+        self.scenes.insert(key, handle.clone());
+        handle
+    }
+
+    pub fn invalidate(&mut self, raw_path: &str) {
+        let key = Self::normalize_key(raw_path);
+        if key.is_empty() {
+            self.scenes.clear();
+        } else {
+            self.scenes.remove(&key);
+        }
+    }
+}
+
 pub fn transform_from_doc(doc: &EntityTransformDoc) -> Transform {
     let translation = Vec3::from_array(doc.position);
     let rx = doc.rotation[0].to_radians();
@@ -430,6 +476,7 @@ fn spawn_lightning_showcase_pylons(
 pub fn spawn_resolved_scene(
     commands: &mut Commands,
     asset_server: &AssetServer,
+    model_cache: &mut ModelAssetCache,
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
     std_mats: &mut Assets<StandardMaterial>,
@@ -682,7 +729,7 @@ pub fn spawn_resolved_scene(
                                 "Dojo SceneSpawner [{domain_id}]: loading modelMesh '{}' on entity '{}'",
                                 scene_uri, ent_doc.id
                             );
-                            let scene_handle: Handle<WorldAsset> = asset_server.load(scene_uri);
+                            let scene_handle = model_cache.load_scene(asset_server, clean);
                             let model_child = commands
                                 .spawn((
                                     Name::new(format!("ModelMesh:{}", ent_doc.id)),
@@ -828,13 +875,13 @@ pub fn spawn_resolved_scene(
 /// in a single frame so skinned meshes immediately render in their exact Edit / PIE / Preview layer.
 pub fn propagate_render_layers_to_children(
     mut commands: Commands,
-    parents: Query<(&RenderLayers, &Children, Option<&ModelMeshMeta>)>,
+    parents: Query<(Entity, &RenderLayers, &Children, Option<&ModelMeshMeta>)>,
     all_children: Query<&Children>,
     without_layers: Query<Entity, Without<RenderLayers>>,
     meshes: Query<(), With<Mesh3d>>,
 ) {
     let mut stack: Vec<Entity> = Vec::new();
-    for (layers, children, model_meta) in &parents {
+    for (parent_ent, layers, children, model_meta) in &parents {
         let mut tagged_total = 0usize;
         let mut tagged_meshes = 0usize;
 
@@ -870,6 +917,7 @@ pub fn propagate_render_layers_to_children(
 
         if tagged_total > 0 {
             if let Some(meta) = model_meta {
+                commands.entity(parent_ent).insert(ModelMeshReady);
                 info!(
                     "Dojo glTF ready '{}': propagated RenderLayers to {} descendant node(s) ({} mesh(es))",
                     meta.asset_path, tagged_total, tagged_meshes

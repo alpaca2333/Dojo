@@ -8,7 +8,7 @@ use dojo_anim::MotionMatchingAssetCache;
 use dojo_render::{
     camera::spawn_dojo_camera_with_projection, create_metric_grid_texture,
     lfp_style::LfpStyleUniform, srgb_to_aces_pre_exposed_color, DojoOrbitCamera, LfpStyleExtension,
-    LfpStyleGlobalSettings, LfpStyleMaterial,
+    LfpStyleGlobalSettings, LfpStyleMaterial, ModelAssetCache, ModelMeshMeta,
 };
 use dojo_schema::{AnimationPreviewClipDoc, PreviewActorClipDoc};
 use dojo_vfx_sim::VfxDocument;
@@ -602,6 +602,7 @@ impl AssetPreviewWorld {
         &mut self,
         commands: &mut Commands,
         asset_server: &AssetServer,
+        model_cache: &mut ModelAssetCache,
         meshes: &mut Assets<Mesh>,
         lfp_mats: &mut Assets<LfpStyleMaterial>,
         lfp_global: &LfpStyleGlobalSettings,
@@ -701,11 +702,16 @@ impl AssetPreviewWorld {
 
         match mode {
             PreviewAssetMode::Model => {
-                let clean = asset_path.trim_start_matches('/');
-                let scene_handle: Handle<WorldAsset> = asset_server.load(format!("{clean}#Scene0"));
+                let clean = ModelAssetCache::normalize_key(&asset_path);
+                let scene_handle = model_cache.load_scene(asset_server, &clean);
                 let model_ent = commands
                     .spawn((
                         WorldAssetRoot(scene_handle),
+                        ModelMeshMeta {
+                            asset_path: clean,
+                            cast_shadow: true,
+                            receive_shadow: true,
+                        },
                         Transform::default(),
                         RenderLayers::layer(LAYER_PREVIEW_WORLD),
                     ))
@@ -839,6 +845,7 @@ impl AssetPreviewWorld {
         &mut self,
         commands: &mut Commands,
         asset_server: &AssetServer,
+        model_cache: &mut ModelAssetCache,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
         owner_id: &str,
@@ -863,6 +870,7 @@ impl AssetPreviewWorld {
         sess.skeletal_preview = Some(SkeletalPreview::new(
             commands,
             asset_server,
+            model_cache,
             meshes,
             materials,
             parent,

@@ -25,8 +25,8 @@
     "verify:native": "cargo run -p dojo-cli -- verify",
     "build:player": "cargo build -p dojo-player --release",
     "pack:native": "cargo run -p dojo-cli -- pack --entry scenes/Playground.dscene.json --out dist-native --name DojoGame",
-    "build:wasm": "wasm-pack build crates/dojo-web --target web --out-dir ../../src/engine/wasm/pkg --dev",
-    "build:wasm:release": "wasm-pack build crates/dojo-web --target web --out-dir ../../src/engine/wasm/pkg --release",
+    "build:wasm": "node tools/build_wasm.mjs --dev",
+    "build:wasm:release": "node tools/build_wasm.mjs --release",
     "mcp": "node tools/dojo-mcp-server.mjs"
   },
   "dependencies": {

@@ -112,6 +112,22 @@ fn collect_dependency_closure(
                                 asset_files.insert(ca.clone());
                                 if ca.ends_with(".dchooser.json") || ca.ends_with(".dmm.json") {
                                     collect_motion_asset_closure(assets_dir, &ca, &mut asset_files);
+                                } else if ca.ends_with(".dabp.json") {
+                                    if let Ok(raw) = std::fs::read_to_string(assets_dir.join(&ca)) {
+                                        if let Ok(bp_doc) =
+                                            serde_json::from_str::<dojo_anim::AnimBlueprintDoc>(
+                                                &raw,
+                                            )
+                                        {
+                                            for clip_rel in
+                                                dojo_anim::collect_blueprint_clip_paths(&bp_doc)
+                                            {
+                                                if assets_dir.join(&clip_rel).is_file() {
+                                                    asset_files.insert(clip_rel);
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

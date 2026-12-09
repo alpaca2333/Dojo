@@ -17,6 +17,7 @@ export interface PreviewDebugFlags {
   showJointAxes: boolean;
   showSockets: boolean;
   showRootMotionTrail: boolean;
+  showRootTrajectory?: boolean;
 }
 
 export interface PreviewCameraState {

@@ -6,7 +6,13 @@ mod diagnostics;
 #[cfg(target_arch = "wasm32")]
 mod web_app {
     use bevy::{
-        asset::{AssetMetaCheck, AssetPlugin},
+        asset::{
+            io::{
+                wasm::HttpWasmAssetReader, AssetReader, AssetReaderError, AssetSourceBuilder,
+                AssetSourceId, PathStream, Reader, VecReader,
+            },
+            AssetMetaCheck, AssetPlugin,
+        },
         prelude::*,
         window::WindowResolution,
         winit::{UpdateMode, WinitSettings},
@@ -15,14 +21,15 @@ mod web_app {
     use dojo_runtime::{
         hit_test_gizmo, AssetPreviewWorld, DojoRuntimeConfig, DojoRuntimePlugin, GizmoHitSnapshot,
         MotionAssetBank, PrefabDocCache, RuntimeCommandQueue, RuntimeEventQueue, RuntimeGizmoState,
-        TelemetryBuffer, VfxRenderSystemState, WebInputState,
+        RuntimeModelAssetCache, TelemetryBuffer, VfxRenderSystemState, WebInputState,
     };
     use dojo_schema::{
         RuntimeCommand, RuntimeEvent, SceneDocument, ViewportInputFrame, TELEMETRY_SLOT_COUNT,
     };
     use dojo_vfx_sim::VfxDocument;
     use std::cell::RefCell;
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::path::Path;
     use std::sync::Arc;
     use wasm_bindgen::prelude::*;
 
@@ -30,11 +37,14 @@ mod web_app {
         static INBOUND_COMMANDS: RefCell<VecDeque<RuntimeCommand>> = const { RefCell::new(VecDeque::new()) };
         static INBOUND_PREFABS: RefCell<HashMap<String, SceneDocument>> = RefCell::new(HashMap::new());
         static INBOUND_VFX: RefCell<HashMap<String, VfxDocument>> = RefCell::new(HashMap::new());
+        static PRELOADED_ASSETS: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
+        static LOADED_MODEL_KEYS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
         static INBOUND_DANIM: RefCell<Vec<(String, Arc<DanimClip>)>> = const { RefCell::new(Vec::new()) };
         static INBOUND_MM_CHOOSERS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
         static INBOUND_MM_DATABASES: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
         static INBOUND_MM_NORM_SETS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
         static INBOUND_MM_SCHEMAS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+        static INBOUND_ANIM_BLUEPRINTS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
         static INBOUND_MM_COMMITS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static INBOUND_INPUT: RefCell<Option<ViewportInputFrame>> = const { RefCell::new(None) };
         static OUTBOUND_EVENTS: RefCell<VecDeque<RuntimeEvent>> = const { RefCell::new(VecDeque::new()) };
@@ -56,6 +66,80 @@ mod web_app {
                 .map(|a| a.as_str().to_string())
                 .unwrap_or_default()
         })
+    }
+
+    fn normalize_preloaded_key(raw: &str) -> String {
+        RuntimeModelAssetCache::normalize_key(raw)
+    }
+
+    /// Preloads raw asset bytes (such as `.glb` models prefetched in parallel with WASM boot or
+    /// already read by JS editors) into an in-memory map consumed directly by Bevy's `AssetReader`.
+    #[wasm_bindgen]
+    pub fn dojo_wasm_preload_asset_bytes(rel_path: &str, bytes: &[u8]) {
+        let key = normalize_preloaded_key(rel_path);
+        if key.is_empty() || bytes.is_empty() {
+            return;
+        }
+        let already_loaded = LOADED_MODEL_KEYS.with(|cell| cell.borrow().contains(&key));
+        if already_loaded {
+            return;
+        }
+        PRELOADED_ASSETS.with(|cell| {
+            cell.borrow_mut().insert(key, bytes.to_vec());
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_evict_preloaded_asset(rel_path: &str) {
+        let key = normalize_preloaded_key(rel_path);
+        if key.is_empty() {
+            PRELOADED_ASSETS.with(|cell| cell.borrow_mut().clear());
+            LOADED_MODEL_KEYS.with(|cell| cell.borrow_mut().clear());
+        } else {
+            PRELOADED_ASSETS.with(|cell| {
+                cell.borrow_mut().remove(&key);
+            });
+            LOADED_MODEL_KEYS.with(|cell| {
+                cell.borrow_mut().remove(&key);
+            });
+        }
+    }
+
+    /// Custom Bevy `AssetReader` for WASM that serves JS-prefetched asset bytes from memory with
+    /// zero extra HTTP round-trips and falls back to `HttpWasmAssetReader` for all other assets.
+    struct PreloadedWasmAssetReader {
+        inner: HttpWasmAssetReader,
+    }
+
+    impl AssetReader for PreloadedWasmAssetReader {
+        async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+            let key = normalize_preloaded_key(&path.to_string_lossy());
+            if let Some(bytes) = PRELOADED_ASSETS.with(|cell| cell.borrow_mut().remove(&key)) {
+                let reader: Box<dyn Reader + 'a> = Box::new(VecReader::new(bytes));
+                return Ok(reader);
+            }
+            let inner = self.inner.read(path).await?;
+            let reader: Box<dyn Reader + 'a> = Box::new(inner);
+            Ok(reader)
+        }
+
+        async fn read_meta<'a>(
+            &'a self,
+            path: &'a Path,
+        ) -> Result<impl Reader + 'a, AssetReaderError> {
+            self.inner.read_meta(path).await
+        }
+
+        async fn read_directory<'a>(
+            &'a self,
+            path: &'a Path,
+        ) -> Result<Box<PathStream>, AssetReaderError> {
+            self.inner.read_directory(path).await
+        }
+
+        async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+            self.inner.is_directory(path).await
+        }
     }
 
     #[wasm_bindgen]
@@ -123,6 +207,15 @@ mod web_app {
     #[wasm_bindgen]
     pub fn dojo_wasm_register_mm_schema(rel_path: &str, json: &str) -> Result<(), JsValue> {
         INBOUND_MM_SCHEMAS.with(|cell| {
+            cell.borrow_mut()
+                .push((rel_path.to_string(), json.to_string()));
+        });
+        Ok(())
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_register_anim_blueprint(rel_path: &str, json: &str) -> Result<(), JsValue> {
+        INBOUND_ANIM_BLUEPRINTS.with(|cell| {
             cell.borrow_mut()
                 .push((rel_path.to_string(), json.to_string()));
         });
@@ -234,6 +327,17 @@ mod web_app {
         };
 
         let mut app = App::new();
+        // Register our preloaded-bytes reader BEFORE DefaultPlugins so AssetPlugin uses it as the
+        // default source while falling back transparently to HttpWasmAssetReader.
+        let reader_root = asset_root.clone();
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(move || {
+                Box::new(PreloadedWasmAssetReader {
+                    inner: HttpWasmAssetReader::new(&reader_root),
+                })
+            }),
+        );
         // DOM focus often belongs to React inputs. Keep Web redraws on requestAnimationFrame
         // instead of switching to Bevy's unfocused 60 Hz timer when the canvas blurs.
         app.insert_resource(WinitSettings {
@@ -340,6 +444,14 @@ mod web_app {
                 }
             }
         });
+        INBOUND_ANIM_BLUEPRINTS.with(|cell| {
+            let mut list = cell.borrow_mut();
+            for (rel, json) in list.drain(..) {
+                if let Err(e) = motion_bank.register_anim_blueprint_json(&rel, &json) {
+                    warn!("Dojo WASM register_anim_blueprint: {e}");
+                }
+            }
+        });
         INBOUND_DANIM.with(|cell| {
             let mut list = cell.borrow_mut();
             for (rel, clip) in list.drain(..) {
@@ -376,7 +488,22 @@ mod web_app {
         mut ev_queue: ResMut<RuntimeEventQueue>,
         telemetry: Res<TelemetryBuffer>,
         gizmo_state: Res<RuntimeGizmoState>,
+        asset_server: Res<AssetServer>,
+        model_cache: Res<RuntimeModelAssetCache>,
     ) {
+        if !model_cache.scenes.is_empty() {
+            LOADED_MODEL_KEYS.with(|cell| {
+                let mut set = cell.borrow_mut();
+                for (key, handle) in &model_cache.scenes {
+                    if !set.contains(key) && asset_server.is_loaded_with_dependencies(handle.id()) {
+                        set.insert(key.clone());
+                        PRELOADED_ASSETS.with(|pre| {
+                            pre.borrow_mut().remove(key);
+                        });
+                    }
+                }
+            });
+        }
         if !ev_queue.outgoing.is_empty() {
             OUTBOUND_EVENTS.with(|cell| {
                 let mut dst = cell.borrow_mut();

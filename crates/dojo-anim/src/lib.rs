@@ -12,6 +12,7 @@ pub mod ik;
 pub mod motion_matching;
 pub mod pose;
 pub mod skeleton;
+pub mod state_machine;
 pub mod steerer;
 pub mod trajectory;
 
@@ -29,7 +30,7 @@ pub use controller::{
     MotionMatchingDriveMode, MotionMatchingRuntimeOverrides, MotionMatchingTransitionLog,
     PoseHistory, PoseInertializer, PoseSearchCost, PoseSearchResult,
 };
-pub use danim::{DanimClip, DanimDocument, DanimError};
+pub use danim::{DanimClip, DanimDocument, DanimError, DanimSyncMarker, MarkerSyncPosition};
 pub use ik::{
     apply_leg_ik_pass, compute_dynamic_knee_pole, solve_soft_leg_ik, solve_two_bone_ik,
     FootIkTarget, FootLockChannel, FootLockEvalContext, FootLockLegState, FootLockMode,
@@ -56,6 +57,13 @@ pub use pose::{
     AnimNotifyRunner, AnimRootMotionDelta, FiredNotifyEvent, Pose,
 };
 pub use skeleton::{CompiledBinding, DojoBone, DojoSkeleton, SkeletonMatchReport};
+pub use state_machine::{
+    collect_blueprint_clip_paths, extract_blueprint_state_machine, normalize_anim_rel_path,
+    AnimBlueprintConnectionDef, AnimBlueprintDoc, AnimBlueprintNodeDef, AnimStateBlendMode,
+    AnimStateConditionDef, AnimStateConditionOp, AnimStateConditionVar, AnimStateDef,
+    AnimStateEvalContext, AnimStateMachineController, AnimStateStepInfo, AnimStateTransitionDef,
+    ResolvedBlueprintStateMachine, StateMachineNodeParams,
+};
 pub use steerer::{
     RootMotionSteerInput, RootMotionSteerOutput, RootMotionSteerer, RootMotionSteererConfig,
 };
@@ -992,5 +1000,267 @@ mod tests {
             );
         }
         assert_eq!(left_target.lock_state, FootLockRuntimeState::Free);
+    }
+
+    #[test]
+    fn schoolgirl_abp_kinematic_foot_lock_engages_across_cmc_locomotion_cycle() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let assets_dir = manifest_dir.join("../../assets");
+
+        // 1. Parse real SchoolGirl GLB bind skeleton (exact BFS order used at runtime)
+        let glb_bytes = std::fs::read(
+            assets_dir.join("models/SchoolGirl/SK_BP_LFPCharacter_LianQiShi_Merged.glb"),
+        )
+        .expect("read SchoolGirl GLB");
+        let json_len = u32::from_le_bytes(glb_bytes[12..16].try_into().unwrap()) as usize;
+        let gltf: serde_json::Value =
+            serde_json::from_slice(&glb_bytes[20..20 + json_len]).expect("parse GLB JSON");
+        let nodes = gltf["nodes"].as_array().expect("GLB nodes");
+        let root_node_idx = nodes
+            .iter()
+            .position(|n| {
+                n["name"]
+                    .as_str()
+                    .map(|s| s.eq_ignore_ascii_case("root"))
+                    .unwrap_or(false)
+            })
+            .expect("root node");
+
+        let mut bones = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back((root_node_idx, None::<usize>));
+        while let Some((ni, parent_idx)) = queue.pop_front() {
+            let n = &nodes[ni];
+            let name = n["name"].as_str().unwrap_or("bone").to_string();
+            let bp = n["translation"]
+                .as_array()
+                .map(|a| {
+                    Vec3::new(
+                        a[0].as_f64().unwrap() as f32,
+                        a[1].as_f64().unwrap() as f32,
+                        a[2].as_f64().unwrap() as f32,
+                    )
+                })
+                .unwrap_or(Vec3::ZERO);
+            let br = n["rotation"]
+                .as_array()
+                .map(|a| {
+                    Quat::from_xyzw(
+                        a[0].as_f64().unwrap() as f32,
+                        a[1].as_f64().unwrap() as f32,
+                        a[2].as_f64().unwrap() as f32,
+                        a[3].as_f64().unwrap() as f32,
+                    )
+                    .normalize()
+                })
+                .unwrap_or(Quat::IDENTITY);
+            let bs = n["scale"]
+                .as_array()
+                .map(|a| {
+                    Vec3::new(
+                        a[0].as_f64().unwrap() as f32,
+                        a[1].as_f64().unwrap() as f32,
+                        a[2].as_f64().unwrap() as f32,
+                    )
+                })
+                .unwrap_or(Vec3::ONE);
+            let my_idx = bones.len();
+            bones.push(DojoBone {
+                index: my_idx,
+                name,
+                parent_index: parent_idx,
+                bind_pos: bp,
+                bind_rot: br,
+                bind_scale: bs,
+            });
+            if let Some(children) = n["children"].as_array() {
+                for c in children {
+                    let ci = c.as_u64().unwrap() as usize;
+                    if nodes[ci]["name"].is_string() {
+                        queue.push_back((ci, Some(my_idx)));
+                    }
+                }
+            }
+        }
+        let skel = Arc::new(DojoSkeleton::new(bones));
+        let thigh_l = skel.find_bone_index("thigh_l").unwrap();
+        let calf_l = skel.find_bone_index("calf_l").unwrap();
+        let foot_l = skel.find_bone_index("foot_l").unwrap();
+        let ball_l = skel.find_bone_index("ball_l");
+        let thigh_r = skel.find_bone_index("thigh_r").unwrap();
+        let calf_r = skel.find_bone_index("calf_r").unwrap();
+        let foot_r = skel.find_bone_index("foot_r").unwrap();
+        let ball_r = skel.find_bone_index("ball_r");
+        let pelvis = skel.find_bone_index("pelvis");
+        assert!(ball_l.is_some() && ball_r.is_some());
+
+        // 2. Load real ABP_SchoolGirl_EmptyHand.dabp.json & all referenced SchoolGirl .danim clips
+        let bp_raw = std::fs::read_to_string(
+            assets_dir.join("motion/ABP_SchoolGirl_EmptyHand.dabp.json"),
+        )
+        .expect("read SchoolGirl ABP");
+        let bp_doc: AnimBlueprintDoc = serde_json::from_str(&bp_raw).expect("parse SchoolGirl ABP");
+        let resolved = extract_blueprint_state_machine(&bp_doc).expect("extract SM");
+        assert!(resolved.foot_lock_enabled);
+
+        let mut clips = HashMap::new();
+        for rel in collect_blueprint_clip_paths(&bp_doc) {
+            let bytes = std::fs::read(assets_dir.join(&rel))
+                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            let clip = DanimClip::decode(&bytes).unwrap_or_else(|e| panic!("decode {rel}: {e}"));
+            clips.insert(rel, Arc::new(clip));
+        }
+
+        let mut sm = AnimStateMachineController::new(
+            skel.clone(),
+            &resolved.state_machine,
+            &clips,
+            resolved.prefer_inertialization,
+        )
+        .expect("init SchoolGirl SM");
+        let mut foot_lock = FootLockState::with_params(resolved.foot_lock_params.clone());
+        let mut pose = Pose::new(skel.bone_count());
+        let mut left_target = FootIkTarget::default();
+        let mut right_target = FootIkTarget::default();
+
+        let dt = 1.0 / 60.0;
+        let mut char_pos = Vec3::ZERO;
+        let mut char_speed = 0.0_f32;
+
+        let mut locked_frames_by_state: HashMap<String, (usize, usize)> = HashMap::new();
+        let mut free_frames_sprint = (0usize, 0usize);
+        let mut max_ik_correction = 0.0_f32;
+
+        // Simulate full locomotion cycle matching Player_SchoolGirl kinematic_cmc physics:
+        // 0..20: FightIdle | 20..120: moving (Sprint_Start -> Sprint @ 6.0 m/s, accel=40.96)
+        // 120..220: stop (SprintStop -> Idle, decel=20.48)
+        for frame in 0..220 {
+            let moving = (20..120).contains(&frame);
+            if moving {
+                char_speed = (char_speed + 40.96 * dt).min(6.0);
+            } else {
+                char_speed = (char_speed - 20.48 * dt).max(0.0);
+            }
+            char_pos.z += char_speed * dt;
+
+            let sm_ctx = AnimStateEvalContext {
+                is_moving: moving,
+                is_grounded: true,
+                is_sprinting: moving,
+                is_crouching: false,
+                speed_2d: char_speed,
+                speed_y: 0.0,
+            };
+            let info = sm.update(dt, &sm_ctx, true, &mut pose);
+            left_target.reset_frame();
+            right_target.reset_frame();
+
+            foot_lock.evaluate(
+                &pose,
+                &FootLockEvalContext {
+                    dt,
+                    char_world_pos: char_pos,
+                    char_world_quat: Quat::IDENTITY,
+                    is_grounded: true,
+                    allow_foot_lock: true,
+                    did_teleport: frame == 0,
+                    sole_height: 0.08,
+                    foot_l,
+                    ball_l,
+                    foot_r,
+                    ball_r,
+                    left_contact_curve: None,
+                    right_contact_curve: None,
+                    left_disable_curve: None,
+                    right_disable_curve: None,
+                },
+                &mut left_target,
+                &mut right_target,
+            );
+
+            let entry = locked_frames_by_state
+                .entry(info.active_state_name.clone())
+                .or_insert((0, 0));
+            if left_target.lock_state == FootLockRuntimeState::Locked {
+                entry.0 += 1;
+            }
+            if right_target.lock_state == FootLockRuntimeState::Locked {
+                entry.1 += 1;
+            }
+            if info.active_state_name == "Sprint" {
+                if left_target.lock_state == FootLockRuntimeState::Free {
+                    free_frames_sprint.0 += 1;
+                }
+                if right_target.lock_state == FootLockRuntimeState::Free {
+                    free_frames_sprint.1 += 1;
+                }
+            }
+
+            if left_target.lock_state == FootLockRuntimeState::Locked {
+                max_ik_correction = max_ik_correction.max(left_target.offset_distance);
+            }
+            if right_target.lock_state == FootLockRuntimeState::Locked {
+                max_ik_correction = max_ik_correction.max(right_target.offset_distance);
+            }
+
+            let inv_char_mat = Mat4::from_translation(char_pos).inverse();
+            apply_leg_ik_pass(
+                &mut pose,
+                &skel,
+                pelvis,
+                0.0,
+                TwoBoneIkChain {
+                    upper_idx: thigh_l,
+                    mid_idx: calf_l,
+                    end_idx: foot_l,
+                },
+                TwoBoneIkChain {
+                    upper_idx: thigh_r,
+                    mid_idx: calf_r,
+                    end_idx: foot_r,
+                },
+                &mut left_target,
+                &mut right_target,
+                &inv_char_mat,
+                &resolved.leg_ik_params,
+            );
+        }
+
+        // Verify foot locking actively engages in EVERY locomotion state & releases cleanly during swing
+        let fight_idle = locked_frames_by_state.get("FightIdle").copied().unwrap_or((0, 0));
+        let sprint_start = locked_frames_by_state.get("Sprint_Start").copied().unwrap_or((0, 0));
+        let sprint = locked_frames_by_state.get("Sprint").copied().unwrap_or((0, 0));
+        let sprint_stop = locked_frames_by_state.get("SprintStop").copied().unwrap_or((0, 0));
+        let idle = locked_frames_by_state.get("Idle").copied().unwrap_or((0, 0));
+
+        assert!(
+            fight_idle.0 >= 15 && fight_idle.1 >= 15,
+            "FightIdle should lock both feet, got {fight_idle:?}"
+        );
+        assert!(
+            sprint_start.0 >= 4 || sprint_start.1 >= 4,
+            "Sprint_Start should lock stance foot even under kinematic_cmc speed divergence, got {sprint_start:?}"
+        );
+        assert!(
+            sprint.0 >= 8 && sprint.1 >= 8,
+            "Sprint should lock both left and right stance phases, got {sprint:?}"
+        );
+        assert!(
+            free_frames_sprint.0 >= 15 && free_frames_sprint.1 >= 15,
+            "Sprint swing phases must release cleanly to Free, got {free_frames_sprint:?}"
+        );
+        // At UE RateScale 1.4x, SprintStop runs ~40 frames (0.667s) before auto-transitioning to Idle
+        assert!(
+            sprint_stop.0 >= 18 && sprint_stop.1 >= 18,
+            "SprintStop should lock planted feet during braking, got {sprint_stop:?}"
+        );
+        assert!(
+            idle.0 >= 15 && idle.1 >= 15,
+            "Idle should lock both feet, got {idle:?}"
+        );
+        assert!(
+            max_ik_correction > 0.015,
+            "FootLock should produce measurable anti-slide correction (>1.5cm), got {max_ik_correction:.4}m"
+        );
     }
 }

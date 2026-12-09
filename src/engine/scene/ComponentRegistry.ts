@@ -302,6 +302,39 @@ export function ensureBuiltInComponentsRegistered(): void {
         step: 0.2,
         unit: 'm/s',
       }),
+      acceleration: prop.number(20.0, {
+        label: 'Acceleration',
+        min: 0,
+        max: 100,
+        step: 0.5,
+        unit: 'm/s²',
+      }),
+      deceleration: prop.number(20.0, {
+        label: 'Deceleration',
+        min: 0,
+        max: 100,
+        step: 0.5,
+        unit: 'm/s²',
+      }),
+      groundFriction: prop.number(8.0, {
+        label: 'Ground Friction',
+        min: 0,
+        max: 30,
+        step: 0.5,
+      }),
+      brakingFriction: prop.number(2.0, {
+        label: 'Braking Friction',
+        min: 0,
+        max: 30,
+        step: 0.2,
+      }),
+      turnRateDeg: prop.number(640, {
+        label: 'Turn Rate',
+        min: 0,
+        max: 1800,
+        step: 10,
+        unit: 'deg/s',
+      }),
     },
   });
 
@@ -324,6 +357,7 @@ export function ensureBuiltInComponentsRegistered(): void {
         'motion_matching',
         [
           { value: 'motion_matching', label: 'Motion Matching' },
+          { value: 'state_machine', label: 'State Machine (ABP)' },
           { value: 'locomotion', label: 'BlendSpace' },
           { value: 'manual_clip', label: 'Manual Clip' },
         ],

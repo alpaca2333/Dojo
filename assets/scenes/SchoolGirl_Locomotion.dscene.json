@@ -1,0 +1,247 @@
+{
+  "version": 1,
+  "kind": "scene",
+  "name": "SchoolGirl_Locomotion",
+  "entities": [
+    {
+      "id": "sun_light",
+      "name": "Sun Key Light",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          12,
+          20,
+          -10
+        ],
+        "rotation": [
+          -52,
+          34,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "light",
+          "enabled": true,
+          "props": {
+            "lightType": "directional",
+            "color": "#fff2de",
+            "intensity": 2.2,
+            "castShadow": true,
+            "shadowRange": 24,
+            "groundColor": "#455b82"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sky_fill_light",
+      "name": "Hemisphere Fill Light",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          0,
+          12,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "light",
+          "enabled": true,
+          "props": {
+            "lightType": "hemisphere",
+            "color": "#c9e0ff",
+            "groundColor": "#5f6876",
+            "intensity": 0.75,
+            "castShadow": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "gym_floor",
+      "name": "Metric Grid Floor",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          0,
+          -0.25,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "metricGrid",
+            "size": [
+              60,
+              0.5,
+              60
+            ],
+            "color": "#8b939e",
+            "roughness": 0.72,
+            "metalness": 0.04,
+            "castShadow": false,
+            "receiveShadow": true,
+            "gridDivisions": 60,
+            "majorDivisions": 12
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              60,
+              0.5,
+              60
+            ],
+            "friction": 0.9
+          }
+        }
+      ],
+      "tags": [
+        "ground"
+      ]
+    },
+    {
+      "id": "player_spawn",
+      "name": "Player SchoolGirl",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": "prefabs/Player_SchoolGirl.dprefab.json"
+    },
+    {
+      "id": "slope_ramp",
+      "name": "Locomotion Slope",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          0,
+          0.35,
+          6.5
+        ],
+        "rotation": [
+          -14,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              4.5,
+              0.3,
+              4.0
+            ],
+            "color": "#64748b",
+            "roughness": 0.75,
+            "metalness": 0.05,
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              4.5,
+              0.3,
+              4.0
+            ],
+            "friction": 0.9
+          }
+        }
+      ],
+      "tags": [
+        "ground"
+      ]
+    }
+  ],
+  "worldSettings": {
+    "gravity": -18,
+    "ambientColor": "#b8c7dc",
+    "ambientIntensity": 0.55,
+    "backgroundColor": "#1c2432",
+    "fogEnabled": true,
+    "fogColor": "#1c2432",
+    "fogNear": 24,
+    "fogFar": 95
+  }
+}

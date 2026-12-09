@@ -10,8 +10,10 @@ use bevy::{
     prelude::*,
     world_serialization::{WorldInstance, WorldInstanceSpawner},
 };
-use dojo_anim::{CompiledBinding, DanimClip, DojoBone, DojoSkeleton, Pose};
-use dojo_render::DebugDrawBuffer;
+use dojo_anim::{
+    danim::DanimChannelDef, CompiledBinding, DanimClip, DojoBone, DojoSkeleton, Pose,
+};
+use dojo_render::{DebugDrawBuffer, ModelAssetCache, ModelMeshMeta, PreviewDebugDrawBuffer};
 use dojo_schema::{
     parse_hex_color_srgb, AnimationPreviewClipDoc, PreviewActorClipDoc, ViewportTargetKind,
     TELEMETRY_ACTIVE_CLIP_DURATION, TELEMETRY_ACTIVE_CLIP_TIME,
@@ -26,6 +28,9 @@ use std::{
 const NEW_RIGS_PER_FRAME: usize = 12;
 const RETAINED_RIGS: usize = 16;
 const TRAJECTORY_SEGMENTS: usize = 32;
+const ROOT_TRAJECTORY_EPSILON_Y: f32 = 0.004;
+const ROOT_MARKER_AXIS_LEN: f32 = 0.24;
+const ROOT_MOTION_EPSILON_SQ: f32 = 1e-6;
 
 #[derive(Asset, TypePath)]
 pub(crate) struct PreviewClip(DanimClip);
@@ -301,10 +306,106 @@ fn sample_time(doc: &PreviewActorClipDoc, cursor: f32) -> f32 {
     (doc.first_sample_time + cursor).min(doc.last_sample_time)
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RootFrameSample {
+    pos: Vec3,
+    rot: Quat,
+}
+
+/// Precomputed per-frame root trajectory for the active Animation Editor clip.
+/// Built once on clip load or when root-motion settings change; zero per-frame allocations.
+#[derive(Debug, Default)]
+struct RootTrajectoryCache {
+    clip_id: Option<AssetId<PreviewClip>>,
+    extract_root: bool,
+    axes: [bool; 3],
+    /// True when the displayed character stays at origin and the trajectory slides through it.
+    in_place_sliding: bool,
+    start_root: (Vec3, Quat),
+    frames: Vec<RootFrameSample>,
+    has_motion: bool,
+    max_abs_y: f32,
+}
+
+fn safe_normalize_quat(q: Quat) -> Quat {
+    let len_sq = q.length_squared();
+    if len_sq > 1e-8 && len_sq.is_finite() {
+        q / len_sq.sqrt()
+    } else {
+        Quat::IDENTITY
+    }
+}
+
+fn clip_animates_root_track(clip: &DanimClip) -> bool {
+    let Some(ti) = clip.root_track_index else {
+        return false;
+    };
+    let track = &clip.doc.tracks[ti];
+    matches!(track.pos, DanimChannelDef::Sampled { .. })
+        || matches!(track.rot, DanimChannelDef::Sampled { .. })
+}
+
+impl RootTrajectoryCache {
+    fn ensure_built(
+        &mut self,
+        clip_id: AssetId<PreviewClip>,
+        clip: &DanimClip,
+        extract_root: bool,
+        axes: [bool; 3],
+    ) {
+        if self.clip_id == Some(clip_id)
+            && self.extract_root == extract_root
+            && self.axes == axes
+        {
+            return;
+        }
+        let frame_count = clip.frame_count().max(1);
+        let start_root = clip.sample_root_frame(0);
+        let in_place_sliding = if extract_root {
+            !(axes[0] || axes[1] || axes[2])
+        } else {
+            !clip_animates_root_track(clip)
+        };
+
+        self.frames.clear();
+        self.frames.reserve(frame_count.saturating_sub(self.frames.capacity()));
+
+        let mut origin_pos = None;
+        let mut max_disp_sq = 0.0_f32;
+        let mut max_abs_y = 0.0_f32;
+        for frame in 0..frame_count {
+            let raw = clip.sample_root_frame(frame);
+            let tf = if extract_root && !in_place_sliding {
+                mask_animation_root(relative_root(start_root, raw), axes)
+            } else if in_place_sliding {
+                relative_root(start_root, raw)
+            } else {
+                Transform::from_translation(raw.0).with_rotation(safe_normalize_quat(raw.1))
+            };
+            let first = *origin_pos.get_or_insert(tf.translation);
+            max_disp_sq = max_disp_sq.max(tf.translation.distance_squared(first));
+            max_abs_y = max_abs_y.max(tf.translation.y.abs());
+            self.frames.push(RootFrameSample {
+                pos: tf.translation,
+                rot: tf.rotation,
+            });
+        }
+
+        self.clip_id = Some(clip_id);
+        self.extract_root = extract_root;
+        self.axes = axes;
+        self.in_place_sliding = in_place_sliding;
+        self.start_root = start_root;
+        self.has_motion = max_disp_sq > ROOT_MOTION_EPSILON_SQ;
+        self.max_abs_y = max_abs_y;
+    }
+}
+
 struct AnimationPlayback {
     doc: AnimationPreviewClipDoc,
     hitbox_joints: Option<Vec<Option<usize>>>,
     socket_joints: Option<Vec<Option<usize>>>,
+    root_trajectory: RootTrajectoryCache,
 }
 
 pub(crate) struct SkeletalPreview {
@@ -325,9 +426,11 @@ impl SkeletalPreview {
         self.model_path.as_deref() == model_path && self.root_bone == root_bone
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         commands: &mut Commands,
         server: &AssetServer,
+        model_cache: &mut ModelAssetCache,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
         parent: Entity,
@@ -343,9 +446,15 @@ impl SkeletalPreview {
             .id();
         commands.entity(parent).add_child(idle);
         let model = if let Some(path) = model_path.as_deref() {
-            let scene = server.load(format!("{}#Scene0", path.trim_start_matches('/')));
+            let clean = ModelAssetCache::normalize_key(path);
+            let scene = model_cache.load_scene(server, &clean);
             commands.entity(idle).insert((
                 WorldAssetRoot(scene.clone()),
+                ModelMeshMeta {
+                    asset_path: clean,
+                    cast_shadow: true,
+                    receive_shadow: true,
+                },
                 RenderLayers::layer(LAYER_PREVIEW_WORLD),
             ));
             PreviewModel::Gltf(scene)
@@ -408,10 +517,16 @@ impl SkeletalPreview {
                 })
                 .unwrap_or_default();
             self.set_actors(commands, server, actors);
+            let prev_trajectory = self
+                .animation
+                .take()
+                .map(|anim| anim.root_trajectory)
+                .unwrap_or_default();
             self.animation = clip.map(|doc| AnimationPlayback {
                 doc,
                 hitbox_joints: None,
                 socket_joints: None,
+                root_trajectory: prev_trajectory,
             });
         }
         duration(&self.actors)
@@ -626,6 +741,172 @@ fn draw_animation_debug(
     }
 }
 
+fn draw_root_trajectory(
+    cache: &RootTrajectoryCache,
+    clip: &DanimClip,
+    time: f32,
+    placement: Transform,
+    debug: &mut DebugDrawBuffer,
+) {
+    let count = cache.frames.len();
+    if count == 0 {
+        return;
+    }
+    let last = count - 1;
+    let (raw_f0, raw_f1, alpha) = clip.sample_frame_alpha(time);
+    let f0 = raw_f0.min(last);
+    let f1 = raw_f1.min(last);
+
+    let (cur_cache_pos, cur_cache_rot) = if cache.extract_root && !cache.in_place_sliding {
+        (placement.translation, safe_normalize_quat(placement.rotation))
+    } else if cache.in_place_sliding {
+        let tf = relative_root(cache.start_root, clip.sample_root_transform(time));
+        (tf.translation, safe_normalize_quat(tf.rotation))
+    } else {
+        let (pos, rot) = clip.sample_root_transform(time);
+        (pos, safe_normalize_quat(rot))
+    };
+
+    let (origin_offset, basis_rot, cur_world_pos, cur_world_rot) = if cache.in_place_sliding {
+        (
+            -cur_cache_pos,
+            safe_normalize_quat(cur_cache_rot.inverse()),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+        )
+    } else {
+        (Vec3::ZERO, Quat::IDENTITY, cur_cache_pos, cur_cache_rot)
+    };
+
+    let to_world = |p: Vec3| -> Vec3 { basis_rot * (p + origin_offset) };
+    let lift = |p: Vec3| -> Vec3 { p + Vec3::Y * ROOT_TRAJECTORY_EPSILON_Y };
+    let to_rot = |r: Quat| -> Quat { safe_normalize_quat(basis_rot * r) };
+
+    let past_line_color = Color::srgb(0.98, 0.68, 0.20);
+    let future_line_color = Color::srgb(0.32, 0.76, 1.0);
+    let past_tick_color = Color::srgb(1.0, 0.80, 0.36);
+    let future_tick_color = Color::srgb(0.56, 0.86, 1.0);
+    let shadow_line_color = Color::srgb(0.30, 0.36, 0.46);
+    let start_color = Color::srgb(0.24, 0.90, 0.48);
+    let end_color = Color::srgb(0.98, 0.36, 0.38);
+    let current_ring_color = Color::srgb(1.0, 0.93, 0.32);
+    let current_inner_color = Color::srgb(1.0, 0.98, 0.78);
+    let drop_line_color = Color::srgb(0.95, 0.85, 0.45);
+    let forward_axis_color = Color::srgb(0.28, 0.56, 0.98);
+
+    let cur_lifted = lift(cur_world_pos);
+
+    if cache.has_motion && count >= 2 {
+        // Optional ground projection shadow when the root trajectory has vertical elevation.
+        if cache.max_abs_y > 0.02 {
+            for i in 0..last {
+                let a = to_world(cache.frames[i].pos);
+                let b = to_world(cache.frames[i + 1].pos);
+                debug.line(
+                    Vec3::new(a.x, ROOT_TRAJECTORY_EPSILON_Y, a.z),
+                    Vec3::new(b.x, ROOT_TRAJECTORY_EPSILON_Y, b.z),
+                    shadow_line_color,
+                );
+            }
+        }
+
+        // Full root trajectory polyline split into Past (traversed) vs Future (remaining).
+        for i in 0..f0 {
+            let a = lift(to_world(cache.frames[i].pos));
+            let b = lift(to_world(cache.frames[i + 1].pos));
+            debug.line(a, b, past_line_color);
+        }
+        if f0 < last {
+            let p_f0 = lift(to_world(cache.frames[f0].pos));
+            let p_f1 = lift(to_world(cache.frames[f1].pos));
+            if alpha > 1e-4 {
+                debug.line(p_f0, cur_lifted, past_line_color);
+            }
+            if (1.0 - alpha) > 1e-4 {
+                debug.line(cur_lifted, p_f1, future_line_color);
+            }
+            for i in f1..last {
+                let a = lift(to_world(cache.frames[i].pos));
+                let b = lift(to_world(cache.frames[i + 1].pos));
+                debug.line(a, b, future_line_color);
+            }
+        }
+
+        // Per-frame sample ticks & pins to reveal speed / acceleration spacing at a glance.
+        let major_step = if count > 120 { 10 } else { 5 };
+        for i in 0..count {
+            let p = lift(to_world(cache.frames[i].pos));
+            let prev_p = to_world(cache.frames[i.saturating_sub(1)].pos);
+            let next_p = to_world(cache.frames[(i + 1).min(last)].pos);
+            let tangent_xz = Vec3::new(next_p.x - prev_p.x, 0.0, next_p.z - prev_p.z);
+            let tangent = tangent_xz.try_normalize().unwrap_or_else(|| {
+                let fwd = to_rot(cache.frames[i].rot) * Vec3::Z;
+                Vec3::new(fwd.x, 0.0, fwd.z)
+                    .try_normalize()
+                    .unwrap_or(Vec3::Z)
+            });
+            let side = Vec3::new(-tangent.z, 0.0, tangent.x);
+            let is_past = i < f0 || (i == f0 && (alpha > 1e-4 || f0 == last));
+            let tick_color = if is_past {
+                past_tick_color
+            } else {
+                future_tick_color
+            };
+            let is_major = i % major_step == 0;
+            let half_w = if is_major { 0.036 } else { 0.020 };
+            let pin_h = if is_major { 0.018 } else { 0.010 };
+            debug.line(p - side * half_w, p + side * half_w, tick_color);
+            debug.line(p, p + Vec3::Y * pin_h, tick_color);
+        }
+
+        // Start marker (frame 0): emerald ring + initial heading tick.
+        let p_start = lift(to_world(cache.frames[0].pos));
+        let r_start = to_rot(cache.frames[0].rot);
+        debug.ring_xz(p_start, 0.075, 14, start_color);
+        debug.line(p_start, p_start + r_start * Vec3::Z * 0.14, start_color);
+
+        // End marker (last frame): coral-red horizontal diamond + inner cross.
+        let p_end = lift(to_world(cache.frames[last].pos));
+        let d = 0.085;
+        let px = p_end + Vec3::X * d;
+        let nx = p_end - Vec3::X * d;
+        let pz = p_end + Vec3::Z * d;
+        let nz = p_end - Vec3::Z * d;
+        debug.line(px, pz, end_color);
+        debug.line(pz, nx, end_color);
+        debug.line(nx, nz, end_color);
+        debug.line(nz, px, end_color);
+        debug.line(p_end - Vec3::X * 0.045, p_end + Vec3::X * 0.045, end_color);
+        debug.line(p_end - Vec3::Z * 0.045, p_end + Vec3::Z * 0.045, end_color);
+    }
+
+    // Current frame live Root Position & Orientation (always drawn, including stationary clips).
+    debug.ring_xz(cur_lifted, 0.16, 20, current_ring_color);
+    let rx = cur_world_rot * Vec3::X * 0.068;
+    let rz = cur_world_rot * Vec3::Z * 0.068;
+    debug.line(cur_lifted + rx, cur_lifted + rz, current_inner_color);
+    debug.line(cur_lifted + rz, cur_lifted - rx, current_inner_color);
+    debug.line(cur_lifted - rx, cur_lifted - rz, current_inner_color);
+    debug.line(cur_lifted - rz, cur_lifted + rx, current_inner_color);
+    debug.wire_sphere(cur_lifted, 0.022, 8, current_inner_color);
+
+    // RGB local coordinate axes (X=Red, Y=Green, Z=Blue) + forward (+Z) arrowhead.
+    debug.axes(cur_lifted, cur_world_rot, ROOT_MARKER_AXIS_LEN);
+    let z_dir = cur_world_rot * Vec3::Z;
+    let x_dir = cur_world_rot * Vec3::X;
+    let z_tip = cur_lifted + z_dir * ROOT_MARKER_AXIS_LEN;
+    let head_base = z_tip - z_dir * 0.055;
+    debug.line(z_tip, head_base + x_dir * 0.032, forward_axis_color);
+    debug.line(z_tip, head_base - x_dir * 0.032, forward_axis_color);
+
+    // Vertical drop line to ground plane when the root is elevated.
+    if cur_world_pos.y.abs() > 0.015 {
+        let ground_pt = Vec3::new(cur_world_pos.x, ROOT_TRAJECTORY_EPSILON_Y, cur_world_pos.z);
+        debug.line(cur_lifted, ground_pt, drop_line_color);
+        debug.ring_xz(ground_pt, 0.10, 14, drop_line_color);
+    }
+}
+
 pub(crate) fn step_skeletal_preview(
     mut commands: Commands,
     time: Res<Time>,
@@ -637,7 +918,7 @@ pub(crate) fn step_skeletal_preview(
     spawner: Res<WorldInstanceSpawner>,
     mut queries: PreviewRigQueries,
     mut telemetry: ResMut<TelemetryBuffer>,
-    mut debug: ResMut<DebugDrawBuffer>,
+    mut debug: ResMut<PreviewDebugDrawBuffer>,
 ) {
     if active.target != ViewportTargetKind::Preview
         || world.active_owner_id.as_deref() != Some(&active.id)
@@ -691,7 +972,8 @@ pub(crate) fn step_skeletal_preview(
             continue;
         };
         let t = sample_time(&actor.doc, session.time_sec);
-        let show_trajectory = preview.animation.is_none() && flags.show_mm_trajectory;
+        let show_psdb_trajectory = preview.animation.is_none() && flags.show_mm_trajectory;
+        let show_root_trajectory = preview.animation.is_some() && flags.show_root_trajectory;
         let show_debug = preview.animation.as_ref().is_some_and(|anim| {
             flags.show_skeleton
                 || flags.show_joint_axes
@@ -705,7 +987,9 @@ pub(crate) fn step_skeletal_preview(
         if extract_root {
             actor.prepare_root(clip, animation.is_none());
         }
-        if slot.placement_time != Some(t) && (flags.show_mesh || show_trajectory || show_debug) {
+        if slot.placement_time != Some(t)
+            && (flags.show_mesh || show_psdb_trajectory || show_root_trajectory || show_debug)
+        {
             slot.placement = if extract_root {
                 let relative =
                     relative_root(actor.start_root.unwrap(), clip.sample_root_transform(t));
@@ -744,24 +1028,39 @@ pub(crate) fn step_skeletal_preview(
             });
             slot.visible = flags.show_mesh;
         }
-        if let Some(animation) = animation.filter(|_| show_debug) {
-            draw_animation_debug(
-                animation,
-                rig,
-                slot.placement,
-                flags.as_ref(),
-                t,
-                &mut debug,
-            );
+        if let Some(animation) = animation {
+            if show_debug {
+                draw_animation_debug(
+                    animation,
+                    rig,
+                    slot.placement,
+                    flags.as_ref(),
+                    t,
+                    &mut debug.0,
+                );
+            }
+            if show_root_trajectory {
+                let axes = animation.doc.root_motion_axes;
+                animation
+                    .root_trajectory
+                    .ensure_built(actor.clip.id(), clip, extract_root, axes);
+                draw_root_trajectory(
+                    &animation.root_trajectory,
+                    clip,
+                    t,
+                    slot.placement,
+                    &mut debug.0,
+                );
+            }
         }
-        if show_trajectory {
+        if show_psdb_trajectory {
             let offset = Vec3::Y * 0.025;
             for pair in actor.trajectory.windows(2) {
-                debug.line(pair[0] + offset, pair[1] + offset, actor.color);
+                debug.0.line(pair[0] + offset, pair[1] + offset, actor.color);
             }
             let pos = slot.placement.translation + offset;
-            debug.ring_xz(pos, 0.24, 14, actor.color);
-            debug.line(
+            debug.0.ring_xz(pos, 0.24, 14, actor.color);
+            debug.0.line(
                 pos,
                 pos + slot.placement.rotation * Vec3::Z * 0.45,
                 actor.color,
@@ -860,15 +1159,17 @@ mod tests {
         .init_asset_loader::<PreviewClipLoader>()
         .init_resource::<RuntimeDebugFlags>()
         .init_resource::<TelemetryBuffer>()
-        .init_resource::<DebugDrawBuffer>()
+        .init_resource::<PreviewDebugDrawBuffer>()
         .add_systems(Update, step_skeletal_preview);
         let world = app.world_mut();
         let parent = world.spawn((Transform::IDENTITY, Visibility::Visible)).id();
         let asset_server = world.resource::<AssetServer>().clone();
         let mut commands = world.commands();
+        let mut model_cache = ModelAssetCache::default();
         let mut preview = SkeletalPreview::new(
             &mut commands,
             &asset_server,
+            &mut model_cache,
             &mut Assets::default(),
             &mut Assets::default(),
             parent,
@@ -968,5 +1269,73 @@ mod tests {
             world.resource::<TelemetryBuffer>().slots[TELEMETRY_ACTIVE_CLIP_DURATION],
             0.5
         );
+    }
+
+    #[test]
+    fn animation_root_trajectory_caches_frames_and_handles_all_modes_without_nan() {
+        let walk = DanimClip::decode(WALK_BYTES).unwrap();
+        let idle = DanimClip::decode(include_bytes!(
+            "../../../assets/animations/locomotion/MM_Idle.danim"
+        ))
+        .unwrap();
+        let walk_id = AssetId::<PreviewClip>::invalid();
+
+        // 1. World-space root motion mode: trajectory starts at origin and current marker matches placement.
+        let mut cache = RootTrajectoryCache::default();
+        cache.ensure_built(walk_id, &walk, true, [true, false, true]);
+        assert_eq!(cache.frames.len(), walk.frame_count());
+        assert!(cache.has_motion);
+        assert!(!cache.in_place_sliding);
+        assert!(cache.frames[0].pos.abs_diff_eq(Vec3::ZERO, 1e-5));
+
+        let mid_t = walk.duration() * 0.5;
+        let start = walk.sample_root_frame(0);
+        let mid_placement = mask_animation_root(
+            relative_root(start, walk.sample_root_transform(mid_t)),
+            [true, false, true],
+        );
+        let mut draw = DebugDrawBuffer::default();
+        draw_root_trajectory(&cache, &walk, mid_t, mid_placement, &mut draw);
+        assert!(!draw.lines().is_empty());
+        assert!(draw
+            .lines()
+            .iter()
+            .all(|seg| seg.start.is_finite() && seg.end.is_finite()));
+        // Verify the live current-frame axes start right at the character's masked root position (+epsilon).
+        let expected_cur = mid_placement.translation + Vec3::Y * ROOT_TRAJECTORY_EPSILON_Y;
+        assert!(draw
+            .lines()
+            .iter()
+            .any(|seg| seg.start.abs_diff_eq(expected_cur, 1e-4)));
+
+        // 2. In-place root-locked mode (all axes disabled): current marker stays at origin while
+        // past/future trajectory slides through origin.
+        cache.ensure_built(walk_id, &walk, true, [false, false, false]);
+        assert!(cache.in_place_sliding);
+        assert!(cache.has_motion);
+        draw.clear();
+        draw_root_trajectory(&cache, &walk, mid_t, Transform::IDENTITY, &mut draw);
+        assert!(!draw.lines().is_empty());
+        let expected_origin = Vec3::Y * ROOT_TRAJECTORY_EPSILON_Y;
+        assert!(draw
+            .lines()
+            .iter()
+            .any(|seg| seg.start.abs_diff_eq(expected_origin, 1e-4)));
+        assert!(draw
+            .lines()
+            .iter()
+            .all(|seg| seg.start.is_finite() && seg.end.is_finite()));
+
+        // 3. Stationary / Idle clip: no degenerate trajectory polyline, still draws live root + axes.
+        let mut idle_cache = RootTrajectoryCache::default();
+        idle_cache.ensure_built(walk_id, &idle, false, [true, false, true]);
+        assert!(!idle_cache.has_motion);
+        draw.clear();
+        draw_root_trajectory(&idle_cache, &idle, 0.2, Transform::IDENTITY, &mut draw);
+        assert!(!draw.lines().is_empty());
+        assert!(draw
+            .lines()
+            .iter()
+            .all(|seg| seg.start.is_finite() && seg.end.is_finite()));
     }
 }

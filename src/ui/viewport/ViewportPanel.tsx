@@ -265,6 +265,23 @@ export function ViewportPanel({
       ];
     }
 
+    if (mode === 'anim_editor') {
+      return [
+        common,
+        {
+          title: 'Animation',
+          items: [
+            {
+              id: 'rootTrajectory',
+              label: 'Root Trajectory',
+              checked: snap.debugFlags.showRootTrajectory,
+              onSelect: () => toggle('showRootTrajectory'),
+            },
+          ],
+        },
+      ];
+    }
+
     return [common];
   }, [engine, snap.debugFlags, mode]);
 

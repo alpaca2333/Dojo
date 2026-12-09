@@ -277,6 +277,9 @@ export class DojoAssetManager {
   }
   private readonly changeListeners = new Set<(event: AssetChangeEvent) => void>();
   private readonly prefabCache = new Map<string, SceneDocument>();
+  private prefabsLoaded = false;
+  private preloadPrefabsInFlight: Promise<void> | null = null;
+  private listAssetsInFlight: Promise<AssetCatalog> | null = null;
   private eventSource: EventSource | null = null;
   private hasConnectedOnce = false;
   private lastRevision = -1;
@@ -310,7 +313,10 @@ export class DojoAssetManager {
 
   private finishRename(result: AssetRenameResult | null): void {
     try {
-      if (result) this.prefabCache.clear();
+      if (result) {
+        this.prefabCache.clear();
+        this.prefabsLoaded = false;
+      }
       this.renameParticipant?.finish(result);
     } finally {
       this.renameInProgress = false;
@@ -341,6 +347,22 @@ export class DojoAssetManager {
 
   private emitAssetChange(event: AssetChangeEvent): void {
     if (this.renameInProgress) { this.deferredAssetChange = true; return; }
+    if (
+      event.paths.length === 0 ||
+      event.paths.some((p) => p.toLowerCase().endsWith('.dprefab.json'))
+    ) {
+      this.prefabsLoaded = false;
+      if (event.paths.length === 0) {
+        this.prefabCache.clear();
+      } else {
+        for (const p of event.paths) {
+          if (p.toLowerCase().endsWith('.dprefab.json')) {
+            const clean = p.replace(/\\/g, '/').replace(/^\/+/, '');
+            this.prefabCache.delete(clean);
+          }
+        }
+      }
+    }
     for (const listener of Array.from(this.changeListeners)) {
       try {
         listener(event);
@@ -439,11 +461,24 @@ export class DojoAssetManager {
   }
 
   public async listAssets(): Promise<AssetCatalog> {
-    const res = await fetch(assetApiUrl('__dojo_assets/list'), { cache: 'no-store' });
-    if (!res.ok) {
-      throw new Error(`Failed to list assets (${res.status})`);
+    if (this.listAssetsInFlight) {
+      return this.listAssetsInFlight;
     }
-    return (await res.json()) as AssetCatalog;
+    const req = (async () => {
+      const res = await fetch(assetApiUrl('__dojo_assets/list'), { cache: 'no-store' });
+      if (!res.ok) {
+        throw new Error(`Failed to list assets (${res.status})`);
+      }
+      return (await res.json()) as AssetCatalog;
+    })();
+    this.listAssetsInFlight = req;
+    try {
+      return await req;
+    } finally {
+      if (this.listAssetsInFlight === req) {
+        this.listAssetsInFlight = null;
+      }
+    }
   }
 
   public async readFileArrayBuffer(
@@ -1847,26 +1882,114 @@ export class DojoAssetManager {
     return this.prefabCache.get(clean) ?? null;
   };
 
-  public async preloadAllPrefabs(signal?: AbortSignal): Promise<void> {
-    const catalog = await this.listAssets();
-    const prefabs = catalog.entries.filter((e) => e.kind === 'prefab');
-    await runWithConcurrency(
-      prefabs,
-      METADATA_FETCH_CONCURRENCY,
-      async (entry) => {
-        try {
-          const doc = await this.loadSceneDoc(entry.path, signal);
-          this.prefabCache.set(entry.path, doc);
-        } catch (err) {
-          if (signal?.aborted || isAbortError(err)) return;
-          const { message, stack } = describeConsoleError(err);
-          dojoConsole.warn('assets', 'DojoAssetManager', `Could not preload prefab "${entry.path}": ${message}`, {
-            code: 'PREFAB_PRELOAD_FAILED', assetPath: entry.path, stack,
-          });
+  public async preloadAllPrefabs(
+    signal?: AbortSignal,
+    force = false,
+  ): Promise<void> {
+    if (this.prefabsLoaded && !force) {
+      return;
+    }
+    if (this.preloadPrefabsInFlight && !force) {
+      await this.preloadPrefabsInFlight;
+      return;
+    }
+    const run = (async () => {
+      const catalog = await this.listAssets();
+      const prefabs = catalog.entries.filter((e) => e.kind === 'prefab');
+      await runWithConcurrency(
+        prefabs,
+        METADATA_FETCH_CONCURRENCY,
+        async (entry) => {
+          try {
+            const doc = await this.loadSceneDoc(entry.path, signal);
+            this.prefabCache.set(entry.path, doc);
+          } catch (err) {
+            if (signal?.aborted || isAbortError(err)) return;
+            const { message, stack } = describeConsoleError(err);
+            dojoConsole.warn('assets', 'DojoAssetManager', `Could not preload prefab "${entry.path}": ${message}`, {
+              code: 'PREFAB_PRELOAD_FAILED', assetPath: entry.path, stack,
+            });
+          }
+        },
+        signal,
+      );
+      if (!signal?.aborted) {
+        this.prefabsLoaded = true;
+      }
+    })();
+    this.preloadPrefabsInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.preloadPrefabsInFlight === run) {
+        this.preloadPrefabsInFlight = null;
+      }
+    }
+  }
+
+  /**
+   * Recursively loads only the `.dprefab.json` files referenced by `doc` that are not already in
+   * `prefabCache`, avoiding a full `/__dojo_assets/list` scan when opening or reloading a scene.
+   */
+  public async loadReferencedPrefabs(
+    doc: SceneDocument,
+    signal?: AbortSignal,
+  ): Promise<Array<{ path: string; doc: SceneDocument }>> {
+    const collected = new Map<string, SceneDocument>();
+    const visited = new Set<string>();
+
+    const walk = async (current: SceneDocument): Promise<void> => {
+      const toFetch: string[] = [];
+      const cachedDocs: SceneDocument[] = [];
+      for (const ent of current.entities) {
+        const raw = ent.prefab;
+        if (!raw) continue;
+        const clean = raw.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!clean || visited.has(clean)) continue;
+        visited.add(clean);
+        const cached = this.prefabCache.get(clean);
+        if (cached) {
+          collected.set(clean, cached);
+          cachedDocs.push(cached);
+        } else {
+          toFetch.push(clean);
         }
-      },
-      signal,
-    );
+      }
+
+      const fetchedDocs: SceneDocument[] = [];
+      if (toFetch.length > 0) {
+        await Promise.all(
+          toFetch.map(async (prefabPath) => {
+            try {
+              const loaded = await this.loadSceneDoc(prefabPath, signal);
+              this.prefabCache.set(prefabPath, loaded);
+              collected.set(prefabPath, loaded);
+              fetchedDocs.push(loaded);
+            } catch (err) {
+              if (signal?.aborted || isAbortError(err)) return;
+              const { message, stack } = describeConsoleError(err);
+              dojoConsole.warn(
+                'assets',
+                'DojoAssetManager',
+                `Could not load referenced prefab "${prefabPath}": ${message}`,
+                { code: 'PREFAB_LOAD_FAILED', assetPath: prefabPath, stack },
+              );
+            }
+          }),
+        );
+      }
+
+      const nextDocs = [...cachedDocs, ...fetchedDocs];
+      if (nextDocs.length > 0) {
+        await Promise.all(nextDocs.map((childDoc) => walk(childDoc)));
+      }
+    };
+
+    await walk(doc);
+    return Array.from(collected.entries()).map(([path, prefabDoc]) => ({
+      path,
+      doc: prefabDoc,
+    }));
   }
 
   public async loadSceneDoc(

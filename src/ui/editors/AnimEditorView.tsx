@@ -56,6 +56,7 @@ import {
 } from '../inspector';
 import {
   IconActivity,
+  IconCompass,
   IconCube,
   IconFilm,
   IconFolder,
@@ -93,7 +94,35 @@ function AnimationViewport({ engine }: { engine: DojoEngine }) {
     a.debugFlags === b.debugFlags && a.lfpStyle === b.lfpStyle &&
     a.playState === b.playState && a.activeSceneSessionId === b.activeSceneSessionId,
   );
-  return <ViewportPanel engine={engine} snap={current ?? engine.getSnapshot()} mode="anim_editor" />;
+  const snap = current ?? engine.getSnapshot();
+  const showRootTrajectory = snap.debugFlags.showRootTrajectory;
+  const toggleRootTrajectory = useCallback(() => {
+    engine.setDebugFlags({ showRootTrajectory: !showRootTrajectory });
+  }, [engine, showRootTrajectory]);
+  const rootTrajectoryControl = useMemo(
+    () => (
+      <RichTooltip simpleText="Toggle Root Trajectory & Live Root Position">
+        <button
+          type="button"
+          className={`dojo-viewport-pill-btn ${showRootTrajectory ? 'active' : ''}`}
+          aria-pressed={showRootTrajectory}
+          onClick={toggleRootTrajectory}
+        >
+          <IconCompass size={13} />
+          <span>Root Trajectory</span>
+        </button>
+      </RichTooltip>
+    ),
+    [showRootTrajectory, toggleRootTrajectory],
+  );
+  return (
+    <ViewportPanel
+      engine={engine}
+      snap={snap}
+      mode="anim_editor"
+      extraLeftControls={rootTrajectoryControl}
+    />
+  );
 }
 
 function AnimationNotifyStream({ engine }: { engine: DojoEngine }) {

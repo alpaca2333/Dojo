@@ -39,6 +39,7 @@ import {
   IconUnlock,
 } from '../icons/DojoIcons';
 import { useContextMenu } from '../primitives/ContextMenu';
+import { useDialog } from '../primitives/Dialog';
 import { PopoverMenu, PopoverMenuSection } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
 import { VirtualList } from '../primitives/VirtualList';
@@ -120,6 +121,7 @@ export function ScriptEditorView({
   const lastHandledNavSeqRef = useRef<number>(0);
 
   const { openContextMenu } = useContextMenu();
+  const dialog = useDialog();
 
   const catalogByPath = useMemo(() => {
     const map = new Map<string, AssetEntry>();
@@ -518,7 +520,14 @@ export function ScriptEditorView({
   }, [jumpRequest, onToast]);
 
   const handleCreateNewScript = useCallback(async () => {
-    const raw = window.prompt('New Script Name (e.g. DoorController):', 'NewScript');
+    const raw = await dialog.prompt({
+      title: 'New Script',
+      label: 'Script Name (e.g. DoorController)',
+      defaultValue: 'NewScript',
+      suffix: '.ts',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim() ? null : 'Script name cannot be empty.'),
+    });
     if (!raw || !raw.trim()) return;
     try {
       const relPath = await dojoAssetManager.createScriptAsset('scripts', raw.trim());
@@ -531,16 +540,19 @@ export function ScriptEditorView({
         'error',
       );
     }
-  }, [onCatalogRefresh, openScriptFile, onToast]);
+  }, [dialog, onCatalogRefresh, openScriptFile, onToast]);
 
-  const handleCloseScriptFile = useCallback((path: string) => {
+  const handleCloseScriptFile = useCallback(async (path: string) => {
     const buf = buffersRef.current[path];
     const isBufDirty = Boolean(buf && !buf.loading && buf.source !== buf.savedSource);
-    if (
-      isBufDirty &&
-      !window.confirm(`"${getFileNameFromPath(path)}" has unsaved changes. Close anyway?`)
-    ) {
-      return;
+    if (isBufDirty) {
+      const confirmed = await dialog.confirm({
+        title: 'Unsaved Changes',
+        message: `"${getFileNameFromPath(path)}" has unsaved changes. Close anyway?`,
+        confirmLabel: 'Close Anyway',
+        danger: true,
+      });
+      if (!confirmed) return;
     }
     setOpenPaths((prev) => {
       const idx = prev.indexOf(path);
@@ -556,22 +568,23 @@ export function ScriptEditorView({
       delete copy[path];
       return copy;
     });
-  }, []);
+  }, [dialog]);
 
-  const handleCloseOtherScriptFiles = useCallback((keepPath: string) => {
+  const handleCloseOtherScriptFiles = useCallback(async (keepPath: string) => {
     const others = openPathsRef.current.filter((p) => p !== keepPath);
     if (others.length === 0) return;
     const dirtyOthers = others.filter((p) => {
       const b = buffersRef.current[p];
       return Boolean(b && !b.loading && b.source !== b.savedSource);
     });
-    if (
-      dirtyOthers.length > 0 &&
-      !window.confirm(
-        `${dirtyOthers.length} script(s) have unsaved changes. Close them anyway?`,
-      )
-    ) {
-      return;
+    if (dirtyOthers.length > 0) {
+      const confirmed = await dialog.confirm({
+        title: 'Unsaved Changes',
+        message: `${dirtyOthers.length} script(s) have unsaved changes. Close them anyway?`,
+        confirmLabel: 'Close Anyway',
+        danger: true,
+      });
+      if (!confirmed) return;
     }
     setOpenPaths([keepPath]);
     setActivePath(keepPath);
@@ -579,27 +592,28 @@ export function ScriptEditorView({
       const kept = prev[keepPath];
       return kept ? { [keepPath]: kept } : {};
     });
-  }, []);
+  }, [dialog]);
 
-  const handleCloseAllScriptFiles = useCallback(() => {
+  const handleCloseAllScriptFiles = useCallback(async () => {
     const opened = openPathsRef.current;
     if (opened.length === 0) return;
     const dirtyCount = opened.filter((p) => {
       const b = buffersRef.current[p];
       return Boolean(b && !b.loading && b.source !== b.savedSource);
     }).length;
-    if (
-      dirtyCount > 0 &&
-      !window.confirm(
-        `${dirtyCount} script(s) have unsaved changes. Close all scripts anyway?`,
-      )
-    ) {
-      return;
+    if (dirtyCount > 0) {
+      const confirmed = await dialog.confirm({
+        title: 'Unsaved Changes',
+        message: `${dirtyCount} script(s) have unsaved changes. Close all scripts anyway?`,
+        confirmLabel: 'Close All',
+        danger: true,
+      });
+      if (!confirmed) return;
     }
     setOpenPaths([]);
     setActivePath('');
     setBuffers({});
-  }, []);
+  }, [dialog]);
 
   const activeBuffer = activePath ? (buffers[activePath] ?? EMPTY_BUFFER) : null;
   const activeDirty = Boolean(

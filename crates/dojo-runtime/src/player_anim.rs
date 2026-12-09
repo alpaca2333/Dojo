@@ -22,14 +22,17 @@ use bevy::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
 use dojo_anim::extract_database_raw_features;
 use dojo_anim::{
-    apply_leg_ik_pass, collect_chooser_database_paths, compile_pose_search_schema, CompiledSchema,
-    DanimClip, DojoBone, DojoSkeleton, ExtractedDatabaseRawFeatures, FootIkTarget,
-    FootLockEvalContext, FootLockState, GroundFootIkEvalContext, GroundFootIkState, GroundProbeHit,
-    LegIkSolverParams, MotionGait, MotionMatchingController, MotionMatchingDebugSnapshot,
-    MotionMatchingQueryContext, MotionMovementMode, MotionMovementState, MotionStance, Pose,
-    PoseSearchChooserDoc, PoseSearchDatabaseDoc, PoseSearchIndex, PoseSearchNormalizationSetDoc,
-    PoseSearchSchemaDoc, ReadonlyMotionMatchingBundle, RootMotionSteerInput, RootMotionSteerer,
-    TwoBoneIkChain,
+    apply_leg_ik_pass, collect_blueprint_clip_paths, collect_chooser_database_paths,
+    compile_pose_search_schema, extract_blueprint_state_machine, AnimBlueprintDoc,
+    AnimStateEvalContext, AnimStateMachineController, CompiledSchema, DanimClip, DojoBone,
+    DojoSkeleton, ExtractedDatabaseRawFeatures, FootIkTarget, FootLockEvalContext, FootLockState,
+    GroundFootIkEvalContext, GroundFootIkState, GroundProbeHit, LegIkSolverParams, MotionGait,
+    MotionMatchingController, MotionMatchingDebugSnapshot, MotionMatchingDriveMode,
+    MotionMatchingInterruptMode, MotionMatchingQueryContext, MotionMatchingSourceKind,
+    MotionMovementMode, MotionMovementState, MotionStance, Pose, PoseSearchChooserDoc,
+    PoseSearchDatabaseDoc, PoseSearchIndex, PoseSearchMode, PoseSearchNormalizationSetDoc,
+    PoseSearchSchemaDoc, ReadonlyMotionMatchingBundle, ResolvedBlueprintStateMachine,
+    RootMotionSteerInput, RootMotionSteerer, TwoBoneIkChain,
 };
 #[cfg(target_arch = "wasm32")]
 use dojo_anim::{
@@ -95,7 +98,8 @@ pub fn normalize_motion_rel(p: &str) -> String {
     s.strip_prefix("assets/").unwrap_or(&s).to_string()
 }
 
-/// PIE motion source: an enabled character controller plus an enabled motion-matching pipeline.
+/// PIE animation source: an enabled character controller plus an enabled `animPipeline`
+/// (either a Motion Matching Chooser/Database or a State Machine AnimBlueprint `.dabp.json`).
 /// Scenes without either do not load a default library.
 pub fn extract_scene_motion_source(resolved: &[ResolvedEntityDoc]) -> Option<String> {
     let mut has_controller = false;
@@ -112,11 +116,33 @@ pub fn extract_scene_motion_source(resolved: &[ResolvedEntityDoc]) -> Option<Str
                 has_controller = true;
             } else if comp.kind == "animPipeline" && motion_asset.is_none() {
                 let mode = comp.prop_str("animMode").unwrap_or("");
+                if mode == "state_machine" {
+                    if let Some(bp) = comp
+                        .prop_str("blueprintAsset")
+                        .or_else(|| comp.prop_str("blueprint"))
+                    {
+                        let norm = normalize_motion_rel(bp);
+                        if !norm.is_empty() {
+                            motion_asset = Some(norm);
+                        }
+                    }
+                    continue;
+                }
                 if !mode.is_empty() && mode != "motion_matching" {
                     continue;
                 }
                 if let Some(p) = comp.prop_str("motionAsset") {
                     let norm = normalize_motion_rel(p);
+                    if !norm.is_empty() {
+                        motion_asset = Some(norm);
+                        continue;
+                    }
+                }
+                if let Some(bp) = comp
+                    .prop_str("blueprintAsset")
+                    .or_else(|| comp.prop_str("blueprint"))
+                {
+                    let norm = normalize_motion_rel(bp);
                     if !norm.is_empty() {
                         motion_asset = Some(norm);
                     }
@@ -180,6 +206,7 @@ pub struct MotionAssetBank {
     pub databases: HashMap<String, PoseSearchDatabaseDoc>,
     pub normalization_sets: HashMap<String, PoseSearchNormalizationSetDoc>,
     pub schemas: HashMap<String, PoseSearchSchemaDoc>,
+    pub blueprints: HashMap<String, AnimBlueprintDoc>,
     pub clips: HashMap<String, Arc<DanimClip>>,
     pub active_motion_source: Option<String>,
     /// Incremented ONLY when a full motion source finishes loading & indexing (prevents rebuild churn
@@ -226,6 +253,18 @@ impl MotionAssetBank {
         Ok(())
     }
 
+    pub fn register_anim_blueprint_json(
+        &mut self,
+        rel_path: &str,
+        json: &str,
+    ) -> Result<(), String> {
+        let key = normalize_motion_rel(rel_path);
+        let doc: AnimBlueprintDoc = serde_json::from_str(json)
+            .map_err(|e| format!("Failed parsing anim blueprint {key}: {e}"))?;
+        self.blueprints.insert(key, doc);
+        Ok(())
+    }
+
     pub fn register_danim_bytes(&mut self, rel_path: &str, bytes: &[u8]) -> Result<(), String> {
         let key = normalize_motion_rel(rel_path);
         let clip = DanimClip::decode(bytes).map_err(|e| format!("Failed decoding {key}: {e}"))?;
@@ -238,14 +277,20 @@ impl MotionAssetBank {
         self.clips.insert(key, clip);
     }
 
-    /// Commits a fully-uploaded motion source (`.dchooser.json` or `.dmm.json`) and schedules
-    /// index compilation (parallel on Native, time-sliced pose extraction on WASM).
+    /// Commits a fully-uploaded motion source (`.dchooser.json`, `.dmm.json`, or `.dabp.json`)
+    /// and schedules index compilation (or immediately commits a State Machine AnimBlueprint).
     pub fn commit_motion_source(&mut self, source_path: &str) {
         let norm = normalize_motion_rel(source_path);
         if norm.is_empty() {
             return;
         }
         self.active_motion_source = Some(norm.clone());
+        if norm.ends_with(".dabp.json") {
+            self.pending_build = None;
+            self.loaded_sources.insert(norm);
+            self.bundle_commit_seq = self.bundle_commit_seq.wrapping_add(1);
+            return;
+        }
         self.pending_build = Some(PendingMotionBuild {
             source_path: norm,
             phase: PendingBuildPhase::WaitingSkeleton { waited_frames: 0 },
@@ -257,6 +302,30 @@ impl MotionAssetBank {
             .contains(&normalize_motion_rel(source_path))
     }
 
+    pub fn invalidate_asset(&mut self, asset_path: &str) {
+        let norm = normalize_motion_rel(asset_path);
+        if norm.is_empty() {
+            return;
+        }
+        if norm.ends_with(".dabp.json") {
+            self.blueprints.remove(&norm);
+            self.loaded_sources.remove(&norm);
+        } else if norm.ends_with(".danim") {
+            self.clips.remove(&norm);
+            self.loaded_sources.clear();
+        } else if norm.ends_with(".dchooser.json")
+            || norm.ends_with(".dmm.json")
+            || norm.ends_with(".dnorm.json")
+            || norm.ends_with(".dschema.json")
+        {
+            self.choosers.remove(&norm);
+            self.databases.remove(&norm);
+            self.normalization_sets.remove(&norm);
+            self.schemas.remove(&norm);
+            self.loaded_sources.clear();
+        }
+    }
+
     /// Merges a bank produced on the PIE load thread. Keeps any skeleton already captured here.
     pub fn absorb_loaded(&mut self, mut other: MotionAssetBank) {
         self.choosers.extend(other.choosers.drain());
@@ -264,6 +333,7 @@ impl MotionAssetBank {
         self.normalization_sets
             .extend(other.normalization_sets.drain());
         self.schemas.extend(other.schemas.drain());
+        self.blueprints.extend(other.blueprints.drain());
         self.clips.extend(other.clips.drain());
         self.loaded_sources.extend(other.loaded_sources.drain());
         if other.active_motion_source.is_some() {
@@ -271,6 +341,9 @@ impl MotionAssetBank {
         }
         if other.pending_build.is_some() {
             self.pending_build = other.pending_build;
+        }
+        if other.bundle_commit_seq > 0 {
+            self.bundle_commit_seq = self.bundle_commit_seq.wrapping_add(1);
         }
     }
 
@@ -296,6 +369,35 @@ impl MotionAssetBank {
         read_bytes: &(dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync),
     ) -> Result<usize, String> {
         let source_norm = normalize_motion_rel(motion_source_path);
+        if source_norm.ends_with(".dabp.json") {
+            let raw = read_motion_text(read_bytes, &source_norm)
+                .map_err(|e| format!("Failed reading anim blueprint {source_norm}: {e}"))?;
+            let bp_doc: AnimBlueprintDoc = serde_json::from_str(&raw)
+                .map_err(|e| format!("Failed parsing anim blueprint {source_norm}: {e}"))?;
+            let clip_paths = collect_blueprint_clip_paths(&bp_doc);
+            let mut newly_decoded = 0usize;
+            for rel in &clip_paths {
+                if self.clips.contains_key(rel) {
+                    continue;
+                }
+                let bytes = read_bytes(rel)
+                    .map_err(|e| format!("Failed reading state machine clip {rel}: {e}"))?;
+                let clip = DanimClip::decode(&bytes)
+                    .map_err(|e| format!("Failed decoding state machine clip {rel}: {e}"))?;
+                self.clips.insert(rel.clone(), Arc::new(clip));
+                newly_decoded += 1;
+            }
+            self.blueprints.insert(source_norm.clone(), bp_doc);
+            info!(
+                "Dojo MotionAssetBank: loaded state machine blueprint '{}' ({} unique .danim clips)",
+                source_norm,
+                clip_paths.len(),
+            );
+            self.loaded_sources.insert(source_norm.clone());
+            self.commit_motion_source(&source_norm);
+            return Ok(newly_decoded);
+        }
+
         let mut db_paths_ordered: Vec<String> = Vec::new();
         let mut db_paths_seen: HashSet<String> = HashSet::new();
 
@@ -1247,18 +1349,25 @@ fn find_leg_bone_indices(skeleton: &DojoSkeleton) -> Option<LegBoneIndices> {
     })
 }
 
-/// Ephemeral per-PIE Motion Matching & Skeletal Animation controller (strictly inside `PieRuntimeState`).
+/// Ephemeral per-PIE Motion Matching / State Machine & Skeletal Animation controller
+/// (strictly inside `PieRuntimeState`).
 pub struct PlayerMotionMatchingRuntime {
     pub player_root_entity: Entity,
     pub walk_speed: f32,
     pub run_speed: f32,
     pub sprint_speed: f32,
+    pub desired_source_path: Option<String>,
+    pub extract_root_motion: bool,
+    pub enable_foot_ik: bool,
+    pub enable_foot_lock: bool,
 
     /// Pristine glTF bind skeleton + bone entities captured once for this PIE instance.
     captured_skeleton: Option<(Arc<DojoSkeleton>, Vec<Option<Entity>>)>,
     leg_bones: Option<LegBoneIndices>,
 
     controller: Option<MotionMatchingController>,
+    state_machine: Option<AnimStateMachineController>,
+    state_machine_cfg: Option<ResolvedBlueprintStateMachine>,
     bound_commit_seq: u64,
 
     steerer: RootMotionSteerer,
@@ -1293,14 +1402,43 @@ impl PlayerMotionMatchingRuntime {
         run_speed: f32,
         sprint_speed: f32,
     ) -> Self {
+        Self::with_pipeline(
+            player_root_entity,
+            walk_speed,
+            run_speed,
+            sprint_speed,
+            None,
+            true,
+            true,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_pipeline(
+        player_root_entity: Entity,
+        walk_speed: f32,
+        run_speed: f32,
+        sprint_speed: f32,
+        desired_source_path: Option<String>,
+        extract_root_motion: bool,
+        enable_foot_ik: bool,
+        enable_foot_lock: bool,
+    ) -> Self {
         Self {
             player_root_entity,
             walk_speed: walk_speed.max(0.5),
             run_speed: run_speed.max(1.5),
             sprint_speed: sprint_speed.max(run_speed.max(1.5)),
+            desired_source_path,
+            extract_root_motion,
+            enable_foot_ik,
+            enable_foot_lock,
             captured_skeleton: None,
             leg_bones: None,
             controller: None,
+            state_machine: None,
+            state_machine_cfg: None,
             bound_commit_seq: 0,
             steerer: RootMotionSteerer::new(),
             foot_lock: FootLockState::default(),
@@ -1352,16 +1490,57 @@ impl PlayerMotionMatchingRuntime {
             return;
         };
 
-        let needs_bind = self.controller.is_none()
+        let is_bound = self.controller.is_some() || self.state_machine.is_some();
+        let needs_bind = !is_bound
             || (asset_bank.bundle_commit_seq != 0
                 && self.bound_commit_seq != asset_bank.bundle_commit_seq);
         if !needs_bind {
             return;
         }
 
-        let Some(ref source_path) = asset_bank.active_motion_source else {
+        let source_path = self
+            .desired_source_path
+            .as_deref()
+            .or(asset_bank.active_motion_source.as_deref());
+        let Some(source_path) = source_path else {
             return;
         };
+
+        if source_path.ends_with(".dabp.json") {
+            let Some(bp_doc) = asset_bank.blueprints.get(source_path) else {
+                return;
+            };
+            let Some(resolved_sm) = extract_blueprint_state_machine(bp_doc) else {
+                return;
+            };
+            let Some(sm_ctrl) = AnimStateMachineController::new(
+                skel.clone(),
+                &resolved_sm.state_machine,
+                &asset_bank.clips,
+                resolved_sm.prefer_inertialization,
+            ) else {
+                return;
+            };
+            self.steerer.sync_world_velocity(cc.velocity);
+            self.foot_lock = FootLockState::with_params(resolved_sm.foot_lock_params.clone());
+            self.ground_ik = GroundFootIkState::with_params(resolved_sm.ground_ik_params.clone());
+            self.did_teleport = true;
+            self.controller = None;
+            self.state_machine = Some(sm_ctrl);
+            let state_count = resolved_sm.state_machine.states.len();
+            let tr_count = resolved_sm.state_machine.transitions.len();
+            self.state_machine_cfg = Some(resolved_sm);
+            self.feature_layouts.clear();
+            self.bound_commit_seq = asset_bank.bundle_commit_seq;
+            self.snapshot_emit_timer = 1.0;
+
+            info!(
+                "Dojo PIE PlayerMotionMatchingRuntime: bound State Machine '{}' ({} states, {} transitions)",
+                source_path, state_count, tr_count,
+            );
+            return;
+        }
+
         let Some(bundle) = mm_cache.0.get(source_path, &skel.signature) else {
             return;
         };
@@ -1371,6 +1550,8 @@ impl PlayerMotionMatchingRuntime {
         ctrl.reset_state(Some(cc.position), Some(cc.quaternion));
         self.steerer.sync_world_velocity(cc.velocity);
         self.did_teleport = true;
+        self.state_machine = None;
+        self.state_machine_cfg = None;
         self.controller = Some(ctrl);
         self.feature_layouts.clear();
         self.bound_commit_seq = asset_bank.bundle_commit_seq;
@@ -1394,9 +1575,6 @@ impl PlayerMotionMatchingRuntime {
         flags: &RuntimeDebugFlags,
         cc: &CharacterController,
     ) {
-        let Some(ctrl) = &self.controller else {
-            return;
-        };
         if flags.show_ik_rays {
             for probe in self.foot_probes.iter().flatten() {
                 probe.draw(draw);
@@ -1406,6 +1584,9 @@ impl PlayerMotionMatchingRuntime {
             draw_foot_lock(draw, &self.left_target);
             draw_foot_lock(draw, &self.right_target);
         }
+        let Some(ctrl) = &self.controller else {
+            return;
+        };
         if flags.show_mm_trajectory {
             draw_trajectory(draw, &ctrl.trajectory_predictor.trajectory);
         }
@@ -1520,6 +1701,330 @@ impl PlayerMotionMatchingRuntime {
                 MotionGait::Sprint => self.sprint_speed,
             }
         };
+
+        // State Machine AnimBlueprint driver path (two-phase: Pre-Physics SM -> Steerer/CC/Rapier -> Post-Physics FootLock + GroundIK + LegIK)
+        if self.state_machine.is_some() {
+            let speed_2d = cc.velocity.x.hypot(cc.velocity.z);
+            let sm_ctx = AnimStateEvalContext {
+                is_moving: has_move_input,
+                is_grounded: cc.is_grounded,
+                is_sprinting,
+                is_crouching: effective_crouching,
+                speed_2d,
+                speed_y: cc.vertical_speed(),
+            };
+
+            let (step_info, drive_mode, active_curves) = {
+                let sm = self.state_machine.as_mut().unwrap();
+                // Always lock visual root bone to bind pose when clips carry baked root motion:
+                // in steered RM mode we consume the extracted delta; in kinematic CMC mode the
+                // procedural CharacterController owns world displacement while animation plays in-place.
+                let strip_root_motion = self.extract_root_motion
+                    || sm.drive_mode == MotionMatchingDriveMode::KinematicCmc;
+                let info = sm.update(dt, &sm_ctx, strip_root_motion, &mut self.current_pose);
+                let t = info.active_clip_time;
+                let flp = &self.foot_lock.params;
+                let gip = &self.ground_ik.params;
+                let eval_curve = |clip: &DanimClip, name: &str| {
+                    let trimmed = name.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        clip.evaluate_curve_opt(trimmed, t)
+                    }
+                };
+                let curves = if let Some(clip) = sm.active_clip() {
+                    (
+                        eval_curve(clip, &flp.left_contact_curve),
+                        eval_curve(clip, &flp.right_contact_curve),
+                        eval_curve(clip, &flp.left_disable_curve),
+                        eval_curve(clip, &flp.right_disable_curve),
+                        eval_curve(clip, &gip.disable_pelvis_curve),
+                    )
+                } else {
+                    (None, None, None, None, None)
+                };
+                (info, sm.drive_mode, curves)
+            };
+
+            // Physics & CharacterController step
+            let use_steered_rm =
+                self.extract_root_motion && drive_mode != MotionMatchingDriveMode::KinematicCmc;
+            if use_steered_rm {
+                let steer_out = self.steerer.step(&RootMotionSteerInput {
+                    dt,
+                    raw_delta_pos: self.current_pose.root_motion_delta.delta_pos,
+                    raw_delta_rot: self.current_pose.root_motion_delta.delta_rot,
+                    char_quat: cc.quaternion,
+                    move_input_dir: move_dir_norm,
+                    is_grounded: cc.is_grounded,
+                    is_pivoting: false,
+                    did_jump: step_info.did_transition,
+                    jump_blend_time: step_info.last_transition_blend_time,
+                    target_max_speed,
+                    desired_facing_yaw,
+                });
+                cc.update(
+                    physics,
+                    dt,
+                    move_dir_norm,
+                    is_sprinting,
+                    input.jump_pressed,
+                    true,
+                    RootMotionDelta {
+                        delta_pos: self.current_pose.root_motion_delta.delta_pos,
+                        delta_rot: self.current_pose.root_motion_delta.delta_rot,
+                    },
+                    false,
+                    Some(target_max_speed),
+                    None,
+                    Some(CharacterControllerWorldMotionOverride {
+                        velocity_xz: steer_out.world_vel,
+                        facing_quat: steer_out.facing_quat,
+                    }),
+                    desired_facing_yaw,
+                );
+                self.steerer.sync_world_velocity(cc.velocity);
+            } else {
+                cc.update(
+                    physics,
+                    dt,
+                    move_dir_norm,
+                    is_sprinting,
+                    input.jump_pressed,
+                    false,
+                    RootMotionDelta::default(),
+                    false,
+                    Some(target_max_speed),
+                    None,
+                    None,
+                    desired_facing_yaw,
+                );
+            }
+            trigger_events.clear();
+            physics.step(dt, Some(trigger_events));
+
+            // Phase 2 (Post-Physics): FootLock -> GroundFootIK -> Soft-IK Leg Solver -> Write bone Transforms
+            let bp_fl = self
+                .state_machine_cfg
+                .as_ref()
+                .map(|c| c.foot_lock_enabled)
+                .unwrap_or(true);
+            let bp_gik = self
+                .state_machine_cfg
+                .as_ref()
+                .map(|c| c.ground_ik_enabled)
+                .unwrap_or(true);
+            let bp_lik = self
+                .state_machine_cfg
+                .as_ref()
+                .map(|c| c.leg_ik_enabled)
+                .unwrap_or(true);
+            let allow_foot_lock = self.enable_foot_lock && bp_fl;
+            let allow_foot_ik = self.enable_foot_ik && bp_gik;
+
+            if let (Some((ref skel, ref bone_entities)), Some(legs)) =
+                (&self.captured_skeleton, self.leg_bones)
+            {
+                self.left_target.reset_frame();
+                self.right_target.reset_frame();
+
+                let (contact_l, contact_r, disable_l, disable_r, disable_pelvis) = active_curves;
+                let did_tp = self.did_teleport;
+                self.did_teleport = false;
+
+                self.foot_lock.evaluate(
+                    &self.current_pose,
+                    &FootLockEvalContext {
+                        dt,
+                        char_world_pos: cc.position,
+                        char_world_quat: cc.quaternion,
+                        is_grounded: cc.is_grounded,
+                        allow_foot_lock,
+                        did_teleport: did_tp,
+                        sole_height: 0.08,
+                        foot_l: legs.left_chain.end_idx,
+                        ball_l: legs.ball_l,
+                        foot_r: legs.right_chain.end_idx,
+                        ball_r: legs.ball_r,
+                        left_contact_curve: contact_l,
+                        right_contact_curve: contact_r,
+                        left_disable_curve: disable_l,
+                        right_disable_curve: disable_r,
+                    },
+                    &mut self.left_target,
+                    &mut self.right_target,
+                );
+
+                let player_collider = Some(cc.collider);
+                self.foot_probes.fill(None);
+                let mut probes = self.foot_probes.iter_mut();
+                let pelvis_drop = self.ground_ik.evaluate(
+                    &self.current_pose,
+                    &GroundFootIkEvalContext {
+                        dt,
+                        char_world_pos: cc.position,
+                        char_world_quat: cc.quaternion,
+                        is_grounded: cc.is_grounded,
+                        allow_foot_ik,
+                        sole_height: 0.08,
+                        foot_l: legs.left_chain.end_idx,
+                        foot_r: legs.right_chain.end_idx,
+                        disable_pelvis_curve: disable_pelvis,
+                        left_weight_curve: None,
+                        right_weight_curve: None,
+                        left_disable_curve: disable_l,
+                        right_disable_curve: disable_r,
+                    },
+                    &mut self.left_target,
+                    &mut self.right_target,
+                    |origin, ray_len| {
+                        let hit = physics
+                            .cast_solid_ray(origin, GlamVec3::NEG_Y, ray_len, player_collider)
+                            .map(|h| GroundProbeHit {
+                                hit_point: h.point,
+                                hit_normal: h.normal,
+                            });
+                        if let Some(probe) = probes.next() {
+                            *probe = Some(FootProbe {
+                                origin,
+                                length: ray_len,
+                                hit,
+                            });
+                        }
+                        hit
+                    },
+                );
+
+                if bp_lik && (allow_foot_ik || allow_foot_lock) {
+                    let leg_ik_params = self
+                        .state_machine_cfg
+                        .as_ref()
+                        .map(|c| c.leg_ik_params)
+                        .unwrap_or_default();
+                    let char_mat =
+                        GlamMat4::from_rotation_translation(cc.quaternion, cc.position);
+                    let inv_char_mat = char_mat.inverse();
+                    apply_leg_ik_pass(
+                        &mut self.current_pose,
+                        skel,
+                        legs.pelvis,
+                        pelvis_drop,
+                        legs.left_chain,
+                        legs.right_chain,
+                        &mut self.left_target,
+                        &mut self.right_target,
+                        &inv_char_mat,
+                        &leg_ik_params,
+                    );
+                }
+
+                for (bi, ent_opt) in bone_entities.iter().enumerate() {
+                    let Some(ent) = *ent_opt else {
+                        continue;
+                    };
+                    if let Ok(mut tr) = bone_transforms.get_mut(ent) {
+                        let p = self.current_pose.local_pos[bi];
+                        let q = self.current_pose.local_rot[bi];
+                        let s = self.current_pose.local_scale[bi];
+                        tr.translation = Vec3::new(p.x, p.y, p.z);
+                        tr.rotation = Quat::from_xyzw(q.x, q.y, q.z, q.w).normalize();
+                        tr.scale = Vec3::new(s.x, s.y, s.z);
+                    }
+                }
+            }
+
+            let telemetry = PlayerAnimTelemetry {
+                active_clip_time: step_info.active_clip_time,
+                active_clip_duration: step_info.active_clip_duration,
+                pose_index: 0,
+                best_cost: 0.0,
+                search_time_us: 0.0,
+            };
+
+            self.snapshot_emit_timer += dt;
+            let debug_snapshot = if self.snapshot_emit_timer >= 0.066 {
+                self.snapshot_emit_timer = 0.0;
+                let bp_name = self
+                    .state_machine_cfg
+                    .as_ref()
+                    .map(|c| c.blueprint_name.clone())
+                    .unwrap_or_else(|| "StateMachine".to_string());
+                let bp_path = self.desired_source_path.clone().unwrap_or_default();
+                let clip_short = step_info
+                    .active_clip_path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&step_info.active_clip_path)
+                    .strip_suffix(".danim")
+                    .unwrap_or(&step_info.active_clip_path);
+                Some(MotionMatchingDebugSnapshot {
+                    active: true,
+                    source_kind: MotionMatchingSourceKind::Database,
+                    source_path: bp_path.clone(),
+                    chooser_name: bp_name.clone(),
+                    active_candidate_databases: vec![step_info.active_state_name.clone()],
+                    winning_database_path: bp_path.clone(),
+                    winning_database_name: step_info.active_state_name.clone(),
+                    winning_database_tags: vec![step_info.active_state_name.clone()],
+                    interrupt_mode: MotionMatchingInterruptMode::DoNotInterrupt,
+                    motion_context: None,
+                    database_path: bp_path,
+                    database_name: bp_name,
+                    schema_path: String::new(),
+                    schema_name: "StateMachine".to_string(),
+                    search_mode: PoseSearchMode::BruteForce,
+                    drive_mode,
+                    blend_mode: if step_info.is_blending {
+                        "crossfade".to_string()
+                    } else {
+                        "none".to_string()
+                    },
+                    blend_time: step_info.last_transition_blend_time,
+                    blend_remaining: if step_info.is_blending {
+                        step_info.last_transition_blend_time * (1.0 - step_info.blend_alpha)
+                    } else {
+                        0.0
+                    },
+                    continuing_pose_cost_bias: 0.0,
+                    pose_reselect_history: 0.0,
+                    search_throttle_time: 0.0,
+                    enable_play_rate_warping: false,
+                    total_poses: 0,
+                    total_assets: self
+                        .state_machine_cfg
+                        .as_ref()
+                        .map(|c| c.state_machine.states.len())
+                        .unwrap_or(0),
+                    cardinality: 0,
+                    pca_components: 0,
+                    pca_explained_variance: 0.0,
+                    current_clip_name: format!("[{}] {}", step_info.active_state_name, clip_short),
+                    current_anim_path: step_info.active_clip_path,
+                    current_time: step_info.active_clip_time,
+                    current_pose_idx: 0,
+                    is_continuing_pose: !step_info.did_transition,
+                    wanted_play_rate: step_info.active_play_rate,
+                    total_cost: 0.0,
+                    dissimilarity_cost: 0.0,
+                    continuing_cost_addend: 0.0,
+                    notify_cost_addend: 0.0,
+                    search_time_ms: 0.0,
+                    candidates_evaluated: 0,
+                    best_pose_pos_in_knn: 0,
+                    jump_count: 0,
+                    channel_costs: Vec::new(),
+                    recent_transitions: Vec::new(),
+                })
+            } else {
+                None
+            };
+
+            return PlayerAnimStepResult {
+                telemetry,
+                debug_snapshot,
+            };
+        }
 
         // Fallback when 35-DB Chooser hasn't finished streaming yet: standard kinematic CC + physics
         if self.controller.is_none() {
@@ -1815,7 +2320,7 @@ impl PlayerMotionMatchingRuntime {
                     char_world_pos: cc.position,
                     char_world_quat: cc.quaternion,
                     is_grounded: cc.is_grounded,
-                    allow_foot_lock: true,
+                    allow_foot_lock: self.enable_foot_lock,
                     did_teleport: did_tp,
                     sole_height: 0.08,
                     foot_l: legs.left_chain.end_idx,
@@ -1841,7 +2346,7 @@ impl PlayerMotionMatchingRuntime {
                     char_world_pos: cc.position,
                     char_world_quat: cc.quaternion,
                     is_grounded: cc.is_grounded,
-                    allow_foot_ik: true,
+                    allow_foot_ik: self.enable_foot_ik,
                     sole_height: 0.08,
                     foot_l: legs.left_chain.end_idx,
                     foot_r: legs.right_chain.end_idx,

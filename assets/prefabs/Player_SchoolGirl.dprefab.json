@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "kind": "prefab",
+  "name": "Player_SchoolGirl",
+  "entities": [
+    {
+      "id": "player_root",
+      "name": "Player SchoolGirl",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "enabled": true,
+          "props": {
+            "asset": "models/SchoolGirl/SK_BP_LFPCharacter_LianQiShi_Merged.glb",
+            "castShadow": true,
+            "receiveShadow": true,
+            "visible": true
+          }
+        },
+        {
+          "type": "characterController",
+          "enabled": true,
+          "props": {
+            "playerControlled": true,
+            "capsuleRadius": 0.32,
+            "capsuleHalfHeight": 0.58,
+            "walkSpeed": 3,
+            "runSpeed": 6,
+            "sprintSpeed": 6,
+            "jumpSpeed": 4.2,
+            "acceleration": 15,
+            "deceleration": 20.48,
+            "groundFriction": 8,
+            "brakingFriction": 2,
+            "turnRateDeg": 640
+          }
+        },
+        {
+          "type": "animPipeline",
+          "enabled": true,
+          "props": {
+            "blueprintAsset": "motion/ABP_SchoolGirl_EmptyHand.dabp.json",
+            "motionAsset": "",
+            "animMode": "state_machine",
+            "extractRootMotion": false,
+            "enableFootIK": true,
+            "enableFootLock": true,
+            "rotationMode": "orient_to_movement"
+          }
+        },
+        {
+          "type": "springArmCamera",
+          "enabled": true,
+          "props": {
+            "targetEntity": "",
+            "distance": 4.2,
+            "heightOffset": 1.38,
+            "fov": 52,
+            "isMainCamera": true
+          }
+        }
+      ],
+      "tags": [
+        "player"
+      ]
+    }
+  ]
+}

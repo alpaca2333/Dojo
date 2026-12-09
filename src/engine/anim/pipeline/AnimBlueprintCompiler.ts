@@ -154,6 +154,52 @@ export function compileAnimBlueprint(doc: AnimBlueprintDoc): CompiledAnimBluepri
     });
   }
 
+  // Validate state_machine nodes reachable from output_pose
+  for (const def of prePhysicsDefs) {
+    if (def.type !== 'state_machine') continue;
+    const sm = def.params as {
+      entryStateId?: string;
+      states?: Array<{ id: string; name?: string; isConduit?: boolean; clipPath?: string }>;
+      transitions?: Array<{ id: string; fromStateId: string; toStateId: string }>;
+    };
+    const states = Array.isArray(sm.states) ? sm.states : [];
+    const transitions = Array.isArray(sm.transitions) ? sm.transitions : [];
+    const stateIds = new Set(states.map((s) => s.id));
+    if (states.length === 0) {
+      issues.push({
+        severity: 'error',
+        nodeId: def.id,
+        message: `State Machine "${def.label ?? def.id}" has no states.`,
+      });
+      continue;
+    }
+    if (!sm.entryStateId || !stateIds.has(sm.entryStateId)) {
+      issues.push({
+        severity: 'error',
+        nodeId: def.id,
+        message: `State Machine "${def.label ?? def.id}" entryStateId "${sm.entryStateId ?? ''}" does not reference an existing state.`,
+      });
+    }
+    for (const s of states) {
+      if (!s.isConduit && (!s.clipPath || !s.clipPath.trim())) {
+        issues.push({
+          severity: 'warning',
+          nodeId: def.id,
+          message: `State "${s.name || s.id}" in "${def.label ?? def.id}" has no .danim clip assigned.`,
+        });
+      }
+    }
+    for (const tr of transitions) {
+      if (!stateIds.has(tr.fromStateId) || !stateIds.has(tr.toStateId)) {
+        issues.push({
+          severity: 'warning',
+          nodeId: def.id,
+          message: `Transition "${tr.id}" in "${def.label ?? def.id}" references a missing state.`,
+        });
+      }
+    }
+  }
+
   const executionOrder = [...prePhysicsDefs, ...postPhysicsDefs, outputNode];
   const hasError = hasCycle || issues.some((i) => i.severity === 'error');
 

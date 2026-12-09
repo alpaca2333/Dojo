@@ -6,11 +6,14 @@ import './styles/dockview-dojo.css';
 import './styles/mobile-controls.css';
 import { App } from './App';
 import { ContextMenuProvider } from './ui/primitives/ContextMenu';
+import { DialogProvider } from './ui/primitives/Dialog';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ContextMenuProvider>
-      <App />
-    </ContextMenuProvider>
+    <DialogProvider>
+      <ContextMenuProvider>
+        <App />
+      </ContextMenuProvider>
+    </DialogProvider>
   </React.StrictMode>,
 );

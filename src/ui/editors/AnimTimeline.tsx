@@ -18,6 +18,7 @@ import {
 } from '../icons/DojoIcons';
 import { SpinBox } from '../inspector';
 import { useContextMenu } from '../primitives/ContextMenu';
+import { useDialog } from '../primitives/Dialog';
 import { PopoverMenu } from '../primitives/PopoverMenu';
 import { AnimTimelineCurve } from './AnimTimelineCurve';
 import { RichTooltip } from '../primitives/RichTooltip';
@@ -71,6 +72,7 @@ export const AnimTimeline = React.memo(function AnimTimeline({
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
   const { openContextMenu } = useContextMenu();
+  const dialog = useDialog();
 
   const duration = Math.max(doc.duration, 1e-4);
   const sampleRate = Math.max(1, doc.sampleRate);
@@ -435,8 +437,14 @@ export const AnimTimeline = React.memo(function AnimTimeline({
     }
   };
 
-  const addFloatCurve = () => {
-    const name = window.prompt('输入新 Float Curve 名称 (如 FootIK_R / TurnRate):', `Curve_${doc.curves.length + 1}`);
+  const addFloatCurve = async () => {
+    const name = await dialog.prompt({
+      title: 'New Float Curve',
+      label: 'Float Curve Name (e.g. FootIK_R / TurnRate)',
+      defaultValue: `Curve_${doc.curves.length + 1}`,
+      confirmLabel: 'Add',
+      validate: (value) => (value.trim() ? null : 'Curve name cannot be empty.'),
+    });
     if (!name || !name.trim()) return;
     const palette = ['#22c55e', '#4da3ff', '#ff7a1a', '#eab308', '#c084fc'];
     const id = generateDanimId('crv');
@@ -563,11 +571,14 @@ export const AnimTimeline = React.memo(function AnimTimeline({
     }));
   };
 
-  const addEditorTrack = (kind: 'notify' | 'notifyState') => {
-    const label = window.prompt(
-      `输入新 ${kind === 'notify' ? 'Notify' : 'NotifyState'} 轨道名称:`,
-      kind === 'notify' ? 'SFX Track' : 'State Track',
-    );
+  const addEditorTrack = async (kind: 'notify' | 'notifyState') => {
+    const label = await dialog.prompt({
+      title: `New ${kind === 'notify' ? 'Notify' : 'NotifyState'} Track`,
+      label: 'Track Name',
+      defaultValue: kind === 'notify' ? 'SFX Track' : 'State Track',
+      confirmLabel: 'Add',
+      validate: (value) => (value.trim() ? null : 'Track name cannot be empty.'),
+    });
     if (!label || !label.trim()) return;
     const id = generateDanimId('trk');
     onMutateDoc((prev) => ({

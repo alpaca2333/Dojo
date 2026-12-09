@@ -2,12 +2,19 @@ use bevy::{camera::visibility::RenderLayers, prelude::*};
 
 pub const MAX_DEBUG_LINES: usize = 65_536;
 pub const LAYER_PIE_OVERLAY: usize = 4;
+pub const LAYER_PREVIEW_OVERLAY: usize = 5;
 
 #[derive(Resource, Default)]
 pub struct PieDebugDrawBuffer(pub DebugDrawBuffer);
 
+#[derive(Resource, Default)]
+pub struct PreviewDebugDrawBuffer(pub DebugDrawBuffer);
+
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct PieDebugGizmos;
+
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct PreviewDebugGizmos;
 
 #[derive(Clone, Copy, Debug)]
 pub struct DebugLine {
@@ -169,11 +176,17 @@ impl Plugin for DebugDrawPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DebugDrawBuffer>()
             .init_resource::<PieDebugDrawBuffer>()
+            .init_resource::<PreviewDebugDrawBuffer>()
             .init_gizmo_group::<PieDebugGizmos>()
+            .init_gizmo_group::<PreviewDebugGizmos>()
             .add_systems(Startup, configure_debug_gizmo_layers)
             .add_systems(
                 PostUpdate,
-                (flush_debug_draw_gizmos, flush_pie_debug_gizmos),
+                (
+                    flush_debug_draw_gizmos,
+                    flush_pie_debug_gizmos,
+                    flush_preview_debug_gizmos,
+                ),
             );
     }
 }
@@ -188,6 +201,10 @@ fn configure_debug_gizmo_layers(mut store: ResMut<GizmoConfigStore>) {
     config.render_layers = RenderLayers::layer(LAYER_PIE_OVERLAY);
     // Match the old non-depth-tested debug overlay: rays and markers remain visible inside meshes.
     config.depth_bias = -1.0;
+
+    let (config, _) = store.config_mut::<PreviewDebugGizmos>();
+    // Strictly isolated to the AssetPreviewWorld camera (Layer 5); never leaks into Edit or PIE.
+    config.render_layers = RenderLayers::layer(LAYER_PREVIEW_OVERLAY);
 }
 
 fn flush_debug_draw_gizmos(mut buf: ResMut<DebugDrawBuffer>, mut gizmos: Gizmos) {
@@ -198,6 +215,16 @@ fn flush_debug_draw_gizmos(mut buf: ResMut<DebugDrawBuffer>, mut gizmos: Gizmos)
 }
 
 fn flush_pie_debug_gizmos(mut buf: ResMut<PieDebugDrawBuffer>, mut gizmos: Gizmos<PieDebugGizmos>) {
+    for seg in buf.0.lines() {
+        gizmos.line(seg.start, seg.end, seg.color);
+    }
+    buf.0.clear();
+}
+
+fn flush_preview_debug_gizmos(
+    mut buf: ResMut<PreviewDebugDrawBuffer>,
+    mut gizmos: Gizmos<PreviewDebugGizmos>,
+) {
     for seg in buf.0.lines() {
         gizmos.line(seg.start, seg.end, seg.color);
     }
