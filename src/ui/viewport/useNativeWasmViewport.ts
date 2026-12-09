@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { DojoEngine, PlayState, WorkspaceMode } from '../../engine/DojoEngine';
 import type { LFPStyleSettings } from '../../engine/render/LFPStyleSettings';
-import { describeConsoleError } from '../../engine/ConsoleStore';
+import { describeConsoleError, dojoConsole } from '../../engine/ConsoleStore';
 import type { ScreenMessageProgress } from '../../engine/ScreenMessageManager';
 import { InputKeyMask } from '../../engine/runtime/IDojoRuntimeBridge';
 import {
@@ -43,6 +43,7 @@ function dismissWasmBootMessageOnFirstTick(engine: DojoEngine, hasError: () => b
   // The bridge's Ready event is queued before Bevy starts its frame loop.
   const warningTimer = window.setTimeout(() => {
     if (hasError()) return;
+    dojoConsole.warn('wasm', 'NativeWasmViewport', 'No first frame was reported within 30 seconds of starting WebGPU.');
     engine.addScreenMessage('Still waiting for WebGPU', {
       diagnostic: 'No first frame was reported within 30 seconds of starting WebGPU.',
       key: WASM_BOOT_MESSAGE_KEY,
@@ -55,6 +56,9 @@ function dismissWasmBootMessageOnFirstTick(engine: DojoEngine, hasError: () => b
     window.clearTimeout(warningTimer);
     unsubscribe();
     engine.removeScreenMessage(WASM_BOOT_MESSAGE_KEY);
+    if (!hasError()) {
+      dojoConsole.info('wasm', 'NativeWasmViewport', 'First WebGPU frame received; viewport ready.');
+    }
   };
   const unsubscribe = engine.subscribe(dismiss);
   dismiss();
@@ -175,6 +179,7 @@ export function useNativeWasmViewport(
         detail,
       });
       sharedWasmBootPromise = (async () => {
+        dojoConsole.info('wasm', 'NativeWasmViewport', 'Preparing viewport…');
         showProgress('Preparing viewport…');
         const base = `${import.meta.env.BASE_URL}assets`;
         const prefabs: Array<{ path: string; doc: SceneDocument }> = [];

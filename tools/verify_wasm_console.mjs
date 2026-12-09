@@ -1,0 +1,112 @@
+/** WASM Console regression checks without requiring a GPU or rebuilding Rust.
+ * Run: node tools/verify_wasm_console.mjs
+ */
+import assert from 'node:assert/strict';
+import { createServer } from 'vite';
+
+const originalFetch = globalThis.fetch;
+const state = { reporter: undefined, startError: undefined };
+globalThis.__dojoWasmConsoleTest = state;
+const vite = await createServer({
+  configFile: false,
+  cacheDir: '.tmp/wasm-console/vite',
+  optimizeDeps: { noDiscovery: true, include: [] },
+  server: { middlewareMode: true },
+  plugins: [{
+    name: 'mock-wasm-console-test',
+    enforce: 'pre',
+    resolveId(id) {
+      if (id.endsWith('/wasm/pkg/dojo_web.js')) return '\0mock-dojo-wasm';
+    },
+    load(id) {
+      if (id !== '\0mock-dojo-wasm') return;
+      return `
+        const state = globalThis.__dojoWasmConsoleTest;
+        export default async function init(options) {
+          if (options) await options.module_or_path.arrayBuffer();
+        }
+        export function dojo_wasm_version() { return 'test'; }
+        export function dojo_wasm_set_error_reporter(cb) { state.reporter = cb; }
+        export function dojo_wasm_resize() {}
+        export function dojo_wasm_start() { if (state.startError) throw state.startError; }
+      `;
+    },
+  }],
+});
+
+try {
+  const { NativeWasmViewportHost } = await vite.ssrLoadModule('/src/engine/runtime/NativeWasmRuntimeBridge.ts');
+  const { dojoConsole, CONSOLE_CATEGORY_LABELS } = await vite.ssrLoadModule('/src/engine/ConsoleStore.ts');
+  assert.equal(CONSOLE_CATEGORY_LABELS.wasm, 'WASM');
+
+  // Replace only DOM attachment / frame scheduling; exercise the real mount path.
+  const element = { isConnected: true, getBoundingClientRect: () => ({ width: 640, height: 360 }) };
+  function makeHost() {
+    const host = new NativeWasmViewportHost();
+    host.attachToHost = () => { host.activeHostEl = element; };
+    host.ensureCanvas = () => ({ parentElement: element });
+    host.startPolling = () => {};
+    return host;
+  }
+  const mockDownload = () => new Response(new Uint8Array(32), {
+    headers: { 'Content-Type': 'application/wasm' },
+  });
+  globalThis.fetch = async () => mockDownload();
+  const progress = [];
+  const rendererErrors = [];
+  const host = makeHost();
+  await host.mount(element, {
+    onLoadProgress: (event) => progress.push(event.phase),
+    onRendererError: (...args) => rendererErrors.push(args),
+  });
+  assert.deepEqual(progress, ['download', 'compile', 'renderer']);
+  assert.deepEqual(dojoConsole.getEntries().map((entry) => entry.message), [
+    'Loading WASM…', 'Compiling WASM…', 'Starting WebGPU…',
+    'Mounted Rust/Bevy WebGPU WASM kernel vtest; waiting for first frame',
+  ]);
+  assert.ok(dojoConsole.getEntries().every((entry) => entry.category === 'wasm' && entry.level === 'info'));
+
+  // Async errors are available even before an ECS frame, deduplicated and bounded.
+  state.reporter('bevy_render', 'shader failed');
+  state.reporter('bevy_render', 'shader failed');
+  for (let i = 0; i < 10; i++) state.reporter('wgpu', `validation ${i}`);
+  assert.equal(rendererErrors.length, 5);
+  const errors = dojoConsole.getEntries().filter((entry) => entry.level === 'error');
+  assert.equal(errors.length, 5);
+  assert.ok(errors.every((entry) => entry.category === 'wasm'));
+  assert.equal(errors[0].source, 'bevy_render');
+
+  // Callers without a progress UI still get all loading phases in Console.
+  dojoConsole.clear();
+  await makeHost().mount(element);
+  assert.equal(dojoConsole.getEntries().length, 4);
+
+  // A failed fetch produces an Error entry with the original stack and no success.
+  dojoConsole.clear();
+  globalThis.fetch = async () => new Response('', { status: 503 });
+  await assert.rejects(makeHost().mount(element), /HTTP 503/);
+  const failed = dojoConsole.getEntries().at(-1);
+  assert.equal(failed.category, 'wasm');
+  assert.equal(failed.level, 'error');
+  assert.match(failed.message, /HTTP 503/);
+  assert.match(failed.stack, /WASM download failed/);
+  assert.equal(dojoConsole.getEntries().length, 2);
+
+  // winit's intentional exception remains a successful mount, real failures don't.
+  globalThis.fetch = async () => mockDownload();
+  dojoConsole.clear();
+  state.startError = new Error('Using exceptions for control flow');
+  await makeHost().mount(element);
+  assert.equal(dojoConsole.getErrorCount(), 0);
+  dojoConsole.clear();
+  state.startError = new Error('WebGPU unavailable');
+  await assert.rejects(makeHost().mount(element), /WebGPU unavailable/);
+  assert.equal(dojoConsole.getErrorCount(), 1);
+  assert.match(dojoConsole.getEntries().at(-1).stack, /WebGPU unavailable/);
+
+  console.log('PASS: WASM loading phases, category, bounded renderer errors and startup failures.');
+} finally {
+  await vite.close();
+  globalThis.fetch = originalFetch;
+  delete globalThis.__dojoWasmConsoleTest;
+}

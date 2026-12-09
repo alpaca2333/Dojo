@@ -125,7 +125,9 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
      - `loadAsset(signal)`：仅在页签首次挂载（或 `assetPath` 变化）时执行一次，严禁依赖 `isActive`；
      - `onActivate(ctx, signal)`：切回页签时按 `ctx.resumed` 决定 0ms 直接复用或从内存状态恢复 3D 预览（不重读磁盘资产、不重建索引）；
      - `onDeactivate()`：切离页签时按需记录播放进度等轻量状态；
-     - `onSave()`：自动按 `isActive` 隔离绑定 `Cmd/Ctrl + S`。
+     - `onSave()`：自动按 `isActive` 隔离绑定 `Cmd/Ctrl + S`，**重命名不调用保存回调**。
+     - `renameDraft.capture()/restore()`：所有编辑器必须提供内存草稿适配器，经 `AssetEditorDraftContext` 注册；传给服务端的仅是文档文本/JSON 元数据，本地 UI 状态、动画二进制和历史对象不传输、不落盘。存在保存基线或撤销文档时一并提供，保证迁移后 dirty 语义不变。
+   - **重命名是显式会话重建的例外**：`App` 捕获各页签内存文档，服务端在提交前计算草稿与磁盘引用改写；提交成功后仅重挂载受影响页签，`loadAsset` 初始化路径相关资源，再恢复改写后的草稿，保留未保存内容和 dirty 标记。恢复成功前不消费草稿缓存，兼容 StrictMode 取消的首次加载；无关页签继续保活。不能要求用户保存/放弃草稿，也不能靠切页激活重载来刷新。多窗口 prepare/finish 与覆盖边界见[资产重命名](../tech/asset-reference-index.md#5-资产浏览器重命名先校验后提交)。
 
 ### 取舍与原因
 - **Keep-Alive + 内存冻结 vs 序列化缓存恢复**：对于包含 WebGL/Three.js 对象引用、大型 `Float32Array` 索引（如 16,000+ Pose 的 `PoseSearchIndex`）与 Dockview 状态的编辑器，保持挂载并冻结非激活态重渲染比外部状态序列化更简单、零反序列化延迟且天然保留未保存的脏状态与滚动位置；每个页签关闭即完整卸载并释放 `releasePreviewSession`，内存边界清晰可控。

@@ -3,7 +3,8 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import ts from 'typescript';
 import { AssetReferenceIndex, QueryError } from './assetReferenceIndex';
-import { assetPath, isSource, scriptFields } from './referenceExtractors';
+import { assetPath, extractReferences, isSource, scriptFields } from './referenceExtractors';
+import type { RenameDocument } from '../../src/engine/assets/AssetRename';
 import type { ReferenceLocation } from '../../src/engine/assets/AssetReferences';
 
 type Edit = { start: number; end: number; value: string };
@@ -105,6 +106,72 @@ function patchText(p: string, text: string, rows: ReferenceLocation[], moves: Ma
   return parts.join('') + text.slice(pos);
 }
 
+/** Use the same declared-field extractors for drafts, baselines and undo documents. Never write them. */
+export async function rewriteRenameDocuments(root: string, documents: RenameDocument[], moves: Map<string, string>) {
+  const ids = new Set<string>();
+  const definitions = new Map<string, RenameDocument>();
+  for (const document of documents) {
+    if (!document || typeof document.id !== 'string' || ids.has(document.id) ||
+        assetPath(document.path) !== document.path || typeof document.text !== 'string') {
+      throw new QueryError(400, 'Invalid or duplicate editor draft');
+    }
+    ids.add(document.id);
+    if (document.role !== 'history') definitions.set(`${document.scope ?? ''}:${document.role ?? 'current'}:${document.path}`, document);
+  }
+  const definitionCache = new Map<string, Promise<Record<string, any>>>();
+  const load = (p: string, role: string, scope: string): Promise<Record<string, any>> => {
+    const key = JSON.stringify([scope, role, p]);
+    let pending = definitionCache.get(key);
+    if (!pending) { pending = readDefinition(p, role, scope); definitionCache.set(key, pending); }
+    return pending;
+  };
+  const readDefinition = async (p: string, role: string, scope: string): Promise<Record<string, any>> => {
+    if (assetPath(p) !== p) throw Error(`Invalid definition path: ${p}`);
+    if (role === 'history' && p.toLowerCase().endsWith('.ts')) {
+      // Undo may refer to fields introduced or removed by an unsaved script schema.
+      return { ...await load(p, 'baseline', scope), ...await load(p, 'current', scope) };
+    }
+    const draft = definitions.get(`${scope}:${role === 'history' ? 'current' : role}:${p}`);
+    let text = draft?.text;
+    if (text === undefined) {
+      const file = fs.realpathSync(path.join(root, p));
+      if (!file.startsWith(root + path.sep)) throw Error('Definition outside asset root');
+      text = fs.readFileSync(file, 'utf8');
+    }
+    return p.toLowerCase().endsWith('.ts') ? scriptFields(p, text) : JSON.parse(text);
+  };
+  const patched: RenameDocument[] = [];
+  for (const document of documents) {
+    const { path: p, text } = document;
+    let next = text;
+    if (isSource(p)) {
+      // A temporarily incomplete unrelated script need not block renaming another asset.
+      let candidate = true;
+      if (p.toLowerCase().endsWith('.ts')) {
+        candidate = false;
+        const ast = ts.createSourceFile(p, text, ts.ScriptTarget.Latest, true);
+        const visit = (node: ts.Node) => {
+          if (ts.isStringLiteralLike(node) && moves.has(assetPath(node.text) ?? '')) candidate = true;
+          ts.forEachChild(node, visit);
+        };
+        visit(ast);
+      }
+      if (candidate) try {
+        const doc = p.toLowerCase().endsWith('.ts') ? scriptFields(p, text) : JSON.parse(text);
+        const role = document.role ?? 'current';
+        const result = await extractReferences(p, doc, dependency => load(dependency, role, document.scope ?? ''));
+        if (result.warnings.length) throw Error(result.warnings.join('; '));
+        const rows = result.edges.filter(row => moves.has(row.targetPath));
+        if (rows.length) next = patchText(p, text, rows, moves);
+      } catch (error) {
+        conflict(`Cannot update editor draft ${p} (${document.id}): ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    patched.push({ ...document, path: moves.get(p) ?? p, text: next });
+  }
+  return patched;
+}
+
 async function stage(
   root: string,
   p: string,
@@ -162,6 +229,8 @@ export async function renameAsset(
   protectedPaths: readonly string[] = [],
   scriptWorkspaceOpen = false,
   beforeCommit: () => void = () => {},
+  preview = false,
+  documents: RenameDocument[] = [],
 ) {
   if (
     ![from, to].every(
@@ -219,6 +288,20 @@ export async function renameAsset(
     }
   }
   const affected = new Set([...moves.keys(), ...bySource.keys()]);
+  const draftMoves = new Map(moves);
+  // An unsaved model sidecar may exist only in memory.
+  if (meta(from) !== from) draftMoves.set(meta(from), meta(to));
+  const patchedDocuments = await rewriteRenameDocuments(root, documents, draftMoves);
+  const summary = {
+    documents: patchedDocuments,
+    moves: [...draftMoves],
+    changed: [...new Set([...affected, ...moves.values()])],
+    affected: [...affected],
+    files: bySource.size,
+    positions: [...bySource.values()].reduce((n, rows) => n + rows.length, 0),
+  };
+  // Planning never writes files or bypasses the commit-time editor/version guards.
+  if (preview) return summary;
   const open = [...affected].find(
     (p) => protectedPaths.includes(p) || (scriptWorkspaceOpen && p.toLowerCase().endsWith('.ts')),
   );
@@ -286,9 +369,5 @@ export async function renameAsset(
         console.warn(`Could not clean rename staging area ${dir}`, e);
       }
   }
-  return {
-    changed: [...new Set([...affected, ...moves.values()])],
-    files: bySource.size,
-    positions: [...bySource.values()].reduce((n, rows) => n + rows.length, 0),
-  };
+  return summary;
 }

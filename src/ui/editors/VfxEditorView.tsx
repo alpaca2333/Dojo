@@ -1,3 +1,4 @@
+import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import {
   memo,
   useCallback,
@@ -650,6 +651,19 @@ export function VfxEditorView({
       }
     },
     onSave: handleSave,
+    renameDraft: {
+      capture: () => jsonRenameDraft(asset.path, docRef.current, { dirty, seed, showGround, showSilhouette }),
+      restore: draft => {
+        const restored = renamedJson(draft);
+        docRef.current = restored;
+        setDoc(restored);
+        setDirty(draft.state.dirty);
+        setSeed(draft.state.seed);
+        setShowGround(draft.state.showGround);
+        setShowSilhouette(draft.state.showSilhouette);
+        onDirtyChange(asset.path, draft.state.dirty);
+      },
+    },
   });
 
   const handleToggleGround = useCallback(() => {

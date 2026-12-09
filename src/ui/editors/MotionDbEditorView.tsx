@@ -1,3 +1,4 @@
+import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import React, {
   memo,
   useCallback,
@@ -448,6 +449,17 @@ export function MotionDbEditorView({
       savedPausedRef.current = engine.getSnapshot().paused;
     },
     onSave: handleSave,
+    renameDraft: {
+      capture: () => jsonRenameDraft(asset.path, dbDocRef.current, { dirty }),
+      restore: async draft => {
+        const restored = renamedJson(draft);
+        dbDocRef.current = restored;
+        setDbDoc(restored);
+        setDirty(draft.state.dirty);
+        onDirtyChange(asset.path, draft.state.dirty);
+        if (restored) await rebuildIndexFromDoc(restored);
+      },
+    },
     onLoadError: (err) => {
       onToast(
         `Load database failed: ${err instanceof Error ? err.message : String(err)}`,

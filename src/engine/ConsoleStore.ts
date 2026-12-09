@@ -1,7 +1,8 @@
-export type ConsoleLevel = 'info' | 'warn' | 'error';
+export type ConsoleLevel = 'verbose' | 'info' | 'warn' | 'error';
 
 export const CONSOLE_CATEGORY_LABELS = {
   engine: 'Engine',
+  wasm: 'WASM',
   assets: 'Assets',
   scene: 'Scene',
   pie: 'PIE',
@@ -43,16 +44,33 @@ class DojoConsoleStore {
   private entries: ConsoleEntry[] = [];
   private nextId = 1;
   private errorCount = 0;
+  private verboseEnabled = false;
   private listeners = new Set<() => void>();
   private snapshot: readonly ConsoleEntry[] = [];
 
+  public log(
+    level: Exclude<ConsoleLevel, 'verbose'>,
+    category: ConsoleCategory,
+    source: string,
+    message: string,
+    meta?: ConsoleContext,
+  ): ConsoleEntry;
   public log(
     level: ConsoleLevel,
     category: ConsoleCategory,
     source: string,
     message: string,
     meta?: ConsoleContext,
-  ): ConsoleEntry {
+  ): ConsoleEntry | undefined;
+  public log(
+    level: ConsoleLevel,
+    category: ConsoleCategory,
+    source: string,
+    message: string,
+    meta?: ConsoleContext,
+  ): ConsoleEntry | undefined {
+    // Drop disabled verbose output before allocating entries or notifying the UI.
+    if (level === 'verbose' && !this.verboseEnabled) return;
     const entry: ConsoleEntry = {
       ...meta, id: this.nextId++, ts: Date.now(), level, category, source, message,
     };
@@ -65,10 +83,22 @@ class DojoConsoleStore {
     this.snapshot = this.entries.slice();
     this.notify();
     // Also visible in DevTools when the editor Console is closed or not mounted.
-    if (typeof window !== 'undefined' && level !== 'info') {
+    if (typeof window !== 'undefined' && (level === 'warn' || level === 'error')) {
       console[level](`[Dojo][${category}][${source}] ${message}`, meta ?? {});
     }
     return entry;
+  }
+
+  public verbose(category: ConsoleCategory, source: string, message: string, meta?: ConsoleContext): ConsoleEntry | undefined {
+    return this.log('verbose', category, source, message, meta);
+  }
+
+  public isVerboseEnabled = (): boolean => this.verboseEnabled;
+
+  public setVerboseEnabled(enabled: boolean): void {
+    if (enabled === this.verboseEnabled) return;
+    this.verboseEnabled = enabled;
+    this.notify();
   }
 
   public info(category: ConsoleCategory, source: string, message: string, meta?: ConsoleContext): ConsoleEntry {

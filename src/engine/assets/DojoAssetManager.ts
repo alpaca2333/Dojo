@@ -1,6 +1,7 @@
 import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import { DojoModelMeta, createDefaultModelMeta } from './ModelMeta';
 import type { ReferencePage, ReferenceQuery } from './AssetReferences';
+import type { AssetRenameParticipant, AssetRenameResult, RenameDocument } from './AssetRename';
 import { parseGlbForImport } from './GlbPureParser';
 import {
   DanimAsset,
@@ -252,7 +253,7 @@ export class DojoAssetManager {
   }
 
   private closeUnusedStream() {
-    if (!this.referenceListeners.size && !this.changeListeners.size) {
+    if (!this.referenceListeners.size && !this.changeListeners.size && !this.renameParticipant) {
       this.eventSource?.close();
       this.eventSource = null;
       this.hasConnectedOnce = false;
@@ -278,6 +279,47 @@ export class DojoAssetManager {
   private eventSource: EventSource | null = null;
   private hasConnectedOnce = false;
   private lastRevision = -1;
+  private renameProtocol = 0;
+  private readonly clientId = globalThis.crypto?.randomUUID?.() ?? `editor-${Date.now()}-${Math.random()}`;
+  private renameParticipant: AssetRenameParticipant | null = null;
+  private renameInProgress = false;
+  private remoteRenameId: string | null = null;
+  private deferredAssetChange = false;
+
+  public registerRenameParticipant(participant: AssetRenameParticipant): () => void {
+    this.renameParticipant = participant;
+    this.eventSource?.close();
+    this.eventSource = null;
+    this.ensureEventSource();
+    return () => {
+      if (this.renameParticipant !== participant) return;
+      this.renameParticipant = null;
+      this.eventSource?.close();
+      this.eventSource = null;
+      if (this.changeListeners.size || this.referenceListeners.size) this.ensureEventSource();
+    };
+  }
+
+  private beginRename(): RenameDocument[] {
+    if (this.renameInProgress) throw Error('Another rename is running.');
+    this.renameInProgress = true;
+    try { return this.renameParticipant?.prepare() ?? []; }
+    catch (error) { this.renameInProgress = false; throw error; }
+  }
+
+  private finishRename(result: AssetRenameResult | null): void {
+    try {
+      if (result) this.prefabCache.clear();
+      this.renameParticipant?.finish(result);
+    } finally {
+      this.renameInProgress = false;
+      this.remoteRenameId = null;
+      if (this.deferredAssetChange) {
+        this.deferredAssetChange = false;
+        this.emitAssetChange({ revision: this.lastRevision, paths: [], ts: Date.now(), reason: 'reconnect' });
+      }
+    }
+  }
 
   /**
    * Subscribes to live filesystem changes under `assets/` via the Vite plugin's SSE stream
@@ -297,6 +339,7 @@ export class DojoAssetManager {
   }
 
   private emitAssetChange(event: AssetChangeEvent): void {
+    if (this.renameInProgress) { this.deferredAssetChange = true; return; }
     for (const listener of Array.from(this.changeListeners)) {
       try {
         listener(event);
@@ -309,8 +352,35 @@ export class DojoAssetManager {
   private ensureEventSource(): void {
     if (this.eventSource || typeof EventSource === 'undefined') return;
 
-    const es = new EventSource(assetApiUrl('__dojo_assets/events'));
+    this.renameProtocol = 0;
+    const es = new EventSource(assetApiUrl(`__dojo_assets/events?clientId=${encodeURIComponent(this.clientId)}${this.renameParticipant ? '&drafts=1' : ''}`));
     this.eventSource = es;
+
+    es.addEventListener('rename-prepare', async event => {
+      const { id } = JSON.parse((event as MessageEvent).data);
+      let documents: RenameDocument[] = [];
+      let error: string | undefined;
+      try {
+        documents = this.beginRename();
+        this.remoteRenameId = id;
+      } catch (err) { error = err instanceof Error ? err.message : String(err); }
+      try {
+        const response = await fetch(assetApiUrl('__dojo_assets/rename/participate'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clientId: this.clientId, id, documents, error }),
+        });
+        if (!response.ok && this.remoteRenameId === id) this.finishRename(null);
+      } catch {
+        if (this.remoteRenameId === id) this.finishRename(null);
+      }
+    });
+    es.addEventListener('rename-finished', event => {
+      const { id, result } = JSON.parse((event as MessageEvent).data);
+      if (this.remoteRenameId === id) this.finishRename(result);
+    });
+    es.addEventListener('error', () => {
+      if (this.remoteRenameId) this.finishRename(null);
+    });
 
     const refreshReferences = () => { for (const notify of this.referenceListeners) notify(); };
     es.addEventListener('references-changed', refreshReferences);
@@ -320,7 +390,9 @@ export class DojoAssetManager {
       try {
         const parsed = JSON.parse((evt as MessageEvent).data) as {
           revision?: number;
+          renameDrafts?: number;
         };
+        this.renameProtocol = parsed.renameDrafts ?? 0;
         rev = parsed.revision ?? 0;
       } catch {
         rev = 0;
@@ -563,16 +635,30 @@ export class DojoAssetManager {
     }
   }
 
-  public async renamePath(from: string, to: string, openPaths: string[], scriptWorkspaceOpen: boolean): Promise<{ files: number; positions: number }> {
-    const res = await fetch(assetApiUrl('__dojo_assets/rename'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from, to, openPaths, scriptWorkspaceOpen }),
+  public async renamePath(from: string, to: string): Promise<AssetRenameResult> {
+    this.ensureEventSource();
+    const stream = this.eventSource;
+    if (stream && stream.readyState === EventSource.CONNECTING) await new Promise<void>((resolve, reject) => {
+      const ready = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => { stream.removeEventListener('connected', ready); reject(Error('Editor connection is not ready; retry.')); }, 8000);
+      stream.addEventListener('connected', ready, { once: true });
     });
-    const result = await res.json();
-    if (!res.ok) throw new Error(result.error || `Failed to rename "${from}" -> "${to}"`);
-    this.prefabCache.delete(from);
-    return result;
+    if (stream && this.renameProtocol !== 1) throw Error('The dev server does not support draft-aware renaming; restart it before renaming.');
+    const documents = this.beginRename();
+    let result: AssetRenameResult | null = null;
+    try {
+      const res = await fetch(assetApiUrl('__dojo_assets/rename'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from, to, documents, clientId: this.clientId }),
+      });
+      const response = await res.json();
+      if (!res.ok) throw new Error(response.error || `Failed to rename "${from}" -> "${to}"`);
+      result = response;
+      return result!;
+    } finally {
+      this.finishRename(result);
+    }
   }
 
   public async saveModelMeta(

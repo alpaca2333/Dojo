@@ -6,6 +6,8 @@ import {
   useState,
 } from 'react';
 import type { DojoEngine, WorkspaceMode } from '../../engine/DojoEngine';
+import type { AssetEditorDraft } from '../../engine/assets/AssetRename';
+import type { AssetEditorDraftStore } from '../browser/AssetEditorDraftStore';
 
 /**
  * Context provided by the Keep-Alive tab host (`App.tsx`) indicating whether
@@ -15,6 +17,8 @@ import type { DojoEngine, WorkspaceMode } from '../../engine/DojoEngine';
  * and `DojoDockWorkspace` (to prevent hidden 0x0 layout persistence).
  */
 export const TabActivityContext = createContext<boolean>(true);
+
+export const AssetEditorDraftContext = createContext<AssetEditorDraftStore | null>(null);
 
 export function useTabActivity(): boolean {
   return useContext(TabActivityContext);
@@ -63,6 +67,11 @@ export interface UseAssetEditorLifecycleOptions {
    * Optional Cmd/Ctrl+S save handler (automatically active only when `isActive === true`).
    */
   onSave?: () => void | Promise<void>;
+  /** Rename migrates memory drafts, baselines and undo documents, never calls onSave. */
+  renameDraft: {
+    capture: () => AssetEditorDraft;
+    restore: (draft: AssetEditorDraft) => void | Promise<void>;
+  };
   onLoadError?: (err: unknown) => void;
 }
 
@@ -86,6 +95,7 @@ export function useAssetEditorLifecycle({
   onActivate,
   onDeactivate,
   onSave,
+  renameDraft,
   onLoadError,
 }: UseAssetEditorLifecycleOptions): { loading: boolean; loaded: boolean } {
   const [loading, setLoading] = useState(true);
@@ -99,6 +109,14 @@ export function useAssetEditorLifecycle({
   onDeactivateRef.current = onDeactivate;
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
+  const draftStore = useContext(AssetEditorDraftContext);
+  const renameDraftRef = useRef(renameDraft);
+  renameDraftRef.current = renameDraft;
+
+  useEffect(() => draftStore?.register(assetPath, () => {
+    if (!loaded) throw Error(`Editor is still loading: ${assetPath}`);
+    return renameDraftRef.current.capture();
+  }), [assetPath, draftStore, loaded]);
   const onLoadErrorRef = useRef(onLoadError);
   onLoadErrorRef.current = onLoadError;
   const isActiveRef = useRef(isActive);
@@ -124,6 +142,12 @@ export function useAssetEditorLifecycle({
       try {
         await loadAssetRef.current(signal);
         if (!signal.cancelled) {
+          // StrictMode's cancelled first load must not consume the draft transfer.
+          const draft = draftStore?.peek(assetPath);
+          if (draft) {
+            await renameDraftRef.current.restore(draft);
+            draftStore?.restored(assetPath, draft);
+          }
           setLoaded(true);
         }
       } catch (err) {

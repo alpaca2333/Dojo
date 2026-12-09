@@ -591,6 +591,19 @@ fn active_camera_entity(
     }
 }
 
+fn viewport_ray_at_ndc(
+    camera: &Camera,
+    transform: &GlobalTransform,
+    ndc: Vec2,
+) -> Option<(Vec2, Ray3d)> {
+    let size = camera.logical_viewport_size()?;
+    let screen_pos = Vec2::new(0.5 + ndc.x * 0.5, 0.5 - ndc.y * 0.5) * size;
+    Some((
+        screen_pos,
+        camera.viewport_to_world(transform, screen_pos).ok()?,
+    ))
+}
+
 #[derive(SystemParam)]
 struct SceneSpawnAssets<'w> {
     asset_server: Res<'w, AssetServer>,
@@ -630,7 +643,7 @@ struct PickQueries<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     visibility: Query<'w, 's, &'static Visibility>,
     // Use the scene/preview mesh materials, excluding editor VFX icons that share PBR.
-    orbit_surfaces: Query<
+    surfaces: Query<
         'w,
         's,
         (),
@@ -649,7 +662,7 @@ struct PickQueries<'w, 's> {
 }
 
 impl PickQueries<'_, '_> {
-    fn scan_orbit_surfaces(
+    fn scan_surfaces(
         &self,
         meshes: &Assets<Mesh>,
         root: Entity,
@@ -661,7 +674,7 @@ impl PickQueries<'_, '_> {
         if matches!(self.visibility.get(root), Ok(Visibility::Hidden)) {
             return;
         }
-        if self.orbit_surfaces.contains(root) {
+        if self.surfaces.contains(root) {
             if let Ok((_, mesh, transform, _, aabb)) = self.mesh_query.get(root) {
                 if let Some(mesh) = meshes.get(&mesh.0) {
                     if let Some(distance) = dojo_render::picking::mesh_world_hit_distance_in_range(
@@ -679,12 +692,12 @@ impl PickQueries<'_, '_> {
         }
         if let Ok(children) = self.children.get(root) {
             for &child in children {
-                self.scan_orbit_surfaces(meshes, child, ray, clip, nearest);
+                self.scan_surfaces(meshes, child, ray, clip, nearest);
             }
         }
     }
 
-    fn orbit_surface_distance(
+    fn surface_distance(
         &self,
         meshes: &Assets<Mesh>,
         root: Entity,
@@ -692,8 +705,28 @@ impl PickQueries<'_, '_> {
         clip: (f32, f32),
     ) -> Option<f32> {
         let mut nearest = None;
-        self.scan_orbit_surfaces(meshes, root, ray, clip, &mut nearest);
+        self.scan_surfaces(meshes, root, ray, clip, &mut nearest);
         nearest
+    }
+
+    fn scene_drop_point(
+        &self,
+        meshes: &Assets<Mesh>,
+        root: Entity,
+        ray: Ray3d,
+        far: f32,
+        pivot: Vec3,
+        forward: Dir3,
+    ) -> Option<Vec3> {
+        let plane_depth = |point, normal| {
+            ray.intersect_plane(point, InfinitePlane3d::new(normal))
+                .filter(|&depth| depth <= far)
+        };
+        let depth = self
+            .surface_distance(meshes, root, ray, (0.0, far))
+            .or_else(|| plane_depth(Vec3::ZERO, Dir3::Y))
+            .or_else(|| plane_depth(pivot, forward))?;
+        Some(ray.get_point(depth))
     }
 }
 
@@ -1412,7 +1445,7 @@ fn process_runtime_commands(
                     assets
                         .preview_camera_poses
                         .pan(owner, delta_x, delta_y, height, |ray, far| {
-                            pick_queries.orbit_surface_distance(
+                            pick_queries.surface_distance(
                                 &assets.meshes,
                                 root?,
                                 ray,
@@ -1440,7 +1473,7 @@ fn process_runtime_commands(
                                 height,
                                 proj.fov,
                                 |ray| {
-                                    pick_queries.orbit_surface_distance(
+                                    pick_queries.surface_distance(
                                         &assets.meshes,
                                         edit_world.root_entity?,
                                         ray,
@@ -1517,38 +1550,34 @@ fn process_runtime_commands(
                 };
                 if let Some(ce) = cam_ent {
                     if let Ok((cam, _, cam_gtr)) = cameras.get(ce) {
-                        if let Some(vp_size) = cam.logical_viewport_size() {
-                            let screen_pos = Vec2::new(
-                                (ndc_x * 0.5 + 0.5) * vp_size.x,
-                                (0.5 - ndc_y * 0.5) * vp_size.y,
+                        if let Some((screen_pos, ray)) =
+                            viewport_ray_at_ndc(cam, cam_gtr, Vec2::new(ndc_x, ndc_y))
+                        {
+                            candidates = pick_entities_along_ray_in_domain(
+                                ray,
+                                &assets.meshes,
+                                &pick_queries.mesh_query,
+                                &pick_queries.parents,
+                                &pick_queries.markers,
+                                domain_filter.as_deref(),
                             );
-                            if let Ok(ray) = cam.viewport_to_world(cam_gtr, screen_pos) {
-                                candidates = pick_entities_along_ray_in_domain(
-                                    ray,
-                                    &assets.meshes,
-                                    &pick_queries.mesh_query,
-                                    &pick_queries.parents,
-                                    &pick_queries.markers,
-                                    domain_filter.as_deref(),
-                                );
-                                if active_viewport.target == ViewportTargetKind::Edit {
-                                    if let Some(view) = VfxGizmoView::from_camera(cam, cam_gtr) {
-                                        let mut hits = view.pick(
-                                            screen_pos,
-                                            ray.origin,
-                                            &pick_queries.vfx_anchors,
-                                            &edit_world.session_id,
-                                        );
-                                        if !hits.is_empty() {
-                                            // These icons are drawn over opaque geometry. Match that stacking
-                                            // in the pick order and only return each entity once.
-                                            let owners: HashSet<_> =
-                                                hits.iter().map(|h| h.entity_id.as_str()).collect();
-                                            candidates
-                                                .retain(|h| !owners.contains(h.entity_id.as_str()));
-                                            hits.append(&mut candidates);
-                                            candidates = hits;
-                                        }
+                            if active_viewport.target == ViewportTargetKind::Edit {
+                                if let Some(view) = VfxGizmoView::from_camera(cam, cam_gtr) {
+                                    let mut hits = view.pick(
+                                        screen_pos,
+                                        ray.origin,
+                                        &pick_queries.vfx_anchors,
+                                        &edit_world.session_id,
+                                    );
+                                    if !hits.is_empty() {
+                                        // These icons are drawn over opaque geometry. Match that stacking
+                                        // in the pick order and only return each entity once.
+                                        let owners: HashSet<_> =
+                                            hits.iter().map(|h| h.entity_id.as_str()).collect();
+                                        candidates
+                                            .retain(|h| !owners.contains(h.entity_id.as_str()));
+                                        hits.append(&mut candidates);
+                                        candidates = hits;
                                     }
                                 }
                             }
@@ -1559,6 +1588,43 @@ fn process_runtime_commands(
                     request_id,
                     candidates,
                 });
+            }
+            RuntimeCommand::PickSceneDropPoint {
+                session_id,
+                ndc_x,
+                ndc_y,
+                request_id,
+            } => {
+                let position = (|| {
+                    if active_viewport.target != ViewportTargetKind::Edit
+                        || active_viewport.id != session_id
+                        || edit_world.session_id != session_id
+                        || pie_slot.active.is_some()
+                    {
+                        return None;
+                    }
+                    let root = edit_world.root_entity?;
+                    let camera = edit_world.camera_entity?;
+                    let (cam, orbit, cam_gtr) = cameras.get(camera).ok()?;
+                    let Projection::Perspective(projection) =
+                        pick_queries.projections.get(camera).ok()?
+                    else {
+                        return None;
+                    };
+                    let (_, ray) = viewport_ray_at_ndc(cam, cam_gtr, Vec2::new(ndc_x, ndc_y))?;
+                    let forward = cam_gtr.forward();
+                    // Bevy starts at the near plane; convert view depth to distance along the ray.
+                    let far = (projection.far - projection.near) / ray.direction.dot(*forward);
+                    pick_queries
+                        .scene_drop_point(&assets.meshes, root, ray, far, orbit.target, forward)
+                        .map(|point| point.to_array())
+                })();
+                ev_queue
+                    .outgoing
+                    .push_back(RuntimeEvent::SceneDropPointResult {
+                        request_id,
+                        position,
+                    });
             }
             RuntimeCommand::SpawnPreview {
                 owner_id,
@@ -2267,13 +2333,44 @@ mod tests {
         let queries = state.get(&world).unwrap();
         let ray = Ray3d::new(Vec3::ZERO, Dir3::NEG_Z);
         assert_eq!(
-            queries.orbit_surface_distance(&meshes, root, ray, (0.1, 500.0)),
+            queries.surface_distance(&meshes, root, ray, (0.1, 500.0)),
             Some(2.5)
         );
         assert_eq!(
-            queries.orbit_surface_distance(&meshes, root, ray, (0.1, 2.0)),
+            queries.surface_distance(&meshes, root, ray, (0.1, 2.0)),
             None
         );
+        assert_eq!(
+            queries.scene_drop_point(&meshes, root, ray, 10.0, Vec3::NEG_Z * 6.0, Dir3::NEG_Z),
+            Some(Vec3::NEG_Z * 2.5)
+        );
+    }
+
+    #[test]
+    fn scene_drop_in_empty_space_prefers_ground_then_view_pivot_depth() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let meshes = Assets::<Mesh>::default();
+        let mut state = SystemState::<PickQueries>::new(&mut world);
+        let queries = state.get(&world).unwrap();
+        let origin = Vec3::new(12.0, 3.0, 4.0);
+        let pivot = Vec3::new(12.0, 3.0, -6.0);
+        let drop_point = |direction: Vec3, far| {
+            let ray = Ray3d::new(origin, Dir3::new(direction).unwrap());
+            queries.scene_drop_point(&meshes, root, ray, far, pivot, Dir3::NEG_Z)
+        };
+        for (direction, expected) in [
+            (Vec3::new(1.0, -1.0, -1.0), Vec3::new(15.0, 0.0, 1.0)),
+            (Vec3::new(1.0, 0.1, -1.0), Vec3::new(22.0, 4.0, -6.0)),
+            (Vec3::new(1.0, -0.001, -1.0), Vec3::new(22.0, 2.99, -6.0)),
+        ] {
+            assert!(drop_point(direction, 100.0)
+                .unwrap()
+                .abs_diff_eq(expected, 1e-5));
+        }
+        assert_eq!(drop_point(Vec3::NEG_Z, 5.0), None);
     }
 
     #[test]

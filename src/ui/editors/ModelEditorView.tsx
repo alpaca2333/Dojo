@@ -1,3 +1,4 @@
+import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { DockviewApi } from 'dockview-react';
 import { AssetEditorProps } from './types';
@@ -176,6 +177,19 @@ export function ModelEditorView({
       savedPausedRef.current = engine.getSnapshot().paused;
     },
     onSave: handleSave,
+    renameDraft: {
+      capture: () => jsonRenameDraft(asset.path.replace(/\.(glb|gltf)$/i, '.dmesh.json'), meta, { dirty, selectedSocketId, boneFilter }),
+      restore: draft => {
+        const restored = renamedJson(draft);
+        setMeta(restored);
+        metaRef.current = restored;
+        if (restored) engine.applyPreviewModelMeta(restored);
+        setDirty(draft.state.dirty);
+        setSelectedSocketId(draft.state.selectedSocketId);
+        setBoneFilter(draft.state.boneFilter);
+        onDirtyChange(asset.path, draft.state.dirty);
+      },
+    },
     onLoadError: (err) => {
       onToast(
         `Load failed: ${err instanceof Error ? err.message : String(err)}`,

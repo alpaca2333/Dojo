@@ -899,6 +899,17 @@ export class SceneCommandHistory {
     return cloneSceneDoc(entry.after);
   }
 
+  /** Rename rebases history too, so Undo cannot restore references to the old asset path. */
+  public getDocuments(): SceneDocument[] {
+    return [...this.undoStack, ...this.redoStack].flatMap(entry => [entry.before, entry.after]);
+  }
+
+  public replaceDocuments(documents: SceneDocument[]): void {
+    const entries = [...this.undoStack, ...this.redoStack];
+    if (documents.length !== entries.length * 2) throw Error('Invalid history document count');
+    entries.forEach((entry, i) => { entry.before = documents[i * 2]; entry.after = documents[i * 2 + 1]; });
+  }
+
   public clear(): void {
     this.undoStack.length = 0;
     this.redoStack.length = 0;

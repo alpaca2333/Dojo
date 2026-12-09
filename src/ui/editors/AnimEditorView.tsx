@@ -1,3 +1,4 @@
+import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import {
   useCallback,
   useEffect,
@@ -308,6 +309,18 @@ export function AnimEditorView({
       savedPausedRef.current = engine.getSnapshot().paused;
     },
     onSave: handleSave,
+    renameDraft: {
+      capture: () => jsonRenameDraft(asset.path, doc, { dirty, selection }),
+      restore: async draft => {
+        const restored = renamedJson(draft);
+        if (restored && clipRef.current?.danim) clipRef.current.danim.doc = restored;
+        if (restored?.editor?.previewModelPath) await loadPreviewModelByPath(restored.editor.previewModelPath);
+        setDoc(restored);
+        setDirty(draft.state.dirty);
+        setSelection(draft.state.selection);
+        onDirtyChange(asset.path, draft.state.dirty);
+      },
+    },
     onLoadError: (err) => {
       onToast(
         `Load failed: ${err instanceof Error ? err.message : String(err)}`,

@@ -5,6 +5,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { transformWithEsbuild, type Plugin } from 'vite';
 import ts from 'typescript';
 import { renameAsset } from './renameAsset';
+import { RenameParticipants } from './renameParticipants';
+import type { RenameDocument } from '../../src/engine/assets/AssetRename';
 import { AssetReferenceIndex, QueryError } from './assetReferenceIndex';
 
 export interface ScannedAssetEntry {
@@ -544,6 +546,7 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
 
       const base = server.config.base;
       const sseClients = new Set<ServerResponse>();
+      const renameParticipants = new RenameParticipants();
       const references = new AssetReferenceIndex(rootDir, path.join(server.config.root, '.dojo/asset-reference-index.json'), () => {
         for (const client of sseClients) client.write('event: references-changed\ndata: {}\n\n');
       });
@@ -704,10 +707,16 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             res.setHeader('X-Accel-Buffering', 'no');
             res.flushHeaders?.();
             sseClients.add(res);
+            const clientId = parsed.searchParams.get('clientId');
+            const unregister = clientId && parsed.searchParams.get('drafts') === '1'
+              ? renameParticipants.register(clientId, (event, payload) => {
+                  try { res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`); } catch { /* disconnect handled below */ }
+                }) : undefined;
             res.write(
-              `event: connected\ndata: ${JSON.stringify({ revision })}\n\n`,
+              `event: connected\ndata: ${JSON.stringify({ revision, renameDrafts: 1 })}\n\n`,
             );
             req.on('close', () => {
+              unregister?.();
               sseClients.delete(res);
             });
             return;
@@ -804,21 +813,35 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             return;
           }
 
+          if (pathname === '/__dojo_assets/rename/participate' && req.method === 'POST') {
+            const body = JSON.parse((await readBodyBuffer(req)).toString('utf8'));
+            renameParticipants.reply(body.clientId, body.id, body.documents, body.error);
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+
           if (pathname === '/__dojo_assets/rename' && req.method === 'POST') {
             const body = JSON.parse(
               (await readBodyBuffer(req)).toString('utf8'),
-            ) as { from: string; to: string; openPaths?: string[]; scriptWorkspaceOpen?: boolean };
-            if (renaming || sseClients.size > 1) {
-              sendJson(res, 409, { error: renaming ? 'Another rename is running' : 'Close other connected editors before renaming' });
+            ) as { from: string; to: string; openPaths?: string[]; scriptWorkspaceOpen?: boolean; preview?: boolean; documents?: RenameDocument[]; clientId?: string };
+            if (renaming) {
+              sendJson(res, 409, { error: 'Another rename is running' });
               return;
             }
             renaming = true;
             mutationEpoch++;
+            let participants: Awaited<ReturnType<RenameParticipants['prepare']>> | undefined;
             try {
+              if (body.preview !== true) participants = await renameParticipants.prepare(body.from, body.to, body.clientId ?? 'request', body.documents ?? []);
               const result = await renameAsset(rootDir, path.join(server.config.root, '.tmp'), references,
-                body.from, body.to, body.openPaths, body.scriptWorkspaceOpen, () => {
-                  if (sseClients.size > 1) throw new QueryError(409, 'Another editor connected during rename; close it and retry');
-                });
+                body.from, body.to, body.openPaths, body.scriptWorkspaceOpen, () => participants?.assertEnrolled(),
+                body.preview === true, participants?.documents ?? body.documents ?? []);
+              if (body.preview === true) {
+                sendJson(res, 200, { affected: result.affected, files: result.files, positions: result.positions });
+                return;
+              }
+              const response = participants!.finish(result);
+              participants = undefined;
               // Publish the whole committed change set, even if it exceeds the normal 64-path SSE batch.
               for (const p of result.changed) {
                 if (pendingPaths.size === 64 && !pendingPaths.has(p)) {
@@ -827,8 +850,9 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
                 }
                 scheduleBroadcast(p);
               }
-              sendJson(res, 200, { ok: true, path: body.to, files: result.files, positions: result.positions });
+              sendJson(res, 200, { ok: true, path: body.to, ...response });
             } catch (err) {
+              participants?.finish(null);
               references.change();
               sendJson(res, err instanceof QueryError ? err.status : 500, { error: err instanceof Error ? err.message : String(err) });
             } finally {

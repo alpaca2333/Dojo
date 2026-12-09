@@ -394,6 +394,35 @@ export function WorldEditorCore({
       engine.deactivateSceneSession(asset.path);
     },
     onSave: handleSave,
+    renameDraft: {
+      capture: () => ({
+        documents: [
+          { id: 'current', path: asset.path, text: JSON.stringify(docRef.current), role: 'current' },
+          { id: 'baseline', path: asset.path, text: savedJson, role: 'baseline' },
+          ...historyRef.current.getDocuments().map((document, i) => ({
+            id: `history:${i}`, path: asset.path, text: JSON.stringify(document), role: 'history' as const,
+          })),
+        ],
+        state: { history: historyRef.current, selectedEntityId, collapsedIds, outlinerQuery, focusedComponentKey },
+      }),
+      restore: async draft => {
+        const restored = JSON.parse(draft.documents.find(document => document.id === 'current')!.text);
+        const baseline = draft.documents.find(document => document.id === 'baseline')!.text;
+        docRef.current = restored;
+        setDoc(restored);
+        setSavedJson(baseline);
+        historyRef.current = draft.state.history;
+        historyRef.current.replaceDocuments(draft.documents.filter(document => document.role === 'history').map(document => JSON.parse(document.text)));
+        setHistoryVersion(version => version + 1);
+        setSelectedEntityId(draft.state.selectedEntityId);
+        setCollapsedIds(draft.state.collapsedIds);
+        setOutlinerQuery(draft.state.outlinerQuery);
+        setFocusedComponentKey(draft.state.focusedComponentKey);
+        await engine.reloadSceneSession(asset.path, restored);
+        engine.setSelectedSceneEntity(asset.path, draft.state.selectedEntityId);
+        onDirtyChange(asset.path, JSON.stringify(restored) !== baseline);
+      },
+    },
     onLoadError: (err) => {
       onToast(
         `Failed to load ${asset.path}: ${err instanceof Error ? err.message : String(err)}`,
@@ -884,49 +913,28 @@ export function WorldEditorCore({
       const ndc = getViewportNdc(e, hostEl);
       if (!ndc) return;
 
-      if (payload.kind === 'model') {
-        const pt = engine.raycastSceneDropPoint(asset.path, ndc.x, ndc.y);
-        executeCommand({
-          type: 'scene.createEntity',
-          name: payload.name,
-          modelAsset: payload.path,
-          position: [
-            Number(pt.x.toFixed(2)),
-            Number(pt.y.toFixed(2)),
-            Number(pt.z.toFixed(2)),
-          ],
-        });
-        onToast(`Placed model ${payload.name}`, 'success');
-      } else if (payload.kind === 'prefab') {
-        if (kind === 'prefab' && payload.path === asset.path) {
+      if (payload.kind === 'model' || payload.kind === 'prefab' || payload.kind === 'vfx') {
+        const { kind: assetKind, path, name } = payload;
+        if (assetKind === 'prefab' && kind === 'prefab' && path === asset.path) {
           onToast('Cannot drop a prefab inside itself', 'error');
           return;
         }
-        const pt = engine.raycastSceneDropPoint(asset.path, ndc.x, ndc.y);
-        executeCommand({
-          type: 'scene.createEntity',
-          name: payload.name,
-          prefab: payload.path,
-          position: [
-            Number(pt.x.toFixed(2)),
-            Number(pt.y.toFixed(2)),
-            Number(pt.z.toFixed(2)),
-          ],
+        const fields = assetKind === 'model'
+          ? { modelAsset: path }
+          : assetKind === 'prefab'
+            ? { prefab: path }
+            : { vfxAsset: path };
+        void engine.raycastSceneDropPoint(asset.path, ndc.x, ndc.y).then((position) => {
+          if (engine.getActiveSceneSession() !== session || session.playState !== 'edit') return;
+          if (!position) {
+            onToast('Could not resolve a drop point in the viewport', 'info');
+            return;
+          }
+          const result = executeCommand({ type: 'scene.createEntity', name, position, ...fields });
+          if (result.ok) {
+            onToast(`Placed ${assetKind === 'vfx' ? 'VFX' : assetKind} ${name ?? path}`, 'success');
+          }
         });
-        onToast(`Instantiated prefab ${payload.name}`, 'success');
-      } else if (payload.kind === 'vfx') {
-        const pt = engine.raycastSceneDropPoint(asset.path, ndc.x, ndc.y);
-        executeCommand({
-          type: 'scene.createEntity',
-          name: payload.name,
-          vfxAsset: payload.path,
-          position: [
-            Number(pt.x.toFixed(2)),
-            Number(pt.y.toFixed(2)),
-            Number(pt.z.toFixed(2)),
-          ],
-        });
-        onToast(`Placed VFX ${payload.name}`, 'success');
       } else if (payload.kind === 'script') {
         void engine.pickSceneEntity(asset.path, ndc.x, ndc.y).then((hitId) => {
           const ent = hitId

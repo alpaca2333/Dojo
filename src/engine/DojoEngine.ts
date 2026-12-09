@@ -68,6 +68,7 @@ import {
   ComponentDoc,
   EntityTransformDoc,
   SceneDocument,
+  Vec3Tuple,
   WorldSettingsDoc,
   cloneSceneDoc,
   createDefaultWorldSettings,
@@ -1022,15 +1023,14 @@ export class DojoEngine implements IDojoRuntimeBridge {
     return candidates.length > 0 ? candidates[0].entityId : null;
   }
 
-  public raycastSceneDropPoint(
-    _sessionId: string,
+  public async raycastSceneDropPoint(
+    sessionId: string,
     ndcX: number,
     ndcY: number,
-  ): { x: number; y: number; z: number } {
-    // Deterministic ground-plane placement heuristic in pure TS (centered near origin)
-    const x = Math.max(-20, Math.min(20, ndcX * 6));
-    const z = Math.max(-20, Math.min(20, -ndcY * 6));
-    return { x, y: 0, z };
+  ): Promise<Vec3Tuple | null> {
+    const session = this.getActiveSceneSession();
+    if (session?.id !== sessionId || session.playState !== 'edit' || !this.wasmHost) return null;
+    return this.wasmHost.pickSceneDropPoint(sessionId, ndcX, ndcY);
   }
 
   // ==================== Gizmos & Camera ====================

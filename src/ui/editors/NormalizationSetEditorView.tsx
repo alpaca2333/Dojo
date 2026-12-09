@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import type { DockviewApi } from 'dockview-react';
 import {
   AssetEntry,
@@ -210,6 +211,16 @@ export function NormalizationSetEditorView({
       onDirtyChange(asset.path, false);
     },
     onSave: handleSave,
+    renameDraft: {
+      capture: () => jsonRenameDraft(asset.path, normDocRef.current, { dirty }),
+      restore: draft => {
+        const restored = renamedJson(draft);
+        normDocRef.current = restored;
+        setNormDoc(restored);
+        setDirty(draft.state.dirty);
+        onDirtyChange(asset.path, draft.state.dirty);
+      },
+    },
     onLoadError: (err) => {
       onToast(
         `Load failed: ${err instanceof Error ? err.message : String(err)}`,

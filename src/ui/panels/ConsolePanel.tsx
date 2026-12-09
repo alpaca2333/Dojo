@@ -45,6 +45,7 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
     dojoConsole.subscribe,
     dojoConsole.getSnapshot,
   );
+  const verboseEnabled = useSyncExternalStore(dojoConsole.subscribe, dojoConsole.isVerboseEnabled);
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [query, setQuery] = useState('');
@@ -110,11 +111,12 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-          <div style={{ width: 210 }}>
+          <div style={{ width: 280 }}>
             <SegmentedControl
               value={levelFilter}
               options={[
                 { value: 'all', label: `All (${entries.length})` },
+                { value: 'verbose', label: 'Verbose' },
                 { value: 'info', label: 'Info' },
                 { value: 'warn', label: `Warn (${counts.warns})` },
                 { value: 'error', label: `Err (${counts.errors})` },
@@ -122,6 +124,17 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
               onChange={setLevelFilter}
             />
           </div>
+          <label
+            title="Record verbose logs for this page session. Off by default; existing entries are kept."
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}
+          >
+            <input
+              type="checkbox"
+              checked={verboseEnabled}
+              onChange={(e) => dojoConsole.setVerboseEnabled(e.target.checked)}
+            />
+            Capture verbose
+          </label>
           <select
             className="dojo-field-select"
             style={{ width: 'auto' }}
@@ -188,7 +201,9 @@ export function ConsolePanel({ catalog, onOpenAsset }: ConsolePanelProps) {
                 ? '#f87171'
                 : entry.level === 'warn'
                   ? '#facc15'
-                  : 'var(--text-primary)';
+                  : entry.level === 'verbose'
+                    ? 'var(--text-muted)'
+                    : 'var(--text-primary)';
             const scriptAsset = entry.scriptPath
               ? entryByPath.get(entry.scriptPath)
               : undefined;

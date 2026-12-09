@@ -886,7 +886,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const handleRename = async (entry: AssetEntry) => {
-    const raw = window.prompt('Rename asset and update saved direct references:', entry.name);
+    const raw = window.prompt('Rename asset and update references (unsaved edits stay unsaved):', entry.name);
     if (!raw) return;
     const clean = raw.trim();
     if (!clean || clean === entry.name) return;

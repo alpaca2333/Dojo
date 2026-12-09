@@ -1,3 +1,4 @@
+import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DockviewApi } from 'dockview-react';
 import type { AssetEditorProps } from './types';
@@ -345,6 +346,16 @@ export function AnimBlueprintEditorView({
       savedPausedRef.current = snap.paused;
     },
     onSave: handleSave,
+    renameDraft: {
+      capture: () => jsonRenameDraft(asset.path, docRef.current, { dirty }),
+      restore: draft => {
+        const restored = renamedJson(draft);
+        docRef.current = restored;
+        setDoc(restored);
+        setDirty(draft.state.dirty);
+        onDirtyChange(asset.path, draft.state.dirty);
+      },
+    },
     onLoadError: (err) => {
       onToast(
         `Failed to load blueprint: ${err instanceof Error ? err.message : String(err)}`,

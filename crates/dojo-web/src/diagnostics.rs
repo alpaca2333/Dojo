@@ -45,6 +45,16 @@ impl Visit for Fields {
             let _ = write!(self.0, " {}={value:?}", field.name());
         }
     }
+
+    // `&str` fields are visited through `record_str`; without this the message
+    // (or a wgpu/shader description) would be silently dropped from the report.
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.0.push_str(value);
+        } else {
+            let _ = write!(self.0, " {}={value}", field.name());
+        }
+    }
 }
 impl Layer<Registry> for RenderErrors {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {

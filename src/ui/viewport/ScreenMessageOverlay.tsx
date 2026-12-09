@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ReactNode } from 'react';
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { DojoEngine } from '../../engine/DojoEngine';
 import { EMPTY_SCREEN_MESSAGES } from '../../engine/ScreenMessageManager';
 import { useEngineSelector } from '../../engine/useEngineSelector';
@@ -56,9 +56,35 @@ function renderScreenMessageRichText(raw: string): ReactNode {
   return parts;
 }
 
+/** Collapsed height of the diagnostic log; content beyond it scrolls. */
+const DIAGNOSTIC_COLLAPSED_MAX_PX = 128;
+/** Hard cap for the expanded log, relative to the window so it never covers the scene. */
+const DIAGNOSTIC_EXPANDED_VIEWPORT_RATIO = 0.62;
+
 function DiagnosticLog({ text }: { text: string }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const [status, setStatus] = useState<'idle' | 'copied' | 'manual'>('idle');
+  const [expanded, setExpanded] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+
+  // Rust panics and wgpu validation dumps run far longer than a fixed 3-row box.
+  // Size the read-only log to its content (clamped, rest scrolls) so the full cause
+  // is readable instead of a small truncated block.
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const natural = el.scrollHeight;
+    const max = expanded
+      ? Math.max(
+        DIAGNOSTIC_COLLAPSED_MAX_PX,
+        Math.round(window.innerHeight * DIAGNOSTIC_EXPANDED_VIEWPORT_RATIO),
+      )
+      : DIAGNOSTIC_COLLAPSED_MAX_PX;
+    el.style.height = `${Math.min(natural, max)}px`;
+    setOverflowing(natural > DIAGNOSTIC_COLLAPSED_MAX_PX);
+  }, [text, expanded]);
+
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text);
@@ -71,9 +97,29 @@ function DiagnosticLog({ text }: { text: string }) {
     }
   };
   return <div className="dojo-screen-diagnostic">
-    <textarea ref={field} aria-label="错误日志" readOnly rows={3} value={text} />
-    <button type="button" onClick={copy}>复制错误信息</button>
-    <span role="status">{status === 'copied' ? '已复制' : status === 'manual' ? '请手动复制选中的日志' : ''}</span>
+    <textarea
+      ref={field}
+      aria-label="错误日志"
+      readOnly
+      rows={3}
+      spellCheck={false}
+      value={text}
+    />
+    <div className="dojo-screen-diagnostic-actions">
+      <button type="button" className="dojo-btn compact" onClick={copy}>复制错误信息</button>
+      {overflowing && (
+        <button
+          type="button"
+          className="dojo-btn compact"
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded ? '收起日志' : '展开全部'}
+        </button>
+      )}
+      <span role="status">
+        {status === 'copied' ? '已复制' : status === 'manual' ? '请手动复制选中的日志' : ''}
+      </span>
+    </div>
   </div>;
 }
 

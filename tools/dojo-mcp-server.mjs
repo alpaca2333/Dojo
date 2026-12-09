@@ -93,8 +93,8 @@ const TOOLS = [
       type: 'object',
       properties: {
         limit: { type: 'number', description: 'Max entries to return (default 80).' },
-        level: { enum: ['all', 'info', 'warn', 'error'] },
-        category: { enum: ['all', 'engine', 'assets', 'scene', 'pie', 'script-load', 'script-runtime'] },
+        level: { enum: ['all', 'verbose', 'info', 'warn', 'error'], description: 'Verbose entries are only recorded while Capture verbose is enabled in the editor Console.' },
+        category: { enum: ['all', 'engine', 'wasm', 'assets', 'scene', 'pie', 'script-load', 'script-runtime'] },
       },
     },
   },

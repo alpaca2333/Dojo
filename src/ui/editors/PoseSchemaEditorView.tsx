@@ -1,3 +1,4 @@
+import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { DockviewApi } from 'dockview-react';
 import { AssetEditorProps } from './types';
@@ -264,6 +265,16 @@ export function PoseSchemaEditorView({
       savedPausedRef.current = engine.getSnapshot().paused;
     },
     onSave: handleSave,
+    renameDraft: {
+      capture: () => jsonRenameDraft(asset.path, doc, { dirty, previewModelPath, previewAnimPath }),
+      restore: draft => {
+        setDoc(renamedJson(draft));
+        setDirty(draft.state.dirty);
+        setPreviewModelPath(draft.state.previewModelPath);
+        setPreviewAnimPath(draft.state.previewAnimPath);
+        onDirtyChange(asset.path, draft.state.dirty);
+      },
+    },
     onLoadError: (err) => {
       onToast(
         `Load schema failed: ${err instanceof Error ? err.message : String(err)}`,

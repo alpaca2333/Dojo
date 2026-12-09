@@ -239,6 +239,13 @@ pub enum RuntimeCommand {
         request_id: u32,
     },
     #[serde(rename_all = "camelCase")]
+    PickSceneDropPoint {
+        session_id: String,
+        ndc_x: f32,
+        ndc_y: f32,
+        request_id: u32,
+    },
+    #[serde(rename_all = "camelCase")]
     SpawnPreview {
         owner_id: String,
         asset_kind: String,
@@ -313,6 +320,11 @@ pub enum RuntimeEvent {
     PickResult {
         request_id: u32,
         candidates: Vec<PickCandidate>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SceneDropPointResult {
+        request_id: u32,
+        position: Option<Vec3Tuple>,
     },
     #[serde(rename_all = "camelCase")]
     GizmoHoverChanged { axis: Option<String> },

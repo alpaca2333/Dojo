@@ -1,3 +1,4 @@
+import type { ConsoleLevel } from '../ConsoleStore';
 import type { DebugFlags, EngineSnapshot, PlayState, WorkspaceMode } from '../DojoEngine';
 import type { MotionMatchingDebugSnapshot } from '../motionmatching/schema';
 import type { LFPStyleSettings } from '../render/LFPStyleSettings';
@@ -156,6 +157,7 @@ export type RuntimeCommand =
   | { type: 'PanCamera'; deltaX: number; deltaY: number; viewportHeight?: number }
   | { type: 'ZoomCamera'; delta: number }
   | { type: 'PickEntityAt'; ndcX: number; ndcY: number; requestId: number }
+  | { type: 'PickSceneDropPoint'; sessionId: string; ndcX: number; ndcY: number; requestId: number }
   | { type: 'SpawnPreview'; ownerId: string; assetKind: string; assetPath: string }
   | { type: 'ReleasePreview'; ownerId: string }
   | { type: 'SeekPreview'; ownerId: string; timeSec: number }
@@ -172,10 +174,11 @@ export type RuntimeEvent =
   | { type: 'SceneLoaded'; sessionId: string; entityCount: number }
   | { type: 'PlayStateChanged'; sessionId: string; playState: PlayState }
   | { type: 'PickResult'; requestId: number; candidates: PickCandidate[] }
+  | { type: 'SceneDropPointResult'; requestId: number; position: Vec3Tuple | null }
   | { type: 'GizmoHoverChanged'; axis: string | null }
   | { type: 'EntityTransformPreview'; sessionId: string; entityId: string; transform: EntityTransformDoc }
   | { type: 'EntityTransformCommitted'; sessionId: string; entityId: string; before: EntityTransformDoc; transform: EntityTransformDoc; transactionId: string }
-  | { type: 'ConsoleLog'; level: 'info' | 'warn' | 'error'; channel: string; source: string; message: string; entityId?: string; scriptPath?: string; line?: number }
+  | { type: 'ConsoleLog'; level: ConsoleLevel; channel: string; source: string; message: string; entityId?: string; scriptPath?: string; line?: number }
   | { type: 'PlayerPoseSummary'; position: Vec3Tuple; grounded: boolean }
   | { type: 'PieScriptMount'; runId: number; entities: EntityDoc[] }
   | PieScriptStep

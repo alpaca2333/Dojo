@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { DEFAULT_SCENE_PATH, DojoEngine, type EngineSnapshot } from './engine/DojoEngine';
 import { describeConsoleError, dojoConsole } from './engine/ConsoleStore';
 import { useEngineSelector } from './engine/useEngineSelector';
@@ -18,7 +19,8 @@ import { ReferenceWorkspace } from './ui/browser/ReferenceWorkspace';
 import { AssetBrowser } from './ui/browser/AssetBrowser';
 import { getAssetEditor } from './ui/editors/AssetEditorRegistry';
 import type { AssetNavRequest, AssetOpenTarget } from './ui/editors/types';
-import { TabActivityContext } from './ui/editors/useAssetEditorLifecycle';
+import { AssetEditorDraftContext, TabActivityContext } from './ui/editors/useAssetEditorLifecycle';
+import { AssetEditorDraftStore } from './ui/browser/AssetEditorDraftStore';
 import type { DojoDockHandle } from './ui/dock/DojoDockWorkspace';
 import {
   IconActivity,
@@ -191,6 +193,8 @@ export function App() {
   const [openTabs, setOpenTabs] = useState<AssetEntry[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>('');
   const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({});
+  const draftStore = useRef(new AssetEditorDraftStore());
+  const [editorRevisions, setEditorRevisions] = useState<Record<string, number>>({});
   const [navMap, setNavMap] = useState<Record<string, AssetNavRequest>>({});
   const [toast, setToast] = useState<ToastState | null>(null);
   const [dockRevision, setDockRevision] = useState(0);
@@ -601,19 +605,49 @@ export function App() {
     activeEditorAsset?.kind === 'scene' || activeEditorAsset?.kind === 'prefab';
 
   const renameDialog = useRef<HTMLDialogElement>(null);
-  const renameAsset = useCallback(async (from: string, to: string) => {
-    // A dirty draft may introduce an edge that is not on disk yet.
-    const open = openTabsRef.current;
-    if (playingSession) throw Error('Stop the play session before renaming assets.');
-    if (open.some(tab => dirtyMap[tab.path])) throw Error('Save or discard unsaved edits before renaming.');
-    const dialog = renameDialog.current;
-    if (!dialog || dialog.open) throw Error('Another rename is running.');
-    dialog.showModal();
-    try {
-      return await dojoAssetManager.renamePath(from, to, open.map(tab => tab.path),
-        open.some(tab => tab.path === CODE_WORKSPACE_TAB_PATH));
-    } finally { dialog.close(); }
-  }, [dirtyMap, playingSession]);
+  useEffect(() => {
+    if (!engine) return;
+    return dojoAssetManager.registerRenameParticipant({
+      prepare: () => {
+        if (engine.getSnapshot().playState !== 'edit') throw Error('Stop the play session before renaming assets.');
+        const dialog = renameDialog.current;
+        if (!dialog || dialog.open) throw Error('Another rename is running.');
+        dialog.showModal();
+        try { return draftStore.current.capture(openTabsRef.current.map(tab => tab.path)); }
+        catch (error) { dialog.close(); throw error; }
+      },
+      finish: result => {
+        try {
+          const affected = draftStore.current.finish(result);
+          if (!result) return;
+          const moves = new Map(result.moves);
+          const remap = (path: string) => moves.get(path) ?? path;
+          flushSync(() => {
+            setOpenTabs(tabs => tabs.map(tab => {
+              const path = remap(tab.path);
+              if (path === tab.path) return tab;
+              const fileName = path.split('/').pop()!;
+              return { ...tab, path, fileName, name: fileName.slice(0, -tab.ext.length) };
+            }));
+            setEditorRevisions(prev => {
+              const next = { ...prev };
+              for (const path of affected) next[remap(path)] = (prev[path] ?? 0) + 1;
+              return next;
+            });
+            setActiveTabId(remap(activeTabIdRef.current));
+            setDirtyMap(prev => Object.fromEntries(Object.entries(prev).map(([path, dirty]) => [remap(path), dirty])));
+            setNavMap(prev => Object.fromEntries(Object.entries(prev).map(([path, request]) => [remap(path),
+              request.scriptPath && remap(request.scriptPath) !== request.scriptPath
+                ? { ...request, scriptPath: remap(request.scriptPath) } : request,
+            ])));
+          });
+          tabHistoryRef.current.stack = tabHistoryRef.current.stack.map(remap);
+        } finally { renameDialog.current?.close(); }
+      },
+    });
+  }, [engine]);
+
+  const renameAsset = useCallback((from: string, to: string) => dojoAssetManager.renamePath(from, to), []);
 
   const renderDockedBrowser = useCallback(
     () => (
@@ -729,7 +763,7 @@ export function App() {
       onDrop={(e) => void handleGlobalDrop(e)}
     >
       <dialog ref={renameDialog} aria-label="Renaming asset" onCancel={e => e.preventDefault()}>
-        Verifying and updating saved asset references…
+        Renaming asset and updating references. Unsaved edits stay unsaved…
       </dialog>
       {/* Top Studio Bar */}
       <div className="dojo-studio-bar">
@@ -907,11 +941,12 @@ export function App() {
 
       {/* Main Dock Stage (Keep-Alive Tabs: switching tabs never unmounts or reloads editors) */}
       <div className="dojo-main-stage">
+        <AssetEditorDraftContext.Provider value={draftStore.current}>
         <ReferenceWorkspace request={referenceRequest} catalog={catalog} openLocation={openReferenceLocation}>
         {engine &&
           openTabs.map((tab) => (
             <KeepAliveAssetEditorTab
-              key={tab.path}
+              key={`${tab.path}:${editorRevisions[tab.path] ?? 0}`}
               tab={tab}
               isActive={activeTabId === tab.path}
               engine={engine}
@@ -966,6 +1001,7 @@ export function App() {
         )}
 
         </ReferenceWorkspace>
+        </AssetEditorDraftContext.Provider>
         {/* Transient Bottom Content Drawer (UE5 Ctrl/Cmd + Space) */}
         {drawerOpen && (
           <div

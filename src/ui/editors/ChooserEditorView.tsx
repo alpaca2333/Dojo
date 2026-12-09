@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import type { DockviewApi } from 'dockview-react';
 import {
   AssetEntry,
@@ -183,6 +184,17 @@ export function ChooserEditorView({
       onDirtyChange(asset.path, false);
     },
     onSave: handleSave,
+    renameDraft: {
+      capture: () => jsonRenameDraft(asset.path, chooserDocRef.current, { dirty, selectedTableId }),
+      restore: draft => {
+        const restored = renamedJson(draft);
+        chooserDocRef.current = restored;
+        setChooserDoc(restored);
+        setSelectedTableId(draft.state.selectedTableId);
+        setDirty(draft.state.dirty);
+        onDirtyChange(asset.path, draft.state.dirty);
+      },
+    },
     onLoadError: (err) => {
       onToast(
         `Load failed: ${err instanceof Error ? err.message : String(err)}`,

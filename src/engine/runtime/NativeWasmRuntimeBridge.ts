@@ -1,7 +1,7 @@
-import { dojoConsole } from '../ConsoleStore';
+import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import type { DebugFlags } from '../DojoEngine';
 import type { LFPStyleSettings } from '../render/LFPStyleSettings';
-import type { EntityTransformDoc, SceneDocument } from '../scene/SceneTypes';
+import type { EntityTransformDoc, SceneDocument, Vec3Tuple } from '../scene/SceneTypes';
 import { BrowserPieScripts } from './BrowserPieScripts';
 import {
   PickCandidate,
@@ -75,8 +75,11 @@ async function runWithConcurrency<T>(
   await Promise.all(workers);
 }
 
+type PickCommand = Extract<RuntimeCommand, { type: 'PickEntityAt' | 'PickSceneDropPoint' }>;
+type PickResponse = Extract<RuntimeEvent, { type: 'PickResult' | 'SceneDropPointResult' }>;
+
 interface PendingPickEntry {
-  resolve: (candidates: PickCandidate[]) => void;
+  resolve: (response: PickResponse | null) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -323,18 +326,38 @@ export class NativeWasmViewportHost {
     this.attachToHost(hostEl);
 
     try {
-      const report = options.onLoadProgress;
-      report?.({ phase: 'download' });
+      let lastPhase: WasmLoadProgress['phase'] | undefined;
+      const report = (progress: WasmLoadProgress) => {
+        // Keep the Console useful without logging every streamed download chunk.
+        if (progress.phase !== lastPhase) {
+          lastPhase = progress.phase;
+          const message = {
+            download: 'Loading WASM…',
+            compile: 'Compiling WASM…',
+            renderer: 'Starting WebGPU…',
+          }[progress.phase];
+          dojoConsole.info('wasm', 'NativeWasmViewportHost', message);
+        }
+        options.onLoadProgress?.(progress);
+      };
+      report({ phase: 'download' });
       const mod = (await import('../wasm/pkg/dojo_web.js')) as unknown as DojoWasmExports;
-      if (report && !this.wasm) {
+      if (!this.wasm) {
         await mod.default({ module_or_path: await fetchWasmWithProgress(report) });
       } else {
         await mod.default();
       }
       if (this.disposed) return;
-      report?.({ phase: 'renderer' });
+      report({ phase: 'renderer' });
       this.wasm = mod;
-      mod.dojo_wasm_set_error_reporter?.(options.onRendererError);
+      const rendererErrors = new Set<string>();
+      mod.dojo_wasm_set_error_reporter?.((source, message) => {
+        const key = `[${source}] ${message}`;
+        if (rendererErrors.size >= 5 || rendererErrors.has(key)) return;
+        rendererErrors.add(key);
+        dojoConsole.error('wasm', source, message);
+        options.onRendererError?.(source, message);
+      });
       const baseUrl = (options.assetsBaseUrl ?? this.assetsBaseUrl).replace(/\/+$/, '');
       this.assetsBaseUrl = baseUrl;
 
@@ -425,17 +448,17 @@ export class NativeWasmViewportHost {
       this.startPolling();
       this.flushPendingMotionSource();
       dojoConsole.info(
-        'engine',
+        'wasm',
         'NativeWasmViewportHost',
-        `Mounted Rust/Bevy WebGPU WASM kernel v${mod.dojo_wasm_version()}`,
+        `Mounted Rust/Bevy WebGPU WASM kernel v${mod.dojo_wasm_version()}; waiting for first frame`,
       );
     } catch (err) {
+      const { message, stack } = describeConsoleError(err);
       dojoConsole.error(
-        'engine',
+        'wasm',
         'NativeWasmViewportHost',
-        `Failed to mount dojo-web WASM backend (run "npm run build:wasm"): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+        `Failed to mount dojo-web WASM backend (run "npm run build:wasm"): ${message}`,
+        { stack },
       );
       throw err;
     }
@@ -955,21 +978,32 @@ export class NativeWasmViewportHost {
     this.sendCommand({ type: 'SetPreviewActors', ownerId, actors, timeSec });
   }
 
-  public pickEntity(ndcX: number, ndcY: number, timeoutMs = 1500): Promise<PickCandidate[]> {
+  public async pickEntity(ndcX: number, ndcY: number, timeoutMs = 1500): Promise<PickCandidate[]> {
+    const response = await this.requestPick(
+      { type: 'PickEntityAt', ndcX, ndcY, requestId: this.nextPickRequestId++ }, timeoutMs,
+    );
+    return response?.type === 'PickResult' ? response.candidates : [];
+  }
+
+  public async pickSceneDropPoint(sessionId: string, ndcX: number, ndcY: number): Promise<Vec3Tuple | null> {
+    const response = await this.requestPick({
+      type: 'PickSceneDropPoint', sessionId, ndcX, ndcY, requestId: this.nextPickRequestId++,
+    });
+    return response?.type === 'SceneDropPointResult' ? response.position : null;
+  }
+
+  private requestPick(command: PickCommand, timeoutMs = 1500): Promise<PickResponse | null> {
     if (this.disposed || !this.wasm || !this.started) {
-      return Promise.resolve([]);
+      return Promise.resolve(null);
     }
-    const requestId = this.nextPickRequestId++;
-    return new Promise<PickCandidate[]>((resolve) => {
+    const { requestId } = command;
+    return new Promise((resolve) => {
       const timer = setTimeout(() => {
-        const entry = this.pendingPicks.get(requestId);
-        if (entry) {
-          this.pendingPicks.delete(requestId);
-          entry.resolve([]);
-        }
+        this.pendingPicks.delete(requestId);
+        resolve(null);
       }, timeoutMs);
       this.pendingPicks.set(requestId, { resolve, timer });
-      this.sendCommandNow({ type: 'PickEntityAt', ndcX, ndcY, requestId });
+      this.sendCommandNow(command);
     });
   }
 
@@ -1019,12 +1053,12 @@ export class NativeWasmViewportHost {
             for (const ev of events) {
               if (ev.type === 'PieScriptMount' || ev.type === 'PieScriptStep') {
                 this.handlePieScriptEvent(ev);
-              } else if (ev.type === 'PickResult') {
+              } else if (ev.type === 'PickResult' || ev.type === 'SceneDropPointResult') {
                 const pending = this.pendingPicks.get(ev.requestId);
                 if (pending) {
                   clearTimeout(pending.timer);
                   this.pendingPicks.delete(ev.requestId);
-                  pending.resolve(ev.candidates);
+                  pending.resolve(ev);
                 }
               } else if (ev.type === 'ConsoleLog') {
                 const msg = ev.message;
@@ -1032,6 +1066,8 @@ export class NativeWasmViewportHost {
                   dojoConsole.error('engine', ev.source, msg);
                 } else if (ev.level === 'warn') {
                   dojoConsole.warn('engine', ev.source, msg);
+                } else if (ev.level === 'verbose') {
+                  dojoConsole.verbose('engine', ev.source, msg);
                 } else {
                   dojoConsole.info('engine', ev.source, msg);
                 }
@@ -1059,7 +1095,7 @@ export class NativeWasmViewportHost {
     }
     for (const pending of this.pendingPicks.values()) {
       clearTimeout(pending.timer);
-      pending.resolve([]);
+      pending.resolve(null);
     }
     this.pendingPicks.clear();
     this.resizeObserver?.disconnect();

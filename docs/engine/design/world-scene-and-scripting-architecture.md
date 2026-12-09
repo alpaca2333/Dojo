@@ -89,6 +89,12 @@
 - **特效对象**：Scene / Prefab 编辑态为每个带 `vfxPlayer` 或 `lightningVfx` 组件的可见实体，在其世界原点绘制一个面向相机、固定屏幕尺寸的实心紫色圆形徽章，内有浅色星芒，选中时显示钴蓝圆环。同一实体只画一个；图标与播放状态无关，不受场景几何遮挡。点击图标优先命中所属实体，再回退到普通网格；选中对象仍遵循现有的 Prefab 实例选择规则。图标不参与资产放置、相机支点或物理，PIE / 资产预览不显示，脚本和动画临时生成的特效也不生成图标。
 - **取舍**：图标在编辑叠层渲染，共享一个面片和一张内嵌的常态／选中态图集。拾取复用同一投影和稍宽的命中范围。Rust 只遍历已标记的特效锚点，不逐帧跨 WASM 传坐标或新增 UI 元素。图集源是 `crates/dojo-render/icons/vfx-gizmo.svg`，修改后用 `rsvg-convert crates/dojo-render/icons/vfx-gizmo.svg -o crates/dojo-render/icons/vfx-gizmo.png` 更新 PNG。
 
+### 视口资产放置
+
+- **问题**：WASM 迁移后的固定坐标换算忽略了相机位置与朝向，导致资产总落在世界原点附近。
+- **方案与取舍**：Scene / Prefab 编辑视口在松开模型、预制体或特效时，请求 Rust 用当前相机把鼠标位置转换为世界射线。优先放在裁剪范围内最近的可见网格表面（不命中天空、特效或编辑叠层）；未命中时取 `Y=0` 地平面，若交点不在视野深度内，则放在相机支点深度的视平面上。这样即使拖到空白处，落点也在指针下，而不是回到原点。
+- **范围**：仅活动编辑会话可查询落点；无有效落点时不创建。创建仍走 `scene.createEntity`，可撤销。拖到 Outliner 实体上的脚本与特效仍按原规则挂载。
+
 ### 鼠标与键盘导航
 
 Scene / Prefab 编辑视口在 WASM 中使用与资产 Preview 相同的飞行相机，而不是把鼠标右键拖动当成环绕：右键拖动原地转向，`W/S` 沿视线前后移。按住左键也可用 `WASD` 沿水平面移动（不沿俯仰），两侧按住时 `Q/E` 都沿世界竖直轴升降。左键未飞行时照常点选或操作 Gizmo；环绕仍用 `Alt+左键`。飞行按键只在对应鼠标键按住时接管，避免触发 Gizmo 快捷键或在松手时弹菜单、误选物体。支持平板外接鼠标与键盘，按实际指针事件路由，不改变触摸和 PIE 操作。
@@ -117,7 +123,8 @@ Scene / Prefab 编辑视口在 WASM 中使用与资产 Preview 相同的飞行�
 - **SDK 契约（`dojo/script`）**：导出 `defineScript`、`prop`（含 `prop.entity()` 稳定实体引用与 `prop.asset()` 资产引用）与 `signal`（Godot 风格强类型实体信号），在 `vite.config.ts` 与 `tsconfig.json` 中配置路径别名。
 - **发现与热更新**：`ScriptRegistry` 通过 Vite `import.meta.glob('/assets/scripts/**/*.ts')` 兼顾生产静态打包与开发态动态 `import()` 热载（含新建 `.ts` 即时生效与 SSE 联动刷新）。
 - **容错隔离**：`ScriptRunner` 按实现的钩子预分组（零帧循环分配），全部生命周期调用包裹 `try/catch`，单脚本报错写入 `ConsoleStore`（带脚本路径与行号）并仅熔断该脚本实例，不崩溃编辑器。
-- **运行诊断**：模块导入失败、无效默认导出、脚本未能挂载与运行时故障是不同诊断。导入／导出错误记为 `script-load` Error，附脚本路径、可用的请求 URL 和原始异常；PIE 跳过脚本时追加受影响的实体。生命周期错误和脚本 `log` API 属于 `script-runtime`。其余引擎诊断按 `engine`、`assets`、`scene` 或 `pie` 分类。级别和分类独立；Console 使用同一份有界日志，MCP `get_console_logs` 可按两者查询。Warning / Error 镜像到浏览器 DevTools，不接管第三方 `console`，正常取消不记失败。
+- **运行诊断**：模块导入失败、无效默认导出、脚本未能挂载与运行时故障是不同诊断。导入／导出错误记为 `script-load` Error，附脚本路径、可用的请求 URL 和原始异常；PIE 跳过脚本时追加受影响的实体。生命周期错误和脚本 `log` API 属于 `script-runtime`。WASM 启动阶段、首帧等待与渲染器直接回调错误归入独立 `wasm` 分类（见[单内核启动日志](native-single-kernel-runtime.md#73-wasm-启动日志分类)）；其余引擎诊断按 `engine`、`assets`、`scene` 或 `pie` 分类。级别和分类独立；Console 使用同一份有界日志，MCP `get_console_logs` 可按两者查询。Warning / Error 镜像到浏览器 DevTools，不接管第三方 `console`，正常取消不记失败。
+- **Verbose 日志（默认关闭）**：为排障提供独立于分类的第四级别 `verbose`，不把详细输出混入 Info。`ConsoleStore` 默认丢弃 Verbose，不分配日志条目、不触发日志订阅通知，也不镜像到 DevTools；通过 Console 的 `Capture verbose` 开关显式启用采集，`Verbose` 级别按钮只负责筛选。开关为当前页面共享的内存状态，切页 / 面板重挂载保留，刷新后恢复关闭；关闭或 Clear 不改变其他级别的行为，关闭保留已采集历史，Clear 仅清空日志。引擎使用 `dojoConsole.verbose(...)`，昂贵消息构造须先检查 `isVerboseEnabled()`。MCP `get_console_logs(level: 'verbose')` 只查询已采集日志，不隐式开启采集。该方案避免默认占用有界缓冲与通知 UI；脚本 SDK 现有 Info / Warn / Error API 和既有日志级别保持不变。
 - **触发器**：`isTrigger` 是非实体重叠区，不阻挡玩家或相机，也不提供探地支撑。`onTriggerEnter` / `onTriggerExit` 来自物理步进，玩家胶囊可触发固定或运动学触发区。查询过滤、重叠检测范围与回归测试见 [CharacterController 接地与双模态运动设计](../tech/character-controller-grounding.md#实体几何查询与触发区重叠)。
 
 ### 影响范围

@@ -2,6 +2,7 @@ import {
   Suspense,
   lazy,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -48,7 +49,7 @@ import {
   EditorWorkspaceLayout,
 } from './EditorToolbar';
 import type { AssetEditorProps } from './types';
-import { useAssetEditorLifecycle } from './useAssetEditorLifecycle';
+import { AssetEditorDraftContext, useAssetEditorLifecycle } from './useAssetEditorLifecycle';
 
 const LazyCodeMirrorCanvas = lazy(() => import('./script/CodeMirrorCanvas'));
 
@@ -94,6 +95,8 @@ export function ScriptEditorView({
   onOpenAsset,
   navRequest,
 }: AssetEditorProps) {
+  const draftStore = useContext(AssetEditorDraftContext);
+  const restoringRename = useRef(Boolean(draftStore?.has(asset.path)));
   const [openPaths, setOpenPaths] = useState<string[]>([]);
   const [activePath, setActivePath] = useState<string>('');
   const [buffers, setBuffers] = useState<Record<string, ScriptBuffer>>({});
@@ -244,7 +247,7 @@ export function ScriptEditorView({
 
   // Route incoming script open / line-jump requests from App.tsx
   useEffect(() => {
-    if (!navRequest) return;
+    if (!navRequest || restoringRename.current) return;
     if (navRequest.seq === lastHandledNavSeqRef.current) return;
     lastHandledNavSeqRef.current = navRequest.seq;
 
@@ -259,7 +262,7 @@ export function ScriptEditorView({
 
   // Fallback: if mounted directly with a concrete script path (non-workspace) or empty workspace
   useEffect(() => {
-    if (openPathsRef.current.length > 0) return;
+    if (restoringRename.current || openPathsRef.current.length > 0) return;
     if (asset.path && asset.path !== '__dojo_code_workspace__') {
       openScriptFile(asset.path);
     }
@@ -367,6 +370,48 @@ export function ScriptEditorView({
       }
     },
     onSave: handleSaveActive,
+    renameDraft: {
+      capture: () => {
+        const paths = openPathsRef.current;
+        if (paths.some(path => buffersRef.current[path]?.loading || buffersRef.current[path]?.saving)) {
+          throw Error('Wait for script loading/saving to finish before renaming.');
+        }
+        return {
+          documents: paths.flatMap((path, i) => {
+            const buffer = buffersRef.current[path];
+            return buffer ? [
+              { id: `source:${i}`, path, text: buffer.source, role: 'current' as const },
+              { id: `saved:${i}`, path, text: buffer.savedSource, role: 'baseline' as const },
+            ] : [];
+          }),
+          state: { paths, activePath: activePathRef.current, buffers: buffersRef.current, readOnly, scriptFilter },
+        };
+      },
+      restore: draft => {
+        const restored: Record<string, ScriptBuffer> = {};
+        const paths: string[] = [];
+        let active = '';
+        draft.state.paths.forEach((oldPath: string, i: number) => {
+          const source = draft.documents.find(document => document.id === `source:${i}`);
+          const baseline = draft.documents.find(document => document.id === `saved:${i}`);
+          if (!source || !baseline) return;
+          paths.push(source.path);
+          restored[source.path] = { ...draft.state.buffers[oldPath], source: source.text, savedSource: baseline.text, saving: false, loading: false };
+          if (oldPath === draft.state.activePath) active = source.path;
+        });
+        buffersRef.current = restored;
+        openPathsRef.current = paths;
+        activePathRef.current = active;
+        setBuffers(restored);
+        setOpenPaths(paths);
+        setActivePath(active);
+        setReadOnly(draft.state.readOnly);
+        setScriptFilter(draft.state.scriptFilter);
+        lastHandledNavSeqRef.current = navRequest?.seq ?? 0;
+        restoringRename.current = false;
+        onDirtyChange(asset.path, paths.some(path => restored[path].source !== restored[path].savedSource));
+      },
+    },
   });
 
   useEffect(() => {
