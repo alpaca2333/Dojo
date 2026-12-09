@@ -19,6 +19,7 @@ import {
 import { SpinBox } from '../inspector';
 import { useContextMenu } from '../primitives/ContextMenu';
 import { PopoverMenu } from '../primitives/PopoverMenu';
+import { AnimTimelineCurve } from './AnimTimelineCurve';
 import { RichTooltip } from '../primitives/RichTooltip';
 import {
   TimelineCurveValue,
@@ -238,14 +239,14 @@ export const AnimTimeline = React.memo(function AnimTimeline({
     e: React.PointerEvent,
     curve: DanimFloatCurve,
     keyId: string,
-    svgEl: SVGSVGElement,
+    laneEl: HTMLDivElement,
   ) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     onSelect({ kind: 'curveKey', curveId: curve.id, keyId });
+    const rect = laneEl.getBoundingClientRect();
 
     const onMove = (ev: PointerEvent) => {
-      const rect = svgEl.getBoundingClientRect();
       const nextTime = clampAndSnap(clientXToTime(ev.clientX, rect));
       const yRatio = Math.max(
         0,
@@ -1324,30 +1325,6 @@ export const AnimTimeline = React.memo(function AnimTimeline({
 
               {/* Float Curve Lanes */}
               {doc.curves.map((crv) => {
-                const sortedKeys = [...crv.keys].sort((a, b) => a.time - b.time);
-                const pointsPath = (() => {
-                  if (sortedKeys.length === 0) return '';
-                  const segs: string[] = [];
-                  for (let i = 0; i < sortedKeys.length; i++) {
-                    const k = sortedKeys[i];
-                    const x = (k.time / duration) * 1000;
-                    const y = (1 - Math.max(0, Math.min(1, k.value))) * 100;
-                    if (i === 0) {
-                      segs.push(`M ${x} ${y}`);
-                    } else {
-                      const prev = sortedKeys[i - 1];
-                      if (prev.interp === 'step') {
-                        const prevY =
-                          (1 - Math.max(0, Math.min(1, prev.value))) * 100;
-                        segs.push(`L ${x} ${prevY} L ${x} ${y}`);
-                      } else {
-                        segs.push(`L ${x} ${y}`);
-                      }
-                    }
-                  }
-                  return segs.join(' ');
-                })();
-
                 return (
                   <div
                     key={crv.id}
@@ -1414,111 +1391,49 @@ export const AnimTimeline = React.memo(function AnimTimeline({
                       });
                     }}
                   >
-                    <svg
-                      className="dojo-tl-curve-svg"
-                      viewBox="0 0 1000 100"
-                      preserveAspectRatio="none"
-                    >
-                      <line
-                        x1="0"
-                        y1="50"
-                        x2="1000"
-                        y2="50"
-                        stroke="rgba(255,255,255,0.08)"
-                        strokeDasharray="4 4"
-                      />
-                      {pointsPath && (
-                        <path
-                          d={pointsPath}
-                          fill="none"
-                          stroke={crv.color}
-                          strokeWidth="2"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      )}
-                    </svg>
-
-                    {sortedKeys.map((k) => {
-                      const selected =
-                        selection?.kind === 'curveKey' &&
-                        selection.curveId === crv.id &&
-                        selection.keyId === k.id;
-                      const topPct =
-                        (1 - Math.max(0, Math.min(1, k.value))) * 100;
-                      return (
-                        <div
-                          key={k.id}
-                          className={`dojo-tl-curve-key ${selected ? 'selected' : ''}`}
-                          style={{
-                            left: `${timeToPercent(k.time)}%`,
-                            top: `${topPct}%`,
-                            borderColor: crv.color,
-                          }}
-                          title={`${crv.name}: t=${k.time.toFixed(3)}s, v=${k.value.toFixed(2)}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelect({
-                              kind: 'curveKey',
-                              curveId: crv.id,
-                              keyId: k.id,
-                            });
-                          }}
-                          onContextMenu={(e) => {
-                            onSelect({
-                              kind: 'curveKey',
-                              curveId: crv.id,
-                              keyId: k.id,
-                            });
-                            openContextMenu(e, {
-                              sections: [
+                    <AnimTimelineCurve
+                      curve={crv}
+                      duration={duration}
+                      selectedKeyId={selection?.kind === 'curveKey' && selection.curveId === crv.id
+                        ? selection.keyId : undefined}
+                      onSelectKey={(key) => onSelect({ kind: 'curveKey', curveId: crv.id, keyId: key.id })}
+                      onDragKey={(event, key, lane) => startDragCurveKey(event, crv, key.id, lane)}
+                      onKeyContextMenu={(e, k) => {
+                        onSelect({ kind: 'curveKey', curveId: crv.id, keyId: k.id });
+                        openContextMenu(e, {
+                          sections: [
+                            {
+                              title: `Key @ ${k.time.toFixed(2)}s (v=${k.value.toFixed(2)})`,
+                              items: [
                                 {
-                                  title: `Key @ ${k.time.toFixed(2)}s (v=${k.value.toFixed(2)})`,
-                                  items: [
-                                    {
-                                      id: 'interp_linear',
-                                      label: 'Interpolation: Linear',
-                                      active: k.interp !== 'step',
-                                      onSelect: () =>
-                                        setCurveKeyInterp(crv.id, k.id, 'linear'),
-                                    },
-                                    {
-                                      id: 'interp_step',
-                                      label: 'Interpolation: Step',
-                                      active: k.interp === 'step',
-                                      onSelect: () =>
-                                        setCurveKeyInterp(crv.id, k.id, 'step'),
-                                    },
-                                    {
-                                      id: 'seek_key',
-                                      label: 'Seek to Keyframe',
-                                      onSelect: () => onSeek(k.time),
-                                    },
-                                  ],
+                                  id: 'interp_linear',
+                                  label: 'Interpolation: Linear',
+                                  active: k.interp !== 'step',
+                                  onSelect: () => setCurveKeyInterp(crv.id, k.id, 'linear'),
                                 },
                                 {
-                                  items: [
-                                    {
-                                      id: 'del_key',
-                                      label: 'Delete Keyframe',
-                                      icon: <IconTrash size={11} />,
-                                      danger: true,
-                                      disabled: crv.keys.length <= 1,
-                                      onSelect: () => deleteCurveKey(crv.id, k.id),
-                                    },
-                                  ],
+                                  id: 'interp_step',
+                                  label: 'Interpolation: Step',
+                                  active: k.interp === 'step',
+                                  onSelect: () => setCurveKeyInterp(crv.id, k.id, 'step'),
                                 },
+                                { id: 'seek_key', label: 'Seek to Keyframe', onSelect: () => onSeek(k.time) },
                               ],
-                            });
-                          }}
-                          onPointerDown={(e) => {
-                            const svg = e.currentTarget.parentElement?.querySelector(
-                              'svg',
-                            ) as SVGSVGElement | null;
-                            if (svg) startDragCurveKey(e, crv, k.id, svg);
-                          }}
-                        />
-                      );
-                    })}
+                            },
+                            {
+                              items: [{
+                                id: 'del_key',
+                                label: 'Delete Keyframe',
+                                icon: <IconTrash size={11} />,
+                                danger: true,
+                                disabled: crv.keys.length <= 1,
+                                onSelect: () => deleteCurveKey(crv.id, k.id),
+                              }],
+                            },
+                          ],
+                        });
+                      }}
+                    />
                   </div>
                 );
               })}

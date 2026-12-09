@@ -1142,25 +1142,53 @@ body,
 }
 
 .dojo-screen-message:has(.dojo-screen-diagnostic) {
-  width: min(460px, 100%);
+  width: min(760px, 100%);
   box-sizing: border-box;
 }
 
-.dojo-screen-diagnostic { pointer-events: auto; }
+.dojo-screen-diagnostic {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  pointer-events: auto;
+}
 .dojo-screen-diagnostic textarea {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  margin: 0 0 4px;
+  margin: 0;
+  padding: 4px 6px;
   resize: none;
+  overflow-y: auto;
   font: inherit;
-  color: inherit;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-primary);
   background: var(--gray-sunken);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 2px;
+  text-shadow: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
 }
-.dojo-screen-diagnostic button { min-height: 28px; cursor: pointer; }
-.dojo-screen-diagnostic [role=status] { margin-left: 6px; }
+.dojo-screen-diagnostic-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dojo-screen-diagnostic-actions .dojo-btn.compact {
+  height: 20px;
+  cursor: pointer;
+}
+.dojo-screen-diagnostic [role=status] {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
 
 .dojo-screen-message.has-progress {
   min-width: 320px;
@@ -1176,6 +1204,9 @@ body,
 
 .dojo-screen-message-text {
   flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -3251,6 +3282,8 @@ body,
 /* ==================== Animation Timeline (Docked Fluid Panel, Borderless) ==================== */
 
 .dojo-timeline {
+  /* Dock owns the size; playback must not invalidate ancestor intrinsic layout. */
+  contain: strict;
   width: 100%;
   height: 100%;
   display: flex;
@@ -3579,28 +3612,19 @@ body,
   white-space: nowrap;
 }
 
-.dojo-tl-curve-svg {
+.dojo-tl-curve {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.dojo-tl-curve-key {
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--status-green);
-  transform: translate(-50%, -50%);
-  cursor: move;
   z-index: 4;
 }
 
-.dojo-tl-curve-key.selected {
-  background: #ffffff;
-  transform: translate(-50%, -50%) scale(1.3);
+.dojo-tl-curve-canvas {
+  position: absolute;
+  /* Keep endpoint dots whole without adding per-key hit-test nodes. */
+  inset: -6px;
+  width: calc(100% + 12px);
+  height: calc(100% + 12px);
+  pointer-events: none;
 }
 
 .dojo-tl-playhead {

@@ -18,6 +18,7 @@
     "verify:references": "node tools/verify_asset_references.mjs",
     "verify:rename": "node tools/verify_asset_rename.mjs",
     "verify:scene": "node tools/verify_scene.mjs",
+    "verify:timeline": "node tools/verify_animation_timeline.mjs",
     "verify:native": "cargo run -p dojo-cli -- verify",
     "build:player": "cargo build -p dojo-player --release",
     "pack:native": "cargo run -p dojo-cli -- pack --entry scenes/Playground.dscene.json --out dist-native --name DojoGame",
