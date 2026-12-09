@@ -2,13 +2,14 @@
 //! with constant screen-space scaling, grazing-angle culling, analytical hit-testing,
 //! and interactive drag projection + snapping.
 
-use crate::lfp_style::KeepStandardMaterial;
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::RenderLayers,
     light::{NotShadowCaster, NotShadowReceiver},
     mesh::PrimitiveTopology,
     prelude::*,
+    render::render_resource::AsBindGroup,
+    shader::ShaderRef,
     transform::TransformSystems,
 };
 use dojo_schema::{EntityTransformDoc, GizmoModeDoc, GizmoSpaceDoc};
@@ -807,9 +808,36 @@ pub fn evaluate_gizmo_drag(
 
 // ==================== Solid 3D Gizmo Mesh Entities ====================
 
+// Handles are flat editor colors, not scene surfaces. StandardMaterial's unlit flag
+// still compiles the PBR fragment shader on first visibility (synchronously on WASM).
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct GizmoMaterial {
+    #[uniform(0)]
+    base_color: LinearRgba,
+    alpha_mode: AlphaMode,
+}
+
+impl Material for GizmoMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://dojo_render/shaders/gizmo.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        self.alpha_mode
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+}
+
 struct GizmoPart {
     entity: Entity,
-    material: Handle<StandardMaterial>,
+    material: Handle<GizmoMaterial>,
     axis: GizmoAxis,
     base_color: Color,
 }
@@ -830,6 +858,12 @@ pub struct DojoGizmoPlugin;
 
 impl Plugin for DojoGizmoPlugin {
     fn build(&self, app: &mut App) {
+        crate::register_embedded_shader(
+            app,
+            "shaders/gizmo.wesl",
+            include_bytes!("shaders/gizmo.wesl"),
+        );
+        app.add_plugins(MaterialPlugin::<GizmoMaterial>::default());
         app.init_resource::<GizmoState>()
             .init_resource::<GizmoVisualEntities>()
             .add_systems(
@@ -840,19 +874,17 @@ impl Plugin for DojoGizmoPlugin {
 }
 
 fn make_gizmo_mat(
-    std_mats: &mut Assets<StandardMaterial>,
+    std_mats: &mut Assets<GizmoMaterial>,
     color: Color,
     translucent: bool,
-) -> Handle<StandardMaterial> {
-    std_mats.add(StandardMaterial {
-        base_color: color,
-        unlit: true,
+) -> Handle<GizmoMaterial> {
+    std_mats.add(GizmoMaterial {
+        base_color: color.to_linear(),
         alpha_mode: if translucent {
             AlphaMode::Blend
         } else {
             AlphaMode::Opaque
         },
-        ..default()
     })
 }
 
@@ -860,7 +892,7 @@ fn spawn_gizmo_part(
     commands: &mut Commands,
     parent: Entity,
     mesh: Handle<Mesh>,
-    std_mats: &mut Assets<StandardMaterial>,
+    std_mats: &mut Assets<GizmoMaterial>,
     transform: Transform,
     axis: GizmoAxis,
     base_color: Color,
@@ -872,7 +904,6 @@ fn spawn_gizmo_part(
         .spawn((
             Mesh3d(mesh),
             MeshMaterial3d(mat.clone()),
-            KeepStandardMaterial,
             NotShadowCaster,
             NotShadowReceiver,
             transform,
@@ -919,7 +950,7 @@ fn ensure_gizmo_visuals(
     overlay_layer: usize,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    std_mats: &mut Assets<StandardMaterial>,
+    std_mats: &mut Assets<GizmoMaterial>,
 ) {
     if visuals.root.is_some() {
         return;
@@ -1227,7 +1258,7 @@ fn update_parts_style_and_cull(
     active: Option<GizmoAxis>,
     xforms: &mut Query<(&mut Transform, &mut Visibility)>,
     commands: &mut Commands,
-    std_mats: &mut Assets<StandardMaterial>,
+    std_mats: &mut Assets<GizmoMaterial>,
 ) {
     use GizmoAxis::*;
     let highlight = active.or(hovered);
@@ -1253,7 +1284,8 @@ fn update_parts_style_and_cull(
             Color::srgb(1.0, 1.0, 0.0)
         } else {
             part.base_color
-        };
+        }
+        .to_linear();
         // `Assets::get_mut` emits a material-modified event even if the color isn't changed.
         if std_mats
             .get(&part.material)
@@ -1271,7 +1303,7 @@ fn sync_gizmo_visuals(
     mut state: ResMut<GizmoState>,
     mut visuals: ResMut<GizmoVisualEntities>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut std_mats: ResMut<Assets<StandardMaterial>>,
+    mut std_mats: ResMut<Assets<GizmoMaterial>>,
     mut xforms: Query<(&mut Transform, &mut Visibility)>,
 ) {
     ensure_gizmo_visuals(
@@ -1415,6 +1447,32 @@ fn sync_gizmo_visuals(
 mod tests {
     use super::*;
     use crate::scene_spawner::doc_from_transform;
+
+    #[test]
+    fn gizmo_material_preserves_linear_colors_and_blending_without_scene_passes() {
+        let mut materials = Assets::<GizmoMaterial>::default();
+        for (color, translucent) in [
+            (Color::srgb_u8(255, 34, 33), false),
+            (Color::srgb_u8(159, 237, 100), false),
+            (Color::srgb_u8(25, 24, 246).with_alpha(0.5), true),
+            (Color::WHITE.with_alpha(0.28), true),
+            (Color::srgb(1.0, 1.0, 0.0), false), // hovered / active axis
+        ] {
+            let handle = make_gizmo_mat(&mut materials, color, translucent);
+            let material = materials.get(&handle).unwrap();
+            assert_eq!(material.base_color, color.to_linear());
+            assert_eq!(
+                material.alpha_mode(),
+                if translucent {
+                    AlphaMode::Blend
+                } else {
+                    AlphaMode::Opaque
+                }
+            );
+        }
+        assert!(!GizmoMaterial::enable_prepass());
+        assert!(!GizmoMaterial::enable_shadows());
+    }
 
     fn make_test_snapshot(mode: GizmoModeDoc) -> (GizmoHitSnapshot, Mat4) {
         let cam_pos = Vec3::new(0.0, 2.0, 6.0);

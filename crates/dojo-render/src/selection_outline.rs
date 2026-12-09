@@ -4,7 +4,10 @@
 use std::any::TypeId;
 
 use bevy::{
-    camera::{primitives::Aabb, visibility::NoFrustumCulling},
+    camera::{
+        primitives::Aabb,
+        visibility::{NoFrustumCulling, RenderLayers},
+    },
     core_pipeline::{
         core_3d::CORE_3D_DEPTH_FORMAT,
         prepass::{AlphaMask3dPrepass, DepthPrepass, Opaque3dPrepass},
@@ -12,18 +15,23 @@ use bevy::{
         tonemapping::tonemapping,
         Core3dSystems, FullscreenShader,
     },
+    ecs::schedule::ScheduleLabel,
     mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh},
+    pbr::{check_prepass_views_need_specialization, early_gpu_preprocess, RenderMeshInstances},
     prelude::*,
     render::{
         batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
         camera::ExtractedCamera,
         render_phase::{BinnedRenderPhase, ViewBinnedRenderPhases},
         render_resource::*,
-        renderer::{RenderContext, RenderDevice, ViewQuery},
+        renderer::{
+            CurrentView, RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, ViewQuery,
+        },
         sync_world::{MainEntity, RenderEntity},
         texture::TextureCache,
         view::{
-            ExtractedView, NoIndirectDrawing, RenderVisibleEntities, RetainedViewEntity, ViewTarget,
+            collect_visible_cpu_culled_entities, ExtractedView, NoIndirectDrawing,
+            RenderVisibleEntities, RetainedViewEntity, ViewTarget,
         },
         Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
     },
@@ -36,6 +44,9 @@ use crate::LfpStyleMaterial;
 pub struct SelectionOutline(pub Option<Entity>);
 
 pub(crate) struct SelectionOutlinePlugin;
+
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct OutlinePreprocess;
 
 impl Plugin for SelectionOutlinePlugin {
     fn build(&self, app: &mut App) {
@@ -54,16 +65,25 @@ impl Plugin for SelectionOutlinePlugin {
             .add_systems(
                 Render,
                 (
-                    // Prepass view keys and material specializations are prepared before
-                    // CreateViews. Publish the mask and its visibility delta before both.
+                    // Bevy clears added/removed on *every* RenderVisibleEntities, even
+                    // camera-less views. Publish our delta after that reset but before
+                    // prepass specialization so retained bins follow A -> B selections.
                     prepare_mask_view
-                        .after(RenderSystems::ExtractCommands)
-                        .before(RenderSystems::PrepareAssets),
+                        .in_set(RenderSystems::PrepareAssets)
+                        .after(collect_visible_cpu_culled_entities)
+                        .before(check_prepass_views_need_specialization),
                     prepare_mask_texture.in_set(RenderSystems::PrepareBindGroups),
                     retain_mask_phases.in_set(RenderSystems::Cleanup),
                 ),
             )
             .init_gpu_resource::<OutlinePipeline>()
+            .add_systems(OutlinePreprocess, early_gpu_preprocess)
+            .add_systems(
+                RenderGraph,
+                preprocess_mask_view
+                    .after(RenderGraphSystems::Begin)
+                    .before(RenderGraphSystems::Render),
+            )
             .add_systems(
                 Core3d,
                 draw_outline
@@ -261,14 +281,8 @@ fn prepare_mask_view(
     if let Some(id) = mask.view {
         let mut meshes = mask_meshes.get_mut(id).expect("outline mask view");
         let class = meshes.classes.get_mut(&mesh_type).unwrap();
-        class.added_entities.clear();
-        class.removed_entities.clear();
         if class.entities_cpu_culling != selection.meshes {
-            class
-                .removed_entities
-                .extend_from_slice(&class.entities_cpu_culling);
-            class.added_entities.extend_from_slice(&selection.meshes);
-            std::mem::swap(&mut class.entities_cpu_culling, &mut selection.meshes);
+            class.update_cpu_culled_entities(&selection.meshes);
         }
     } else {
         let mut meshes = RenderVisibleEntities::default();
@@ -278,6 +292,9 @@ fn prepare_mask_view(
         let id = commands
             .spawn((
                 meshes,
+                // Membership comes only from the selected subtree, never from Bevy's
+                // per-layer collection of unrelated NoCpuCulling meshes.
+                RenderLayers::none(),
                 // The silhouette is already padded/feathered in screen space. Do not
                 // inherit the world camera's MSAA or resample it for every edge tap.
                 Msaa::Off,
@@ -374,6 +391,30 @@ fn prepare_mask_texture(
         depth,
         bind_group: group,
     });
+}
+
+// Each prepass phase allocates its GPU mesh uniforms per view. Bevy's camera
+// driver never visits the camera-less mask view, so dispatch its direct work
+// items here, after the GPU inputs are ready and before the Edit camera draws.
+fn preprocess_mask_view(world: &mut World) {
+    let mask = world.resource::<OutlineMask>();
+    let (Some(view), Some(_)) = (mask.view, &mask.texture) else {
+        return;
+    };
+    if !matches!(
+        world.resource::<RenderMeshInstances>(),
+        RenderMeshInstances::GpuBuilding(_)
+    ) {
+        return;
+    }
+
+    let previous_view = world.remove_resource::<CurrentView>();
+    world.insert_resource(CurrentView(view));
+    world.run_schedule(OutlinePreprocess);
+    world.remove_resource::<CurrentView>();
+    if let Some(previous_view) = previous_view {
+        world.insert_resource(previous_view);
+    }
 }
 
 #[derive(Resource)]
@@ -497,6 +538,133 @@ fn draw_outline(
 mod tests {
     use super::*;
     use bevy::render::MainWorld;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[ignore = "requires a GPU adapter with GPU mesh preprocessing"]
+    fn gpu_preprocessed_selection_outlines_an_occluded_mesh() {
+        use bevy::{
+            camera::{Hdr, RenderTarget},
+            render::{
+                gpu_readback::{Readback, ReadbackComplete},
+                pipelined_rendering::PipelinedRenderingPlugin,
+                settings::WgpuSettings,
+                RenderPlugin,
+            },
+            winit::WinitPlugin,
+        };
+
+        #[derive(Resource, Default)]
+        struct Frame(Vec<u8>);
+
+        // Exercise direct GPU preprocessing, as used by WebGPU adapters without indirect drawing.
+        let mut plugins = DefaultPlugins
+            .build()
+            .disable::<WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
+            .set(RenderPlugin {
+                render_creation: WgpuSettings {
+                    disabled_features: Some(WgpuFeatures::INDIRECT_FIRST_INSTANCE),
+                    ..default()
+                }
+                .into(),
+                ..default()
+            });
+        if plugins.contains::<PipelinedRenderingPlugin>() {
+            plugins = plugins.disable::<PipelinedRenderingPlugin>();
+        }
+        let mut app = App::new();
+        app.add_plugins(plugins)
+            .add_plugins(SelectionOutlinePlugin)
+            .init_resource::<Frame>();
+        app.finish();
+        app.cleanup();
+
+        let world = app.world_mut();
+        let mut image = Image::new_target_texture(64, 64, TextureFormat::Rgba8UnormSrgb, None);
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let image = world.resource_mut::<Assets<Image>>().add(image);
+        world.spawn(Readback::texture(image.clone())).observe(
+            |event: On<ReadbackComplete>, mut frame: ResMut<Frame>| {
+                frame.0.clone_from(&event.data);
+            },
+        );
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+        let material = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: Color::srgb(0.2, 0.2, 0.2),
+                unlit: true,
+                ..default()
+            });
+        let [left, right] = [-1.1, 1.1].map(|x| {
+            world
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_xyz(x, 0.0, 0.0),
+                ))
+                .id()
+        });
+        world.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
+            Transform::from_xyz(0.0, 0.0, 2.0).with_scale(Vec3::splat(2.0)),
+        ));
+        // Leave the camera's own prepass off so only the mask allocates prepass mesh data.
+        let camera = world
+            .spawn((
+                Camera3d::default(),
+                Hdr,
+                Msaa::Off,
+                RenderTarget::Image(image.into()),
+                Transform::from_xyz(0.0, 0.0, 6.0),
+                SelectionOutline(Some(left)),
+            ))
+            .id();
+
+        let wait_for_frame = |app: &mut App, expected: [bool; 2]| {
+            for _ in 0..150 {
+                app.update();
+                let frame = &app.world().resource::<Frame>().0;
+                let mut yellow = [0usize; 2];
+                for (pixel, p) in frame.chunks_exact(4).enumerate() {
+                    if p[0] > 220 && p[1] > 150 && p[2] < 80 {
+                        yellow[(pixel % 64) / 32] += 1;
+                    }
+                }
+                if !frame.is_empty()
+                    && yellow
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(n, on)| if on { n > 20 } else { n == 0 })
+                {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("never read a frame with outlined halves {expected:?}");
+        };
+        wait_for_frame(&mut app, [true, false]);
+        assert!(matches!(
+            app.sub_app(RenderApp)
+                .world()
+                .resource::<RenderMeshInstances>(),
+            RenderMeshInstances::GpuBuilding(_)
+        ));
+        // Switch directly, without an intervening empty selection that drops the mask view.
+        for (selection, halves) in [
+            (Some(right), [false, true]),
+            (Some(left), [true, false]),
+            (None, [false, false]),
+        ] {
+            app.world_mut()
+                .get_mut::<SelectionOutline>(camera)
+                .unwrap()
+                .0 = selection;
+            wait_for_frame(&mut app, halves);
+        }
+    }
 
     #[test]
     fn scissor_respects_viewport_offset_edge_padding_and_y_flip() {

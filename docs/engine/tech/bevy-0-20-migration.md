@@ -22,6 +22,12 @@ iPad 实机可以创建 WebGPU 设备、实例化 WASM 并加载 Playground，�
 
 性能比较须使用相同的浏览器、图形适配器、场景、视口尺寸、构建配置和采样窗口；等待资源完成加载并预热，记录帧间隔 p99 及 `createBuffer`、`createBindGroup`、`createTexture` 计数。没有实际渲染帧的采样作废，不能用 0 FPS 页面的 rAF 当基线。软件适配器数据不可外推到真机。
 
+## 开发服务器运行时的 WASM 产物更新
+
+生成的 `dojo_web.js`、`dojo_web_bg.wasm` 与类型声明是一套产物。构建先输出到仓库 `.tmp/` 下的暂存目录；完整构建成功后再发布。替换整套产物前应停止 Vite，替换完成再启动，避免请求跨越两个构建版本。单个文件也应先完整写入临时文件，再通过同文件系统的 `rename` 替换，不能直接 `cp` 覆盖正在被服务的文件。`awaitWriteFinish` 只缓和监听事件抖动，不能保证挂载盘上的截断／写入窗口不会被读取。
+
+曾出现磁盘上的 JS 已完整，但 Vite 在覆盖窗口读到空内容，并持续返回只有 source map 的空模块，导致 `mod.default is not a function`。此时应重新发布完整文件并使 Vite 缓存失效（或重启 Vite），再整页刷新浏览器；不要在运行时给缺失的导出加兼容分支。验收必须检查 **Vite 实际返回的模块**，并在新的浏览器页面中执行动态导入及 `default({ module_or_path: Response })` 初始化；只检查磁盘文件或在独立暂存 URL 下验证不够。
+
 ## 实测记录
 
 从 `b0438f6`（0.15.3）和迁移工作树（0.20.1）分别用相同工具链 `cargo build --locked --release` + `wasm-bindgen 0.2.130 --target web` 生成对照包，两边均未运行 Binaryen。复用相同 Vite 页面和 Chrome 156.0.8078.79 / SwiftShader，每次使用新的浏览器上下文。Playground 编辑态、页面 900×600、画布宿主 462×166、DPR 1；至少 60 次 `getCurrentTexture` 后采集 180 个 rAF 间隔。
@@ -35,6 +41,8 @@ iPad 实机可以创建 WebGPU 设备、实例化 WASM 并加载 Playground，�
 
 原生 release 播放器在 Xvfb / Mesa 22.3.6 lavapipe（Vulkan）运行 `--assets <仓库绝对路径>/assets --scene scenes/Playground.dscene.json --exit-after-frames 100`，完成 100 帧并正常退出。实际画面显示角色、场景、粒子；日志确认替换了蒙皮网格的 LFP 材质并绑定了 93 骨骼。WebGPU 编辑器显示同一场景，选中 `player_spawn` 时实际呈现黄色角色轮廓，取消选择后完成两轮 Play/Stop。两端均未以硬件 GPU 验证。
 
-**描边调度**：保留单采样深度蒙版与静态网格的投影 AABB 裁剪。蒙版视图必须在 `ExtractCommands` 之后、`PrepareAssets` 之前提交；放到 `CreateViews` 虽能编译，但会错过 0.20 的预通道特化，产生空蒙版。复合阶段在编辑相机色调映射之后、Gizmo 相机之前执行。
+**描边调度**：保留单采样深度蒙版与静态网格的投影 AABB 裁剪。蒙版视图在 `PrepareAssets` 中更新：必须晚于 `collect_visible_cpu_culled_entities`（它也会清空非相机视图的新增／移除列表），早于 `check_prepass_views_need_specialization`。太早会使连续切换选择时预通道仍绘制旧网格，裁剪区域却已跟随新物体；太晚则会错过特化。保留未变的网格队列，只按选中子树的差异增删。Bevy 的相机调度不会访问不带相机的蒙版视图，而 GPU 路径的网格实例数据又按视图生成，因此仅排入深度绘制还会得到空蒙版。GPU 输入准备好后、实际相机渲染前，为蒙版视图单独执行 Bevy 的直接网格预处理；CPU 路径和无选中网格时不增加这步。复合仍在编辑相机色调映射之后、Gizmo 相机之前执行。
+
+Linux 上可用 `cargo test -p dojo-render --features bevy/x11,bevy/multi_threaded gpu_preprocessed_selection_outlines_an_occluded_mesh -- --ignored` 运行离屏像素回归测试。它需要支持 GPU 网格预处理的适配器，验证两个被遮挡的物体直接 A → B → A 切换时只有当前一侧出现黄色轮廓，取消选择后两侧均无轮廓。浏览器回测应从 Playground 的 Outliner 选 Player，再直接点视口中的踏石；不要先点空白，这会销毁旧蒙版并掩盖队列更新问题。
 
 迁移前保留的编辑器 WASM（SHA-256 `656502b06d6c612f0aa662069736df375491ccc0bb605ae6cce30e56bb6c0b56`）在 Chrome 156.0.8078.79 / SwiftShader 下做过一次 Playground 静止采样：页面 900×600、DPR 1、画布宿主 462×166，至少获取 50 次帧纹理后采集 180 个 rAF 间隔。结果 p99 为 300 ms，`createBuffer` / `createBindGroup` / `createTexture` 分别为 1272 / 6335 / 9 次。这是旧产物的软件渲染观测，未核实其 release 构建配置；不能把它与不同配置的新包比较来判断回归。
