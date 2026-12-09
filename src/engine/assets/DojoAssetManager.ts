@@ -3,6 +3,7 @@ import { DojoModelMeta, createDefaultModelMeta } from './ModelMeta';
 import type { ReferencePage, ReferenceQuery } from './AssetReferences';
 import type { AssetRenameParticipant, AssetRenameResult, RenameDocument } from './AssetRename';
 import { parseGlbForImport } from './GlbPureParser';
+import type { SelectAnimationImportMesh, SkeletalMeshAsset } from './SkeletalMeshBinding';
 import {
   DanimAsset,
   DanimDocument,
@@ -668,6 +669,40 @@ export class DojoAssetManager {
     const metaPath = getModelMetaPath(modelPath);
     await this.writeFileJson(metaPath, meta);
     return metaPath;
+  }
+
+  private readonly skeletalMeshCache = new Map<string, { stamp: string; value: Promise<SkeletalMeshAsset | null> }>();
+
+  /** Inspect actual skin joints; static GLBs must never appear as animation preview meshes. */
+  public async listSkeletalMeshes(catalog?: AssetCatalog): Promise<SkeletalMeshAsset[]> {
+    const entries = (catalog ?? await this.listAssets()).entries.filter((entry) => entry.kind === 'model');
+    const paths = new Set(entries.map((entry) => entry.path));
+    for (const path of this.skeletalMeshCache.keys()) {
+      if (!paths.has(path)) this.skeletalMeshCache.delete(path);
+    }
+    const meshes: SkeletalMeshAsset[] = [];
+    await runWithConcurrency(entries, METADATA_FETCH_CONCURRENCY, async (entry) => {
+      const stamp = `${entry.size}:${entry.mtimeMs}`;
+      let cached = this.skeletalMeshCache.get(entry.path);
+      if (!cached || cached.stamp !== stamp) {
+        const value = (async () => {
+          const parsed = parseGlbForImport(await this.readFileArrayBuffer(entry.path));
+          if (!parsed.hasSkinnedMesh || !parsed.skeleton?.boneCount) return null;
+          return { path: entry.path, name: entry.name, dir: entry.dir,
+            boneNames: parsed.skeleton.bones.map((bone) => bone.name) };
+        })();
+        cached = { stamp, value };
+        this.skeletalMeshCache.set(entry.path, cached);
+      }
+      try {
+        const mesh = await cached.value;
+        if (mesh) meshes.push(mesh);
+      } catch (error) {
+        this.skeletalMeshCache.delete(entry.path);
+        dojoConsole.warn('assets', 'DojoAssetManager', `Could not inspect skeletal mesh "${entry.path}": ${String(error)}`);
+      }
+    });
+    return meshes.sort((a, b) => a.path.localeCompare(b.path));
   }
 
   public async loadAnimation(
@@ -1667,33 +1702,70 @@ export class DojoAssetManager {
    * Imports external `.glb` / `.gltf` / `.danim` files into `assets/`:
    * - GLB with SkinnedMesh -> saved as model `.glb` + auto-generated `.dmesh.json` (if missing)
    * - GLB with Animations -> baked into `.danim` (preserving existing notifies/curves if overwriting!)
-   * - `.danim` -> saved directly
+   * - `.danim` -> preserves tracks/annotations, records the explicitly selected preview mesh
+   * All selections are validated before any writes; cancellation aborts the batch.
    */
   public async importExternalFiles(
     files: FileList | File[],
     targetDir = '',
+    selectSkeletalMesh?: SelectAnimationImportMesh,
   ): Promise<ImportReport> {
     const importedPaths: string[] = [];
     const messages: string[] = [];
-
+    // Preflight the whole batch, so cancellation cannot leave partially imported assets.
+    const prepared = [];
     for (const file of Array.from(files)) {
       const lower = file.name.toLowerCase();
+      if (!/\.(danim|glb|gltf)$/.test(lower)) continue;
+      const buf = await file.arrayBuffer();
+      const danim = lower.endsWith('.danim') ? decodeDanim(buf) : null;
+      const parsed = danim ? null : parseGlbForImport(buf);
+      const baseName = sanitizeBaseName(file.name.replace(/\.(glb|gltf)$/i, ''));
+      const modelPath = parsed?.hasSkinnedMesh
+        ? joinAssetPath(targetDir || 'models', `${baseName}${lower.endsWith('.glb') ? '.glb' : '.gltf'}`)
+        : '';
+      prepared.push({ file, lower, buf, danim, parsed, modelPath, meshPath: '' });
+    }
+    const animations = prepared.filter((item) => item.danim || item.parsed!.animations.length > 0);
+    if (animations.length) {
+      if (!selectSkeletalMesh) throw new Error('Animation import requires selecting a Skeletal Mesh.');
+      const meshes = new Map((await this.listSkeletalMeshes()).map((mesh) => [mesh.path, mesh]));
+      // Models in the same batch can be selected, even if they have not been written yet.
+      for (const item of prepared) {
+        if (item.modelPath && item.parsed?.skeleton?.boneCount) {
+          meshes.set(item.modelPath, { path: item.modelPath, name: item.file.name,
+            dir: targetDir || 'models', boneNames: item.parsed.skeleton.bones.map((bone) => bone.name) });
+        }
+      }
+      if (!meshes.size) throw new Error('No Skeletal Mesh available. Import a skinned model first, or include one in this batch.');
+      for (const item of animations) {
+        const selected = await selectSkeletalMesh({
+          sourceFileName: item.file.name,
+          animationNames: item.danim ? [item.danim.doc.name] : item.parsed!.animations.map((clip) => clip.name),
+          meshes: Array.from(meshes.values()),
+        });
+        if (selected === null) return { importedPaths: [], messages: [] };
+        if (!meshes.has(selected)) throw new Error('A valid Skeletal Mesh must be selected for animation import.');
+        item.meshPath = selected;
+      }
+    }
 
-      if (lower.endsWith('.danim')) {
-        const buf = await file.arrayBuffer();
-        decodeDanim(buf); // validate container
+    for (const { file, lower, buf, danim, parsed, meshPath } of prepared) {
+      if (danim) {
+        // Patch the raw document: importing must not discard unknown authored metadata.
+        const jsonLength = new DataView(buf).getUint32(8, true);
+        const originalDoc = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 16, jsonLength))) as DanimDocument;
+        originalDoc.editor = { ...originalDoc.editor, previewModelPath: meshPath };
         const destDir = targetDir || 'animations';
         const destPath = joinAssetPath(destDir, sanitizeBaseName(file.name));
-        await this.writeFileBytes(destPath, buf);
+        await this.saveAnimation(destPath, { doc: originalDoc, binary: danim.binary });
         importedPaths.push(destPath);
         messages.push(`导入动画 ${destPath}`);
         continue;
       }
 
       if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
-        const buf = await file.arrayBuffer();
-        const parsed = parseGlbForImport(buf);
-
+        if (!parsed) continue;
         const baseName = sanitizeBaseName(
           file.name.replace(/\.(glb|gltf)$/i, ''),
         );
@@ -1748,6 +1820,7 @@ export class DojoAssetManager {
               existingDoc,
             );
 
+            baked.doc.editor.previewModelPath = meshPath;
             await this.saveAnimation(animPath, baked);
             importedPaths.push(animPath);
             messages.push(

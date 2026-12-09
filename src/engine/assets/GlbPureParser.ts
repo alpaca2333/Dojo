@@ -477,13 +477,16 @@ export function parseGlbForImport(buffer: ArrayBuffer): ParsedGlbImportData {
 
   const nodes = gltf.nodes ?? [];
   const skins = gltf.skins ?? [];
-  const hasSkinnedMesh =
-    skins.length > 0 || nodes.some((n) => n.skin !== undefined);
-
-  const skeleton =
-    skins.length > 0 && skins[0].joints.length > 0
-      ? buildSkeletonFromGltfSkin(gltf, buffers, skins[0])
-      : null;
+  // Animation-only exports can carry skins/joints without any renderable mesh.
+  const skinnedNode = nodes.find((node) =>
+    node.mesh !== undefined && Boolean(gltf.meshes?.[node.mesh]) &&
+    node.skin !== undefined && (skins[node.skin]?.joints.length ?? 0) > 0,
+  );
+  const hasSkinnedMesh = Boolean(skinnedNode);
+  const skin = skinnedNode ? skins[skinnedNode.skin!] : skins[0];
+  const skeleton = skin?.joints.length
+    ? buildSkeletonFromGltfSkin(gltf, buffers, skin)
+    : null;
 
   const animations: ThreeAnimationClipLike[] = [];
   for (let aIdx = 0; aIdx < (gltf.animations?.length ?? 0); aIdx++) {

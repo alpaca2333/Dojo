@@ -15,7 +15,6 @@ import {
 } from './useAssetEditorLifecycle';
 import {
   createProceduralMannequinAsset,
-  DEFAULT_PLAYGROUND_MODEL_PATH,
   type DojoCharacterAsset,
   type DojoEngine,
   type EngineSnapshot,
@@ -33,6 +32,7 @@ import {
   DanimNotifyTriggerMode,
 } from '../../engine/anim/DanimFormat';
 import { DojoAnimClip } from '../../engine/anim/AnimClip';
+import { findBestSkeletalMesh, type SkeletalMeshAsset } from '../../engine/assets/SkeletalMeshBinding';
 import { useEngineSelector } from '../../engine/useEngineSelector';
 import { AnimTimeline, TimelineSelection } from './AnimTimeline';
 import {
@@ -167,8 +167,16 @@ export function AnimEditorView({
     () => catalog.entries.filter((e) => e.kind === 'model'),
     [catalog.entries],
   );
-  const modelEntriesRef = useRef(modelEntries);
-  modelEntriesRef.current = modelEntries;
+  const [skeletalMeshes, setSkeletalMeshes] = useState<SkeletalMeshAsset[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void dojoAssetManager.listSkeletalMeshes(catalog).then((meshes) => {
+      if (!cancelled) setSkeletalMeshes(meshes);
+    }).catch((error) => {
+      if (!cancelled) onToast(`Could not list Skeletal Meshes: ${String(error)}`, 'error');
+    });
+    return () => { cancelled = true; };
+  }, [catalog, onToast]);
 
   const modelEntryByPath = useMemo(() => {
     const map = new Map<string, AssetEntry>();
@@ -180,12 +188,12 @@ export function AnimEditorView({
 
   const modelOptions = useMemo<PickerOption[]>(
     () =>
-      modelEntries.map((m) => ({
+      skeletalMeshes.map((m) => ({
         value: m.path,
         label: m.name,
         sublabel: m.dir || undefined,
       })),
-    [modelEntries],
+    [skeletalMeshes],
   );
 
   const socketAndBoneOptions = useMemo<PickerOption[]>(() => {
@@ -211,6 +219,10 @@ export function AnimEditorView({
   const handleSave = useCallback(async () => {
     const clip = clipRef.current;
     if (!doc || !clip?.danim || saving) return;
+    if (!doc.editor.previewModelPath) {
+      onToast('Select a Skeletal Mesh before saving this animation.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       clip.danim.doc = doc;
@@ -228,12 +240,6 @@ export function AnimEditorView({
       setSaving(false);
     }
   }, [asset.path, doc, saving, onDirtyChange, onCatalogRefresh, onToast]);
-
-  const resolveFallbackModelPath = useCallback((): string => {
-    const models = modelEntriesRef.current;
-    const preferred = models.find((m) => m.path === DEFAULT_PLAYGROUND_MODEL_PATH);
-    return (preferred ?? models[0])?.path ?? DEFAULT_PLAYGROUND_MODEL_PATH;
-  }, []);
 
   const loadPreviewModelByPath = useCallback(
     async (modelPath: string, signal?: LifecycleSignal, allowFallback = false) => {
@@ -285,7 +291,19 @@ export function AnimEditorView({
       clipRef.current = clip;
       binarySizeRef.current = clip.danim?.binary.byteLength ?? 0;
 
-      const wantedModel = clip.danim?.doc.editor.previewModelPath ?? resolveFallbackModelPath();
+      let meshAssigned = false;
+      if (clip.danim && !clip.danim.doc.editor.previewModelPath) {
+        const meshes = await dojoAssetManager.listSkeletalMeshes(catalog);
+        if (signal.cancelled) return;
+        const best = findBestSkeletalMesh(clip.danim.doc.boneNames, meshes);
+        if (best) {
+          clip.danim.doc.editor.previewModelPath = best.path;
+          meshAssigned = true;
+        } else {
+          onToast('No matching Skeletal Mesh found. Select a Skeletal Mesh for this animation.', 'info');
+        }
+      }
+      const wantedModel = clip.danim?.doc.editor.previewModelPath ?? '';
       await loadPreviewModelByPath(wantedModel, signal, true);
       if (signal.cancelled) return;
 
@@ -293,8 +311,8 @@ export function AnimEditorView({
         setDoc({ ...clip.danim.doc });
       }
       setSelection(null);
-      setDirty(false);
-      onDirtyChange(asset.path, false);
+      setDirty(meshAssigned);
+      onDirtyChange(asset.path, meshAssigned);
     },
     onActivate: (ctx) => {
       const model = previewModelRef.current;
@@ -433,6 +451,7 @@ export function AnimEditorView({
 
   const handleSwitchPreviewModel = useCallback(
     async (modelPath: string) => {
+      if (!skeletalMeshes.some((mesh) => mesh.path === modelPath)) return;
       const alreadySaved = doc?.editor.previewModelPath === modelPath;
       const alreadyMounted = (previewModelRef.current?.assetPath ?? '') === modelPath;
       if (alreadySaved && alreadyMounted) return;
@@ -459,26 +478,13 @@ export function AnimEditorView({
     },
     [
       doc?.editor.previewModelPath,
+      skeletalMeshes,
       applyPreviewModel,
       loadPreviewModelByPath,
       mutateDoc,
       onToast,
     ],
   );
-
-  const handleResetPreviewModel = useCallback(async () => {
-    const model = await loadPreviewModelByPath(resolveFallbackModelPath(), undefined, true);
-    if (!model) return;
-    applyPreviewModel(model);
-    mutateDoc((p) => {
-      const nextEditor = { ...p.editor };
-      delete nextEditor.previewModelPath;
-      return {
-        ...p,
-        editor: nextEditor,
-      };
-    });
-  }, [applyPreviewModel, loadPreviewModelByPath, mutateDoc, resolveFallbackModelPath]);
 
   const handleLocatePreviewModel = useCallback(() => {
     if (!previewModelPath) return;
@@ -580,18 +586,16 @@ export function AnimEditorView({
       <PropertyInspector searchable={false}>
         <PropertyCategory title="Preview Mesh">
           <PropertyRow
-            label="Model"
+            label="Skeletal Mesh"
             fieldPath="doc.editor.previewModelPath"
             description="Skeletal mesh used to preview this animation. Saved with the .danim asset."
-            defaultValueText="Auto"
-            isModified={doc?.editor.previewModelPath !== undefined}
-            onReset={() => void handleResetPreviewModel()}
           >
             <ObjectPicker
               kind="model"
               value={previewModelPath}
               options={modelOptions}
-              placeholder="Mannequin (Procedural)"
+              allowClear={false}
+              placeholder="Select Skeletal Mesh"
               loading={switchingModel}
               locateLabel="Open Model Asset"
               onChange={(v) => void handleSwitchPreviewModel(v)}
@@ -608,13 +612,11 @@ export function AnimEditorView({
       </PropertyInspector>
     );
   }, [
-    doc?.editor.previewModelPath,
     engine,
     previewModelPath,
     switchingModel,
     modelOptions,
     handleSwitchPreviewModel,
-    handleResetPreviewModel,
     handleLocatePreviewModel,
     renderBoneMatchRow,
   ]);
@@ -1253,18 +1255,16 @@ export function AnimEditorView({
 
         <PropertyCategory title="Preview Mesh">
           <PropertyRow
-            label="Preview Model"
+            label="Skeletal Mesh"
             fieldPath="doc.editor.previewModelPath"
             description="Skeletal mesh used to preview this animation. Saved with the .danim asset."
-            defaultValueText="Auto"
-            isModified={doc.editor.previewModelPath !== undefined}
-            onReset={() => void handleResetPreviewModel()}
           >
             <ObjectPicker
               kind="model"
               value={previewModelPath}
               options={modelOptions}
-              placeholder="Mannequin (Procedural)"
+              allowClear={false}
+              placeholder="Select Skeletal Mesh"
               loading={switchingModel}
               locateLabel="Open Model Asset"
               onChange={(v) => void handleSwitchPreviewModel(v)}
@@ -1451,7 +1451,6 @@ export function AnimEditorView({
     modelOptions,
     handleDeleteSelection,
     handleSwitchPreviewModel,
-    handleResetPreviewModel,
     handleLocatePreviewModel,
     renderBoneMatchRow,
     mutateDoc,
@@ -1585,7 +1584,8 @@ export function AnimEditorView({
               kind="model"
               value={previewModelPath}
               options={modelOptions}
-              placeholder="Mannequin"
+              placeholder="Select Skeletal Mesh"
+              allowClear={false}
               loading={switchingModel}
               statusTone={previewMatchRatio < 0.99 ? 'warn' : 'ok'}
               tooltip={previewModelTooltip}

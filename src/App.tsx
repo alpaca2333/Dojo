@@ -45,6 +45,7 @@ import { FullscreenToggle } from './ui/primitives/FullscreenToggle';
 import { ReloadButton } from './ui/primitives/ReloadButton';
 import { useContextMenu } from './ui/primitives/ContextMenu';
 import { RichTooltip } from './ui/primitives/RichTooltip';
+import { useAnimationImportMesh } from './ui/browser/useAnimationImportMesh';
 import { mouseNavInterceptor } from './ui/navigation/mouseNavInterceptor';
 import { useMobileViewport } from './ui/mobile/mobileDetection';
 import { MobileViewportShell } from './ui/mobile/MobileViewportShell';
@@ -174,6 +175,7 @@ function renderTabIcon(kind: AssetEntry['kind']) {
 }
 
 export function App() {
+  const { selectSkeletalMesh, meshDialog } = useAnimationImportMesh();
   const [engine, setEngine] = useState<DojoEngine | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const isMobile = useMobileViewport();
@@ -426,7 +428,7 @@ export function App() {
       const target = e.target as HTMLElement;
       if (drawerRef.current?.contains(target)) return;
       if (target.closest('.dojo-status-bar')) return;
-      if (target.closest('.dojo-popover-menu')) return;
+      if (target.closest('.dojo-popover-menu, .dojo-modal')) return;
       setDrawerOpen(false);
     };
     window.addEventListener('mousedown', onDown, true);
@@ -573,6 +575,8 @@ export function App() {
     try {
       const report = await dojoAssetManager.importExternalFiles(
         e.dataTransfer.files,
+        '',
+        selectSkeletalMesh,
       );
       await refreshCatalog();
       if (report.messages.length > 0) {
@@ -1067,6 +1071,7 @@ export function App() {
         </div>
       </div>
 
+      {meshDialog}
       {isDraggingFile && (
         <div className="dojo-drop-overlay">Drop files to import into assets/</div>
       )}

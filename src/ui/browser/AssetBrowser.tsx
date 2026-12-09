@@ -36,6 +36,7 @@ import { mouseNavInterceptor } from '../navigation/mouseNavInterceptor';
 import { useContextMenu } from '../primitives/ContextMenu';
 import { PopoverMenu } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
+import { useAnimationImportMesh } from './useAnimationImportMesh';
 
 export interface AssetBrowserProps {
   catalog: AssetCatalog;
@@ -168,6 +169,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   onDockInLayout,
   onClose,
 }: AssetBrowserProps) {
+  const { selectSkeletalMesh, meshDialog } = useAnimationImportMesh();
   const [navHistory, setNavHistory] = useState<{ stack: string[]; index: number }>({
     stack: [''],
     index: 0,
@@ -618,6 +620,7 @@ export const AssetBrowser = memo(function AssetBrowser({
       const report = await dojoAssetManager.importExternalFiles(
         files,
         selectedDir,
+        selectSkeletalMesh,
       );
       await onRefresh();
       if (report.messages.length > 0) {
@@ -1839,6 +1842,7 @@ export const AssetBrowser = memo(function AssetBrowser({
         </div>
       </div>
 
+      {meshDialog}
       {isDragOver && (
         <div className="dojo-browser-drop-hint">
           Drop to import into assets/{selectedDir || ''}

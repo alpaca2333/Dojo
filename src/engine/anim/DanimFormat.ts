@@ -131,7 +131,7 @@ export interface DanimDocument {
   sections: DanimSection[];
   editor: {
     tracks: DanimEditorTrack[];
-    /** Optional relative path to preview .glb under assets/ ('' = Procedural Mannequin, undefined = auto) */
+    /** Skeletal Mesh path relative to assets/, used for preview. Required on import; optional only for legacy files. */
     previewModelPath?: string;
   };
   source?: DanimSourceMeta;

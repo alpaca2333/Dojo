@@ -59,12 +59,12 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 
 ## 2. 外部 `.glb` 自动分类导入与烘焙流程
 
-当用户在资产浏览器或全局画布拖入/选择外部文件时，`DojoAssetManager.importExternalFiles(files, targetDir)` 执行如下管线：
+当用户在资产浏览器或全局画布拖入/选择外部文件时，`DojoAssetManager.importExternalFiles(files, targetDir, selectSkeletalMesh)` 执行如下管线。先解析整批文件；每个含动画的源文件必须通过应用内 Modal 显式选择一个真实 Skeletal Mesh，候选包括项目已有模型与本批新模型。缺少选择器、空值或静态模型均拒绝，取消则整批不写入。选择完成后执行写盘：
 
 ```text
 External File (.glb / .gltf / .danim)
-  ├── .danim ──▶ decodeDanim() 校验容器 ──▶ PUT assets/<targetDir || animations>/<name>.danim
-  └── .glb / .gltf ──▶ GLTFLoader.parseAsync()
+  ├── .danim ──▶ decodeDanim() 校验容器 + 写入 editor.previewModelPath ──▶ PUT assets/<targetDir || animations>/<name>.danim
+  └── .glb / .gltf ──▶ parseGlbForImport()
         ├── 含 SkinnedMesh:
         │     ├── PUT 原始模型至 assets/<targetDir || models>/<name>.glb
         │     └── 若无同级 .dmesh.json，自动探测 root/pelvis/IK/socket 并生成默认 .dmesh.json
@@ -75,11 +75,11 @@ External File (.glb / .gltf / .danim)
               │     ├── 裁剪常量通道与单位缩放 scale=[1,1,1]
               │     ├── 检测并预抽离 Root Motion 缓冲
               │     └── 继承既有 Notify / NotifyState / Curves / SyncMarkers / Sections
-              └── encodeDanim() ──▶ PUT assets/<targetDir || animations>/<clipName>.danim
+              └── 设置 editor.previewModelPath 为本次选择 ──▶ encodeDanim() ──▶ PUT assets/<targetDir || animations>/<clipName>.danim
 ```
 
 ### 取舍与原因
-- **浏览器端烘焙 vs 服务端 Node 烘焙**：复用 Three.js `GLTFLoader` 解析 `.glb` 与 `DanimFormat.ts` 同一套编码器，避免前后端维护两份 glTF 解析逻辑，实现零额外 npm 依赖。
+- **浏览器端烘焙 vs 服务端 Node 烘焙**：复用纯 TypeScript `GlbPureParser` 解析 `.glb/.gltf` 与 `DanimFormat.ts` 同一套编码器；模型检查按路径、大小和修改时间缓存，批量检查有界并发，避免依赖视口渲染实例。实现零额外 npm 依赖。
 - **保留既有标注**：美术迭代修改动画帧重新导出 `.glb` 时，只需再次拖入覆盖同名动画，编辑器中手工配置的战斗判定窗口、音效 Notify 与曲线不会丢失。
 
 ---

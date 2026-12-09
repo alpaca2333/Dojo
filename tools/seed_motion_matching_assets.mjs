@@ -280,6 +280,7 @@ function bakeProceduralDanim({
     syncMarkers: [],
     sections: [],
     editor: {
+      previewModelPath: 'models/SKM_UEFN_Mannequin.glb',
       tracks: [
         { id: 'trk_combat', label: 'Combat / Hitbox', kind: 'notifyState', color: '#ff7a1a' },
         { id: 'trk_vfx', label: 'VFX & SFX', kind: 'notify', color: '#4da3ff' },

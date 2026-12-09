@@ -108,7 +108,7 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 ## 6. 动画时间轴专属编辑界面（`src/ui/editors/AnimEditorView.tsx` + `AnimTimeline.tsx`）
 
 运行在独立 Bevy 预览世界中（见[单动画预览](asset-and-preview-architecture.md#bevy-单动画编辑器预览)），基于 `DojoDockWorkspace` 组织零损编辑 `.danim` 的多面板布局：
-- **中央 `Viewport`**：实时预览骨骼动画与 `HitboxWindow` 3D 判定球；顶部工具条内嵌紧凑 Preview Mesh 选择器（支持搜索与虚拟化列表、快速切回内置假人及跳转模型编辑器），切换模型时无缝保留当前播放帧与暂停态，并将偏好持久化至 `.danim` 的 `editor.previewModelPath`（重导同名 `.glb` 自动保留）。
+- **中央 `Viewport`**：实时预览骨骼动画与 `HitboxWindow` 3D 判定球；顶部工具条内嵌紧凑 Skeletal Mesh 选择器（仅列出真实蒙皮模型，支持搜索与虚拟化列表及跳转模型编辑器，不可清空），切换模型时无缝保留当前播放帧与暂停态，并将关联持久化至 `.danim` 的 `editor.previewModelPath`。新动画导入必须显式选择 Skeletal Mesh（包括全局拖入、直接 `.danim` 与重导），同批新模型也可选择；取消则整批不写盘。存量动画按骨名覆盖率迁移，规则与命令见 [Danim 格式](../tech/danim-format.md#31-动画与预览-skeletal-mesh-的关联)。
 - **左侧边栏（默认收起）`Preview & Notifies`**：预览模型切换与骨名匹配诊断（含未匹配轨道提示）、当前活跃 `NotifyState` 进度与近期 `Notify` 事件流。
 - **底部 `Timeline`（正式 Dock Panel，与视口零遮挡）**：
   - 极简图标传输栏（起点 / 单帧步进 / 播放暂停 `Space` / 倍速下拉 / 循环 / `+ Add` 聚类下拉 / 帧吸附 / `SpinBox` 缩放 / 保存 `Cmd/Ctrl + S`）。

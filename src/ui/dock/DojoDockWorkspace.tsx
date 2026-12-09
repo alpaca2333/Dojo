@@ -632,7 +632,7 @@ export const DojoDockWorkspace = forwardRef<
       const target = e.target as HTMLElement;
       if (drawerRef.current?.contains(target)) return;
       if (target.closest('.dojo-sidebar-strip')) return;
-      if (target.closest('.dojo-popover-menu')) return;
+      if (target.closest('.dojo-popover-menu, .dojo-modal')) return;
       if (target.closest('.dojo-picker-popup')) return;
       setActiveDrawer(null);
     };

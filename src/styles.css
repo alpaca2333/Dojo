@@ -486,6 +486,110 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* ==================== Modal Dialogs (Borderless Tonal) ==================== */
+
+.dojo-modal {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: auto;
+  border: none;
+  border-radius: 6px;
+  background: var(--gray-panel);
+  color: var(--text-primary);
+  font: inherit;
+  box-shadow: var(--shadow-float);
+  color-scheme: dark;
+}
+
+.dojo-modal::backdrop {
+  background: rgba(0, 0, 0, 0.56);
+}
+
+.dojo-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 6px 10px 6px 16px;
+  background: var(--gray-elevated-2);
+}
+
+.dojo-modal-header h2 {
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dojo-modal-body {
+  padding: 20px 16px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.dojo-modal-message {
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.dojo-modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dojo-modal-input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  color: var(--text-primary);
+  font: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.dojo-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 16px 16px;
+}
+
+.dojo-modal-footer .dojo-btn {
+  min-width: 72px;
+  height: 28px;
+}
+
+.dojo-modal :focus-visible {
+  outline: 2px solid var(--blue-500);
+  outline-offset: 2px;
+}
+
+.dojo-modal-input:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--blue-tint);
+}
+
+.dojo-modal .dojo-modal-danger {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.dojo-modal .dojo-modal-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.3);
+}
+
 /* ==================== Buttons & Icon Buttons (Borderless Tonal) ==================== */
 
 .dojo-btn {

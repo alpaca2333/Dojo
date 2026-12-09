@@ -80,10 +80,19 @@
   - `curves[]`：`{ id, name, color, keys: { id, time, value, interp: 'linear' | 'step' }[] }`
   - `syncMarkers[]`：`{ id, name, time }`（如 `FootPlant_L` / `FootPlant_R`）
   - `sections[]`：`{ id, name, time, color? }`（如 `Windup` / `Active` / `Recovery`）
-  - `editor`: `{ tracks: { id, label, kind: 'notify' | 'notifyState', color }[], previewModelPath?: string }`（纯编辑器元数据，运行时忽略；`previewModelPath` 记录该动画持久化的预览模型相对路径，空串表示内置假人，缺省时沿用当前或默认预览模型）
+  - `editor`: `{ tracks: { id, label, kind: 'notify' | 'notifyState', color }[], previewModelPath?: string }`（纯编辑器元数据，运行时忽略；`previewModelPath` 记录该动画关联的 Skeletal Mesh 在 `assets/` 下的相对路径，仅用于预览、不改变运行时骨名绑定；新导入必须显式选择真实蒙皮模型，缺省或空串只兼容尚未迁移的旧文件）
   - `source?`: `{ fileName?, tool?, bakedAt? }`
 
 ---
+
+### 3.1 动画与预览 Skeletal Mesh 的关联
+
+- **背景 / 问题**：缺少预览模型引用的动画过去使用默认模型，不能保证骨架合适；静态模型与内置假人也不能作为真实资产关联。
+- **选定方案**：复用既有 `editor.previewModelPath`，不再引入语义重复字段。动画编辑器只提供实际含蒙皮网格与骨骼的模型选项，不能清空关联，也不能在未设置关联时保存；缺失模型时可临时显示程序假人并提示错误，但不覆盖磁盘上的引用。
+- **存量迁移**：运行 `npm run migrate:animation-mesh` 预览，追加 `-- --write` 写回。以动画唯一骨名被模型覆盖的数量（覆盖率）排序；相同时优先多余骨骼较少的模型，再按资产路径稳定决胜。完全零匹配不随意关联，报告未匹配项；已有非空引用保留。只改 JSON 元数据，未知字段和 Binary Chunk 保持原样。编辑器遇到未迁移文件也按同一算法推荐并标脏，保存后持久化，不再随意选择首个或 Playground 默认模型。
+- **新导入**：无论直接导入 `.danim` 还是从 `.glb/.gltf` 烘焙，每个包含动画的源文件都必须显式选择 Skeletal Mesh；同批导入的模型也可选择。先完成整批解析与选择，再开始写盘，取消任一选择则整批不写入。重导保留标注，但模型引用以本次选择为准。
+- **取舍 / 影响范围**：骨名精确匹配与运行时一致，不做重定向或大小写猜测；模型仍可被其他动画复用，关联不限制游戏运行时使用其他角色。影响格式注释、导入门面、浏览器/全局拖入、动画编辑器、迁移与验证工具；既有资产引用索引与重命名已识别此字段，无需另加引用类型。种子动画生成器也写入既定的 Mannequin 模型路径，避免重新生成后丢失关联。
+- **验证**：`npm run verify:animation-mesh` 覆盖匹配、真实蒙皮筛选/缓存、强制选择与取消、同批模型、重导标注保留、迁移无损与幂等。`npm run verify:animation-mesh-ui` 用 Chrome 检查模态选择、搜索、列表虚拟化、重复导入重置、Esc 和卸载取消；受限环境可设置 `CHROME_CDP_URL` 复用现有调试浏览器的独立测试页。
 
 ## 4. 运行时采样与 Notify 生命周期
 

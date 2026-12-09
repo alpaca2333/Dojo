@@ -386,6 +386,7 @@ function main() {
         { id: 'sec_stride_r', name: 'RightStride', time: 0.4, color: '#ff7a1a' },
       ],
       editor: {
+        previewModelPath: 'models/SKM_UEFN_Mannequin.glb',
         tracks: [
           { id: 'trk_combat', label: 'Combat / State', kind: 'notifyState', color: '#ff7a1a' },
           { id: 'trk_vfx', label: 'SFX & VFX', kind: 'notify', color: '#4da3ff' },
