@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "name": "VFX_BlackHole",
+  "description": "Swirling violet-black Qi gravity vortex with inward pulling motes, spinning crescent rings, and dark core.",
+  "duration": 1.5,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#7a1aff", "label": "BlackHole Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 6.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.2, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "vortex_crescents",
+      "name": "Vortex Crescents",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 10,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 1.5 },
+      "spawn": { "rate": 6 },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0, 0] },
+        { "type": "lifetime", "value": 1.2 },
+        { "type": "size", "value": { "range": [0.9, 1.45] } },
+        { "type": "orientation3D", "mode": "randomSphere" }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0.0, 1.15], [0.5, 0.75], [1.0, 0.25]] },
+        { "type": "rotationOverLife", "axis": [0, 1, 0], "angularVelDeg": 420 }
+      ],
+      "render": {
+        "mode": "mesh",
+        "mesh": "builtin://mesh/windCrescent",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/windRibbon",
+          "colorRamp": { "outer": "#1f004d", "mid": "$param.accentColor", "core": "#e8c8ff", "hdrBoost": 2.4 }
+        }
+      }
+    },
+    {
+      "id": "inward_motes",
+      "name": "Gravity Pull Motes",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 96,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 1.5 },
+      "spawn": { "rate": 52 },
+      "init": [
+        { "type": "shapeSphere", "radius": 3.4, "surfaceOnly": true },
+        { "type": "velocityRadial", "speed": { "range": [-4.2, -2.0] }, "upwardBias": 0.0 },
+        { "type": "lifetime", "value": { "range": [0.55, 1.0] } },
+        { "type": "size", "value": { "range": [0.06, 0.16] } }
+      ],
+      "update": [
+        { "type": "vortex", "strength": 5.5, "pull": 3.8 },
+        { "type": "sizeOverLife", "curve": [[0.0, 0.0], [0.2, 1.0], [0.85, 0.8], [1.0, 0.0]] }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "velocityScale": 0.055,
+        "lengthScale": 1.4,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/sparkDiamond",
+          "colorRamp": { "outer": "#290066", "mid": "$param.accentColor", "core": "#ffffff", "hdrBoost": 2.8 }
+        }
+      }
+    },
+    {
+      "id": "vortex_light",
+      "name": "BlackHole Aura Light",
+      "kind": "light",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 1.5 },
+      "color": "$param.accentColor",
+      "intensity": 3.6,
+      "distance": 10.0,
+      "decay": 1.5
+    }
+  ]
+}

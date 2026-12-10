@@ -15,12 +15,16 @@ use dojo_schema::{parse_hex_color_srgb, SkyPreset, WorldSettingsDoc};
 pub struct DojoOrbitCamera {
     pub target: Vec3,
     pub yaw: f32,
+    /// Radians. Positive values look down at the target.
     pub pitch: f32,
     pub distance: f32,
     pub min_distance: f32,
     pub max_distance: f32,
     /// When false, mouse/wheel input is fed exclusively via `RuntimeCommand` (Browser WASM Editor mode).
     pub accept_native_input: bool,
+    /// Keep `pitch` fixed. Yaw orbit and dolly still apply, and dolly is a hard clamp
+    /// to `min_distance`..=`max_distance` (play-mode follow cameras).
+    pub lock_pitch: bool,
 }
 
 impl Default for DojoOrbitCamera {
@@ -33,6 +37,7 @@ impl Default for DojoOrbitCamera {
             min_distance: 1.0,
             max_distance: 140.0,
             accept_native_input: true,
+            lock_pitch: false,
         }
     }
 }
@@ -59,6 +64,9 @@ impl DojoOrbitCamera {
 
     pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {
         self.yaw += delta_yaw;
+        if self.lock_pitch {
+            return;
+        }
         self.pitch = (self.pitch + delta_pitch).clamp(-CAMERA_PITCH_LIMIT, CAMERA_PITCH_LIMIT);
     }
 
@@ -116,6 +124,13 @@ impl DojoOrbitCamera {
     }
 
     pub fn zoom(&mut self, delta: f32) {
+        if self.lock_pitch {
+            // A typical browser notch is ~140 delta units and moves about one meter,
+            // so a short 16–24 m arm can stop between the ends.
+            let next = self.distance + delta * 0.007;
+            self.distance = next.clamp(self.min_distance, self.max_distance);
+            return;
+        }
         let factor = (1.0 + delta * 0.0015).clamp(0.75, 1.35);
         let distance = self.distance;
         self.distance = (distance * factor).clamp(
@@ -125,6 +140,10 @@ impl DojoOrbitCamera {
     }
 
     pub fn reset(&mut self) {
+        if self.lock_pitch {
+            self.distance = self.distance.clamp(self.min_distance, self.max_distance);
+            return;
+        }
         self.target = Vec3::new(0.0, 1.0, 0.0);
         self.yaw = 0.62;
         self.pitch = 0.36;
@@ -418,6 +437,37 @@ mod tests {
         assert!(orbit.target.distance(anchor) > 0.005);
         orbit.zoom(20.0);
         assert!(orbit.distance > depth && orbit.distance < orbit.min_distance);
+    }
+
+    #[test]
+    fn locked_pitch_ignores_orbit_and_dolly_stays_inside_the_authored_range() {
+        let mut orbit = DojoOrbitCamera {
+            yaw: 1.0,
+            pitch: 45.0_f32.to_radians(),
+            distance: 20.0,
+            min_distance: 16.0,
+            max_distance: 24.0,
+            lock_pitch: true,
+            ..Default::default()
+        };
+        let pitch = orbit.pitch;
+        let target = orbit.target;
+        orbit.orbit(0.35, -1.2);
+        orbit.look(-0.1, 0.8);
+        assert!((orbit.pitch - pitch).abs() < 1e-6);
+        assert!((orbit.yaw - 1.25).abs() < 1e-5);
+        let looked_target = orbit.target;
+        orbit.zoom(10_000.0);
+        assert!((orbit.distance - 24.0).abs() < 1e-4);
+        orbit.zoom(-10_000.0);
+        assert!((orbit.distance - 16.0).abs() < 1e-4);
+        orbit.zoom(140.0);
+        assert!((orbit.distance - 16.98).abs() < 1e-3);
+        orbit.reset();
+        assert!((orbit.pitch - pitch).abs() < 1e-6);
+        assert_eq!(orbit.target, looked_target);
+        assert_ne!(orbit.target, target);
+        assert!((orbit.distance - 16.98).abs() < 1e-3);
     }
 
     #[test]

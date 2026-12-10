@@ -5,6 +5,7 @@
 //! MotionMatchingController, RootMotionSteerer, and `Arc`-enforced readonly
 //! `MotionMatchingAssetCache`). Zero Bevy dependencies.
 
+pub mod bone_dynamics;
 pub mod chooser;
 pub mod controller;
 pub mod danim;
@@ -16,6 +17,10 @@ pub mod state_machine;
 pub mod steerer;
 pub mod trajectory;
 
+pub use bone_dynamics::{
+    BoneDynamicsCollider, BoneDynamicsEvalContext, BoneDynamicsParams, BoneDynamicsState,
+    BoneDynamicsWind,
+};
 pub use chooser::{
     build_chooser_table_map, collect_chooser_database_paths, evaluate_chooser_cell,
     evaluate_chooser_row, evaluate_motion_chooser, evaluate_motion_chooser_with_scratch,
@@ -54,11 +59,12 @@ pub use motion_matching::{
 };
 pub use pose::{
     sample_clip_root_transform_extended, sample_clip_root_transform_extended_with_loop,
-    AnimNotifyRunner, AnimRootMotionDelta, FiredNotifyEvent, Pose,
+    AnimNotifyRunner, AnimRootMotionDelta, FiredNotifyEvent, FiredNotifyStateEvent, Pose,
 };
 pub use skeleton::{CompiledBinding, DojoBone, DojoSkeleton, SkeletonMatchReport};
 pub use state_machine::{
-    collect_blueprint_clip_paths, extract_blueprint_state_machine, normalize_anim_rel_path,
+    collect_blueprint_clip_paths, extract_blueprint_bone_dynamics, extract_blueprint_state_machine,
+    normalize_anim_rel_path,
     AnimBlueprintConnectionDef, AnimBlueprintDoc, AnimBlueprintNodeDef, AnimStateBlendMode,
     AnimStateConditionDef, AnimStateConditionOp, AnimStateConditionVar, AnimStateDef,
     AnimStateEvalContext, AnimStateMachineController, AnimStateStepInfo, AnimStateTransitionDef,

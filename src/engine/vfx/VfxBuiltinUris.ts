@@ -16,15 +16,21 @@ export const BUILTIN_TEXTURE_URIS = [
   'builtin://mask/star4',
   'builtin://mask/smokeBlob',
   'builtin://mask/fireBlob',
+  'builtin://mask/swordSlash20',
   'builtin://mask/axialRamp',
   'builtin://noise/perlin',
   'builtin://noise/fbm',
   'builtin://noise/voronoi',
   'builtin://noise/cellular',
+  'builtin://noise/swordSlashErosion59',
+  'builtin://noise/swordSlashErosion50',
 ] as const;
 
 export const BUILTIN_MESH_URIS = [
   'builtin://mesh/slashArc',
+  'builtin://mesh/swordSlashStraight',
+  'builtin://mesh/swordSlash180',
+  'builtin://mesh/swordSlash270',
   'builtin://mesh/windCrescent',
   'builtin://mesh/coneOpen',
   'builtin://mesh/cylinderOpen',

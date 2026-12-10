@@ -2,6 +2,10 @@
 //! `builtin://noise/*`, `builtin://mesh/*`) ported 1:1 from `VfxBuiltinAssets.ts`.
 
 use crate::fire_magic_flame_mask::{FIRE_MAGIC_FLAME_MASK_B64, FIRE_MAGIC_FLAME_MASK_SIZE};
+use crate::sword_slash_masks::{
+    SWORD_SLASH_20_B64, SWORD_SLASH_EROSION_50_B64, SWORD_SLASH_EROSION_59_B64,
+    SWORD_SLASH_MASK_SIZE,
+};
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
@@ -314,7 +318,16 @@ fn generate_builtin_texture(uri: &str) -> Image {
             [shade * a, shade * a, shade * a, a]
         }),
         "builtin://mask/fireBlob" => {
-            build_sampled_mask_image(FIRE_MAGIC_FLAME_MASK_SIZE, FIRE_MAGIC_FLAME_MASK_B64)
+            build_sampled_mask_image(FIRE_MAGIC_FLAME_MASK_SIZE, FIRE_MAGIC_FLAME_MASK_B64, false)
+        }
+        "builtin://mask/swordSlash20" => {
+            build_sampled_mask_image(SWORD_SLASH_MASK_SIZE, SWORD_SLASH_20_B64, false)
+        }
+        "builtin://noise/swordSlashErosion59" => {
+            build_sampled_mask_image(SWORD_SLASH_MASK_SIZE, SWORD_SLASH_EROSION_59_B64, true)
+        }
+        "builtin://noise/swordSlashErosion50" => {
+            build_sampled_mask_image(SWORD_SLASH_MASK_SIZE, SWORD_SLASH_EROSION_50_B64, true)
         }
         "builtin://mask/axialRamp" => build_rgba_image(SIZE, false, |u, v| {
             let base = (1.0 - u).max(0.0).powf(2.35);
@@ -349,6 +362,9 @@ fn generate_builtin_texture(uri: &str) -> Image {
 fn generate_builtin_mesh(uri: &str) -> Mesh {
     match uri {
         "builtin://mesh/slashArc" => build_slash_arc_mesh(),
+        "builtin://mesh/swordSlashStraight" => build_sword_slash_straight_mesh(),
+        "builtin://mesh/swordSlash180" => build_sword_slash_180_mesh(),
+        "builtin://mesh/swordSlash270" => build_sword_slash_270_mesh(),
         "builtin://mesh/windCrescent" => build_wind_crescent_mesh(),
         "builtin://mesh/projectileBullet" => build_projectile_bullet_mesh(),
         "builtin://mesh/ringFlat" => Plane3d::default().mesh().size(2.0, 2.0).build(),
@@ -610,9 +626,9 @@ fn decode_base64(input: &str) -> Vec<u8> {
     out
 }
 
-/// Decodes a packed 1-channel base64 mask (e.g. UE `T_VFX_FireMagic_FlameP`) into linear RGBA8
-/// with ClampToEdge filtering (1:1 parity with `VfxBuiltinAssets.ts::buildSampledMask`).
-fn build_sampled_mask_image(size: u32, b64: &str) -> Image {
+/// Decodes a packed 1-channel base64 mask (e.g. UE `T_VFX_FireMagic_FlameP` or `T_Sword_Slash_20`)
+/// into linear RGBA8 with selectable Repeat vs ClampToEdge filtering.
+fn build_sampled_mask_image(size: u32, b64: &str, wrap_repeat: bool) -> Image {
     let raw = decode_base64(b64);
     let count = (size * size) as usize;
     let mut data = vec![0u8; count * 4];
@@ -635,15 +651,173 @@ fn build_sampled_mask_image(size: u32, b64: &str) -> Image {
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
+    let mode = if wrap_repeat {
+        ImageAddressMode::Repeat
+    } else {
+        ImageAddressMode::ClampToEdge
+    };
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::ClampToEdge,
-        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_u: mode,
+        address_mode_v: mode,
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
         ..default()
     });
     img
+}
+
+/// Ported 1:1 from UE `SM_Sword_Slash_Straight` bounds (`X[-255.6,255.6] Y[-155.0,4.5] Z[-34.4,34.4] cm`
+/// -> Dojo meters `(X_ue, Z_ue, Y_ue)/100`). 165 vertices (<= 512 MeshBatch cap).
+fn build_sword_slash_straight_mesh() -> Mesh {
+    let segs_u = 32usize;
+    let segs_v = 4usize;
+    let mut positions = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut normals = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut uvs = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut indices = Vec::with_capacity(segs_u * segs_v * 6);
+
+    for iu in 0..=segs_u {
+        let u = iu as f32 / segs_u as f32;
+        let x = -2.556 + 5.112 * u;
+        let arc_z = 0.08 * (PI * u).sin();
+        let width_taper = 0.06 + 0.94 * (PI * u).sin().max(0.0).powf(0.45);
+        for iv in 0..=segs_v {
+            let v = iv as f32 / segs_v as f32;
+            let z = 0.045 - 1.595 * width_taper * v + arc_z * (1.0 - v * 0.4);
+            let y = (0.5 - v) * 0.56 * width_taper + 0.064 * (PI * u).sin();
+            positions.push([x, y, z]);
+            normals.push([0.0, 1.0, 0.0]);
+            uvs.push([u, v]);
+        }
+    }
+
+    let stride = (segs_v + 1) as u32;
+    for iu in 0..segs_u as u32 {
+        for iv in 0..segs_v as u32 {
+            let a = iu * stride + iv;
+            let b = (iu + 1) * stride + iv;
+            let c = (iu + 1) * stride + (iv + 1);
+            let d = iu * stride + (iv + 1);
+            indices.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Ported 1:1 from UE `SM_Sword_Slash_180` bounds (`X[-347.8,347.8] Y[-143.6,203.7] Z[-59.7,59.7] cm`
+/// -> Dojo meters `(X_ue, Z_ue, Y_ue)/100`). 165 vertices (<= 512 MeshBatch cap).
+fn build_sword_slash_180_mesh() -> Mesh {
+    let segs_u = 32usize;
+    let segs_v = 4usize;
+    let r_outer = 3.478_f32;
+    let center_z = -1.436_f32;
+    let mut positions = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut normals = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut uvs = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut indices = Vec::with_capacity(segs_u * segs_v * 6);
+
+    for iu in 0..=segs_u {
+        let u = iu as f32 / segs_u as f32;
+        let ang = PI * (1.0 - u);
+        let ca = ang.cos();
+        let sa = ang.sin();
+        let blade_width = 0.08 + 1.48 * u.powf(0.75);
+        for iv in 0..=segs_v {
+            let v = iv as f32 / segs_v as f32;
+            let r = r_outer - blade_width * v;
+            let x = ca * r;
+            let z = center_z + sa * r;
+            let y = (0.5 - v) * 0.90 + 0.14 * (PI * u).sin();
+            positions.push([x, y, z]);
+            normals.push([0.0, 1.0, 0.0]);
+            uvs.push([u, v]);
+        }
+    }
+
+    let stride = (segs_v + 1) as u32;
+    for iu in 0..segs_u as u32 {
+        for iv in 0..segs_v as u32 {
+            let a = iu * stride + iv;
+            let b = (iu + 1) * stride + iv;
+            let c = (iu + 1) * stride + (iv + 1);
+            let d = iu * stride + (iv + 1);
+            indices.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Ported 1:1 from UE `SM_Sword_Slash_270` bounds (`X[-382.0,382.0] Y[-190.8,461.1] Z[-51.2,51.2] cm`
+/// -> Dojo meters `(X_ue, Z_ue, Y_ue)/100`). 245 vertices (<= 512 MeshBatch cap).
+fn build_sword_slash_270_mesh() -> Mesh {
+    let segs_u = 48usize;
+    let segs_v = 4usize;
+    let r_outer = 3.820_f32;
+    let center_z = 0.790_f32;
+    let start_ang = 1.25 * PI;
+    let end_ang = -0.25 * PI;
+    let mut positions = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut normals = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut uvs = Vec::with_capacity((segs_u + 1) * (segs_v + 1));
+    let mut indices = Vec::with_capacity(segs_u * segs_v * 6);
+
+    for iu in 0..=segs_u {
+        let u = iu as f32 / segs_u as f32;
+        let ang = start_ang + (end_ang - start_ang) * u;
+        let ca = ang.cos();
+        let sa = ang.sin();
+        let blade_width = 0.12 + 1.85 * (u.powf(0.70) * (1.0 - 0.12 * (u - 0.85).max(0.0)));
+        for iv in 0..=segs_v {
+            let v = iv as f32 / segs_v as f32;
+            let r = r_outer - blade_width * v;
+            let x = ca * r;
+            let z = center_z + sa * r;
+            let y = (0.5 - v) * 0.82 + 0.10 * (PI * u).sin();
+            positions.push([x, y, z]);
+            normals.push([0.0, 1.0, 0.0]);
+            uvs.push([u, v]);
+        }
+    }
+
+    let stride = (segs_v + 1) as u32;
+    for iu in 0..segs_u as u32 {
+        for iv in 0..segs_v as u32 {
+            let a = iu * stride + iv;
+            let b = (iu + 1) * stride + iv;
+            let c = (iu + 1) * stride + (iv + 1);
+            let d = iu * stride + (iv + 1);
+            indices.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
 }
 
 /// Rounded projectile ogive shell hanging along `-X`, matching `VfxBuiltinAssets.ts::buildProjectileBulletGeometry`

@@ -397,6 +397,8 @@ export async function extractReferences(
       for (const [i, n] of (doc[key] ?? []).entries()) {
         if (['vfx_spawn', 'vfx_state'].includes(n.type))
           add(n.payload?.vfxPath, `/${key}/${i}/payload/vfxPath`, 'vfx', { nodeId: n.id });
+        if (['SpawnVFX', 'TrailVFX', 'TimedVfx', 'PlayVfx'].includes(n.type))
+          add(n.payload?.vfx, `/${key}/${i}/payload/vfx`, 'vfx', { nodeId: n.id });
       }
   } else if (suffix.endsWith('.dvfx.json')) {
     for (const [i, layer] of doc.layers.entries()) {

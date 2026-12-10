@@ -38,7 +38,7 @@
       "transform": {
         "position": [
           0,
-          0.55,
+          0,
           0
         ],
         "scale": "$param.scale"
@@ -67,7 +67,7 @@
       "transform": {
         "position": [
           0,
-          0.55,
+          0,
           0
         ]
       },
@@ -248,7 +248,7 @@
       "transform": {
         "position": [
           0,
-          0.55,
+          0,
           0
         ]
       },

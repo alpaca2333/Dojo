@@ -19,7 +19,7 @@
         "critChance": 0.12,
         "staminaCost": 10
       },
-      "hitVfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+      "hitVfx": "vfx/VFX_Qi_Explosion.dvfx.json",
       "attackAnim": "animations/SchoolGirl/SchoolGirl_Attack_01.danim",
       "tintColor": "#6ec6ff",
       "tags": [
@@ -38,7 +38,7 @@
         "critChance": 0.2,
         "staminaCost": 14
       },
-      "hitVfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+      "hitVfx": "vfx/VFX_Qi_Explosion.dvfx.json",
       "attackAnim": "animations/SchoolGirl/SchoolGirl_Attack_02.danim",
       "tintColor": "#ff9e58",
       "tags": [
@@ -57,7 +57,7 @@
         "critChance": 0.28,
         "staminaCost": 24
       },
-      "hitVfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+      "hitVfx": "vfx/VFX_Qi_Explosion.dvfx.json",
       "attackAnim": "animations/SchoolGirl/SchoolGirl_Skill_DragonKick.danim",
       "tintColor": "#5ae6b8",
       "tags": [

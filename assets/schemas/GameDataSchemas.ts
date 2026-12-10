@@ -80,3 +80,76 @@ export const PlayerBalanceConfigSchema = defineDataSchema({
     ),
   },
 });
+
+export const AbilityConfigSchema = defineDataSchema({
+  id: 'Game.AbilityConfig',
+  label: 'Ability Config',
+  category: 'Combat',
+  description: 'DataTable row schema for SchoolGirl skills, hitboxes, costs, and VFX references.',
+  usage: 'table',
+  fields: {
+    displayName: prop.string('Unnamed Skill', { label: 'Display Name' }),
+    description: prop.string('', { label: 'Description', multiline: true }),
+    slot: prop.enum(
+      'Slot_Attack',
+      ['Slot_Attack', 'Slot_Defend', 'Slot_Dash', 'Slot1', 'Slot2', 'Slot3', 'Slot_Ultimate'] as const,
+      { label: 'Default Slot' },
+    ),
+    manaCost: prop.number(0, { label: 'Mana Cost', min: 0, max: 500, step: 1 }),
+    staminaCost: prop.number(0, { label: 'Stamina Cost', min: 0, max: 500, step: 1 }),
+    cooldownSec: prop.number(0, { label: 'Cooldown (s)', min: 0, max: 120, step: 0.1, unit: 's' }),
+    tags: prop.array(prop.string('LFP.Skill', { label: 'Tag' }), {
+      label: 'Skill Tags',
+      default: [],
+    }),
+    animations: prop.array(prop.asset('animation', { label: 'Clip', default: '' }), {
+      label: 'Animations',
+      default: [],
+    }),
+    hitBoxes: prop.array(
+      prop.struct(
+        {
+          shape: prop.enum('box', ['box', 'sphere', 'capsule'] as const, { label: 'Shape' }),
+          offset: prop.vec3([0, 0.9, 0.6], { label: 'Local Offset (m)' }),
+          extent: prop.vec3([0.5, 0.5, 0.8], { label: 'Half Extent (m)' }),
+          degreeRange: prop.number(360, { label: 'Degree Range', min: 0, max: 360, step: 5 }),
+        },
+        { label: 'HitBox' },
+      ),
+      { label: 'HitBoxes', default: [] },
+    ),
+    baseDamage: prop.number(15, { label: 'Base Damage', min: 0, max: 9999, step: 1 }),
+    damageRates: prop.array(prop.number(1.0, { label: 'Rate', min: 0, max: 20, step: 0.1 }), {
+      label: 'Combo Damage Rates',
+      default: [1.0],
+    }),
+    damageType: prop.string('physical', { label: 'Damage Type' }),
+    hitstopDuration: prop.number(0.05, { label: 'Hitstop (s)', min: 0, max: 1, step: 0.01, unit: 's' }),
+    vfx: prop.struct(
+      {
+        primaryFx: prop.asset('vfx', { label: 'Primary VFX', default: '' }),
+        secondaryFx: prop.asset('vfx', { label: 'Secondary VFX', default: '' }),
+        handFx: prop.asset('vfx', { label: 'Hand Buff VFX', default: '' }),
+        leftHandBone: prop.string('hand_l', { label: 'Left Hand Bone' }),
+        rightHandBone: prop.string('hand_r', { label: 'Right Hand Bone' }),
+      },
+      { label: 'VFX Config' },
+    ),
+    params: prop.struct(
+      {
+        duration: prop.number(0.5, { label: 'Duration (s)', min: 0, max: 60, step: 0.05 }),
+        offsetForward: prop.number(0.4, { label: 'Forward Offset (m)', min: 0, max: 10, step: 0.05 }),
+        pullSpeed: prop.number(3.0, { label: 'Pull Speed (m/s)', min: 0, max: 50, step: 0.25 }),
+        launchSpeed: prop.number(10.0, { label: 'Launch Speed (m/s)', min: 0, max: 50, step: 0.5 }),
+        pullRadius: prop.number(5.0, { label: 'Pull Radius (m)', min: 0, max: 30, step: 0.25 }),
+        pullInterval: prop.number(0.5, { label: 'Pull Interval (s)', min: 0.05, max: 5, step: 0.05 }),
+        damageInterval: prop.number(0.2, { label: 'Damage Interval (s)', min: 0.05, max: 5, step: 0.05 }),
+        tickDamage: prop.number(1, { label: 'Tick Damage', min: 0, max: 1000, step: 1 }),
+        explodeDamage: prop.number(10, { label: 'Explode Damage', min: 0, max: 5000, step: 1 }),
+        stackCount: prop.number(10, { label: 'Buff Stack Count', min: 0, max: 100, step: 1 }),
+        radius: prop.number(2.0, { label: 'AoE Radius (m)', min: 0, max: 30, step: 0.25 }),
+      },
+      { label: 'Skill Params' },
+    ),
+  },
+});

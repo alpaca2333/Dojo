@@ -31,11 +31,12 @@
           "enabled": true,
           "props": {
             "lightType": "directional",
-            "color": "#8b71d0",
-            "intensity": 2.3,
+            "color": "#7871d0",
+            "intensity": 3.2,
             "castShadow": true,
             "shadowRange": 24,
-            "groundColor": "#455b82"
+            "groundColor": "#455b82",
+            "distance": 30
           }
         }
       ]
@@ -70,7 +71,7 @@
             "lightType": "hemisphere",
             "color": "#c7d0ff",
             "groundColor": "#5f6876",
-            "intensity": 0.75,
+            "intensity": 0.1,
             "castShadow": false
           }
         }
@@ -1198,7 +1199,7 @@
           "type": "vfxPlayer",
           "enabled": true,
           "props": {
-            "vfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+            "vfx": "vfx/VFX_Qi_Explosion.dvfx.json",
             "autoPlay": true,
             "previewInEdit": true,
             "loop": true,
@@ -1238,7 +1239,7 @@
           "type": "vfxPlayer",
           "enabled": true,
           "props": {
-            "vfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+            "vfx": "vfx/VFX_Qi_Explosion.dvfx.json",
             "autoPlay": true,
             "previewInEdit": true,
             "loop": true,
@@ -1344,7 +1345,9 @@
         "self": {
           "components": {
             "windZone": {
-              "strength": 6
+              "strength": 8,
+              "turbulence": 5,
+              "turbulenceFrequency": 1
             }
           }
         }

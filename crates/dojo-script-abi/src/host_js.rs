@@ -97,6 +97,8 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
     isKeyDown(code) { return currentInput.keys_down.indexOf(code) >= 0; },
     wasKeyPressed(code) { return currentInput.keys_pressed.indexOf(code) >= 0; },
     getMoveAxis() { return { x: currentInput.move_x || 0, y: currentInput.move_y || 0 }; },
+    getAimWorldPosition() { return null; },
+    getCameraYaw() { return Math.PI; },
   };
 
   function makeEntityView(snap) {
@@ -320,6 +322,18 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
       return typeof global.__dojoPhysicsQuery === 'function' ? physicsApi : null;
     },
     data: dataApi,
+    actions: {
+      play() { return 0; },
+      stop() {},
+      setPlayRate() {},
+      getStatus() { return null; },
+      startCustomMove() {},
+      setSpaceJumpEnabled() {},
+      applyEntityImpulse() {},
+      spawnDynamicSphere() { return null; },
+      destroyDynamicEntity() {},
+      setTimeScale() {},
+    },
     getEntity(id) { return id ? entityMap[id] : undefined; },
     getEntities() { return entityList; },
     findEntitiesByTag(tag) { return entityList.filter((e) => e.enabled && e.hasTag(tag)); },

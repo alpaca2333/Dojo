@@ -133,6 +133,7 @@ impl CharacterController {
 
         let col = ColliderBuilder::capsule_y(config.capsule_half_height, config.capsule_radius)
             .friction(0.0)
+            .collision_groups(InteractionGroups::new(Group::GROUP_2, Group::ALL))
             .active_collision_types(
                 ActiveCollisionTypes::default()
                     | ActiveCollisionTypes::KINEMATIC_FIXED

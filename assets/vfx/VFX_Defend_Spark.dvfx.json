@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "name": "VFX_Defend_Spark",
+  "description": "Crisp golden-white guard/parry deflection sparks and flash ring.",
+  "duration": 0.55,
+  "loop": false,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#ffd24d", "label": "Parry Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 5.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.2, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "parry_ring",
+      "name": "Parry Ring",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 0.32 },
+      "mesh": "builtin://mesh/ringFlat",
+      "transform": {
+        "rotationDeg": [90, 0, 0],
+        "scale": { "curve": [[0.0, 0.15], [0.35, 0.85], [1.0, 1.25]], "interp": "smooth" }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/ring",
+        "colorRamp": { "outer": "#ff8800", "mid": "$param.accentColor", "core": "#ffffff", "hdrBoost": 2.8 },
+        "opacity": { "curve": [[0.0, 1.0], [0.5, 0.7], [1.0, 0.0]] }
+      }
+    },
+    {
+      "id": "parry_sparks",
+      "name": "Parry Sparks",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 48,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.52 },
+      "spawn": { "bursts": [{ "time": 0.0, "count": 26 }] },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.08 },
+        { "type": "velocityRadial", "speed": { "range": [4.5, 9.5] }, "upwardBias": 0.3 },
+        { "type": "lifetime", "value": { "range": [0.2, 0.48] } },
+        { "type": "size", "value": { "range": [0.04, 0.11] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, -9.8, 0] },
+        { "type": "drag", "coefficient": 2.0 },
+        { "type": "sizeOverLife", "curve": [[0.0, 1.0], [0.65, 0.8], [1.0, 0.0]] }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "velocityScale": 0.075,
+        "lengthScale": 1.45,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/sparkDiamond",
+          "colorRamp": { "outer": "#ff6600", "mid": "$param.accentColor", "core": "#ffffff", "hdrBoost": 3.4 }
+        }
+      }
+    },
+    {
+      "id": "parry_light",
+      "name": "Parry Flash Light",
+      "kind": "light",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 0.22 },
+      "color": "$param.accentColor",
+      "intensity": { "curve": [[0.0, 5.0], [1.0, 0.0]] },
+      "distance": 6.0,
+      "decay": 1.8
+    }
+  ]
+}

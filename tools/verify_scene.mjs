@@ -267,6 +267,258 @@ async function verifyHealthAndHitDetectionBrowserPie(vite) {
   console.log('PASS: Browser PIE Health.ts + DamageZone.ts + hit detection queries verified.');
 }
 
+async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
+  const { BrowserPieScripts } = await vite.ssrLoadModule('/src/engine/runtime/BrowserPieScripts.ts');
+  const { queryHealth, applyDamage } = await vite.ssrLoadModule('/assets/scripts/Health.ts');
+  const abilitiesTable = JSON.parse(
+    fs.readFileSync(path.join(ASSETS_DIR, 'data/SchoolGirlAbilities.dtable.json'), 'utf8'),
+  );
+
+  const sentCommands = [];
+  const makeHost = () => {
+    const host = new BrowserPieScripts(schoolGirlEntities, () => {}, {
+      runId: 99,
+      sendCommand: (cmd) => sentCommands.push(cmd),
+      queryPhysics: (req) => {
+        if (req.op === 'overlap') {
+          const dummy = host.byId.get('dummy_1');
+          const exclude = new Set(req.filter?.excludeEntityIds ?? []);
+          if (dummy && dummy.enabled && !exclude.has(dummy.id)) {
+            return {
+              hits: [{
+                entityId: dummy.id,
+                distance: 1.0,
+                point: { x: dummy.position[0], y: dummy.position[1], z: dummy.position[2] },
+                normal: { x: 0, y: 0, z: -1 },
+                isTrigger: false,
+              }],
+            };
+          }
+        }
+        return { hits: [] };
+      },
+    });
+    host.dataStore.setTable('data/SchoolGirlAbilities.dtable.json', abilitiesTable);
+    return host;
+  };
+
+  const host = makeHost();
+  await host.start();
+  const playerRec = host.byId.get('player_spawn');
+  const dummyRec = host.byId.get('dummy_1');
+  assert.ok(playerRec && dummyRec, 'SchoolGirl_Locomotion must contain player_spawn and dummy_1');
+  const playerApi = host.runner.wrapEntity(playerRec);
+  const dummyApi = host.runner.wrapEntity(dummyRec);
+
+  const activated = [];
+  playerApi.on('onSkillActivated', (ev) => activated.push(ev.rowName));
+
+  let t = 0;
+  let activeAction = null;
+  const tick = (dt = 1 / 60, dynPos = null) => {
+    t += dt;
+    if (activeAction) {
+      activeAction.time += dt;
+      if (activeAction.time >= activeAction.duration) {
+        activeAction.active = false;
+        activeAction.finished = true;
+      }
+    }
+    const dynamicEntities = dynPos
+      ? [{
+          entityId: '__black_hole_1',
+          transform: { position: dynPos, rotation: [0, 0, 0], scale: [1, 1, 1] },
+        }]
+      : [];
+    host.step({
+      type: 'PieScriptStep',
+      runId: 99,
+      dt,
+      elapsedTime: t,
+      moveAxisX: 0,
+      moveAxisY: 0,
+      keysDownMask: 0,
+      keysPressedMask: 0,
+      player: {
+        entityId: 'player_spawn',
+        transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      },
+      triggers: [],
+      aimWorldPos: [dummyRec.position[0], 0, dummyRec.position[2]],
+      cameraYaw: Math.PI,
+      actionState: activeAction ? { ...activeAction } : null,
+      dynamicEntities,
+    });
+  };
+  const trackLatestAction = (dur = 1.0) => {
+    const plays = sentCommands.filter((c) => c.type === 'PlayPiePlayerAction');
+    const last = plays[plays.length - 1];
+    if (last) {
+      activeAction = { actionId: last.actionId, time: 0, duration: dur, active: true, finished: false };
+    }
+  };
+
+  // Space -> Dash must disable default Space jump and play Dash
+  assert.ok(
+    sentCommands.some((c) => c.type === 'SetPieSpaceJumpEnabled' && c.enabled === false),
+    'SchoolGirl controller must take over Space for Dash',
+  );
+  host.setKey('Space', true);
+  tick(1 / 60);
+  host.setKey('Space', false);
+  trackLatestAction(0.867);
+  assert.equal(activated[activated.length - 1], 'EmptyHand_Dash');
+  for (let i = 0; i < 60; i++) tick(1 / 60);
+
+  // KeyE -> QiBurstAttack (instant buff, spawns hand_l & hand_r VFX)
+  host.setKey('KeyE', true);
+  tick(1 / 60);
+  host.setKey('KeyE', false);
+  assert.equal(activated[activated.length - 1], 'EmptyHand_QiBurstAttack');
+  assert.ok(
+    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.boneName === 'hand_l') &&
+      sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.boneName === 'hand_r'),
+    'QiBurstAttack must attach HandFX to hand_l and hand_r',
+  );
+
+  // MouseLeft -> Full 4-stage Attack combo (Attack_01 -> Attack_02 -> Attack_03 -> Attack_04_03 -> Attack_01)
+  const hpBeforeAttack = queryHealth(dummyApi).current;
+  const attackClips = [];
+  for (let stage = 0; stage < 4; stage++) {
+    host.setKey('MouseLeft', true);
+    tick(1 / 60);
+    host.setKey('MouseLeft', false);
+    const plays = sentCommands.filter((c) => c.type === 'PlayPiePlayerAction');
+    const lastPlay = plays[plays.length - 1];
+    attackClips.push(lastPlay.clipPath);
+    trackLatestAction(stage === 2 ? 1.889 : stage === 3 ? 2.183 : 1.0);
+    // Advance past DisableInputs(Attack) + AllowNextAttackStage into combo window
+    const waitFrames = stage === 2 ? 32 : 28;
+    for (let i = 0; i < waitFrames; i++) tick(1 / 60);
+  }
+  assert.deepEqual(
+    attackClips,
+    [
+      'animations/SchoolGirl/SchoolGirl_Attack_01.danim',
+      'animations/SchoolGirl/SchoolGirl_Attack_02.danim',
+      'animations/SchoolGirl/SchoolGirl_Attack_03.danim',
+      'animations/SchoolGirl/SchoolGirl_Attack_04_03.danim',
+    ],
+    'Attack combo must cycle through all 4 UE attack animations',
+  );
+  assert.equal(activated.filter((n) => n === 'EmptyHand_Attack').length, 4);
+  const hpAfterAttack = queryHealth(dummyApi).current;
+  assert.ok(hpAfterAttack < hpBeforeAttack, 'Attack + QiBurst must damage dummy_1');
+  assert.ok(
+    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_QiBurst_Explode.dvfx.json'),
+    'Attack hit with QiBurst active must spawn VFX_QiBurst_Explode',
+  );
+  for (let i = 0; i < 120; i++) tick(1 / 60);
+
+  // KeyQ -> DragonKick (5.0m CustomMove + TrailVFX notifyState on .danim + fire damage)
+  const { decodeDanim } = await vite.ssrLoadModule('/src/engine/anim/DanimFormat.ts');
+  const readDanim = (rel) => decodeDanim(new Uint8Array(fs.readFileSync(path.join(ASSETS_DIR, rel))));
+  const atk1 = readDanim('animations/SchoolGirl/SchoolGirl_Attack_01.danim');
+  const atk2 = readDanim('animations/SchoolGirl/SchoolGirl_Attack_02.danim');
+  const atk3 = readDanim('animations/SchoolGirl/SchoolGirl_Attack_03.danim');
+  const atk4 = readDanim('animations/SchoolGirl/SchoolGirl_Attack_04_03.danim');
+  assert.ok(
+    atk1.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_01.dvfx.json'),
+    'SchoolGirl_Attack_01.danim must carry SpawnVFX notify for VFX_SchoolGirl_EmptyHand_01',
+  );
+  assert.equal(
+    atk2.doc.notifies.filter((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_01.dvfx.json').length,
+    2,
+    'SchoolGirl_Attack_02.danim must carry 2 SpawnVFX notifies for VFX_SchoolGirl_EmptyHand_01',
+  );
+  assert.ok(
+    atk3.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_03.dvfx.json'),
+    'SchoolGirl_Attack_03.danim must carry SpawnVFX notify for VFX_SchoolGirl_EmptyHand_03',
+  );
+  assert.ok(
+    atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_04.dvfx.json') &&
+      atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_01.dvfx.json'),
+    'SchoolGirl_Attack_04_03.danim must carry SpawnVFX notifies for EmptyHand_04 and EmptyHand_01',
+  );
+  const dragonKickBuf = fs.readFileSync(
+    path.join(ASSETS_DIR, 'animations/SchoolGirl/SchoolGirl_Skill_DragonKick.danim'),
+  );
+  const dragonKickDanim = decodeDanim(new Uint8Array(dragonKickBuf));
+  assert.ok(
+    dragonKickDanim.doc.notifyStates.some(
+      (ns) =>
+        ns.type === 'TrailVFX' &&
+        ns.payload?.vfx === 'vfx/VFX_DragonKick_Trail.dvfx.json' &&
+        ns.payload?.bone === 'foot_l' &&
+        ns.payload?.rotationDeg?.[1] === -90,
+    ),
+    'SchoolGirl_Skill_DragonKick.danim must carry TrailVFX notifyState attached to foot_l with -90 Y rotation',
+  );
+  const hpBeforeKick = queryHealth(dummyApi).current;
+  host.setKey('KeyQ', true);
+  tick(1 / 60);
+  host.setKey('KeyQ', false);
+  trackLatestAction(1.933);
+  assert.equal(activated[activated.length - 1], 'EmptyHand_DragonKick');
+  for (let i = 0; i < 40; i++) tick(1 / 60);
+  assert.ok(
+    sentCommands.some((c) => c.type === 'StartPiePlayerCustomMove' && c.distance === 5.0),
+    'DragonKick must trigger 5.0m CustomMove',
+  );
+  assert.ok(queryHealth(dummyApi).current < hpBeforeKick, 'DragonKick must deal fire damage');
+  for (let i = 0; i < 90; i++) tick(1 / 60);
+
+  // MouseRight -> Defend (blocks incoming enemy attack during Defending window & spawns Defend_Spark)
+  host.setKey('MouseRight', true);
+  tick(1 / 60);
+  host.setKey('MouseRight', false);
+  trackLatestAction(1.167);
+  assert.equal(activated[activated.length - 1], 'EmptyHand_Defend');
+  for (let i = 0; i < 5; i++) tick(1 / 60); // advance past Defending notify @0.0519s
+  const playerHpBefore = queryHealth(playerApi).current;
+  const blockedRes = applyDamage(playerApi, {
+    amount: 20,
+    damageType: 'physical',
+    team: 'enemy',
+    sourceEntityId: 'dummy_striker',
+  });
+  assert.equal(blockedRes.applied, false);
+  assert.equal(blockedRes.blockedReason, 'invulnerable');
+  assert.equal(queryHealth(playerApi).current, playerHpBefore);
+  assert.ok(
+    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_Defend_Spark.dvfx.json'),
+    'Defend block must spawn VFX_Defend_Spark',
+  );
+  for (let i = 0; i < 120; i++) tick(1 / 60);
+
+  // KeyR -> BlackHole (spawns dynamic sphere, pulls targets, ticks damage, and explodes with VFX_Qi_Explosion)
+  host.setKey('KeyR', true);
+  tick(1 / 60);
+  host.setKey('KeyR', false);
+  trackLatestAction(1.333);
+  assert.equal(activated[activated.length - 1], 'EmptyHand_QiSuck');
+  for (let i = 0; i < 45; i++) tick(1 / 60);
+  assert.ok(
+    sentCommands.some((c) => c.type === 'SpawnPieDynamicSphere'),
+    'BlackHole must spawn a dynamic physics sphere',
+  );
+  for (let i = 0; i < 320; i++) tick(1 / 60, [dummyRec.position[0] + 1.5, 0.55, dummyRec.position[2]]);
+  assert.ok(
+    sentCommands.some((c) => c.type === 'ApplyPieEntityImpulse'),
+    'BlackHole must apply pull impulse to nearby targets',
+  );
+  assert.ok(
+    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_Qi_Explosion.dvfx.json'),
+    'BlackHole must detonate with VFX_Qi_Explosion',
+  );
+  assert.ok(
+    sentCommands.some((c) => c.type === 'DestroyPieDynamicEntity'),
+    'BlackHole must destroy its dynamic sphere after detonation',
+  );
+  host.dispose();
+  console.log('PASS: SchoolGirl EmptyHand 6 abilities (Attack/Defend/Dash/DragonKick/QiBurst/BlackHole) verified.');
+}
+
 async function verifyPrefabPropOverrides(vite, applySceneCommand, SceneCommandHistory, resolveScenePrefabs) {
   const { createDefaultTransform, normalizeSceneDoc } = await vite.ssrLoadModule('/src/engine/scene/SceneTypes.ts');
   const { buildWorldComponentItems } = await vite.ssrLoadModule('/src/ui/editors/world/worldComponentItems.ts');
@@ -617,7 +869,7 @@ async function main() {
     await dataSchemaRegistry.preloadAll(dataSchemaFiles);
     for (const rel of dataSchemaFiles) {
       const modRec = dataSchemaRegistry.getModuleRecord(rel);
-      if (!modRec || modRec.error || modRec.schemaIds.length === 0) {
+      if (!modRec || modRec.error || modRec.schemas.length === 0) {
         errors.push(
           `[${rel}] DataSchema failed to load: ${modRec?.error ?? 'no defineDataSchema exports found'}`,
         );
@@ -633,9 +885,11 @@ async function main() {
       if (doc.schemaPath && !assetExists(doc.schemaPath)) {
         errors.push(`[${rel}] Missing schemaPath "${doc.schemaPath}"`);
       }
-      for (const ref of collectDataAssetReferences(doc, schemaRec?.definition)) {
-        if (!assetExists(ref)) {
-          errors.push(`[${rel}] References missing asset "${ref}"`);
+      if (schemaRec?.definition) {
+        for (const ref of collectDataAssetReferences(doc, schemaRec.definition)) {
+          if (!assetExists(ref.value)) {
+            errors.push(`[${rel}] References missing asset "${ref.value}" (${ref.fieldPath})`);
+          }
         }
       }
     }
@@ -649,9 +903,11 @@ async function main() {
       if (doc.rowSchemaPath && !assetExists(doc.rowSchemaPath)) {
         errors.push(`[${rel}] Missing rowSchemaPath "${doc.rowSchemaPath}"`);
       }
-      for (const ref of collectDataTableReferences(doc, schemaRec?.definition)) {
-        if (!assetExists(ref)) {
-          errors.push(`[${rel}] References missing asset "${ref}"`);
+      if (schemaRec?.definition) {
+        for (const ref of collectDataTableReferences(doc, schemaRec.definition)) {
+          if (!assetExists(ref.value)) {
+            errors.push(`[${rel}] References missing asset "${ref.value}" (${ref.fieldPath})`);
+          }
         }
       }
     }
@@ -666,6 +922,12 @@ async function main() {
     assert.ok(playground, 'Expected the Playground script fixtures');
     await verifyBrowserPieScripts(vite, resolveScenePrefabs(playground, prefabLookup).entities);
     await verifyHealthAndHitDetectionBrowserPie(vite);
+    const schoolGirlScene = docsByPath.get('scenes/SchoolGirl_Locomotion.dscene.json');
+    assert.ok(schoolGirlScene, 'Expected SchoolGirl_Locomotion.dscene.json');
+    await verifySchoolGirlAbilitiesBrowserPie(
+      vite,
+      resolveScenePrefabs(schoolGirlScene, prefabLookup).entities,
+    );
 
     // --- 2. Static Validation: VFX Assets (*.dvfx.json) ---
     const vfxFiles = collectFiles(ASSETS_DIR, (n) =>

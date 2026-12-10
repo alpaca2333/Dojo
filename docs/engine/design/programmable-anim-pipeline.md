@@ -97,3 +97,24 @@
 - `tools/vite/referenceExtractors.ts`
 - `assets/motion/ABP_SchoolGirl_EmptyHand.dabp.json`、`assets/prefabs/Player_SchoolGirl.dprefab.json`、`assets/scenes/SchoolGirl_Locomotion.dscene.json`
 
+---
+
+## 5. 决策 5：骨骼链动力学节点（`bone_dynamics`）
+
+### 背景 / 问题
+长发（如 SchoolGirl 的 7908 顶点 `Mesh0/Primitive2`）若使用 CPU 表面代理布料，每帧需进行 2779 代理点 XPBD 求解、7908 高模顶点变形与法线/切线重算，以及整份顶点缓冲 GPU 上传，CPU 与 WebGPU 带宽开销显著；而模型骨架本身已具备 `loose_l_01..03`、`loose_mid_01..03`、`loose_r_01..03` 头发骨链与蒙皮权重。
+
+### 选定方案
+- **纯 Rust 求解器（`crates/dojo-anim/src/bone_dynamics.rs`）**：实现零分配的 KawaiiPhysics 风格二阶弹簧阻尼骨链求解器 `BoneDynamicsState`，支持多条 `rootBones` 骨链、末端虚拟发梢骨（`dummyBoneLength`）、帧率无关阻尼与回弹（`damping` / `stiffness`）、角色位移吸收（`worldDamping`）、重力、场景 `WindZone` 风场、圆锥摆角限制（`limitAngleDeg`）、`.dphysics.json` 身体球体/胶囊碰撞以及闭环相邻链约束（`linkAdjacentChains`，防止百褶裙在踢腿/奔跑时骨链撕裂）。
+- **Phase 2 动画蓝图接入**：新增 `bone_dynamics` 节点类型（`post_physics` / Component Space），在 `leg_ik_solver` 之后、写回 Bevy 骨骼 `Transform` 之前执行，直接驱动原生 `SkinnedMesh` GPU 蒙皮；`AnimBlueprintEditorView` 提供节点创建、Bypass 与参数面板。
+- **SchoolGirl 配置**：通过 `tools/rig_schoolgirl_skirt.py` 为 SchoolGirl GLB 在 `pelvis` 下补充 12 条 3 节径向裙骨（`skirt_00_01..11_03`，共 36 根骨）并重刷裙摆权重（腰口保留原始脊柱/骨盆权重，自由裙摆平滑插值至相邻裙骨链）；`ABP_SchoolGirl_EmptyHand.dabp.json` 串接 `Hair Dynamics`（`loose_l/mid/r`）与 `Skirt Dynamics`（12 条裙骨 + `linkAdjacentChains: true`），`SchoolGirl_Skirt.dcloth.json` 清空 `surfaces` 仅保留 `physicsAsset` 供骨链碰撞复用。
+
+### 取舍与原因
+- 骨链物理将头发每帧 CPU 开销降至微秒级且零额外网格上传，同时避免粗代理跨发片拉扯与翻面；精细度受限于模型骨链数量（现有 3 条骨链，如需更细分缕可在 DCC 中增骨），适合头发/丝带/马尾，无骨大面积裙摆仍走 `dojo-cloth`。
+
+### 影响范围
+- `crates/dojo-anim/src/bone_dynamics.rs`、`crates/dojo-anim/src/state_machine.rs`
+- `crates/dojo-runtime/src/player_anim.rs`、`crates/dojo-runtime/src/cloth.rs`、`crates/dojo-runtime/src/lib.rs`
+- `src/engine/anim/pipeline/AnimBlueprintTypes.ts`、`src/ui/editors/AnimBlueprintEditorView.tsx`
+- `assets/motion/ABP_SchoolGirl_EmptyHand.dabp.json`、`assets/cloth/SchoolGirl_Skirt.dcloth.json`
+

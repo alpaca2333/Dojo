@@ -118,7 +118,8 @@ fn fragment(
     let base_rgb = pbr_input.material.base_color.rgb;
     let metallic = pbr_input.material.metallic;
     let diffuse_color = base_rgb * (1.0 - metallic);
-    let specular_color = mix(vec3<f32>(0.04), base_rgb, metallic);
+    let dielectric_f0 = 0.16 * pbr_input.material.reflectance * pbr_input.material.reflectance;
+    let specular_color = mix(dielectric_f0, base_rgb, metallic);
 
     let lfp_roughness = select(pbr_input.material.perceptual_roughness, lfp.roughness_override, lfp.roughness_override >= 0.0);
     let terminator_range = clamp(lfp_roughness - 0.5, 0.0, 1.0);

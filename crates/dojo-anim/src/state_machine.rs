@@ -11,6 +11,7 @@
 //! Zero per-frame heap allocations in the evaluation hot path.
 
 use crate::{
+    bone_dynamics::BoneDynamicsParams,
     controller::{MotionMatchingDriveMode, PoseInertializer},
     danim::DanimClip,
     ik::{FootLockParams, GroundFootIkParams, LegIkSolverParams},
@@ -222,7 +223,64 @@ pub struct ResolvedBlueprintStateMachine {
     pub ground_ik_params: GroundFootIkParams,
     pub leg_ik_enabled: bool,
     pub leg_ik_params: LegIkSolverParams,
+    pub bone_dynamics: Vec<BoneDynamicsParams>,
     pub prefer_inertialization: bool,
+}
+
+/// Walks upstream from `output_pose` in topological order and extracts all enabled `bone_dynamics`
+/// node parameter blocks.
+pub fn extract_blueprint_bone_dynamics(doc: &AnimBlueprintDoc) -> Vec<BoneDynamicsParams> {
+    let by_id: HashMap<&str, &AnimBlueprintNodeDef> =
+        doc.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut incoming: HashMap<&str, Vec<&str>> = HashMap::new();
+    for c in &doc.connections {
+        if by_id.contains_key(c.from_node_id.as_str()) && by_id.contains_key(c.to_node_id.as_str()) {
+            incoming
+                .entry(c.to_node_id.as_str())
+                .or_default()
+                .push(c.from_node_id.as_str());
+        }
+    }
+
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut ordered: Vec<&AnimBlueprintNodeDef> = Vec::new();
+    fn dfs<'a>(
+        id: &'a str,
+        by_id: &HashMap<&'a str, &'a AnimBlueprintNodeDef>,
+        incoming: &HashMap<&'a str, Vec<&'a str>>,
+        visited: &mut HashSet<&'a str>,
+        ordered: &mut Vec<&'a AnimBlueprintNodeDef>,
+    ) {
+        if !visited.insert(id) {
+            return;
+        }
+        if let Some(parents) = incoming.get(id) {
+            for &p in parents {
+                dfs(p, by_id, incoming, visited, ordered);
+            }
+        }
+        if let Some(&node) = by_id.get(id) {
+            ordered.push(node);
+        }
+    }
+
+    if let Some(output) = doc.nodes.iter().find(|n| n.kind == "output_pose") {
+        dfs(output.id.as_str(), &by_id, &incoming, &mut visited, &mut ordered);
+    } else {
+        ordered.extend(doc.nodes.iter());
+    }
+
+    let mut result = Vec::new();
+    for n in ordered {
+        if n.kind == "bone_dynamics" && n.enabled {
+            if let Ok(parsed) = serde_json::from_value::<BoneDynamicsParams>(n.params.clone()) {
+                if !parsed.root_bones.is_empty() {
+                    result.push(parsed);
+                }
+            }
+        }
+    }
+    result
 }
 
 /// Walks upstream from `output_pose` (or falls back to first enabled `state_machine` node)
@@ -320,6 +378,7 @@ pub fn extract_blueprint_state_machine(
         ground_ik_params,
         leg_ik_enabled,
         leg_ik_params,
+        bone_dynamics: extract_blueprint_bone_dynamics(doc),
         prefer_inertialization,
     })
 }

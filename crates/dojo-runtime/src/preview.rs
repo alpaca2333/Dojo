@@ -33,6 +33,7 @@ fn studio_orbit() -> DojoOrbitCamera {
         min_distance: f32::MIN_POSITIVE,
         max_distance: f32::MAX,
         accept_native_input: false,
+        lock_pitch: false,
     }
 }
 

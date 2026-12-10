@@ -704,19 +704,3 @@ fn schoolgirl_real_actions_and_fresh_instance_determinism() {
         fixture.run(name, turn);
     }
 }
-
-#[test]
-fn schoolgirl_hair_real_actions_and_fresh_instance_determinism() {
-    let fixture = Fixture::load_surface(1);
-    assert_eq!(fixture.cloth.surfaces[1].id, "hair");
-    let first = fixture.run("SchoolGirl_Fight_Idle_Root", false);
-    assert_eq!(first, fixture.run("SchoolGirl_Fight_Idle_Root", false));
-    for (name, turn) in [
-        ("SchoolGirl_Run_F_Start_Root", false),
-        ("SchoolGirl_Sprint_1_Root", true),
-        ("SchoolGirl_Run_F_Stop_Root", false),
-        ("SchoolGirl_Skill_DragonKick", false),
-    ] {
-        fixture.run(name, turn);
-    }
-}

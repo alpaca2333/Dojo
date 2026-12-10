@@ -81,7 +81,7 @@
 ## 5. SchoolGirl 配置与限制
 
 - 裙子 `Mesh0/Primitive14`：2109 代理点、4012 三角形，绑定 4818 个渲染顶点，无裙骨要求。制作脚本在 12mm 单元内折叠相连边，检查 link condition、边界和面朝向；不能把空间接近但不相连的褶皱层直接焊接。
-- 头发 `Mesh0/Primitive2`：2779 代理点、2341 三角形（219 个独立发片连通分量，70mm 单元相连边简化），绑定 7908 个渲染顶点；参考骨设为 `head`（不混用原始 `loose_*` 蒙皮拉扯）。头皮/前刘海（无 `loose_*` 权重）、每根发片顶部发根（距各自 `max_y` 3cm 内）、`Y ≥ 1.63m` 以及 `head` 碰撞球加间隙内部固定为 0 权重，其余可动长发从 `Y = 1.63m` 至 `1.43m` 平滑渐变到 1.0。参数偏向飘柔轻盈：`maxDistance = 0.5`、`animationDrive = 1.5`、`damping = 0.45`、`stretchCompliance = 1e-7`、`bendCompliance = 0.012`、`thickness = 0.006`、`friction = 0.02`、`gravity = [0, -3.8, 0]`、6 次迭代。
+- 头发 `Mesh0/Primitive2`：已切换为动画蓝图 Phase 2 `bone_dynamics` 骨骼链物理（驱动模型既有 `loose_l_01..03`、`loose_mid_01..03`、`loose_r_01..03` 走原生 GPU 蒙皮，并复用 `SchoolGirl_Body.dphysics.json` 身体碰撞体与 `WindZone` 风场，详见 `docs/engine/design/programmable-anim-pipeline.md` 第 5 节）；`SchoolGirl_Skirt.dcloth.json` 仅保留裙子表面代理。
 - 参考设为 `pelvis` 并开启 `blendReferenceByWeight`；Y ≥ 1.18m 固定，至 Y ≤ 1.08m 渐变为完全自由。原模型腰口主要由 `spine_01/spine_02` 蒙皮，不能把固定腰口也强制跟随骨盆；自由裙摆仍不直接继承大腿蒙皮。
 - 9 个身体代理：左右大腿/小腿、骨盆、躯干、颈部（`neck_01`）、上背部（`spine_03`）胶囊及头部球体；同一资产由裙子与头发共用，颈部与上背胶囊位于裙子腰口之上以承托后背长发且不干扰裙子。
 - 当前裙子候选参数：最大位移 0.4m、回弹 10、阻尼 1.5、伸长 compliance `1e-7`、弯曲 compliance `1e-4`、碰撞厚度 0.009m、摩擦 0.03、8 次迭代。厚度是身体接触间隙，不是几何厚度，也不提供自碰撞；加大它不能单独解决收卷或完整表面穿透。

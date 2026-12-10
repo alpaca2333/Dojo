@@ -412,15 +412,38 @@ export function ensureBuiltInComponentsRegistered(): void {
     type: 'springArmCamera',
     label: 'Spring Arm Camera',
     category: 'Camera',
-    description: 'Third-person orbit camera that follows a target entity in Play Mode.',
+    description:
+      'Play-mode camera that follows the character at a fixed pitch. The mouse wheel dollies between Min Distance and Max Distance.',
     props: {
       targetEntity: prop.entity({ label: 'Follow Target' }),
-      distance: prop.number(5.2, {
+      distance: prop.number(20, {
         label: 'Arm Distance',
         min: 1.0,
-        max: 25,
+        max: 80,
         step: 0.1,
         unit: 'm',
+      }),
+      minDistance: prop.number(16, {
+        label: 'Min Distance',
+        min: 0.5,
+        max: 80,
+        step: 0.1,
+        unit: 'm',
+      }),
+      maxDistance: prop.number(24, {
+        label: 'Max Distance',
+        min: 0.5,
+        max: 80,
+        step: 0.1,
+        unit: 'm',
+      }),
+      pitchDeg: prop.number(45, {
+        label: 'Pitch',
+        description: 'Fixed look-down angle. Dragging the mouse does not change it.',
+        min: 5,
+        max: 80,
+        step: 1,
+        unit: 'deg',
       }),
       heightOffset: prop.number(1.35, {
         label: 'Height Offset',
@@ -429,7 +452,7 @@ export function ensureBuiltInComponentsRegistered(): void {
         step: 0.05,
         unit: 'm',
       }),
-      fov: prop.number(50, {
+      fov: prop.number(40, {
         label: 'FOV',
         min: 20,
         max: 110,

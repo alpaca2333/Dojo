@@ -51,6 +51,7 @@ export function isPreviewMode(mode: WorkspaceMode): boolean {
 export class ViewportInputController {
   private readonly keysDown = new Set<string>();
   private readonly flyKeys = new Set<string>();
+  private readonly pieMouseButtonsDown = new Set<number>();
   private dragState: PointerDragState | null = null;
   private flightReleaseEvent: PointerEvent | null = null;
   private gizmoDragging = false;
@@ -107,6 +108,7 @@ export class ViewportInputController {
     this.stopCameraDrag();
     this.flyKeys.clear();
     this.keysDown.clear();
+    this.pieMouseButtonsDown.clear();
     this.engine.clearPieScriptKeys();
     this.kernel.setInput({
       moveAxisX: 0,
@@ -130,6 +132,15 @@ export class ViewportInputController {
     return (
       (curMode === 'scene_editor' || curMode === 'prefab_editor') &&
       this.ctx.getPlayState() === 'edit'
+    );
+  }
+
+  private isLivePie(): boolean {
+    const curMode = this.ctx.getMode();
+    return (
+      curMode === 'playground' ||
+      ((curMode === 'scene_editor' || curMode === 'prefab_editor') &&
+        this.ctx.getPlayState() !== 'edit')
     );
   }
 
@@ -254,10 +265,7 @@ export class ViewportInputController {
       return;
     }
 
-    const isLivePie =
-      curMode === 'playground' ||
-      ((curMode === 'scene_editor' || curMode === 'prefab_editor') &&
-        this.ctx.getPlayState() !== 'edit');
+    const isLivePie = this.isLivePie();
     if (!isLivePie) return;
     const isNewPress = !this.keysDown.has(ev.code);
     this.keysDown.add(ev.code);
@@ -299,6 +307,7 @@ export class ViewportInputController {
       this.engine.endGizmoDrag();
       this.hostEl.style.cursor = '';
     }
+    this.pieMouseButtonsDown.clear();
     this.engine.clearPieScriptKeys();
     if (this.keysDown.size === 0) return;
     this.keysDown.clear();
@@ -312,6 +321,20 @@ export class ViewportInputController {
     const isWorldEdit = this.isWorldEditActive();
     const editor = preview || isWorldEdit;
     if (editor && (this.dragState || this.gizmoDragging || (ev.button === 2 && isDevNativeMenuBypass(ev)))) return;
+
+    if (!editor && this.isLivePie()) {
+      const ndc = this.getNdc(ev.clientX, ev.clientY);
+      if (ndc) {
+        this.kernel.setInput({ pointerX: ndc.x, pointerY: ndc.y });
+      }
+      if (!ev.altKey && (ev.button === 0 || ev.button === 2)) {
+        const canvas = this.engine.getCanvasElement();
+        if (canvas && ev.target === canvas) canvas.focus({ preventScroll: true });
+        this.pieMouseButtonsDown.add(ev.button);
+        this.engine.setPieScriptKey(ev.button === 0 ? 'MouseLeft' : 'MouseRight', true);
+        return;
+      }
+    }
 
     const keyboardOnly = isWorldEdit && ev.button === 0 && !ev.altKey;
     if (keyboardOnly) {
@@ -393,6 +416,14 @@ export class ViewportInputController {
       return;
     }
 
+    if (this.isLivePie() && ev.pointerType !== 'touch') {
+      const ndc = this.getNdc(ev.clientX, ev.clientY);
+      if (ndc) {
+        this.kernel.setInput({ pointerX: ndc.x, pointerY: ndc.y });
+      }
+      return;
+    }
+
     if (this.isWorldEditActive() && ev.pointerType !== 'touch') {
       const ndc = this.getNdc(ev.clientX, ev.clientY);
       if (ndc && Math.abs(ndc.x) <= 1 && Math.abs(ndc.y) <= 1) {
@@ -411,6 +442,9 @@ export class ViewportInputController {
   };
 
   private readonly onPointerUp = (ev: PointerEvent): void => {
+    if (this.pieMouseButtonsDown.delete(ev.button)) {
+      this.engine.setPieScriptKey(ev.button === 0 ? 'MouseLeft' : 'MouseRight', false);
+    }
     this.flightReleaseEvent = this.didUseCameraFlight(ev) ? ev : null;
     if (this.gizmoDragging) {
       this.gizmoDragging = false;
@@ -422,6 +456,9 @@ export class ViewportInputController {
   };
 
   private readonly onPointerCancel = (ev: PointerEvent): void => {
+    if (this.pieMouseButtonsDown.delete(ev.button)) {
+      this.engine.setPieScriptKey(ev.button === 0 ? 'MouseLeft' : 'MouseRight', false);
+    }
     this.stopCameraDrag(ev.pointerId);
   };
 

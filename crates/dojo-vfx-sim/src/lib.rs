@@ -189,4 +189,39 @@ mod tests {
         let v_s = eval_vec3_expr(Some(&step_expr), 0.75, &params, &mut rng, glam::Vec3::ZERO);
         assert!((v_s - glam::Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
     }
+
+    #[test]
+    fn schoolgirl_attack_slash_vfx_local_space_burst_and_expire() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for (file, exp_dur) in [
+            ("VFX_SchoolGirl_EmptyHand_01.dvfx.json", 0.45_f32),
+            ("VFX_SchoolGirl_EmptyHand_03.dvfx.json", 0.36_f32),
+            ("VFX_SchoolGirl_EmptyHand_04.dvfx.json", 0.36_f32),
+        ] {
+            let raw = std::fs::read_to_string(manifest_dir.join("../../assets/vfx").join(file))
+                .unwrap_or_else(|e| panic!("read {file}: {e}"));
+            let doc: VfxDocument = serde_json::from_str(&raw).expect("parse attack vfx");
+            assert!(!doc.looping, "{file} must be non-looping one-shot");
+            assert_eq!(doc.layers.len(), 2, "{file} must have only Main_Swipe + BG_Swipe");
+
+            let mut sim = VfxInstanceSim::new(doc, 1337);
+            sim.origin = glam::Vec3::new(10.0, 2.0, -5.0);
+            sim.rotation = glam::Quat::from_rotation_y(1.2);
+            sim.seek(0.05);
+            assert_eq!(sim.total_alive_particles(), 2, "{file} must spawn 1 Main + 1 BG at t=0.05");
+            // Local space particles stay near emitter local origin (not world (10,2,-5))
+            let main_pool = sim.layers[0].pool.as_ref().unwrap();
+            assert!(
+                main_pool.pos_x[0].abs() < 1.0 && main_pool.pos_z[0].abs() < 1.0,
+                "{file} local-space particle must be in emitter local frame, got ({}, {})",
+                main_pool.pos_x[0],
+                main_pool.pos_z[0]
+            );
+            // custom1.y sweeps Main_Swipe UV and custom1.x sweeps dissolve
+            assert!(main_pool.custom1[0][1] < 1.1 && main_pool.custom1[0][0] > 0.0);
+
+            sim.seek(exp_dur + 0.05);
+            assert_eq!(sim.total_alive_particles(), 0, "{file} particles must expire after {exp_dur}s");
+        }
+    }
 }

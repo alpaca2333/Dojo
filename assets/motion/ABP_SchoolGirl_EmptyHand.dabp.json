@@ -321,12 +321,90 @@
       }
     },
     {
+      "id": "node_hair_dynamics",
+      "type": "bone_dynamics",
+      "label": "Hair Dynamics",
+      "enabled": true,
+      "position": [
+        1340,
+        120
+      ],
+      "params": {
+        "rootBones": [
+          "hair_00_01",
+          "hair_01_01",
+          "hair_02_01",
+          "hair_03_01",
+          "hair_04_01",
+          "hair_05_01",
+          "hair_06_01",
+          "hair_07_01"
+        ],
+        "damping": 0.36,
+        "stiffness": 0,
+        "worldDamping": 0,
+        "gravity": [
+          0,
+          -9.81,
+          0
+        ],
+        "windScale": 1.1,
+        "limitAngleDeg": 60,
+        "radius": 0.02,
+        "dummyBoneLength": 0.08,
+        "weight": 1,
+        "useBodyColliders": true,
+        "linkAdjacentChains": false
+      }
+    },
+    {
+      "id": "node_skirt_dynamics",
+      "type": "bone_dynamics",
+      "label": "Skirt Dynamics",
+      "enabled": true,
+      "position": [
+        1600,
+        120
+      ],
+      "params": {
+        "rootBones": [
+          "skirt_00_01",
+          "skirt_01_01",
+          "skirt_02_01",
+          "skirt_03_01",
+          "skirt_04_01",
+          "skirt_05_01",
+          "skirt_06_01",
+          "skirt_07_01",
+          "skirt_08_01",
+          "skirt_09_01",
+          "skirt_10_01",
+          "skirt_11_01"
+        ],
+        "damping": 0.22,
+        "stiffness": 0.06,
+        "worldDamping": 0.35,
+        "gravity": [
+          0,
+          -9.81,
+          0
+        ],
+        "windScale": 0.8,
+        "limitAngleDeg": 80,
+        "radius": 0.025,
+        "dummyBoneLength": 0.09,
+        "weight": 1,
+        "useBodyColliders": true,
+        "linkAdjacentChains": true
+      }
+    },
+    {
       "id": "node_output",
       "type": "output_pose",
       "label": "Output Pose",
       "enabled": true,
       "position": [
-        1340,
+        1860,
         120
       ],
       "params": {}
@@ -357,6 +435,20 @@
     {
       "id": "conn_5",
       "fromNodeId": "node_leg_ik",
+      "fromPin": "pose",
+      "toNodeId": "node_hair_dynamics",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_6",
+      "fromNodeId": "node_hair_dynamics",
+      "fromPin": "pose",
+      "toNodeId": "node_skirt_dynamics",
+      "toPin": "pose"
+    },
+    {
+      "id": "conn_7",
+      "fromNodeId": "node_skirt_dynamics",
       "fromPin": "pose",
       "toNodeId": "node_output",
       "toPin": "pose"

@@ -1,0 +1,253 @@
+{
+  "format": "dojo-data-table",
+  "version": 1,
+  "rowSchemaId": "Game.AbilityConfig",
+  "rowSchemaPath": "schemas/GameDataSchemas.ts",
+  "rowOrder": [
+    "EmptyHand_Attack",
+    "EmptyHand_Defend",
+    "EmptyHand_Dash",
+    "EmptyHand_DragonKick",
+    "EmptyHand_QiBurstAttack",
+    "EmptyHand_QiSuck"
+  ],
+  "rows": {
+    "EmptyHand_Attack": {
+      "displayName": "空手拳击",
+      "description": "四段近战连击，左键点击连续释放。",
+      "slot": "Slot_Attack",
+      "manaCost": 0,
+      "staminaCost": 0,
+      "cooldownSec": 0,
+      "tags": ["LFP.Skill.Type.Attack", "LFP.Skill.Type.Melee"],
+      "animations": [
+        "animations/SchoolGirl/SchoolGirl_Attack_01.danim",
+        "animations/SchoolGirl/SchoolGirl_Attack_02.danim",
+        "animations/SchoolGirl/SchoolGirl_Attack_03.danim",
+        "animations/SchoolGirl/SchoolGirl_Attack_04_03.danim"
+      ],
+      "hitBoxes": [
+        {
+          "shape": "box",
+          "offset": [0, 0.9, 0.6],
+          "extent": [0.5, 0.5, 0.8],
+          "degreeRange": 360
+        }
+      ],
+      "baseDamage": 20,
+      "damageRates": [0.5, 0.7, 0.7, 1.0, 0.5, 1.2],
+      "damageType": "physical",
+      "hitstopDuration": 0.05,
+      "vfx": {
+        "primaryFx": "vfx/VFX_Attack_Hit.dvfx.json",
+        "secondaryFx": "",
+        "handFx": "",
+        "leftHandBone": "hand_l",
+        "rightHandBone": "hand_r"
+      },
+      "params": {
+        "duration": 0.6,
+        "offsetForward": 0.4,
+        "pullSpeed": 0,
+        "launchSpeed": 0,
+        "pullRadius": 0,
+        "pullInterval": 0.5,
+        "damageInterval": 0.2,
+        "tickDamage": 0,
+        "explodeDamage": 0,
+        "stackCount": 0,
+        "radius": 0
+      }
+    },
+    "EmptyHand_Defend": {
+      "displayName": "弹反踢",
+      "description": "右键格挡防御姿态，格挡成功触发火花特效与短时慢动作。",
+      "slot": "Slot_Defend",
+      "manaCost": 0,
+      "staminaCost": 5,
+      "cooldownSec": 0.2,
+      "tags": ["LFP.Skill.Type.Defend"],
+      "animations": [
+        "animations/SchoolGirl/SchoolGirl_DefendKick.danim"
+      ],
+      "hitBoxes": [],
+      "baseDamage": 0,
+      "damageRates": [1.0],
+      "damageType": "physical",
+      "hitstopDuration": 0,
+      "vfx": {
+        "primaryFx": "vfx/VFX_Defend_Spark.dvfx.json",
+        "secondaryFx": "",
+        "handFx": "",
+        "leftHandBone": "hand_l",
+        "rightHandBone": "hand_r"
+      },
+      "params": {
+        "duration": 0.33,
+        "offsetForward": 0.4,
+        "pullSpeed": 0,
+        "launchSpeed": 0,
+        "pullRadius": 0,
+        "pullInterval": 0.5,
+        "damageInterval": 0.2,
+        "tickDamage": 0,
+        "explodeDamage": 0,
+        "stackCount": 0,
+        "radius": 0
+      }
+    },
+    "EmptyHand_Dash": {
+      "displayName": "空手冲刺",
+      "description": "按空格朝输入方向或角色朝向高速冲刺闪避。",
+      "slot": "Slot_Dash",
+      "manaCost": 0,
+      "staminaCost": 10,
+      "cooldownSec": 0.2,
+      "tags": ["LFP.Skill.Type.Dash"],
+      "animations": [
+        "animations/SchoolGirl/SchoolGirl_Dash_8_02.danim"
+      ],
+      "hitBoxes": [],
+      "baseDamage": 0,
+      "damageRates": [1.0],
+      "damageType": "physical",
+      "hitstopDuration": 0,
+      "vfx": {
+        "primaryFx": "",
+        "secondaryFx": "",
+        "handFx": "",
+        "leftHandBone": "hand_l",
+        "rightHandBone": "hand_r"
+      },
+      "params": {
+        "duration": 0.5778,
+        "offsetForward": 0,
+        "pullSpeed": 0,
+        "launchSpeed": 0,
+        "pullRadius": 0,
+        "pullInterval": 0.5,
+        "damageInterval": 0.2,
+        "tickDamage": 0,
+        "explodeDamage": 0,
+        "stackCount": 0,
+        "radius": 0
+      }
+    },
+    "EmptyHand_DragonKick": {
+      "displayName": "毁灭龙腾踢",
+      "description": "Q键1技能：向光标方向突进回旋踢，对前方3米内敌人造成火焰伤害。",
+      "slot": "Slot1",
+      "manaCost": 5,
+      "staminaCost": 0,
+      "cooldownSec": 2.5,
+      "tags": ["LFP.Skill.Type.Dash", "LFP.Skill.Type.Melee"],
+      "animations": [
+        "animations/SchoolGirl/SchoolGirl_Skill_DragonKick.danim"
+      ],
+      "hitBoxes": [
+        {
+          "shape": "box",
+          "offset": [0, 0.9, 3.0],
+          "extent": [0.5, 0.5, 3.0],
+          "degreeRange": 360
+        }
+      ],
+      "baseDamage": 15,
+      "damageRates": [1.0],
+      "damageType": "fire",
+      "hitstopDuration": 0.05,
+      "vfx": {
+        "primaryFx": "vfx/VFX_DragonKick_Hit.dvfx.json",
+        "secondaryFx": "vfx/VFX_DragonKick_Trail.dvfx.json",
+        "handFx": "",
+        "leftHandBone": "hand_l",
+        "rightHandBone": "hand_r"
+      },
+      "params": {
+        "duration": 1.933,
+        "offsetForward": 0.4,
+        "pullSpeed": 0,
+        "launchSpeed": 0,
+        "pullRadius": 0,
+        "pullInterval": 0.5,
+        "damageInterval": 0.2,
+        "tickDamage": 0,
+        "explodeDamage": 0,
+        "stackCount": 0,
+        "radius": 0
+      }
+    },
+    "EmptyHand_QiBurstAttack": {
+      "displayName": "聚气击",
+      "description": "E键2技能：给你的接下来 10 次攻击注入真气，命中敌人时造成真气爆炸。",
+      "slot": "Slot2",
+      "manaCost": 10,
+      "staminaCost": 0,
+      "cooldownSec": 4.0,
+      "tags": ["LFP.Skill.Type.Buff"],
+      "animations": [],
+      "hitBoxes": [],
+      "baseDamage": 10,
+      "damageRates": [1.0],
+      "damageType": "physical",
+      "hitstopDuration": 0,
+      "vfx": {
+        "primaryFx": "vfx/VFX_QiBurst_Explode.dvfx.json",
+        "secondaryFx": "",
+        "handFx": "vfx/VFX_QiBurst_Hand.dvfx.json",
+        "leftHandBone": "hand_l",
+        "rightHandBone": "hand_r"
+      },
+      "params": {
+        "duration": 0,
+        "offsetForward": 0,
+        "pullSpeed": 0,
+        "launchSpeed": 0,
+        "pullRadius": 0,
+        "pullInterval": 0.5,
+        "damageInterval": 0.2,
+        "tickDamage": 0,
+        "explodeDamage": 10,
+        "stackCount": 10,
+        "radius": 2.0
+      }
+    },
+    "EmptyHand_QiSuck": {
+      "displayName": "黑洞",
+      "description": "R键大招：向光标落点抛出真气凝聚的黑洞球，持续吸引5米内敌人并造成伤害，结束时爆炸。",
+      "slot": "Slot_Ultimate",
+      "manaCost": 10,
+      "staminaCost": 0,
+      "cooldownSec": 6.0,
+      "tags": ["LFP.Skill.Type.Ultimate"],
+      "animations": [
+        "animations/SchoolGirl/SchoolGirl_Skill_QiSuck.danim"
+      ],
+      "hitBoxes": [],
+      "baseDamage": 10,
+      "damageRates": [1.0],
+      "damageType": "physical",
+      "hitstopDuration": 0,
+      "vfx": {
+        "primaryFx": "vfx/VFX_BlackHole.dvfx.json",
+        "secondaryFx": "vfx/VFX_Qi_Explosion.dvfx.json",
+        "handFx": "",
+        "leftHandBone": "hand_l",
+        "rightHandBone": "hand_r"
+      },
+      "params": {
+        "duration": 5.0,
+        "offsetForward": 0.4,
+        "pullSpeed": 3.0,
+        "launchSpeed": 10.0,
+        "pullRadius": 5.0,
+        "pullInterval": 0.5,
+        "damageInterval": 0.2,
+        "tickDamage": 1,
+        "explodeDamage": 10,
+        "stackCount": 0,
+        "radius": 5.0
+      }
+    }
+  }
+}

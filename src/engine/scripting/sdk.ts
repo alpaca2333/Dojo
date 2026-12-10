@@ -103,10 +103,73 @@ export interface VfxSpawnOptions {
   params?: Record<string, unknown>;
   /** Optional entity id to track in world space */
   parentEntityId?: string | null;
+  /** Optional skeleton bone name on parent entity (e.g. 'hand_l', 'hand_r') */
+  boneName?: string | null;
   /** Optional secondary entity id for dual-anchor ribbon trails */
   secondaryAnchorEntityId?: string | null;
   /** Local offset when attached to parent */
   offset?: readonly [number, number, number];
+}
+
+export interface ScriptActionSegment {
+  readonly startTime: number;
+  readonly endTime: number;
+  readonly playRate?: number;
+}
+
+export interface ScriptPlayActionOptions {
+  clipPath: string;
+  playRate?: number;
+  blendIn?: number;
+  blendOut?: number;
+  useRootMotion?: boolean;
+  lockMovement?: boolean;
+  targetYawRad?: number | null;
+  turnSpeedDeg?: number;
+  segments?: readonly ScriptActionSegment[];
+  maxDuration?: number;
+}
+
+export interface ScriptCustomMoveOptions {
+  distance: number;
+  duration: number;
+  yawRad?: number | null;
+  useEaseOutCurve?: boolean;
+}
+
+export interface ScriptPlayerActionStatus {
+  readonly actionId: number;
+  readonly time: number;
+  readonly duration: number;
+  readonly active: boolean;
+  readonly finished: boolean;
+}
+
+export interface ScriptDynamicSphereOptions {
+  id?: string;
+  name?: string;
+  position: ScriptVec3 | readonly [number, number, number];
+  velocity?: ScriptVec3 | readonly [number, number, number];
+  radius?: number;
+  angularDamping?: number;
+  linearDamping?: number;
+  gravityScale?: number;
+  color?: string;
+  visible?: boolean;
+  tags?: readonly string[];
+}
+
+export interface ScriptPlayerActionApi {
+  play(options: ScriptPlayActionOptions): number;
+  stop(actionId?: number, blendOut?: number): void;
+  setPlayRate(actionId: number, playRate: number): void;
+  getStatus(): ScriptPlayerActionStatus | null;
+  startCustomMove(options: ScriptCustomMoveOptions): void;
+  setSpaceJumpEnabled(enabled: boolean): void;
+  applyEntityImpulse(entityId: string, displacement: ScriptVec3, durationSec?: number): void;
+  spawnDynamicSphere(options: ScriptDynamicSphereOptions): ScriptEntityApi | null;
+  destroyDynamicEntity(entityId: string): void;
+  setTimeScale(scale: number): void;
 }
 
 export interface VfxHandle {
@@ -259,6 +322,7 @@ export interface ScriptWorldApi {
   readonly vfx: ScriptVfxApi;
   readonly physics: ScriptPhysicsApi | null;
   readonly data: ScriptDataApi;
+  readonly actions: ScriptPlayerActionApi;
   getEntity(entityId: string | null | undefined): ScriptEntityApi | undefined;
   getEntities(): readonly ScriptEntityApi[];
   findEntitiesByTag(tag: string): ScriptEntityApi[];
@@ -297,6 +361,8 @@ export interface ScriptInputAPI {
   isKeyDown(code: string): boolean;
   wasKeyPressed(code: string): boolean;
   getMoveAxis(): { x: number; y: number };
+  getAimWorldPosition(): ScriptVec3 | null;
+  getCameraYaw(): number;
 }
 
 export interface ScriptLoggerAPI {

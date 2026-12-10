@@ -72,10 +72,40 @@
           "enabled": true,
           "props": {
             "targetEntity": "",
-            "distance": 4.2,
+            "distance": 16,
+            "minDistance": 12,
+            "maxDistance": 20,
+            "pitchDeg": 45,
             "heightOffset": 1.38,
-            "fov": 52,
+            "fov": 40,
             "isMainCamera": true
+          }
+        },
+        {
+          "type": "script",
+          "id": "player_health",
+          "enabled": true,
+          "script": "scripts/Health.ts",
+          "props": {
+            "maxHealth": 100,
+            "invulnerableDuration": 0.15,
+            "regenPerSecond": 2,
+            "team": "player",
+            "logEvents": true
+          }
+        },
+        {
+          "type": "script",
+          "id": "schoolgirl_combat",
+          "enabled": true,
+          "script": "scripts/abilities/schoolgirl/SchoolGirl_EmptyHand_Controller.ts",
+          "props": {
+            "abilityTable": "data/SchoolGirlAbilities.dtable.json",
+            "maxMana": 100,
+            "manaRegenPerSec": 4,
+            "maxStamina": 100,
+            "staminaRegenPerSec": 18,
+            "logSkillEvents": true
           }
         }
       ],

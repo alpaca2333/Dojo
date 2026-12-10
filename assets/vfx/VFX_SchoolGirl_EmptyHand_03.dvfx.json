@@ -1,0 +1,240 @@
+{
+  "version": 1,
+  "name": "VFX_SchoolGirl_EmptyHand_03",
+  "description": "Translated 1:1 from UE /Game/Niagara/SwordSlash/NS_SchoolGirlEmptyHand_03 (enabled emitters: Main_Swipe + BG_Swipe; disabled emitters omitted).",
+  "duration": 0.36,
+  "loop": false,
+  "playbackSpeed": 1,
+  "steppedFps": 0,
+  "params": {
+    "scale": {
+      "type": "number",
+      "default": 1,
+      "min": 0.1,
+      "max": 5,
+      "step": 0.05,
+      "label": "Scale"
+    },
+    "intensity": {
+      "type": "number",
+      "default": 1,
+      "min": 0.1,
+      "max": 5,
+      "step": 0.05,
+      "label": "Intensity"
+    }
+  },
+  "layers": [
+    {
+      "id": "main_swipe",
+      "name": "Main_Swipe",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 4,
+      "space": "local",
+      "timing": {
+        "delay": 0,
+        "duration": 0.36
+      },
+      "transform": {
+        "position": [0.003, 0.003, 0.30],
+        "rotationDeg": [0, 180, 0],
+        "scale": [1, 1, 1]
+      },
+      "spawn": {
+        "bursts": [
+          {
+            "time": 0,
+            "count": 1
+          }
+        ]
+      },
+      "init": [
+        {
+          "type": "lifetime",
+          "value": 0.22
+        },
+        {
+          "type": "size",
+          "value": 0.3
+        },
+        {
+          "type": "color",
+          "value": "#ffffff"
+        }
+      ],
+      "update": [
+        {
+          "type": "sizeOverLife",
+          "curve": [
+            [0, 0.9],
+            [1, 1.4]
+          ]
+        },
+        {
+          "type": "customDataOverLife",
+          "slot": "custom1.y",
+          "curve": [
+            [0, 1.1],
+            [1, -0.85]
+          ]
+        },
+        {
+          "type": "customDataOverLife",
+          "slot": "custom1.x",
+          "curve": [
+            [0, 0.0],
+            [1, 0.72]
+          ]
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 1.0, 25.0],
+            [0.7535, "#ffffff", 1.0, 6.92],
+            [1, "#ffffff", 0.0, 1.0]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "mesh",
+        "mesh": "builtin://mesh/swordSlash180",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/swordSlash20",
+          "dissolveTex": "builtin://noise/swordSlashErosion59",
+          "dissolveTiling": [2.0, 0.35],
+          "dissolveScroll": [0.5, 0.0],
+          "dissolve": {
+            "useCustomData1X": true,
+            "sharpness": 0.78,
+            "edgeWidth": 0.06,
+            "edgeColor": "#8804f6",
+            "edgeHdr": 3.5
+          },
+          "colorRamp": {
+            "outer": "#0b0c17",
+            "mid": "#6609b8",
+            "core": "#7a41ff",
+            "hdrBoost": 2.2
+          },
+          "stylizedOpacity": {
+            "steps": 3,
+            "contrast": 1.5,
+            "softness": 0.0
+          },
+          "opacity": 0.7
+        }
+      }
+    },
+    {
+      "id": "bg_swipe",
+      "name": "BG_Swipe",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 4,
+      "space": "local",
+      "timing": {
+        "delay": 0,
+        "duration": 0.36
+      },
+      "transform": {
+        "position": [0.003, 0.003, 0.30],
+        "rotationDeg": [0, 180, 0],
+        "scale": [1, 1, 1]
+      },
+      "spawn": {
+        "bursts": [
+          {
+            "time": 0,
+            "count": 1
+          }
+        ]
+      },
+      "init": [
+        {
+          "type": "lifetime",
+          "value": 0.36
+        },
+        {
+          "type": "size",
+          "value": 0.3
+        },
+        {
+          "type": "color",
+          "value": "#ffffff"
+        }
+      ],
+      "update": [
+        {
+          "type": "sizeOverLife",
+          "curve": [
+            [0, 0.9],
+            [1, 1.4]
+          ]
+        },
+        {
+          "type": "customDataOverLife",
+          "slot": "custom1.y",
+          "curve": [
+            [0, 1.1],
+            [1, -0.65]
+          ]
+        },
+        {
+          "type": "customDataOverLife",
+          "slot": "custom1.x",
+          "curve": [
+            [0, 0.0],
+            [1, 1.05]
+          ]
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 0.2, 1.0],
+            [0.2118, "#ffffff", 1.0, 1.0],
+            [0.4836, "#ffffff", 0.5, 1.0],
+            [1, "#ffffff", 0.0, 1.0]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "mesh",
+        "mesh": "builtin://mesh/swordSlash180",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/swordSlash20",
+          "dissolveTex": "builtin://noise/swordSlashErosion59",
+          "dissolveTiling": [2.0, 0.35],
+          "dissolveScroll": [0.5, 0.0],
+          "dissolve": {
+            "useCustomData1X": true,
+            "sharpness": 0.78,
+            "edgeWidth": 0.05,
+            "edgeColor": "#6609b8",
+            "edgeHdr": 1.5
+          },
+          "colorRamp": {
+            "outer": "#0b0c17",
+            "mid": "#6609b8",
+            "core": "#7a41ff",
+            "hdrBoost": 1.2
+          },
+          "stylizedOpacity": {
+            "steps": 3,
+            "contrast": 1.5,
+            "softness": 0.0
+          },
+          "opacity": 0.7
+        }
+      }
+    }
+  ]
+}

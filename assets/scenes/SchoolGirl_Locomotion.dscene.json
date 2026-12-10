@@ -232,6 +232,204 @@
       "tags": [
         "ground"
       ]
+    },
+    {
+      "id": "dummy_1",
+      "name": "Combat Dummy A",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [-2.0, 0.9, 4.0],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "components": [
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "capsule",
+            "size": [0.7, 1.8, 0.7],
+            "color": "#e06c75",
+            "roughness": 0.65,
+            "metalness": 0.1,
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "kinematic"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "capsule",
+            "radius": 0.35,
+            "height": 1.1
+          }
+        },
+        {
+          "type": "script",
+          "id": "dummy_health",
+          "enabled": true,
+          "script": "scripts/Health.ts",
+          "props": {
+            "maxHealth": 120,
+            "invulnerableDuration": 0.05,
+            "team": "enemy",
+            "respawnDelay": 3.0,
+            "logEvents": true
+          }
+        },
+        {
+          "type": "script",
+          "id": "dummy_behavior",
+          "enabled": true,
+          "script": "scripts/TrainingDummy.ts",
+          "props": {
+            "autoAttack": false
+          }
+        }
+      ],
+      "tags": ["enemy"]
+    },
+    {
+      "id": "dummy_2",
+      "name": "Combat Dummy B",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [2.2, 0.9, 4.5],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "components": [
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "capsule",
+            "size": [0.7, 1.8, 0.7],
+            "color": "#e5c07b",
+            "roughness": 0.65,
+            "metalness": 0.1,
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "kinematic"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "capsule",
+            "radius": 0.35,
+            "height": 1.1
+          }
+        },
+        {
+          "type": "script",
+          "id": "dummy_health",
+          "enabled": true,
+          "script": "scripts/Health.ts",
+          "props": {
+            "maxHealth": 120,
+            "invulnerableDuration": 0.05,
+            "team": "enemy",
+            "respawnDelay": 3.0,
+            "logEvents": true
+          }
+        },
+        {
+          "type": "script",
+          "id": "dummy_behavior",
+          "enabled": true,
+          "script": "scripts/TrainingDummy.ts",
+          "props": {
+            "autoAttack": false
+          }
+        }
+      ],
+      "tags": ["enemy"]
+    },
+    {
+      "id": "dummy_striker",
+      "name": "Parry Practice Dummy",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [3.5, 0.9, 1.5],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "components": [
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "capsule",
+            "size": [0.7, 1.8, 0.7],
+            "color": "#c678dd",
+            "roughness": 0.65,
+            "metalness": 0.1,
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "kinematic"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "capsule",
+            "radius": 0.35,
+            "height": 1.1
+          }
+        },
+        {
+          "type": "script",
+          "id": "dummy_health",
+          "enabled": true,
+          "script": "scripts/Health.ts",
+          "props": {
+            "maxHealth": 150,
+            "invulnerableDuration": 0.05,
+            "team": "enemy",
+            "respawnDelay": 3.0,
+            "logEvents": true
+          }
+        },
+        {
+          "type": "script",
+          "id": "dummy_behavior",
+          "enabled": true,
+          "script": "scripts/TrainingDummy.ts",
+          "props": {
+            "autoAttack": true,
+            "attackInterval": 3.5,
+            "attackRange": 2.4,
+            "attackDamage": 12
+          }
+        }
+      ],
+      "tags": ["enemy"]
     }
   ],
   "worldSettings": {

@@ -24,15 +24,17 @@ use dojo_anim::extract_database_raw_features;
 use dojo_anim::{
     apply_leg_ik_pass, collect_blueprint_clip_paths, collect_chooser_database_paths,
     compile_pose_search_schema, extract_blueprint_state_machine, AnimBlueprintDoc,
-    AnimStateEvalContext, AnimStateMachineController, CompiledSchema, DanimClip, DojoBone,
-    DojoSkeleton, ExtractedDatabaseRawFeatures, FootIkTarget, FootLockEvalContext, FootLockState,
-    GroundFootIkEvalContext, GroundFootIkState, GroundProbeHit, LegIkSolverParams, MotionGait,
-    MotionMatchingController, MotionMatchingDebugSnapshot, MotionMatchingDriveMode,
-    MotionMatchingInterruptMode, MotionMatchingQueryContext, MotionMatchingSourceKind,
-    MotionMovementMode, MotionMovementState, MotionStance, Pose, PoseSearchChooserDoc,
-    PoseSearchDatabaseDoc, PoseSearchIndex, PoseSearchMode, PoseSearchNormalizationSetDoc,
-    PoseSearchSchemaDoc, ReadonlyMotionMatchingBundle, ResolvedBlueprintStateMachine,
-    RootMotionSteerInput, RootMotionSteerer, TwoBoneIkChain,
+    AnimNotifyRunner, AnimStateEvalContext, AnimStateMachineController, BoneDynamicsCollider,
+    BoneDynamicsEvalContext, BoneDynamicsState, BoneDynamicsWind, CompiledBinding,
+    CompiledSchema, DanimClip, DojoBone, DojoSkeleton, ExtractedDatabaseRawFeatures,
+    FiredNotifyEvent, FiredNotifyStateEvent, FootIkTarget, FootLockEvalContext, FootLockState,
+    GroundFootIkEvalContext, GroundFootIkState, GroundProbeHit, LegIkSolverParams, MotionGait, MotionMatchingController,
+    MotionMatchingDebugSnapshot, MotionMatchingDriveMode, MotionMatchingInterruptMode,
+    MotionMatchingQueryContext, MotionMatchingSourceKind, MotionMovementMode, MotionMovementState,
+    MotionStance, Pose, PoseSearchChooserDoc, PoseSearchDatabaseDoc, PoseSearchIndex,
+    PoseSearchMode, PoseSearchNormalizationSetDoc, PoseSearchSchemaDoc,
+    ReadonlyMotionMatchingBundle, ResolvedBlueprintStateMachine, RootMotionSteerInput,
+    RootMotionSteerer, TwoBoneIkChain,
 };
 #[cfg(target_arch = "wasm32")]
 use dojo_anim::{
@@ -44,7 +46,7 @@ use dojo_physics::{
     TriggerOverlapEvent,
 };
 use dojo_render::DebugDrawBuffer;
-use dojo_schema::{ResolvedEntityDoc, RuntimeEvent};
+use dojo_schema::{PieActionSegmentDoc, PiePlayerActionStatus, ResolvedEntityDoc, RuntimeEvent};
 use glam::{Mat4 as GlamMat4, Quat as GlamQuat, Vec3 as GlamVec3};
 #[cfg(target_arch = "wasm32")]
 use std::time::Duration;
@@ -1296,9 +1298,28 @@ pub struct PlayerAnimTelemetry {
     pub search_time_us: f32,
 }
 
+#[derive(Debug, Clone)]
+pub enum AnimVfxCommand {
+    Spawn {
+        vfx_id: u32,
+        asset_path: String,
+        bone_name: Option<String>,
+        offset: [f32; 3],
+        rotation_deg: [f32; 3],
+        scale: f32,
+        looping: Option<bool>,
+        attached: bool,
+    },
+    Stop {
+        vfx_id: u32,
+        graceful: bool,
+    },
+}
+
 pub struct PlayerAnimStepResult {
     pub telemetry: PlayerAnimTelemetry,
     pub debug_snapshot: Option<MotionMatchingDebugSnapshot>,
+    pub vfx_commands: Vec<AnimVfxCommand>,
 }
 
 /// Normalized per-frame player input passed into the two-phase PIE loop.
@@ -1349,6 +1370,115 @@ fn find_leg_bone_indices(skeleton: &DojoSkeleton) -> Option<LegBoneIndices> {
     })
 }
 
+struct PiePlayerOutgoingBlend {
+    clip_path: String,
+    time: f32,
+    duration: f32,
+    play_rate: f32,
+    segments: Vec<PieActionSegmentDoc>,
+    max_duration: Option<f32>,
+    fade_elapsed: f32,
+    fade_duration: f32,
+    pose: Pose,
+}
+
+#[inline]
+fn hermite_cubic_blend(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+struct PiePlayerActionState {
+    action_id: u32,
+    clip_path: String,
+    time: f32,
+    prev_time: f32,
+    duration: f32,
+    play_rate: f32,
+    blend_in: f32,
+    blend_out: f32,
+    blend_weight: f32,
+    stopping: bool,
+    use_root_motion: bool,
+    lock_movement: bool,
+    target_yaw_rad: Option<f32>,
+    turn_speed_deg: f32,
+    segments: Vec<PieActionSegmentDoc>,
+    max_duration: Option<f32>,
+    finished: bool,
+    base_pose: Pose,
+    action_pose: Pose,
+    slot_pose: Pose,
+    outgoing: Option<PiePlayerOutgoingBlend>,
+}
+
+struct PieCustomMoveState {
+    distance: f32,
+    duration: f32,
+    elapsed: f32,
+    yaw_rad: Option<f32>,
+    use_ease_out_curve: bool,
+}
+
+#[inline]
+fn eval_dash_attack_distance_curve(alpha: f32) -> f32 {
+    let t = alpha.clamp(0.0, 1.0);
+    let t2 = t * t;
+    let t3 = t2 * t;
+    // C02_Dash_Attack_Distance Hermite cubic: (0,0, m0=2.646) -> (1,1, m1=0.1607)
+    let h10 = t3 - 2.0 * t2 + t;
+    let h01 = -2.0 * t3 + 3.0 * t2;
+    let h11 = t3 - t2;
+    (h10 * 2.646 + h01 + h11 * 0.1607).clamp(0.0, 1.0)
+}
+
+fn map_montage_time_to_clip(
+    segments: &[PieActionSegmentDoc],
+    montage_time: f32,
+    clip_dur: f32,
+) -> (usize, f32) {
+    if segments.is_empty() {
+        return (0, montage_time.clamp(0.0, clip_dur));
+    }
+    let mut accum = 0.0_f32;
+    for (idx, seg) in segments.iter().enumerate() {
+        let rate = seg.play_rate.max(0.01);
+        let seg_start = seg.start_time.clamp(0.0, clip_dur);
+        let seg_end = seg.end_time.clamp(seg_start, clip_dur);
+        let span_montage = (seg_end - seg_start) / rate;
+        if montage_time <= accum + span_montage || idx + 1 == segments.len() {
+            let local_m = (montage_time - accum).clamp(0.0, span_montage);
+            return (idx, (seg_start + local_m * rate).clamp(seg_start, seg_end));
+        }
+        accum += span_montage;
+    }
+    (0, montage_time.clamp(0.0, clip_dur))
+}
+
+fn compute_montage_duration(
+    segments: &[PieActionSegmentDoc],
+    clip_dur: f32,
+    max_duration: Option<f32>,
+) -> f32 {
+    let base = if segments.is_empty() {
+        clip_dur.max(0.01)
+    } else {
+        let mut sum = 0.0_f32;
+        for seg in segments {
+            let rate = seg.play_rate.max(0.01);
+            let seg_start = seg.start_time.clamp(0.0, clip_dur);
+            let seg_end = seg.end_time.clamp(seg_start, clip_dur);
+            sum += (seg_end - seg_start) / rate;
+        }
+        sum.max(0.01)
+    };
+    if let Some(m) = max_duration {
+        base.min(m.max(0.01))
+    } else {
+        base
+    }
+}
+
 /// Ephemeral per-PIE Motion Matching / State Machine & Skeletal Animation controller
 /// (strictly inside `PieRuntimeState`).
 pub struct PlayerMotionMatchingRuntime {
@@ -1370,9 +1500,20 @@ pub struct PlayerMotionMatchingRuntime {
     state_machine_cfg: Option<ResolvedBlueprintStateMachine>,
     bound_commit_seq: u64,
 
+    action_override: Option<PiePlayerActionState>,
+    custom_move: Option<PieCustomMoveState>,
+    last_action_status: Option<PiePlayerActionStatus>,
+    action_bindings: HashMap<String, Arc<CompiledBinding>>,
+    action_notify_runner: AnimNotifyRunner,
+    active_anim_vfx: HashMap<String, (u32, bool)>,
+    pending_vfx_commands: Vec<AnimVfxCommand>,
+    next_anim_vfx_id: u32,
+
     steerer: RootMotionSteerer,
     foot_lock: FootLockState,
     ground_ik: GroundFootIkState,
+    bone_dynamics: Vec<BoneDynamicsState>,
+    dynamics_colliders_scratch: Vec<BoneDynamicsCollider>,
     left_target: FootIkTarget,
     right_target: FootIkTarget,
     current_pose: Pose,
@@ -1440,9 +1581,19 @@ impl PlayerMotionMatchingRuntime {
             state_machine: None,
             state_machine_cfg: None,
             bound_commit_seq: 0,
+            action_override: None,
+            custom_move: None,
+            last_action_status: None,
+            action_bindings: HashMap::new(),
+            action_notify_runner: AnimNotifyRunner::default(),
+            active_anim_vfx: HashMap::new(),
+            pending_vfx_commands: Vec::new(),
+            next_anim_vfx_id: 0x8000_0000,
             steerer: RootMotionSteerer::new(),
             foot_lock: FootLockState::default(),
             ground_ik: GroundFootIkState::default(),
+            bone_dynamics: Vec::new(),
+            dynamics_colliders_scratch: Vec::new(),
             left_target: FootIkTarget::default(),
             right_target: FootIkTarget::default(),
             current_pose: Pose::new(1),
@@ -1460,6 +1611,332 @@ impl PlayerMotionMatchingRuntime {
             did_teleport: true,
             snapshot_emit_timer: 1.0,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_action(
+        &mut self,
+        action_id: u32,
+        clip_path: String,
+        play_rate: f32,
+        blend_in: f32,
+        blend_out: f32,
+        use_root_motion: bool,
+        lock_movement: bool,
+        target_yaw_rad: Option<f32>,
+        turn_speed_deg: f32,
+        segments: Vec<PieActionSegmentDoc>,
+        max_duration: Option<f32>,
+    ) {
+        let norm_path = normalize_motion_rel(&clip_path);
+        let bone_count = self
+            .captured_skeleton
+            .as_ref()
+            .map(|(s, _)| s.bone_count())
+            .unwrap_or_else(|| self.current_pose.bone_count().max(1));
+
+        self.reset_action_notifies();
+        let eff_blend_in = blend_in.max(0.0);
+        let prev_action = self.action_override.take();
+        let (init_weight, outgoing) = if let Some(prev) = prev_action {
+            let mut out_pose = Pose::new(bone_count);
+            if self.current_pose.bone_count() == bone_count {
+                out_pose.copy_from(&self.current_pose);
+            }
+            let out_blend = if eff_blend_in > 0.001 && prev.blend_weight > 0.01 {
+                Some(PiePlayerOutgoingBlend {
+                    clip_path: prev.clip_path,
+                    time: prev.time,
+                    duration: prev.duration,
+                    play_rate: prev.play_rate,
+                    segments: prev.segments,
+                    max_duration: prev.max_duration,
+                    fade_elapsed: 0.0,
+                    fade_duration: eff_blend_in,
+                    pose: out_pose,
+                })
+            } else {
+                None
+            };
+            (prev.blend_weight.max(0.0), out_blend)
+        } else {
+            (if eff_blend_in <= 0.001 { 1.0 } else { 0.0 }, None)
+        };
+
+        let mut base_pose = Pose::new(bone_count);
+        if self.current_pose.bone_count() == bone_count {
+            base_pose.copy_from(&self.current_pose);
+        }
+        self.custom_move = None;
+        self.action_override = Some(PiePlayerActionState {
+            action_id,
+            clip_path: norm_path,
+            time: 0.0,
+            prev_time: 0.0,
+            duration: 1.0,
+            play_rate: play_rate.max(0.0),
+            blend_in: eff_blend_in,
+            blend_out: blend_out.max(0.0),
+            blend_weight: init_weight,
+            stopping: false,
+            use_root_motion,
+            lock_movement,
+            target_yaw_rad,
+            turn_speed_deg: turn_speed_deg.max(0.0),
+            segments,
+            max_duration,
+            finished: false,
+            base_pose,
+            action_pose: Pose::new(bone_count),
+            slot_pose: Pose::new(bone_count),
+            outgoing,
+        });
+        self.last_action_status = Some(PiePlayerActionStatus {
+            action_id,
+            time: 0.0,
+            duration: 1.0,
+            active: true,
+            finished: false,
+        });
+    }
+
+    pub fn start_custom_move(
+        &mut self,
+        distance: f32,
+        duration: f32,
+        yaw_rad: Option<f32>,
+        use_ease_out_curve: bool,
+    ) {
+        if duration <= 0.0 || !distance.is_finite() {
+            return;
+        }
+        self.custom_move = Some(PieCustomMoveState {
+            distance,
+            duration: duration.max(0.01),
+            elapsed: 0.0,
+            yaw_rad,
+            use_ease_out_curve,
+        });
+    }
+
+    fn reset_action_notifies(&mut self) {
+        let mut ended = Vec::new();
+        self.action_notify_runner.reset_states(&mut ended);
+        for st in ended {
+            if let Some((vfx_id, graceful)) = self.active_anim_vfx.remove(&st.notify_id) {
+                self.pending_vfx_commands.push(AnimVfxCommand::Stop {
+                    vfx_id,
+                    graceful,
+                });
+            }
+        }
+        for (_, (vfx_id, graceful)) in self.active_anim_vfx.drain() {
+            self.pending_vfx_commands.push(AnimVfxCommand::Stop {
+                vfx_id,
+                graceful,
+            });
+        }
+    }
+
+    fn process_action_notify_states(&mut self, clip: &DanimClip, prev_t: f32, curr_t: f32) {
+        let mut events: Vec<FiredNotifyEvent> = Vec::new();
+        let mut states: Vec<FiredNotifyStateEvent> = Vec::new();
+        self.action_notify_runner
+            .collect_fired_with_states(clip, prev_t, curr_t, &mut events, &mut states);
+
+        let parse_vec3 = |payload: &serde_json::Value, key: &str, default: [f32; 3]| -> [f32; 3] {
+            payload
+                .get(key)
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    [
+                        arr.first().and_then(|x| x.as_f64()).unwrap_or(default[0] as f64) as f32,
+                        arr.get(1).and_then(|x| x.as_f64()).unwrap_or(default[1] as f64) as f32,
+                        arr.get(2).and_then(|x| x.as_f64()).unwrap_or(default[2] as f64) as f32,
+                    ]
+                })
+                .unwrap_or(default)
+        };
+
+        for ev in events {
+            let is_vfx = ev.kind.eq_ignore_ascii_case("SpawnVFX")
+                || ev.kind.eq_ignore_ascii_case("PlayVfx")
+                || ev.kind.eq_ignore_ascii_case("VFX");
+            if !is_vfx {
+                continue;
+            }
+            let asset_path = ev
+                .payload
+                .get("vfx")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if asset_path.is_empty() {
+                continue;
+            }
+            let bone_name = ev
+                .payload
+                .get("bone")
+                .or_else(|| ev.payload.get("socket"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("root"));
+            let offset = parse_vec3(&ev.payload, "offset", [0.0, 0.0, 0.0]);
+            let rotation_deg = parse_vec3(&ev.payload, "rotationDeg", [0.0, 0.0, 0.0]);
+            let scale = ev
+                .payload
+                .get("scale")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0) as f32;
+            let attached = ev
+                .payload
+                .get("attached")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let vfx_id = self.next_anim_vfx_id;
+            self.next_anim_vfx_id = self.next_anim_vfx_id.wrapping_add(1).max(0x8000_0000);
+            self.pending_vfx_commands.push(AnimVfxCommand::Spawn {
+                vfx_id,
+                asset_path,
+                bone_name,
+                offset,
+                rotation_deg,
+                scale,
+                looping: Some(false),
+                attached,
+            });
+        }
+
+        for st in states {
+            let is_trail = st.kind.eq_ignore_ascii_case("TrailVFX")
+                || st.kind.eq_ignore_ascii_case("TimedVfx");
+            if !is_trail {
+                continue;
+            }
+            if st.began {
+                let asset_path = st
+                    .payload
+                    .get("vfx")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if asset_path.is_empty() {
+                    continue;
+                }
+                let bone_name = st
+                    .payload
+                    .get("bone")
+                    .or_else(|| st.payload.get("socket"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let offset = parse_vec3(&st.payload, "offset", [0.0, 0.0, 0.0]);
+                let rotation_deg = parse_vec3(&st.payload, "rotationDeg", [0.0, 0.0, 0.0]);
+                let scale = st
+                    .payload
+                    .get("scale")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.0) as f32;
+
+                let destroy_at_end = st
+                    .payload
+                    .get("destroyAtEnd")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let vfx_id = self.next_anim_vfx_id;
+                self.next_anim_vfx_id = self.next_anim_vfx_id.wrapping_add(1).max(0x8000_0000);
+                if let Some((old_id, old_graceful)) =
+                    self.active_anim_vfx.insert(st.notify_id.clone(), (vfx_id, !destroy_at_end))
+                {
+                    self.pending_vfx_commands.push(AnimVfxCommand::Stop {
+                        vfx_id: old_id,
+                        graceful: old_graceful,
+                    });
+                }
+                self.pending_vfx_commands.push(AnimVfxCommand::Spawn {
+                    vfx_id,
+                    asset_path,
+                    bone_name,
+                    offset,
+                    rotation_deg,
+                    scale,
+                    looping: Some(true),
+                    attached: true,
+                });
+            } else if let Some((vfx_id, graceful)) = self.active_anim_vfx.remove(&st.notify_id) {
+                self.pending_vfx_commands.push(AnimVfxCommand::Stop {
+                    vfx_id,
+                    graceful,
+                });
+            }
+        }
+    }
+
+    pub fn stop_action(&mut self, action_id: Option<u32>, blend_out: f32) {
+        let Some(ref mut ov) = self.action_override else {
+            return;
+        };
+        if let Some(id) = action_id {
+            if ov.action_id != id {
+                return;
+            }
+        }
+        ov.stopping = true;
+        ov.finished = true;
+        ov.blend_out = blend_out.max(0.0);
+        if ov.blend_out <= 0.001 {
+            self.last_action_status = Some(PiePlayerActionStatus {
+                action_id: ov.action_id,
+                time: ov.time,
+                duration: ov.duration,
+                active: false,
+                finished: true,
+            });
+            self.action_override = None;
+            self.reset_action_notifies();
+        }
+    }
+
+    pub fn set_action_rate(&mut self, action_id: u32, play_rate: f32) {
+        if let Some(ref mut ov) = self.action_override {
+            if ov.action_id == action_id {
+                ov.play_rate = play_rate.max(0.0);
+            }
+        }
+    }
+
+    pub fn action_status(&self) -> Option<PiePlayerActionStatus> {
+        if let Some(ref ov) = self.action_override {
+            Some(PiePlayerActionStatus {
+                action_id: ov.action_id,
+                time: ov.time,
+                duration: ov.duration,
+                active: !ov.stopping && !ov.finished,
+                finished: ov.finished,
+            })
+        } else {
+            self.last_action_status.clone()
+        }
+    }
+
+    pub fn bone_world_position(
+        &self,
+        bone_name: &str,
+        char_pos: Vec3,
+        char_quat: Quat,
+    ) -> Option<Vec3> {
+        let (skel, _) = self.captured_skeleton.as_ref()?;
+        let bi = skel.find_bone_index(bone_name)?;
+        if bi >= self.current_pose.component_matrices.len() {
+            return None;
+        }
+        let local_pos = self.current_pose.component_position(bi);
+        let wp = GlamQuat::from_xyzw(char_quat.x, char_quat.y, char_quat.z, char_quat.w)
+            * local_pos
+            + GlamVec3::new(char_pos.x, char_pos.y, char_pos.z);
+        Some(Vec3::new(wp.x, wp.y, wp.z))
     }
 
     fn ensure_bound(
@@ -1524,6 +2001,12 @@ impl PlayerMotionMatchingRuntime {
             self.steerer.sync_world_velocity(cc.velocity);
             self.foot_lock = FootLockState::with_params(resolved_sm.foot_lock_params.clone());
             self.ground_ik = GroundFootIkState::with_params(resolved_sm.ground_ik_params.clone());
+            self.bone_dynamics = resolved_sm
+                .bone_dynamics
+                .iter()
+                .cloned()
+                .map(|p| BoneDynamicsState::new(&skel, p))
+                .collect();
             self.did_teleport = true;
             self.controller = None;
             self.state_machine = Some(sm_ctrl);
@@ -1550,6 +2033,7 @@ impl PlayerMotionMatchingRuntime {
         ctrl.reset_state(Some(cc.position), Some(cc.quaternion));
         self.steerer.sync_world_velocity(cc.velocity);
         self.did_teleport = true;
+        self.bone_dynamics.clear();
         self.state_machine = None;
         self.state_machine_cfg = None;
         self.controller = Some(ctrl);
@@ -1628,6 +2112,8 @@ impl PlayerMotionMatchingRuntime {
         children_q: &Query<&Children>,
         names_q: &Query<&Name>,
         bone_transforms: &mut Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
+        body_physics: Option<&dojo_cloth::PhysicsAsset>,
+        winds: &[BoneDynamicsWind],
     ) -> PlayerAnimStepResult {
         self.ensure_bound(
             cc,
@@ -1704,11 +2190,188 @@ impl PlayerMotionMatchingRuntime {
 
         // State Machine AnimBlueprint driver path (two-phase: Pre-Physics SM -> Steerer/CC/Rapier -> Post-Physics FootLock + GroundIK + LegIK)
         if self.state_machine.is_some() {
+            let mut action_active_rm: Option<RootMotionDelta> = None;
+            let mut action_lock_move = false;
+            let mut action_override_weight = 0.0_f32;
+            let mut clear_action = false;
+            let mut notify_sample: Option<(String, f32, f32)> = None;
+
+            if let Some(ref mut ov) = self.action_override {
+                if let Some((ref skel, _)) = self.captured_skeleton {
+                    if let Some(clip) = asset_bank.clips.get(&ov.clip_path) {
+                        let clip_dur = clip.duration().max(0.01);
+                        ov.duration =
+                            compute_montage_duration(&ov.segments, clip_dur, ov.max_duration);
+                        let binding = self
+                            .action_bindings
+                            .entry(ov.clip_path.clone())
+                            .or_insert_with(|| Arc::new(skel.compile_binding(clip)))
+                            .clone();
+
+                        ov.prev_time = ov.time;
+                        ov.time = (ov.time + dt * ov.play_rate).min(ov.duration);
+
+                        if ov.time >= ov.duration - 1e-4 {
+                            ov.finished = true;
+                            ov.stopping = true;
+                        }
+
+                        if !ov.stopping
+                            && ov.blend_out > 0.001
+                            && ov.time >= (ov.duration - ov.blend_out).max(0.0)
+                        {
+                            ov.stopping = true;
+                        }
+
+                        if ov.stopping {
+                            if ov.blend_out <= 0.001 {
+                                ov.blend_weight = 0.0;
+                            } else {
+                                ov.blend_weight = (ov.blend_weight - dt / ov.blend_out).max(0.0);
+                            }
+                            if ov.blend_weight <= 0.001 {
+                                ov.finished = true;
+                                clear_action = true;
+                            }
+                        } else if ov.blend_in <= 0.001 {
+                            ov.blend_weight = 1.0;
+                        } else {
+                            ov.blend_weight = (ov.blend_weight + dt / ov.blend_in).min(1.0);
+                        }
+
+                        // Rotate character toward target yaw when requested
+                        if let Some(target_yaw) = ov.target_yaw_rad {
+                            if target_yaw.is_finite() {
+                                let fwd = cc.quaternion * GlamVec3::Z;
+                                let cur_yaw = fwd.x.atan2(fwd.z);
+                                let mut diff = target_yaw - cur_yaw;
+                                while diff > std::f32::consts::PI {
+                                    diff -= std::f32::consts::TAU;
+                                }
+                                while diff < -std::f32::consts::PI {
+                                    diff += std::f32::consts::TAU;
+                                }
+                                let max_step = if ov.turn_speed_deg >= 50000.0 {
+                                    std::f32::consts::TAU
+                                } else {
+                                    ov.turn_speed_deg.to_radians() * dt
+                                };
+                                let next_yaw = cur_yaw + diff.clamp(-max_step, max_step);
+                                cc.quaternion = GlamQuat::from_axis_angle(GlamVec3::Y, next_yaw);
+                            }
+                        }
+
+                        if ov.action_pose.bone_count() != skel.bone_count() {
+                            ov.action_pose = Pose::new(skel.bone_count());
+                        }
+                        if ov.base_pose.bone_count() != skel.bone_count() {
+                            ov.base_pose = Pose::new(skel.bone_count());
+                        }
+                        if ov.slot_pose.bone_count() != skel.bone_count() {
+                            ov.slot_pose = Pose::new(skel.bone_count());
+                        }
+
+                        let (seg_prev, clip_prev) =
+                            map_montage_time_to_clip(&ov.segments, ov.prev_time, clip_dur);
+                        let (seg_curr, clip_curr) =
+                            map_montage_time_to_clip(&ov.segments, ov.time, clip_dur);
+                        let safe_prev = if seg_prev == seg_curr {
+                            clip_prev
+                        } else {
+                            ov.segments
+                                .get(seg_curr)
+                                .map(|s| s.start_time.clamp(0.0, clip_dur))
+                                .unwrap_or(clip_curr)
+                        };
+
+                        notify_sample = Some((ov.clip_path.clone(), safe_prev, clip_curr));
+
+                        ov.action_pose.sample_clip_with_root_motion_loop(
+                            clip,
+                            &binding,
+                            skel,
+                            safe_prev,
+                            clip_curr,
+                            ov.use_root_motion,
+                            false,
+                        );
+
+                        // If interrupting a previous Montage in the FullBody slot, advance & Hermite-crossfade from outgoing Montage
+                        let mut clear_outgoing = false;
+                        if let Some(ref mut out) = ov.outgoing {
+                            out.fade_elapsed += dt;
+                            let out_alpha = hermite_cubic_blend(
+                                out.fade_elapsed / out.fade_duration.max(0.001),
+                            );
+                            if out_alpha >= 1.0 - 1e-4 {
+                                ov.slot_pose.copy_from(&ov.action_pose);
+                                clear_outgoing = true;
+                            } else {
+                                if let Some(out_clip) = asset_bank.clips.get(&out.clip_path) {
+                                    let out_dur = out_clip.duration().max(0.01);
+                                    out.duration = compute_montage_duration(
+                                        &out.segments,
+                                        out_dur,
+                                        out.max_duration,
+                                    );
+                                    out.time = (out.time + dt * out.play_rate).min(out.duration);
+                                    let out_binding = self
+                                        .action_bindings
+                                        .entry(out.clip_path.clone())
+                                        .or_insert_with(|| Arc::new(skel.compile_binding(out_clip)))
+                                        .clone();
+                                    let (_, out_clip_t) = map_montage_time_to_clip(
+                                        &out.segments,
+                                        out.time,
+                                        out_dur,
+                                    );
+                                    if out.pose.bone_count() != skel.bone_count() {
+                                        out.pose = Pose::new(skel.bone_count());
+                                    }
+                                    out.pose.sample_clip(
+                                        out_clip,
+                                        &out_binding,
+                                        skel,
+                                        out_clip_t,
+                                        true,
+                                    );
+                                }
+                                ov.slot_pose.blend_into(&out.pose, &ov.action_pose, out_alpha);
+                            }
+                        } else {
+                            ov.slot_pose.copy_from(&ov.action_pose);
+                        }
+                        if clear_outgoing {
+                            ov.outgoing = None;
+                        }
+
+                        let smooth_slot_weight = hermite_cubic_blend(ov.blend_weight);
+                        action_override_weight = smooth_slot_weight;
+                        action_lock_move = ov.lock_movement && !clear_action;
+                        if ov.use_root_motion && !ov.finished && smooth_slot_weight > 0.05 {
+                            action_active_rm = Some(RootMotionDelta {
+                                delta_pos: ov.action_pose.root_motion_delta.delta_pos
+                                    * smooth_slot_weight,
+                                delta_rot: ov.action_pose.root_motion_delta.delta_rot,
+                            });
+                        }
+
+                        self.last_action_status = Some(PiePlayerActionStatus {
+                            action_id: ov.action_id,
+                            time: ov.time,
+                            duration: ov.duration,
+                            active: !clear_action && !ov.finished,
+                            finished: ov.finished,
+                        });
+                    }
+                }
+            }
+
             let speed_2d = cc.velocity.x.hypot(cc.velocity.z);
             let sm_ctx = AnimStateEvalContext {
-                is_moving: has_move_input,
+                is_moving: has_move_input && !action_lock_move,
                 is_grounded: cc.is_grounded,
-                is_sprinting,
+                is_sprinting: is_sprinting && !action_lock_move,
                 is_crouching: effective_crouching,
                 speed_2d,
                 speed_y: cc.vertical_speed(),
@@ -1721,7 +2384,18 @@ impl PlayerMotionMatchingRuntime {
                 // procedural CharacterController owns world displacement while animation plays in-place.
                 let strip_root_motion = self.extract_root_motion
                     || sm.drive_mode == MotionMatchingDriveMode::KinematicCmc;
-                let info = sm.update(dt, &sm_ctx, strip_root_motion, &mut self.current_pose);
+                let info = if let Some(ref mut ov) = self.action_override {
+                    let i = sm.update(dt, &sm_ctx, strip_root_motion, &mut ov.base_pose);
+                    if self.current_pose.bone_count() != ov.base_pose.bone_count() {
+                        self.current_pose = Pose::new(ov.base_pose.bone_count());
+                    }
+                    let slot_alpha = hermite_cubic_blend(ov.blend_weight);
+                    self.current_pose
+                        .blend_into(&ov.base_pose, &ov.slot_pose, slot_alpha);
+                    i
+                } else {
+                    sm.update(dt, &sm_ctx, strip_root_motion, &mut self.current_pose)
+                };
                 let t = info.active_clip_time;
                 let flp = &self.foot_lock.params;
                 let gip = &self.ground_ik.params;
@@ -1747,10 +2421,105 @@ impl PlayerMotionMatchingRuntime {
                 (info, sm.drive_mode, curves)
             };
 
+            if let Some((clip_path, prev_t, curr_t)) = notify_sample {
+                if let Some(clip) = asset_bank.clips.get(&clip_path) {
+                    self.process_action_notify_states(clip, prev_t, curr_t);
+                }
+            }
+            if clear_action {
+                self.action_override = None;
+                self.reset_action_notifies();
+            }
+
             // Physics & CharacterController step
+            let mut custom_move_override: Option<CharacterControllerWorldMotionOverride> = None;
+            if let Some(ref mut cm) = self.custom_move {
+                let dur = cm.duration.max(0.01);
+                let prev_a = if cm.use_ease_out_curve {
+                    eval_dash_attack_distance_curve(cm.elapsed / dur)
+                } else {
+                    (cm.elapsed / dur).clamp(0.0, 1.0)
+                };
+                let next_elapsed = (cm.elapsed + dt).min(dur);
+                let next_a = if cm.use_ease_out_curve {
+                    eval_dash_attack_distance_curve(next_elapsed / dur)
+                } else {
+                    (next_elapsed / dur).clamp(0.0, 1.0)
+                };
+                cm.elapsed = next_elapsed;
+                let step_dist = cm.distance * (next_a - prev_a);
+                let move_dir = if let Some(yaw) = cm.yaw_rad {
+                    GlamVec3::new(yaw.sin(), 0.0, yaw.cos())
+                } else {
+                    let f = cc.quaternion * GlamVec3::Z;
+                    GlamVec3::new(f.x, 0.0, f.z).normalize_or_zero()
+                };
+                let vel = move_dir * (step_dist / dt.max(1e-5));
+                let facing_quat = if let Some(yaw) = cm.yaw_rad {
+                    GlamQuat::from_axis_angle(GlamVec3::Y, yaw)
+                } else {
+                    cc.quaternion
+                };
+                custom_move_override = Some(CharacterControllerWorldMotionOverride {
+                    velocity_xz: vel,
+                    facing_quat,
+                });
+                if cm.elapsed >= dur - 1e-5 {
+                    self.custom_move = None;
+                }
+            }
+
             let use_steered_rm =
                 self.extract_root_motion && drive_mode != MotionMatchingDriveMode::KinematicCmc;
-            if use_steered_rm {
+            if custom_move_override.is_some() {
+                cc.update(
+                    physics,
+                    dt,
+                    GlamVec3::ZERO,
+                    false,
+                    false,
+                    false,
+                    RootMotionDelta::default(),
+                    true,
+                    Some(0.0),
+                    None,
+                    custom_move_override,
+                    None,
+                );
+                self.steerer.sync_world_velocity(cc.velocity);
+            } else if let Some(rm) = action_active_rm {
+                cc.update(
+                    physics,
+                    dt,
+                    GlamVec3::ZERO,
+                    false,
+                    false,
+                    true,
+                    rm,
+                    true,
+                    Some(0.0),
+                    None,
+                    None,
+                    None,
+                );
+                self.steerer.sync_world_velocity(cc.velocity);
+            } else if action_lock_move {
+                cc.update(
+                    physics,
+                    dt,
+                    GlamVec3::ZERO,
+                    false,
+                    false,
+                    false,
+                    RootMotionDelta::default(),
+                    true,
+                    Some(0.0),
+                    None,
+                    None,
+                    None,
+                );
+                self.steerer.sync_world_velocity(cc.velocity);
+            } else if use_steered_rm {
                 let steer_out = self.steerer.step(&RootMotionSteerInput {
                     dt,
                     raw_delta_pos: self.current_pose.root_motion_delta.delta_pos,
@@ -1820,8 +2589,9 @@ impl PlayerMotionMatchingRuntime {
                 .as_ref()
                 .map(|c| c.leg_ik_enabled)
                 .unwrap_or(true);
-            let allow_foot_lock = self.enable_foot_lock && bp_fl;
-            let allow_foot_ik = self.enable_foot_ik && bp_gik;
+            let action_suppresses_foot_ik = action_override_weight > 0.1;
+            let allow_foot_lock = self.enable_foot_lock && bp_fl && !action_suppresses_foot_ik;
+            let allow_foot_ik = self.enable_foot_ik && bp_gik && !action_suppresses_foot_ik;
 
             if let (Some((ref skel, ref bone_entities)), Some(legs)) =
                 (&self.captured_skeleton, self.leg_bones)
@@ -1918,6 +2688,50 @@ impl PlayerMotionMatchingRuntime {
                         &leg_ik_params,
                     );
                 }
+
+                if !self.bone_dynamics.is_empty() {
+                    self.current_pose.compute_component_space(skel);
+                    let char_mat =
+                        GlamMat4::from_rotation_translation(cc.quaternion, cc.position);
+                    self.dynamics_colliders_scratch.clear();
+                    if let Some(phys) = body_physics {
+                        for c in &phys.colliders {
+                            if !c.enabled {
+                                continue;
+                            }
+                            let Some(bi) = skel.find_bone_index(&c.bone) else {
+                                continue;
+                            };
+                            let bone_world = char_mat * self.current_pose.component_matrices[bi];
+                            let (scale, _, _) = bone_world.to_scale_rotation_translation();
+                            let start = bone_world.transform_point3(GlamVec3::from_array(c.start));
+                            let end = match c.shape {
+                                dojo_cloth::BodyShape::Sphere => start,
+                                dojo_cloth::BodyShape::Capsule => {
+                                    bone_world.transform_point3(GlamVec3::from_array(c.end))
+                                }
+                            };
+                            let radius = c.radius * scale.abs().max_element();
+                            self.dynamics_colliders_scratch.push(BoneDynamicsCollider {
+                                start,
+                                end,
+                                radius,
+                            });
+                        }
+                    }
+                    let ctx = BoneDynamicsEvalContext {
+                        dt,
+                        char_world_pos: cc.position,
+                        char_world_quat: cc.quaternion,
+                        did_teleport: did_tp,
+                        colliders: &self.dynamics_colliders_scratch,
+                        winds,
+                    };
+                    for dyn_state in &mut self.bone_dynamics {
+                        dyn_state.evaluate(&mut self.current_pose, skel, &ctx);
+                    }
+                }
+                self.current_pose.compute_component_space(skel);
 
                 for (bi, ent_opt) in bone_entities.iter().enumerate() {
                     let Some(ent) = *ent_opt else {
@@ -2023,6 +2837,7 @@ impl PlayerMotionMatchingRuntime {
             return PlayerAnimStepResult {
                 telemetry,
                 debug_snapshot,
+                vfx_commands: std::mem::take(&mut self.pending_vfx_commands),
             };
         }
 
@@ -2047,6 +2862,7 @@ impl PlayerMotionMatchingRuntime {
             return PlayerAnimStepResult {
                 telemetry: PlayerAnimTelemetry::default(),
                 debug_snapshot: None,
+                vfx_commands: std::mem::take(&mut self.pending_vfx_commands),
             };
         }
 
@@ -2432,6 +3248,7 @@ impl PlayerMotionMatchingRuntime {
         PlayerAnimStepResult {
             telemetry,
             debug_snapshot,
+            vfx_commands: std::mem::take(&mut self.pending_vfx_commands),
         }
     }
 }

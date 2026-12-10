@@ -242,11 +242,8 @@ fn upgrade_standard_materials_to_lfp(
             let lfp_handle = upgraded
                 .entry(handle.0.id())
                 .or_insert_with(|| {
-                    let mut base = std_mat.clone();
-                    // Match legacy glTF `normalizeRoughnessToLFP: true`.
-                    base.perceptual_roughness = 0.6;
                     lfp_mats.add(ExtendedMaterial {
-                        base,
+                        base: std_mat.clone(),
                         extension: LfpStyleExtension { uniform },
                     })
                 })

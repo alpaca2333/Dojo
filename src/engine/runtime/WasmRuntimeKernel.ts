@@ -186,6 +186,27 @@ export class WasmRuntimeKernel {
   private readonly telemetryView = new Float32Array(TelemetrySlot.SlotCount);
   private readonly eventListeners = new Set<(ev: RuntimeEvent) => void>();
   private readonly mountedListeners = new Set<() => void>();
+  private lastInputState: ViewportInputFrame = {
+    viewportWidth: 0,
+    viewportHeight: 0,
+    dpr: 1,
+    pointerX: 0,
+    pointerY: 0,
+    pointerDeltaX: 0,
+    pointerDeltaY: 0,
+    wheelDeltaY: 0,
+    buttonsMask: 0,
+    modifiersMask: 0,
+    orbitDeltaYaw: 0,
+    orbitDeltaPitch: 0,
+    panDeltaX: 0,
+    panDeltaY: 0,
+    zoomDelta: 0,
+    moveAxisX: 0,
+    moveAxisY: 0,
+    keysDownMask: 0,
+    keysPressedMask: 0,
+  };
 
   public get isStarted(): boolean {
     return this.started && !this.disposed;
@@ -526,8 +547,31 @@ export class WasmRuntimeKernel {
 
   public setInput(frame: Partial<ViewportInputFrame>): void {
     if (!this.wasm?.dojo_wasm_set_input || this.disposed) return;
+    if (frame.viewportWidth !== undefined) this.lastInputState.viewportWidth = frame.viewportWidth;
+    if (frame.viewportHeight !== undefined) this.lastInputState.viewportHeight = frame.viewportHeight;
+    if (frame.dpr !== undefined) this.lastInputState.dpr = frame.dpr;
+    if (frame.pointerX !== undefined) this.lastInputState.pointerX = frame.pointerX;
+    if (frame.pointerY !== undefined) this.lastInputState.pointerY = frame.pointerY;
+    if (frame.buttonsMask !== undefined) this.lastInputState.buttonsMask = frame.buttonsMask;
+    if (frame.modifiersMask !== undefined) this.lastInputState.modifiersMask = frame.modifiersMask;
+    if (frame.moveAxisX !== undefined) this.lastInputState.moveAxisX = frame.moveAxisX;
+    if (frame.moveAxisY !== undefined) this.lastInputState.moveAxisY = frame.moveAxisY;
+    if (frame.keysDownMask !== undefined) this.lastInputState.keysDownMask = frame.keysDownMask;
+
+    const payload: ViewportInputFrame = {
+      ...this.lastInputState,
+      pointerDeltaX: frame.pointerDeltaX ?? 0,
+      pointerDeltaY: frame.pointerDeltaY ?? 0,
+      wheelDeltaY: frame.wheelDeltaY ?? 0,
+      orbitDeltaYaw: frame.orbitDeltaYaw ?? 0,
+      orbitDeltaPitch: frame.orbitDeltaPitch ?? 0,
+      panDeltaX: frame.panDeltaX ?? 0,
+      panDeltaY: frame.panDeltaY ?? 0,
+      zoomDelta: frame.zoomDelta ?? 0,
+      keysPressedMask: frame.keysPressedMask ?? 0,
+    };
     try {
-      this.wasm.dojo_wasm_set_input(JSON.stringify(frame));
+      this.wasm.dojo_wasm_set_input(JSON.stringify(payload));
     } catch {
       // ignore transient malformed frame
     }

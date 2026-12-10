@@ -11,6 +11,7 @@ import {
   AnimBlueprintDoc,
   AnimBlueprintNodeDef,
   AnimBlueprintNodeType,
+  BoneDynamicsNodeParams,
   ClipPlayerNodeParams,
   FootLockNodeParams,
   GroundFootIKNodeParams,
@@ -74,6 +75,7 @@ const SPAWNABLE_NODE_TYPES: AnimBlueprintNodeType[] = [
   'foot_lock',
   'ground_foot_ik',
   'leg_ik_solver',
+  'bone_dynamics',
 ];
 
 function getPinAnchor(
@@ -1094,6 +1096,10 @@ export function AnimBlueprintEditorView({
               } else if (node.type === 'leg_ik_solver') {
                 const p = node.params as LegIKSolverNodeParams;
                 summaryLine = `SoftIK ${Math.round(p.softExtensionStart * 100)}%`;
+              } else if (node.type === 'bone_dynamics') {
+                const p = node.params as BoneDynamicsNodeParams;
+                const count = (p.rootBones ?? []).length;
+                summaryLine = `${count} chain${count === 1 ? '' : 's'} · damp ${p.damping.toFixed(2)}`;
               }
 
               return (
@@ -2002,6 +2008,147 @@ export function AnimBlueprintEditorView({
                   checked={p.useDynamicKneePole}
                   onChange={(useDynamicKneePole) =>
                     patchSelectedNodeParams({ useDynamicKneePole })
+                  }
+                />
+              </PropertyRow>
+            </PropertyCategory>
+          );
+        })()}
+
+        {selNode.type === 'bone_dynamics' && (() => {
+          const p = selNode.params as BoneDynamicsNodeParams;
+          const rootBonesText = (p.rootBones ?? []).join(', ');
+          return (
+            <PropertyCategory title="Bone Dynamics (KawaiiPhysics)">
+              <PropertyRow
+                label="Root Bones"
+                description="Comma-separated root bone names whose descendant chains are simulated (e.g. loose_l_01, loose_mid_01, loose_r_01)."
+              >
+                <TextField
+                  value={rootBonesText}
+                  onChange={(raw) =>
+                    patchSelectedNodeParams({
+                      rootBones: raw
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                />
+              </PropertyRow>
+              <PropertyRow label="Weight">
+                <SpinBox
+                  value={p.weight}
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  precision={2}
+                  onChange={(weight) => patchSelectedNodeParams({ weight })}
+                />
+              </PropertyRow>
+              <PropertyRow label="Damping">
+                <SpinBox
+                  value={p.damping}
+                  min={0}
+                  max={0.99}
+                  step={0.02}
+                  precision={2}
+                  onChange={(damping) => patchSelectedNodeParams({ damping })}
+                />
+              </PropertyRow>
+              <PropertyRow label="Stiffness">
+                <SpinBox
+                  value={p.stiffness}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  precision={2}
+                  onChange={(stiffness) => patchSelectedNodeParams({ stiffness })}
+                />
+              </PropertyRow>
+              <PropertyRow
+                label="World Damping"
+                description="Fraction of character root translation absorbed to prevent extreme drag while sprinting."
+              >
+                <SpinBox
+                  value={p.worldDamping}
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  precision={2}
+                  onChange={(worldDamping) => patchSelectedNodeParams({ worldDamping })}
+                />
+              </PropertyRow>
+              <PropertyRow label="Gravity Y">
+                <SpinBox
+                  value={p.gravity?.[1] ?? -9.81}
+                  min={-30}
+                  max={10}
+                  step={0.5}
+                  precision={2}
+                  onChange={(gy) =>
+                    patchSelectedNodeParams({
+                      gravity: [p.gravity?.[0] ?? 0, gy, p.gravity?.[2] ?? 0],
+                    })
+                  }
+                />
+              </PropertyRow>
+              <PropertyRow label="Wind Scale">
+                <SpinBox
+                  value={p.windScale}
+                  min={0}
+                  max={5}
+                  step={0.1}
+                  precision={2}
+                  onChange={(windScale) => patchSelectedNodeParams({ windScale })}
+                />
+              </PropertyRow>
+              <PropertyRow label="Limit Angle (°)">
+                <SpinBox
+                  value={p.limitAngleDeg}
+                  min={0}
+                  max={180}
+                  step={5}
+                  precision={1}
+                  onChange={(limitAngleDeg) => patchSelectedNodeParams({ limitAngleDeg })}
+                />
+              </PropertyRow>
+              <PropertyRow label="Node Radius">
+                <SpinBox
+                  value={p.radius}
+                  min={0}
+                  max={0.2}
+                  step={0.005}
+                  precision={3}
+                  onChange={(radius) => patchSelectedNodeParams({ radius })}
+                />
+              </PropertyRow>
+              <PropertyRow label="Dummy Tip Len">
+                <SpinBox
+                  value={p.dummyBoneLength}
+                  min={0}
+                  max={0.5}
+                  step={0.01}
+                  precision={2}
+                  onChange={(dummyBoneLength) => patchSelectedNodeParams({ dummyBoneLength })}
+                />
+              </PropertyRow>
+              <PropertyRow label="Body Colliders">
+                <BoolToggle
+                  checked={p.useBodyColliders}
+                  onChange={(useBodyColliders) =>
+                    patchSelectedNodeParams({ useBodyColliders })
+                  }
+                />
+              </PropertyRow>
+              <PropertyRow
+                label="Ring Links"
+                description="Links adjacent chains at matching depth into a closed ring (prevents pleated skirts from splitting apart)."
+              >
+                <BoolToggle
+                  checked={Boolean(p.linkAdjacentChains)}
+                  onChange={(linkAdjacentChains) =>
+                    patchSelectedNodeParams({ linkAdjacentChains })
                   }
                 />
               </PropertyRow>

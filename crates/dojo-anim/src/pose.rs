@@ -349,19 +349,52 @@ pub struct FiredNotifyEvent {
     pub payload: serde_json::Value,
 }
 
+#[derive(Debug, Clone)]
+pub struct FiredNotifyStateEvent {
+    pub notify_id: String,
+    pub kind: String,
+    pub began: bool,
+    pub payload: serde_json::Value,
+}
+
 /// Evaluates point notifies and notify states over `[prev_time, curr_time]`, supporting loop wrap-around.
 #[derive(Debug, Default)]
 pub struct AnimNotifyRunner {
     pub active_state_ids: Vec<String>,
+    active_state_records: Vec<(String, String, serde_json::Value)>,
 }
 
 impl AnimNotifyRunner {
+    pub fn reset_states(&mut self, out_states: &mut Vec<FiredNotifyStateEvent>) {
+        for (id, kind, payload) in self.active_state_records.drain(..) {
+            out_states.push(FiredNotifyStateEvent {
+                notify_id: id,
+                kind,
+                began: false,
+                payload,
+            });
+        }
+        self.active_state_ids.clear();
+    }
+
     pub fn collect_fired(
         &mut self,
         clip: &DanimClip,
         prev_time: f32,
         curr_time: f32,
         out: &mut Vec<FiredNotifyEvent>,
+    ) {
+        let mut dummy_states = Vec::new();
+        self.collect_fired_with_states(clip, prev_time, curr_time, out, &mut dummy_states);
+    }
+
+    pub fn collect_fired_with_states(
+        &mut self,
+        clip: &DanimClip,
+        prev_time: f32,
+        curr_time: f32,
+        out: &mut Vec<FiredNotifyEvent>,
+        out_states: &mut Vec<FiredNotifyStateEvent>,
     ) {
         let wrapped = curr_time < prev_time;
         for n in &clip.doc.notifies {
@@ -380,11 +413,34 @@ impl AnimNotifyRunner {
             }
         }
 
-        self.active_state_ids.clear();
+        let mut next_ids: Vec<String> = Vec::new();
+        let mut next_records: Vec<(String, String, serde_json::Value)> = Vec::new();
         for ns in &clip.doc.notify_states {
-            if curr_time >= ns.start_time && curr_time <= ns.start_time + ns.duration {
-                self.active_state_ids.push(ns.id.clone());
+            let inside = curr_time >= ns.start_time && curr_time <= ns.start_time + ns.duration;
+            if inside {
+                next_ids.push(ns.id.clone());
+                next_records.push((ns.id.clone(), ns.kind.clone(), ns.payload.clone()));
+                if !self.active_state_ids.iter().any(|id| id == &ns.id) {
+                    out_states.push(FiredNotifyStateEvent {
+                        notify_id: ns.id.clone(),
+                        kind: ns.kind.clone(),
+                        began: true,
+                        payload: ns.payload.clone(),
+                    });
+                }
             }
         }
+        for (old_id, old_kind, old_payload) in &self.active_state_records {
+            if !next_ids.iter().any(|id| id == old_id) {
+                out_states.push(FiredNotifyStateEvent {
+                    notify_id: old_id.clone(),
+                    kind: old_kind.clone(),
+                    began: false,
+                    payload: old_payload.clone(),
+                });
+            }
+        }
+        self.active_state_ids = next_ids;
+        self.active_state_records = next_records;
     }
 }

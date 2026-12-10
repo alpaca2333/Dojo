@@ -18,6 +18,7 @@ export type AnimBlueprintNodeType =
   | 'foot_lock'
   | 'ground_foot_ik'
   | 'leg_ik_solver'
+  | 'bone_dynamics'
   | 'output_pose';
 
 export type AnimStateConditionVar =
@@ -153,6 +154,36 @@ export interface LegIKSolverNodeParams {
   weight: number;
 }
 
+export interface BoneDynamicsNodeParams {
+  rootBones: string[];
+  damping: number;
+  stiffness: number;
+  worldDamping: number;
+  gravity: [number, number, number];
+  windScale: number;
+  limitAngleDeg: number;
+  radius: number;
+  dummyBoneLength: number;
+  weight: number;
+  useBodyColliders: boolean;
+  linkAdjacentChains?: boolean;
+}
+
+export const DEFAULT_BONE_DYNAMICS_PARAMS: BoneDynamicsNodeParams = {
+  rootBones: [],
+  damping: 0.15,
+  stiffness: 0.12,
+  worldDamping: 0.25,
+  gravity: [0, -9.81, 0],
+  windScale: 1.0,
+  limitAngleDeg: 45,
+  radius: 0.025,
+  dummyBoneLength: 0.12,
+  weight: 1.0,
+  useBodyColliders: true,
+  linkAdjacentChains: false,
+};
+
 export interface OutputPoseNodeParams {
   // Sink node has no parameters
   readonly _sink?: true;
@@ -168,6 +199,7 @@ export interface AnimBlueprintNodeParamsMap {
   foot_lock: FootLockNodeParams;
   ground_foot_ik: GroundFootIKNodeParams;
   leg_ik_solver: LegIKSolverNodeParams;
+  bone_dynamics: BoneDynamicsNodeParams;
   output_pose: OutputPoseNodeParams;
 }
 
@@ -418,6 +450,23 @@ export const ANIM_NODE_TYPE_CATALOG: Record<
     outputs: [{ name: 'pose', label: 'Component Pose', space: 'component' }],
     createDefaultParams: (): LegIKSolverNodeParams => ({
       ...DEFAULT_LEG_IK_SOLVER_PARAMS,
+    }),
+  },
+  bone_dynamics: {
+    type: 'bone_dynamics',
+    title: 'Bone Dynamics',
+    shortTag: 'DYN',
+    category: 'ik',
+    phase: 'post_physics',
+    space: 'component',
+    description:
+      'KawaiiPhysics-style Verlet bone-chain dynamics for hair, ribbons, and ponytails with body collision & WindZone support.',
+    inputs: [{ name: 'pose', label: 'Component Pose', space: 'component' }],
+    outputs: [{ name: 'pose', label: 'Component Pose', space: 'component' }],
+    createDefaultParams: (): BoneDynamicsNodeParams => ({
+      ...DEFAULT_BONE_DYNAMICS_PARAMS,
+      rootBones: [...DEFAULT_BONE_DYNAMICS_PARAMS.rootBones],
+      gravity: [...DEFAULT_BONE_DYNAMICS_PARAMS.gravity] as [number, number, number],
     }),
   },
   output_pose: {

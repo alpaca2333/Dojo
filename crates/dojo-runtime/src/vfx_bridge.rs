@@ -1618,6 +1618,16 @@ fn allocate_lightning_flare_mesh(total_quads: usize) -> Mesh {
     mesh
 }
 
+pub struct ScriptedPieVfxEntry {
+    pub vfx_id: u32,
+    pub parent_entity_id: Option<String>,
+    pub bone_name: Option<String>,
+    pub offset: GlamVec3,
+    pub base_rotation: glam::Quat,
+    pub auto_destroy: bool,
+    pub player: SceneVfxPlayerEntry,
+}
+
 /// Runtime VFX orchestration state: manages `AnimNotifyVfxBridge`, 3D `vfxPlayer` pools,
 /// and 3D `lightningVfx` plasma bolts across Edit and PIE worlds.
 #[derive(Resource, Default)]
@@ -1627,6 +1637,7 @@ pub struct VfxRenderSystemState {
     pub edit_lightnings: Vec<SceneLightningEntry>,
     pub pie_players: Vec<SceneVfxPlayerEntry>,
     pub pie_lightnings: Vec<SceneLightningEntry>,
+    pub pie_script_vfx: Vec<ScriptedPieVfxEntry>,
     pending_despawn_roots: Vec<Entity>,
 }
 
@@ -1684,7 +1695,123 @@ impl VfxRenderSystemState {
                 self.pending_despawn_roots.push(vis.root);
             }
         }
+        for s in self.pie_script_vfx.drain(..) {
+            if let Some(vis) = s.player.visuals {
+                self.pending_despawn_roots.push(vis.root);
+            }
+        }
         self.bridge.active_instances.clear();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_pie_script_vfx(
+        &mut self,
+        vfx_id: u32,
+        asset_path: &str,
+        position: [f32; 3],
+        rotation_deg: [f32; 3],
+        scale: f32,
+        intensity: f32,
+        looping: Option<bool>,
+        playback_speed: f32,
+        seed: u32,
+        auto_destroy: bool,
+        parent_entity_id: Option<String>,
+        bone_name: Option<String>,
+        offset: [f32; 3],
+        params: Option<Value>,
+    ) {
+        let norm_path = norm_vfx_path(asset_path);
+        let (mut doc, using_fallback) = match self.bridge.get_vfx_doc(&norm_path) {
+            Some(d) => (d.clone(), false),
+            None => (fallback_procedural_vfx_doc(&norm_path), true),
+        };
+        if let Some(lp) = looping {
+            doc.looping = lp;
+        }
+        doc.playback_speed = playback_speed.max(0.0);
+
+        let mut sim = VfxInstanceSim::new(doc, seed);
+        sim.origin = GlamVec3::new(position[0], position[1], position[2]);
+        let rot = Quat::from_euler(
+            EulerRot::XYZ,
+            rotation_deg[0].to_radians(),
+            rotation_deg[1].to_radians(),
+            rotation_deg[2].to_radians(),
+        );
+        let base_rotation = glam::Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w);
+        sim.rotation = base_rotation;
+        sim.scale = scale.max(0.05);
+        sim.intensity = intensity.max(0.0);
+        if let Some(Value::Object(map)) = params {
+            for (k, v) in map {
+                sim.set_param_override(&k, v);
+            }
+        }
+
+        // Replace existing entry with same vfx_id if any
+        self.stop_pie_script_vfx(vfx_id, false);
+
+        self.pie_script_vfx.push(ScriptedPieVfxEntry {
+            vfx_id,
+            parent_entity_id,
+            bone_name,
+            offset: GlamVec3::new(offset[0], offset[1], offset[2]),
+            base_rotation,
+            auto_destroy,
+            player: SceneVfxPlayerEntry {
+                entity_id: format!("script_vfx:{vfx_id}"),
+                entity: Entity::PLACEHOLDER,
+                vfx_path: norm_path,
+                accent_color: String::new(),
+                using_fallback_doc: using_fallback,
+                sim,
+                preview_in_edit: false,
+                auto_play: true,
+                render_layer: LAYER_PIE_WORLD,
+                visuals: None,
+            },
+        });
+    }
+
+    pub fn update_pie_script_vfx(
+        &mut self,
+        vfx_id: u32,
+        position: Option<[f32; 3]>,
+        scale: Option<f32>,
+        intensity: Option<f32>,
+    ) {
+        if let Some(entry) = self
+            .pie_script_vfx
+            .iter_mut()
+            .find(|e| e.vfx_id == vfx_id)
+        {
+            if let Some(p) = position {
+                entry.player.sim.origin = GlamVec3::new(p[0], p[1], p[2]);
+            }
+            if let Some(s) = scale {
+                entry.player.sim.scale = s.max(0.05);
+            }
+            if let Some(i) = intensity {
+                entry.player.sim.intensity = i.max(0.0);
+            }
+        }
+    }
+
+    pub fn stop_pie_script_vfx(&mut self, vfx_id: u32, graceful: bool) {
+        if let Some(idx) = self.pie_script_vfx.iter().position(|e| e.vfx_id == vfx_id) {
+            if graceful {
+                let entry = &mut self.pie_script_vfx[idx];
+                entry.player.sim.doc.looping = false;
+                entry.player.sim.emission_stopped = true;
+                entry.auto_destroy = true;
+            } else {
+                let removed = self.pie_script_vfx.swap_remove(idx);
+                if let Some(vis) = removed.player.visuals {
+                    self.pending_despawn_roots.push(vis.root);
+                }
+            }
+        }
     }
 
     pub fn rebuild_world_vfx(
@@ -2207,6 +2334,23 @@ pub(crate) fn sync_player_visuals(
         let Some(lstate) = sim.layers.get(li) else {
             continue;
         };
+        let is_local = sim
+            .doc
+            .layers
+            .get(li)
+            .and_then(|l| l.space.as_deref())
+            == Some("local");
+        let inv_sim_scale = 1.0 / sim.scale.max(1e-4);
+        let eff_cam_pos = if is_local {
+            sim_rot.inverse() * (cam_pos - sim_origin) * inv_sim_scale
+        } else {
+            cam_pos
+        };
+        let eff_cam_rot = if is_local {
+            sim_rot.inverse() * cam_rot
+        } else {
+            cam_rot
+        };
 
         match lvis {
             LayerVisualKind::BillboardBatch {
@@ -2251,8 +2395,8 @@ pub(crate) fn sync_player_visuals(
                 if needs_sort {
                     sort_scratch.clear();
                     for i in 0..count {
-                        let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
-                        sort_scratch.push((pos.distance_squared(cam_pos), i));
+                        let pos = particle_position(pool, i, parsed_mat.camera_offset, eff_cam_pos);
+                        sort_scratch.push((pos.distance_squared(eff_cam_pos), i));
                     }
                     // Back-to-front draw order for alpha/premul/multiply blending
                     sort_scratch.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
@@ -2264,8 +2408,8 @@ pub(crate) fn sync_player_visuals(
                     } else {
                         slot
                     };
-                    let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
-                    let rel_pos = pos - sim_origin;
+                    let pos = particle_position(pool, i, parsed_mat.camera_offset, eff_cam_pos);
+                    let rel_pos = if is_local { pos } else { pos - sim_origin };
                     let sz = pool.size[i].max(0.004);
                     let tr = if render_mode == "horizontalBillboard" {
                         Transform {
@@ -2277,7 +2421,7 @@ pub(crate) fn sync_player_visuals(
                     } else if render_mode == "stretchedBillboard" {
                         let vel = Vec3::new(pool.vel_x[i], pool.vel_y[i], pool.vel_z[i]);
                         let spd = vel.length();
-                        let to_cam = (cam_pos - pos).normalize_or_zero();
+                        let to_cam = (eff_cam_pos - pos).normalize_or_zero();
                         let rot = if spd > 0.05 {
                             let axis_y = vel / spd;
                             let axis_x = axis_y.cross(to_cam).normalize_or_zero();
@@ -2285,10 +2429,10 @@ pub(crate) fn sync_player_visuals(
                             if axis_x.length_squared() > 0.01 {
                                 Quat::from_mat3(&Mat3::from_cols(axis_x, axis_y, axis_z))
                             } else {
-                                cam_rot
+                                eff_cam_rot
                             }
                         } else {
-                            cam_rot
+                            eff_cam_rot
                         };
                         let stretch_y =
                             sz * (*length_scale + spd * *velocity_scale * 10.0).max(1.0);
@@ -2298,16 +2442,25 @@ pub(crate) fn sync_player_visuals(
                             scale: Vec3::new(sz, stretch_y.max(sz), sz),
                         }
                     } else {
-                        facing_billboard(rel_pos, sz, pool.rot[i], cam_rot)
+                        facing_billboard(rel_pos, sz, pool.rot[i], eff_cam_rot)
                     };
                     let uniform =
                         particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
                     writer.write(slot, tr, &uniform);
                 }
                 let next_bounds = writer.bounds();
+                let batch_xform = if is_local {
+                    Transform {
+                        translation: sim_origin,
+                        rotation: sim_rot,
+                        scale: Vec3::splat(sim.scale.max(0.05)),
+                    }
+                } else {
+                    Transform::from_translation(sim_origin)
+                };
                 set_vfx_xform_vis_diff(
                     *entity,
-                    Transform::from_translation(sim_origin),
+                    batch_xform,
                     Visibility::Inherited,
                     visual_xforms,
                     commands,
@@ -2359,11 +2512,22 @@ pub(crate) fn sync_player_visuals(
                 if needs_sort {
                     sort_scratch.clear();
                     for i in 0..count {
-                        let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
-                        sort_scratch.push((pos.distance_squared(cam_pos), i));
+                        let pos = particle_position(pool, i, parsed_mat.camera_offset, eff_cam_pos);
+                        sort_scratch.push((pos.distance_squared(eff_cam_pos), i));
                     }
                     sort_scratch.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
                 }
+                let layer_rot = Quat::from_xyzw(
+                    lstate.eval_rot.x,
+                    lstate.eval_rot.y,
+                    lstate.eval_rot.z,
+                    lstate.eval_rot.w,
+                );
+                let layer_scale = Vec3::new(
+                    lstate.eval_scale.x,
+                    lstate.eval_scale.y,
+                    lstate.eval_scale.z,
+                );
                 let mut writer = MeshBatchWriter::new(mesh.into_inner(), template, count);
                 for slot in 0..count {
                     let i = if needs_sort {
@@ -2371,23 +2535,33 @@ pub(crate) fn sync_player_visuals(
                     } else {
                         slot
                     };
-                    let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
-                    let rel_pos = pos - sim_origin;
+                    let pos = particle_position(pool, i, parsed_mat.camera_offset, eff_cam_pos);
+                    let rel_pos = if is_local { pos } else { pos - sim_origin };
                     let sz = pool.size[i].max(0.004);
                     let q = pool.orientation[i];
+                    let part_rot = Quat::from_xyzw(q.x, q.y, q.z, q.w);
                     let tr = Transform {
                         translation: rel_pos,
-                        rotation: Quat::from_xyzw(q.x, q.y, q.z, q.w),
-                        scale: Vec3::splat(sz),
+                        rotation: part_rot * layer_rot,
+                        scale: Vec3::splat(sz) * layer_scale,
                     };
                     let uniform =
                         particle_uniform(parsed_mat, common, sim, pool, i, &mut dummy_rng);
                     writer.write(slot, tr, &uniform);
                 }
                 let next_bounds = writer.bounds();
+                let batch_xform = if is_local {
+                    Transform {
+                        translation: sim_origin,
+                        rotation: sim_rot,
+                        scale: Vec3::splat(sim.scale.max(0.05)),
+                    }
+                } else {
+                    Transform::from_translation(sim_origin)
+                };
                 set_vfx_xform_vis_diff(
                     *entity,
-                    Transform::from_translation(sim_origin),
+                    batch_xform,
                     Visibility::Inherited,
                     visual_xforms,
                     commands,
@@ -2452,14 +2626,31 @@ pub(crate) fn sync_player_visuals(
                         set_vfx_vis_diff(slot.entity, Visibility::Hidden, visual_xforms, commands);
                         continue;
                     }
-                    let pos = particle_position(pool, i, parsed_mat.camera_offset, cam_pos);
-                    let sz = pool.size[i].max(0.004);
+                    let pos_raw = particle_position(pool, i, parsed_mat.camera_offset, eff_cam_pos);
+                    let pos = if is_local {
+                        sim_origin + sim_rot * (pos_raw * sim.scale.max(0.05))
+                    } else {
+                        pos_raw
+                    };
+                    let sz = pool.size[i].max(0.004) * if is_local { sim.scale.max(0.05) } else { 1.0 };
                     let tr = if render_mode == "mesh" {
                         let q = pool.orientation[i];
+                        let part_rot = Quat::from_xyzw(q.x, q.y, q.z, q.w);
+                        let layer_rot = Quat::from_xyzw(
+                            lstate.eval_rot.x,
+                            lstate.eval_rot.y,
+                            lstate.eval_rot.z,
+                            lstate.eval_rot.w,
+                        );
+                        let layer_scale = Vec3::new(
+                            lstate.eval_scale.x,
+                            lstate.eval_scale.y,
+                            lstate.eval_scale.z,
+                        );
                         Transform {
                             translation: pos,
-                            rotation: Quat::from_xyzw(q.x, q.y, q.z, q.w),
-                            scale: Vec3::splat(sz),
+                            rotation: (if is_local { sim_rot } else { Quat::IDENTITY }) * part_rot * layer_rot,
+                            scale: Vec3::splat(sz) * layer_scale,
                         }
                     } else if render_mode == "horizontalBillboard" {
                         Transform {
@@ -3089,6 +3280,86 @@ pub fn step_vfx_render_system(
                 );
                 active_instances += 1;
                 active_particles += entry.sim.total_alive_particles();
+            }
+            if !vfx_state.pie_script_vfx.is_empty() {
+                let pie_ref = pie_slot.active.as_ref();
+                let mut i = 0;
+                while i < vfx_state.pie_script_vfx.len() {
+                    let remove_now = {
+                        let entry = &mut vfx_state.pie_script_vfx[i];
+                        if let (Some(pie), Some(ref pid)) = (pie_ref, &entry.parent_entity_id) {
+                            let mut attached_pos = None;
+                            let mut attached_rot: Option<glam::Quat> = None;
+                            if let (Some(ref bone_name), Some(ref anim), Some(ref cc)) =
+                                (&entry.bone_name, &pie.player_anim, &pie.player_cc)
+                            {
+                                if pie.player_entity_id.as_deref() == Some(pid.as_str()) {
+                                    let cq = glam::Quat::from_xyzw(
+                                        cc.quaternion.x,
+                                        cc.quaternion.y,
+                                        cc.quaternion.z,
+                                        cc.quaternion.w,
+                                    );
+                                    attached_rot = Some(cq);
+                                    attached_pos = anim
+                                        .bone_world_position(bone_name, cc.position, cc.quaternion)
+                                        .map(|p| {
+                                            GlamVec3::new(p.x, p.y, p.z) + cq * entry.offset
+                                        });
+                                }
+                            }
+                            if attached_pos.is_none() {
+                                if let Some(&ent) = pie.entity_map.get(pid) {
+                                    if let Ok(gtr) = globals.get(ent) {
+                                        let (_, rot, p) = gtr.to_scale_rotation_translation();
+                                        let gq = glam::Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w);
+                                        attached_rot = Some(gq);
+                                        attached_pos = Some(
+                                            GlamVec3::new(p.x, p.y, p.z) + gq * entry.offset,
+                                        );
+                                    }
+                                }
+                            }
+                            if let Some(pos) = attached_pos {
+                                entry.player.sim.origin = pos;
+                            }
+                            if let Some(parent_rot) = attached_rot {
+                                entry.player.sim.rotation = parent_rot * entry.base_rotation;
+                            }
+                        }
+                        entry.player.sim.step(dt);
+                        sync_player_visuals(
+                            &mut entry.player,
+                            dt,
+                            false,
+                            cam_pos,
+                            cam_rot,
+                            &mut commands,
+                            &mut assets.builtins,
+                            &mut assets.meshes,
+                            &mut assets.images,
+                            &mut assets.vfx_mats,
+                            &mut point_lights,
+                            &mut visual_xforms,
+                            &mut aabbs,
+                        );
+                        active_instances += 1;
+                        active_particles += entry.player.sim.total_alive_particles();
+                        entry.auto_destroy
+                            && !entry.player.sim.doc.looping
+                            && (entry.player.sim.emission_stopped
+                                || entry.player.sim.time >= entry.player.sim.doc.duration)
+                            && entry.player.sim.total_alive_particles() == 0
+                    };
+                    if remove_now {
+                        let removed = vfx_state.pie_script_vfx.swap_remove(i);
+                        if let Some(vis) = removed.player.visuals {
+                            vfx_state.pending_despawn_roots.push(vis.root);
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
             }
             for bolt in &mut vfx_state.pie_lightnings {
                 bolt.phase += dt;

@@ -56,6 +56,8 @@ pub(crate) struct PhysicsBodyAsset(pub PhysicsAsset);
 pub(crate) struct ClothModelMeta {
     #[dependency]
     cloth: Option<Handle<ClothAsset>>,
+    #[dependency]
+    physics: Option<Handle<PhysicsBodyAsset>>,
 }
 #[derive(Default, TypePath)]
 pub(crate) struct ClothAssetLoader;
@@ -120,6 +122,11 @@ impl AssetLoader for ClothMetaLoader {
         Ok(ClothModelMeta {
             cloth: meta
                 .get("clothAsset")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+                .map(|p| ctx.load(p.to_owned())),
+            physics: meta
+                .get("physicsAsset")
                 .and_then(|v| v.as_str())
                 .filter(|v| !v.is_empty())
                 .map(|p| ctx.load(p.to_owned())),
@@ -195,12 +202,54 @@ impl ClothPreviewOverrides {
 }
 
 #[derive(Component)]
-struct ClothModelSource {
+pub(crate) struct ClothModelSource {
     meta: Handle<ClothModelMeta>,
     owner: Option<String>,
     pie: bool,
     revision: u64,
     ready: bool,
+}
+
+/// Resolves the `.dphysics.json` body collider asset attached to a PIE actor (if any).
+pub(crate) fn find_pie_physics_asset<'a>(
+    root: Entity,
+    models: &Query<&ClothModelSource>,
+    children_q: &Query<&Children>,
+    metas: &Assets<ClothModelMeta>,
+    cloths: &Assets<ClothAsset>,
+    physics: &'a Assets<PhysicsBodyAsset>,
+) -> Option<&'a PhysicsAsset> {
+    let mut stack = [root; 16];
+    let mut sp = 1usize;
+    while sp > 0 {
+        sp -= 1;
+        let e = stack[sp];
+        if let Ok(src) = models.get(e) {
+            if let Some(meta) = metas.get(&src.meta) {
+                if let Some(phys_h) = meta.physics.as_ref() {
+                    if let Some(phys) = physics.get(phys_h) {
+                        return Some(&phys.0);
+                    }
+                }
+                if let Some(cloth_h) = meta.cloth.as_ref() {
+                    if let Some(cloth) = cloths.get(cloth_h) {
+                        if let Some(phys) = physics.get(&cloth.physics) {
+                            return Some(&phys.0);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(children) = children_q.get(e) {
+            for child in children.iter() {
+                if sp < stack.len() {
+                    stack[sp] = child;
+                    sp += 1;
+                }
+            }
+        }
+    }
+    None
 }
 struct ColliderBinding {
     joint: Entity,

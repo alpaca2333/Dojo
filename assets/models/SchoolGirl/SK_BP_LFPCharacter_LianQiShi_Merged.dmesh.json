@@ -81,5 +81,5 @@
       ]
     }
   ],
-  "clothAsset": "cloth/SchoolGirl_Skirt.dcloth.json"
+  "physicsAsset": "physics/SchoolGirl_Body.dphysics.json"
 }

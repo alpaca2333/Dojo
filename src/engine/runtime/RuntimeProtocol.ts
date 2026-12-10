@@ -186,6 +186,20 @@ export interface PhysicsQueryResponse {
   hits: PhysicsQueryHitDoc[];
 }
 
+export interface PieActionSegmentDoc {
+  startTime: number;
+  endTime: number;
+  playRate?: number;
+}
+
+export interface PiePlayerActionStatus {
+  actionId: number;
+  time: number;
+  duration: number;
+  active: boolean;
+  finished: boolean;
+}
+
 export interface PieScriptStep {
   type: 'PieScriptStep';
   runId: number;
@@ -197,6 +211,10 @@ export interface PieScriptStep {
   keysPressedMask: number;
   player: PieScriptTransform | null;
   triggers: { entered: boolean; triggerEntityId: string; otherEntityId: string }[];
+  aimWorldPos?: Vec3Tuple | null;
+  cameraYaw?: number;
+  actionState?: PiePlayerActionStatus | null;
+  dynamicEntities?: PieScriptTransform[];
 }
 
 export interface MotionMatchingProgressEvent {
@@ -221,6 +239,74 @@ export type RuntimeCommand =
   | { type: 'PieScriptsReady'; runId: number }
   | { type: 'ApplyPieScriptTransforms'; runId: number; transforms: PieScriptTransform[] }
   | { type: 'ApplyPieScriptEnabled'; runId: number; changes: PieScriptEnabledChange[] }
+  | {
+      type: 'PlayPiePlayerAction';
+      runId: number;
+      actionId: number;
+      clipPath: string;
+      playRate?: number;
+      blendIn?: number;
+      blendOut?: number;
+      useRootMotion?: boolean;
+      lockMovement?: boolean;
+      targetYawRad?: number | null;
+      turnSpeedDeg?: number;
+      segments?: PieActionSegmentDoc[];
+      maxDuration?: number;
+    }
+  | {
+      type: 'StartPiePlayerCustomMove';
+      runId: number;
+      distance: number;
+      duration: number;
+      yawRad?: number | null;
+      useEaseOutCurve?: boolean;
+    }
+  | { type: 'StopPiePlayerAction'; runId: number; actionId?: number | null; blendOut?: number }
+  | { type: 'SetPiePlayerActionRate'; runId: number; actionId: number; playRate: number }
+  | { type: 'SetPieSpaceJumpEnabled'; runId: number; enabled: boolean }
+  | { type: 'ApplyPieEntityImpulse'; runId: number; entityId: string; displacement: Vec3Tuple; duration: number }
+  | {
+      type: 'SpawnPieVfx';
+      runId: number;
+      vfxId: number;
+      assetPath: string;
+      position: Vec3Tuple;
+      rotationDeg?: Vec3Tuple;
+      scale?: number;
+      intensity?: number;
+      looping?: boolean;
+      playbackSpeed?: number;
+      seed?: number;
+      autoDestroy?: boolean;
+      parentEntityId?: string | null;
+      boneName?: string | null;
+      offset?: Vec3Tuple;
+      params?: Record<string, unknown>;
+    }
+  | {
+      type: 'UpdatePieVfx';
+      runId: number;
+      vfxId: number;
+      position?: Vec3Tuple;
+      scale?: number;
+      intensity?: number;
+    }
+  | { type: 'StopPieVfx'; runId: number; vfxId: number; graceful?: boolean }
+  | {
+      type: 'SpawnPieDynamicSphere';
+      runId: number;
+      entityId: string;
+      position: Vec3Tuple;
+      velocity: Vec3Tuple;
+      radius?: number;
+      angularDamping?: number;
+      linearDamping?: number;
+      gravityScale?: number;
+      color?: string;
+      visible?: boolean;
+    }
+  | { type: 'DestroyPieDynamicEntity'; runId: number; entityId: string }
   | { type: 'SetPaused'; paused: boolean }
   | { type: 'SetTimeScale'; scale: number }
   | { type: 'SelectEntity'; sessionId: string; entityId: string | null }

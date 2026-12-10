@@ -23,15 +23,15 @@ use bevy::{
     transform::TransformSystems,
 };
 use dojo_physics::{
-    BodyKind, CharacterController, CharacterControllerConfig, PhysicsWorld, RootMotionDelta,
-    TriggerEventKind, TriggerOverlapEvent,
+    BodyKind, CharacterController, CharacterControllerConfig, ColliderShapeKind,
+    EntityPhysicsParams, PhysicsWorld, RootMotionDelta, TriggerEventKind, TriggerOverlapEvent,
 };
 use dojo_render::{
     apply_world_fog_to_camera, begin_gizmo_drag_session, doc_from_transform, evaluate_gizmo_drag,
     hit_test_gizmo as render_hit_test_gizmo, pick_entities_along_ray_in_domain, spawn_dojo_camera,
-    spawn_dojo_overlay_camera, spawn_resolved_scene, srgb_to_aces_pre_exposed_color,
-    transform_from_doc, DojoEntityMarker,
-    DojoOrbitCamera, DojoRenderPlugin, GizmoState, LfpStyleGlobalSettings, LfpStyleMaterial,
+    spawn_dojo_camera_with_projection, spawn_dojo_overlay_camera, spawn_resolved_scene,
+    srgb_to_aces_pre_exposed_color, transform_from_doc, DojoEntityMarker, DojoOrbitCamera,
+    DojoRenderPlugin, GizmoState, KeepStandardMaterial, LfpStyleGlobalSettings, LfpStyleMaterial,
     ModelAssetCache, ModelMeshMeta, ModelMeshReady, ProceduralSkyMaterial, SelectionOutline,
 };
 use dojo_render::{
@@ -63,7 +63,7 @@ use dojo_script_abi::{
 };
 use pie_debug::MotionTrail;
 pub use player_anim::{
-    extract_scene_motion_source, step_motion_bank_build_system, MotionAssetBank,
+    extract_scene_motion_source, step_motion_bank_build_system, AnimVfxCommand, MotionAssetBank,
     MotionAssetBytesLoader, MotionLoadJobs, PlayerAnimStepResult, PlayerAnimTelemetry,
     PlayerControlInput, PlayerMotionMatchingRuntime, DEFAULT_LOCOMOTION_CLIPS,
     DEFAULT_LOCOMOTION_SCHEMA, DEFAULT_MOTION_CHOOSER_PATH,
@@ -238,6 +238,12 @@ struct BrowserPieScripts {
     ready: bool,
 }
 
+pub struct PieTimedImpulse {
+    pub entity_id: String,
+    pub vel: Vec3,
+    pub remaining: f32,
+}
+
 /// Strictly ephemeral PIE state container: created fresh on EnterPlayMode, dropped on ExitPlayMode.
 /// Zero mutable simulation state is allowed outside this container.
 pub struct PieRuntimeState {
@@ -254,6 +260,9 @@ pub struct PieRuntimeState {
     pub script_vm: Option<Mutex<Box<dyn ScriptVm>>>,
     browser_scripts: Option<BrowserPieScripts>,
     pub trigger_events_scratch: Vec<TriggerOverlapEvent>,
+    pub space_jump_enabled: bool,
+    pub dynamic_entities: Vec<String>,
+    pub active_impulses: Vec<PieTimedImpulse>,
     pub elapsed_time: f32,
     pub paused: bool,
     pub time_scale: f32,
@@ -1033,22 +1042,33 @@ fn process_runtime_commands(
                     }
                 }
                 let bg_rgb = parse_hex_color_srgb(&ws.background_color, [0.72, 0.82, 0.92]);
-                let mut pie_orbit = DojoOrbitCamera {
+                let follow = resolve_pie_follow_camera(
+                    &resolved.entities,
+                    player_entity_id.as_deref(),
+                );
+                let pie_orbit = DojoOrbitCamera {
                     target: player_cc.as_ref().map_or(Vec3::ZERO, |cc| cc.position)
                         + PIE_CAMERA_PIVOT_OFFSET,
                     yaw: std::f32::consts::PI,
-                    pitch: 0.32,
-                    distance: 4.8,
+                    pitch: follow.pitch,
+                    distance: follow.distance,
+                    min_distance: follow.min_distance,
+                    max_distance: follow.max_distance,
                     accept_native_input: assets.config.accept_native_camera_input,
-                    ..default()
+                    lock_pitch: true,
                 };
-                pie_orbit.min_distance = 1.8;
-                let pie_cam = spawn_dojo_camera(
+                let pie_cam = spawn_dojo_camera_with_projection(
                     &mut commands,
                     pie_orbit,
                     RenderLayers::from_layers(&[LAYER_PIE_WORLD, LAYER_PIE_OVERLAY]),
                     srgb_to_aces_pre_exposed_color(bg_rgb),
                     true,
+                    PerspectiveProjection {
+                        fov: follow.fov_deg.to_radians(),
+                        near: 0.1,
+                        far: 500.0,
+                        ..default()
+                    },
                 );
                 apply_world_fog_to_camera(&mut commands, pie_cam, &ws);
 
@@ -1105,6 +1125,9 @@ fn process_runtime_commands(
                     script_vm,
                     browser_scripts,
                     trigger_events_scratch: Vec::with_capacity(16),
+                    space_jump_enabled: true,
+                    dynamic_entities: Vec::new(),
+                    active_impulses: Vec::new(),
                     elapsed_time: 0.0,
                     paused: false,
                     time_scale: 1.0,
@@ -1221,6 +1244,324 @@ fn process_runtime_commands(
                 for change in changes {
                     apply_pie_entity_enabled(pie, &change.entity_id, change.enabled, &mut commands);
                 }
+            }
+            RuntimeCommand::PlayPiePlayerAction {
+                run_id,
+                action_id,
+                clip_path,
+                play_rate,
+                blend_in,
+                blend_out,
+                use_root_motion,
+                lock_movement,
+                target_yaw_rad,
+                turn_speed_deg,
+                segments,
+                max_duration,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Some(ref mut anim) = pie.player_anim {
+                    anim.play_action(
+                        action_id,
+                        clip_path,
+                        play_rate,
+                        blend_in,
+                        blend_out,
+                        use_root_motion,
+                        lock_movement,
+                        target_yaw_rad,
+                        turn_speed_deg,
+                        segments,
+                        max_duration,
+                    );
+                }
+            }
+            RuntimeCommand::StartPiePlayerCustomMove {
+                run_id,
+                distance,
+                duration,
+                yaw_rad,
+                use_ease_out_curve,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Some(ref mut anim) = pie.player_anim {
+                    anim.start_custom_move(distance, duration, yaw_rad, use_ease_out_curve);
+                }
+            }
+            RuntimeCommand::StopPiePlayerAction {
+                run_id,
+                action_id,
+                blend_out,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Some(ref mut anim) = pie.player_anim {
+                    anim.stop_action(action_id, blend_out);
+                }
+            }
+            RuntimeCommand::SetPiePlayerActionRate {
+                run_id,
+                action_id,
+                play_rate,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Some(ref mut anim) = pie.player_anim {
+                    anim.set_action_rate(action_id, play_rate);
+                }
+            }
+            RuntimeCommand::SetPieSpaceJumpEnabled { run_id, enabled } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                pie.space_jump_enabled = enabled;
+            }
+            RuntimeCommand::ApplyPieEntityImpulse {
+                run_id,
+                entity_id,
+                displacement,
+                duration,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                let disp = Vec3::from_array(displacement);
+                if duration <= 1e-4 {
+                    if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                        if let Ok(mut tr) = transforms.get_mut(ent) {
+                            tr.translation += disp;
+                            if let Ok(mut phys) = pie.physics.write() {
+                                phys.set_kinematic_target(&entity_id, tr.translation, tr.rotation);
+                            }
+                        }
+                    }
+                } else {
+                    let vel = disp / duration;
+                    if let Some(existing) = pie
+                        .active_impulses
+                        .iter_mut()
+                        .find(|imp| imp.entity_id == entity_id)
+                    {
+                        existing.vel = vel;
+                        existing.remaining = duration;
+                    } else {
+                        pie.active_impulses.push(PieTimedImpulse {
+                            entity_id,
+                            vel,
+                            remaining: duration,
+                        });
+                    }
+                }
+            }
+            RuntimeCommand::SpawnPieVfx {
+                run_id,
+                vfx_id,
+                asset_path,
+                position,
+                rotation_deg,
+                scale,
+                intensity,
+                looping,
+                playback_speed,
+                seed,
+                auto_destroy,
+                parent_entity_id,
+                bone_name,
+                offset,
+                params,
+            } => {
+                let Some(_) = pie_slot.active.as_ref().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                assets.vfx_state.spawn_pie_script_vfx(
+                    vfx_id,
+                    &asset_path,
+                    position,
+                    rotation_deg,
+                    scale,
+                    intensity,
+                    looping,
+                    playback_speed,
+                    seed,
+                    auto_destroy,
+                    parent_entity_id,
+                    bone_name,
+                    offset,
+                    params,
+                );
+            }
+            RuntimeCommand::UpdatePieVfx {
+                run_id,
+                vfx_id,
+                position,
+                scale,
+                intensity,
+            } => {
+                let Some(_) = pie_slot.active.as_ref().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                assets
+                    .vfx_state
+                    .update_pie_script_vfx(vfx_id, position, scale, intensity);
+            }
+            RuntimeCommand::StopPieVfx {
+                run_id,
+                vfx_id,
+                graceful,
+            } => {
+                let Some(_) = pie_slot.active.as_ref().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                assets.vfx_state.stop_pie_script_vfx(vfx_id, graceful);
+            }
+            RuntimeCommand::SpawnPieDynamicSphere {
+                run_id,
+                entity_id,
+                position,
+                velocity,
+                radius,
+                angular_damping,
+                linear_damping,
+                gravity_scale,
+                color,
+                visible,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Some(old_ent) = pie.entity_map.remove(&entity_id) {
+                    commands.entity(old_ent).despawn();
+                }
+                let r = radius.max(0.05);
+                let pos = Vec3::from_array(position);
+                let vel = Vec3::from_array(velocity);
+                if let Ok(mut phys) = pie.physics.write() {
+                    phys.create_entity_physics(EntityPhysicsParams {
+                        entity_id: entity_id.clone(),
+                        body_type: BodyKind::Dynamic,
+                        position: pos,
+                        quaternion: Quat::IDENTITY,
+                        shape: ColliderShapeKind::Sphere,
+                        size: [r * 2.0, r * 2.0, r * 2.0],
+                        radius: r,
+                        height: r * 2.0,
+                        offset: [0.0, 0.0, 0.0],
+                        friction: 0.6,
+                        restitution: 0.2,
+                        mass: Some(1.0),
+                        linear_damping: Some(linear_damping.max(0.0)),
+                        angular_damping: Some(angular_damping.max(0.0)),
+                        gravity_scale: Some(gravity_scale),
+                        lock_rotations: false,
+                        is_trigger: false,
+                        world_only_collision: true,
+                    });
+                    phys.set_linear_velocity(&entity_id, vel);
+                    phys.flush_query_pipeline();
+                }
+                let rgb = color
+                    .as_deref()
+                    .map(|c| parse_hex_color_srgb(c, [0.35, 0.05, 0.8]))
+                    .unwrap_or([0.35, 0.05, 0.8]);
+                let mut mat = StandardMaterial {
+                    base_color: Color::srgb(rgb[0], rgb[1], rgb[2]),
+                    emissive: LinearRgba::new(rgb[0] * 1.4, rgb[1] * 1.4, rgb[2] * 1.8, 1.0),
+                    perceptual_roughness: 0.4,
+                    ..default()
+                };
+                if !visible {
+                    mat.base_color.set_alpha(0.0);
+                }
+                let mesh_h = assets.meshes.add(Sphere::new(r));
+                let mat_h = assets.std_mats.add(mat);
+                let domain_id = format!("pie:{}", pie.session_id);
+                let ent = commands
+                    .spawn((
+                        Name::new(entity_id.clone()),
+                        DojoEntityMarker {
+                            entity_id: entity_id.clone(),
+                            domain_id,
+                        },
+                        Mesh3d(mesh_h),
+                        MeshMaterial3d(mat_h),
+                        KeepStandardMaterial,
+                        Transform::from_translation(pos),
+                        if visible {
+                            Visibility::Visible
+                        } else {
+                            Visibility::Hidden
+                        },
+                        RenderLayers::layer(LAYER_PIE_WORLD),
+                    ))
+                    .id();
+                commands.entity(pie.root_entity).add_child(ent);
+                pie.entity_map.insert(entity_id.clone(), ent);
+                if !pie.dynamic_entities.contains(&entity_id) {
+                    pie.dynamic_entities.push(entity_id);
+                }
+            }
+            RuntimeCommand::DestroyPieDynamicEntity { run_id, entity_id } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Ok(mut phys) = pie.physics.write() {
+                    phys.remove_entity_physics(&entity_id);
+                    phys.flush_query_pipeline();
+                }
+                if let Some(ent) = pie.entity_map.remove(&entity_id) {
+                    commands.entity(ent).despawn();
+                }
+                pie.dynamic_entities.retain(|id| id != &entity_id);
             }
             RuntimeCommand::SetPaused { paused } => {
                 if let Some(ref mut pie) = pie_slot.active {
@@ -1961,6 +2302,118 @@ fn apply_pie_entity_enabled(
 
 const PIE_CAMERA_PIVOT_OFFSET: Vec3 = Vec3::new(0.0, 1.25, 0.0);
 
+/// Play-mode follow camera. Positive pitch looks down. Wheel dolly stays inside
+/// the authored distance range; mouse orbit cannot change the pitch.
+#[derive(Clone, Copy, Debug)]
+struct PieFollowCamera {
+    pitch: f32,
+    distance: f32,
+    min_distance: f32,
+    max_distance: f32,
+    fov_deg: f32,
+}
+
+impl Default for PieFollowCamera {
+    fn default() -> Self {
+        Self {
+            pitch: 45.0_f32.to_radians(),
+            distance: 20.0,
+            min_distance: 16.0,
+            max_distance: 24.0,
+            fov_deg: 40.0,
+        }
+    }
+}
+
+impl PieFollowCamera {
+    fn from_component(comp: &dojo_schema::ComponentDoc) -> Self {
+        let fallback = Self::default();
+        let mut min_distance = finite_positive(
+            comp.prop_f32("minDistance", fallback.min_distance),
+            fallback.min_distance,
+        );
+        let mut max_distance = finite_positive(
+            comp.prop_f32("maxDistance", fallback.max_distance),
+            fallback.max_distance,
+        );
+        if min_distance > max_distance {
+            std::mem::swap(&mut min_distance, &mut max_distance);
+        }
+        let distance =
+            finite_positive(comp.prop_f32("distance", fallback.distance), fallback.distance)
+                .clamp(min_distance, max_distance);
+        let pitch_deg = comp.prop_f32("pitchDeg", 45.0);
+        let pitch_deg = if pitch_deg.is_finite() { pitch_deg } else { 45.0 };
+        let fov_deg = comp.prop_f32("fov", fallback.fov_deg);
+        let fov_deg = if fov_deg.is_finite() {
+            fov_deg.clamp(20.0, 110.0)
+        } else {
+            fallback.fov_deg
+        };
+        Self {
+            pitch: pitch_deg.clamp(5.0, 80.0).to_radians(),
+            distance,
+            min_distance,
+            max_distance,
+            fov_deg,
+        }
+    }
+}
+
+fn finite_positive(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        fallback
+    }
+}
+
+fn resolve_pie_follow_camera(
+    entities: &[dojo_schema::ResolvedEntityDoc],
+    player_id: Option<&str>,
+) -> PieFollowCamera {
+    let mut fallback = None;
+    let mut on_player = None;
+    for resolved in entities {
+        let entity = &resolved.entity;
+        for comp in &entity.components {
+            if !comp.enabled || comp.kind != "springArmCamera" {
+                continue;
+            }
+            let on_this_player = player_id == Some(entity.id.as_str());
+            if !on_this_player && !comp.prop_bool("isMainCamera", true) {
+                continue;
+            }
+            let settings = PieFollowCamera::from_component(comp);
+            if on_this_player {
+                on_player = Some(settings);
+            } else if fallback.is_none() {
+                fallback = Some(settings);
+            }
+        }
+    }
+    on_player.or(fallback).unwrap_or_default()
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct PieDynamicsInputs<'w, 's> {
+    cloth_models: Query<'w, 's, &'static cloth::ClothModelSource>,
+    cloth_metas: Res<'w, Assets<cloth::ClothModelMeta>>,
+    cloth_assets: Res<'w, Assets<cloth::ClothAsset>>,
+    body_physics: Res<'w, Assets<cloth::PhysicsBodyAsset>>,
+    wind_zones: Query<
+        'w,
+        's,
+        (
+            &'static DojoEntityMarker,
+            &'static dojo_render::WindZoneComponent,
+            &'static GlobalTransform,
+            &'static InheritedVisibility,
+        ),
+    >,
+    wind_scratch: Local<'s, Vec<dojo_anim::BoneDynamicsWind>>,
+}
+
 fn step_pie_world(
     mut commands: Commands,
     time: Res<Time>,
@@ -1971,11 +2424,13 @@ fn step_pie_world(
     mut pie_slot: ResMut<PieWorldSlot>,
     mut ev_queue: ResMut<RuntimeEventQueue>,
     mut telemetry: ResMut<TelemetryBuffer>,
-    mut cameras: Query<&mut DojoOrbitCamera>,
+    mut vfx_state: ResMut<VfxRenderSystemState>,
+    mut cameras: Query<(&mut DojoOrbitCamera, Option<&Camera>, Option<&GlobalTransform>)>,
     mut transforms: Query<&mut Transform, With<DojoEntityMarker>>,
     mut bone_transforms: Query<&mut Transform, Without<DojoEntityMarker>>,
     children_q: Query<&Children>,
     names_q: Query<&Name>,
+    mut dyn_inputs: PieDynamicsInputs,
 ) {
     let Some(ref mut pie) = pie_slot.active else {
         return;
@@ -1995,7 +2450,7 @@ fn step_pie_world(
     let web_pressed = web_input.take_pressed_mask();
     let (web_orbit_yaw, web_orbit_pitch, web_zoom) = web_input.take_camera_deltas();
     if web_orbit_yaw != 0.0 || web_orbit_pitch != 0.0 || web_zoom != 0.0 {
-        if let Ok(mut orbit) = cameras.get_mut(pie.camera_entity) {
+        if let Ok((mut orbit, _, _)) = cameras.get_mut(pie.camera_entity) {
             if web_orbit_yaw != 0.0 || web_orbit_pitch != 0.0 {
                 orbit.orbit(web_orbit_yaw, web_orbit_pitch);
             }
@@ -2030,7 +2485,8 @@ fn step_pie_world(
         || keys.pressed(KeyCode::ControlLeft)
         || keys.pressed(KeyCode::ControlRight)
         || (web_input.frame.keys_down_mask & INPUT_KEY_WALK) != 0;
-    let jump = keys.just_pressed(KeyCode::Space) || (web_pressed & INPUT_KEY_JUMP) != 0;
+    let jump = pie.space_jump_enabled
+        && (keys.just_pressed(KeyCode::Space) || (web_pressed & INPUT_KEY_JUMP) != 0);
     let crouch_toggled = keys.just_pressed(KeyCode::KeyC) || (web_pressed & INPUT_KEY_CROUCH) != 0;
     let strafe_toggled = keys.just_pressed(KeyCode::Tab)
         || keys.just_pressed(KeyCode::KeyT)
@@ -2038,7 +2494,7 @@ fn step_pie_world(
 
     let cam_yaw = cameras
         .get(pie.camera_entity)
-        .map(|orbit| orbit.yaw)
+        .map(|(orbit, _, _)| orbit.yaw)
         .unwrap_or(std::f32::consts::PI);
 
     let fwd = Vec3::new(-cam_yaw.sin(), 0.0, -cam_yaw.cos());
@@ -2188,7 +2644,40 @@ fn step_pie_world(
         }
     }
 
-    // 2. Two-phase PIE CharacterController + 35-DB Chooser Motion Matching + FootLock/GroundIK + Rapier step
+    // 2. Two-phase PIE CharacterController + 35-DB Chooser Motion Matching + FootLock/GroundIK + BoneDynamics + Rapier step
+    dyn_inputs.wind_scratch.clear();
+    let pie_session = pie.session_id.as_str();
+    for (marker, zone, gtr, vis) in &dyn_inputs.wind_zones {
+        if !vis.get() || marker.domain_id.strip_prefix("pie:") != Some(pie_session) {
+            continue;
+        }
+        if zone.strength <= 0.0 && zone.turbulence <= 0.0 {
+            continue;
+        }
+        let (_, rot, _) = gtr.to_scale_rotation_translation();
+        let dir = (rot * Vec3::Z).normalize_or_zero();
+        dyn_inputs.wind_scratch.push(dojo_anim::BoneDynamicsWind {
+            direction: glam::Vec3::new(dir.x, dir.y, dir.z),
+            strength: zone.strength,
+            turbulence: zone.turbulence,
+            frequency: zone.turbulence_frequency,
+        });
+    }
+    let player_body_physics = pie
+        .player_entity_id
+        .as_ref()
+        .and_then(|id| pie.entity_map.get(id).copied())
+        .and_then(|ent| {
+            cloth::find_pie_physics_asset(
+                ent,
+                &dyn_inputs.cloth_models,
+                &children_q,
+                &dyn_inputs.cloth_metas,
+                &dyn_inputs.cloth_assets,
+                &dyn_inputs.body_physics,
+            )
+        });
+
     let mut stepped_physics = false;
     if let Some(ref mut cc) = pie.player_cc {
         if let Some(ref mut anim) = pie.player_anim {
@@ -2212,6 +2701,8 @@ fn step_pie_world(
                     &children_q,
                     &names_q,
                     &mut bone_transforms,
+                    player_body_physics,
+                    &dyn_inputs.wind_scratch,
                 );
                 stepped_physics = true;
 
@@ -2227,6 +2718,59 @@ fn step_pie_world(
                         ev_queue
                             .outgoing
                             .push_back(RuntimeEvent::MotionMatchingSnapshot { snapshot: val });
+                    }
+                }
+                for cmd in step_res.vfx_commands {
+                    match cmd {
+                        AnimVfxCommand::Spawn {
+                            vfx_id,
+                            asset_path,
+                            bone_name,
+                            offset,
+                            rotation_deg,
+                            scale,
+                            looping,
+                            attached,
+                        } => {
+                            let p = cc.position;
+                            let cq = glam::Quat::from_xyzw(
+                                cc.quaternion.x,
+                                cc.quaternion.y,
+                                cc.quaternion.z,
+                                cc.quaternion.w,
+                            );
+                            let spawn_pos = if attached {
+                                [p.x, p.y, p.z]
+                            } else {
+                                let wp = glam::Vec3::new(p.x, p.y, p.z)
+                                    + cq * glam::Vec3::new(offset[0], offset[1], offset[2]);
+                                [wp.x, wp.y, wp.z]
+                            };
+                            let parent_ent = if attached {
+                                pie.player_entity_id.clone()
+                            } else {
+                                None
+                            };
+                            vfx_state.spawn_pie_script_vfx(
+                                vfx_id,
+                                &asset_path,
+                                spawn_pos,
+                                rotation_deg,
+                                scale,
+                                1.0,
+                                looping,
+                                1.0,
+                                1337,
+                                true,
+                                parent_ent,
+                                bone_name,
+                                offset,
+                                None,
+                            );
+                        }
+                        AnimVfxCommand::Stop { vfx_id, graceful } => {
+                            vfx_state.stop_pie_script_vfx(vfx_id, graceful);
+                        }
                     }
                 }
             }
@@ -2265,17 +2809,63 @@ fn step_pie_world(
             }
         }
 
-        if let Ok(mut orbit) = cameras.get_mut(pie.camera_entity) {
+        if let Ok((mut orbit, _, _)) = cameras.get_mut(pie.camera_entity) {
             let desired_target = p + PIE_CAMERA_PIVOT_OFFSET;
             orbit.target = orbit.target.lerp(desired_target, 1.0 - (-12.0 * dt).exp());
+            orbit.distance = orbit.distance.clamp(orbit.min_distance, orbit.max_distance);
         }
         pie.motion_trail.sample(p, dt);
+    }
+
+    // Step timed entity impulses (e.g. BlackHole pull / knockback)
+    if !pie.active_impulses.is_empty() {
+        if let Ok(mut phys) = pie.physics.write() {
+            let mut idx = 0;
+            while idx < pie.active_impulses.len() {
+                let step_dt = dt.min(pie.active_impulses[idx].remaining.max(0.0));
+                let delta = pie.active_impulses[idx].vel * step_dt;
+                let eid = pie.active_impulses[idx].entity_id.clone();
+                if let Some(&ent) = pie.entity_map.get(&eid) {
+                    if let Ok(mut tr) = transforms.get_mut(ent) {
+                        tr.translation += delta;
+                        phys.set_kinematic_target(&eid, tr.translation, tr.rotation);
+                    }
+                }
+                pie.active_impulses[idx].remaining -= dt;
+                if pie.active_impulses[idx].remaining <= 0.0 {
+                    pie.active_impulses.swap_remove(idx);
+                } else {
+                    idx += 1;
+                }
+            }
+        }
     }
 
     if !stepped_physics {
         pie.trigger_events_scratch.clear();
         if let Ok(mut phys) = pie.physics.write() {
             phys.step(dt, Some(&mut pie.trigger_events_scratch));
+        }
+    }
+
+    // Sync dynamically spawned physics entities (e.g. BlackHole sphere) back to Bevy Transforms
+    let mut dynamic_entities = Vec::with_capacity(pie.dynamic_entities.len());
+    if !pie.dynamic_entities.is_empty() {
+        if let Ok(phys) = pie.physics.read() {
+            for eid in &pie.dynamic_entities {
+                if let (Some((pos, rot)), Some(&ent)) =
+                    (phys.get_entity_transform(eid), pie.entity_map.get(eid))
+                {
+                    if let Ok(mut tr) = transforms.get_mut(ent) {
+                        tr.translation = pos;
+                        tr.rotation = rot;
+                        dynamic_entities.push(PieScriptTransform {
+                            entity_id: eid.clone(),
+                            transform: doc_from_transform(&tr),
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -2289,6 +2879,34 @@ fn step_pie_world(
                 transform: doc_from_transform(transform),
             })
         });
+        let player_y = pie
+            .player_cc
+            .as_ref()
+            .map(|cc| cc.position.y)
+            .unwrap_or(0.0);
+        let aim_world_pos = cameras
+            .get(pie.camera_entity)
+            .ok()
+            .and_then(|(_, cam_opt, gtr_opt)| {
+                let cam = cam_opt?;
+                let gtr = gtr_opt?;
+                let ndc = Vec2::new(web_input.frame.pointer_x, web_input.frame.pointer_y);
+                if !ndc.x.is_finite() || !ndc.y.is_finite() {
+                    return None;
+                }
+                let (_, ray) = viewport_ray_at_ndc(cam, gtr, ndc)?;
+                let denom = ray.direction.y;
+                if denom.abs() < 1e-4 {
+                    return None;
+                }
+                let t = (player_y - ray.origin.y) / denom;
+                if t > 0.0 && t < 500.0 {
+                    Some(ray.get_point(t).to_array())
+                } else {
+                    None
+                }
+            });
+        let action_state = pie.player_anim.as_ref().and_then(|a| a.action_status());
         ev_queue.outgoing.push_back(RuntimeEvent::PieScriptStep {
             run_id: host.run_id,
             dt,
@@ -2307,6 +2925,10 @@ fn step_pie_world(
                     other_entity_id: ev.other_entity_id.clone(),
                 })
                 .collect(),
+            aim_world_pos,
+            camera_yaw: cam_yaw,
+            action_state,
+            dynamic_entities,
         });
     }
 }
@@ -2727,5 +3349,88 @@ mod tests {
             }
             _ => panic!("expected perspective projection"),
         }
+    }
+
+    #[test]
+    fn pie_follow_camera_uses_the_player_spring_arm_and_clamps_into_range() {
+        use dojo_schema::{ComponentDoc, EntityDoc, ResolvedEntityDoc};
+        use std::collections::{BTreeMap, HashSet};
+
+        fn arm(props: serde_json::Value) -> ComponentDoc {
+            ComponentDoc {
+                kind: "springArmCamera".into(),
+                id: None,
+                enabled: true,
+                script: None,
+                props: serde_json::from_value::<BTreeMap<String, serde_json::Value>>(props)
+                    .unwrap(),
+            }
+        }
+        fn resolved(id: &str, components: Vec<ComponentDoc>) -> ResolvedEntityDoc {
+            ResolvedEntityDoc {
+                entity: EntityDoc {
+                    id: id.into(),
+                    name: id.into(),
+                    parent_id: None,
+                    enabled: true,
+                    tags: Vec::new(),
+                    transform: Default::default(),
+                    prefab: None,
+                    overrides: None,
+                    components,
+                },
+                source_prefab_path: None,
+                prefab_instance_root_id: None,
+                source_prefab_entity_id: None,
+                is_prefab_child: false,
+                overridden_fields: HashSet::new(),
+            }
+        }
+
+        let defaults = resolve_pie_follow_camera(&[], None);
+        assert!((defaults.distance - 20.0).abs() < 1e-4);
+        assert!((defaults.min_distance - 16.0).abs() < 1e-4);
+        assert!((defaults.max_distance - 24.0).abs() < 1e-4);
+        assert!((defaults.pitch - 45.0_f32.to_radians()).abs() < 1e-4);
+        assert!((defaults.fov_deg - 40.0).abs() < 1e-4);
+
+        let authored = resolve_pie_follow_camera(
+            &[
+                resolved(
+                    "other",
+                    vec![arm(serde_json::json!({
+                        "distance": 30.0,
+                        "minDistance": 10.0,
+                        "maxDistance": 40.0,
+                        "pitchDeg": 30.0,
+                        "isMainCamera": true
+                    }))],
+                ),
+                resolved(
+                    "player",
+                    vec![arm(serde_json::json!({
+                        "distance": 4.2,
+                        "minDistance": 16.0,
+                        "maxDistance": 24.0,
+                        "pitchDeg": 45.0
+                    }))],
+                ),
+            ],
+            Some("player"),
+        );
+        assert!((authored.distance - 16.0).abs() < 1e-4);
+        assert!((authored.pitch - 45.0_f32.to_radians()).abs() < 1e-4);
+
+        let swapped = PieFollowCamera::from_component(&arm(serde_json::json!({
+            "distance": 22.0,
+            "minDistance": 30.0,
+            "maxDistance": 18.0,
+            "pitchDeg": 50.0
+        })));
+        assert!((swapped.min_distance - 18.0).abs() < 1e-4);
+        assert!((swapped.max_distance - 30.0).abs() < 1e-4);
+        assert!((swapped.distance - 22.0).abs() < 1e-4);
+        assert!((swapped.pitch - 50.0_f32.to_radians()).abs() < 1e-4);
+        assert!((swapped.fov_deg - 40.0).abs() < 1e-4);
     }
 }

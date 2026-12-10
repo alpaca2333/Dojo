@@ -56,9 +56,12 @@
           "enabled": true,
           "props": {
             "targetEntity": "",
-            "distance": 4.2,
+            "distance": 20,
+            "minDistance": 16,
+            "maxDistance": 24,
+            "pitchDeg": 45,
             "heightOffset": 1.38,
-            "fov": 52,
+            "fov": 40,
             "isMainCamera": true
           }
         }

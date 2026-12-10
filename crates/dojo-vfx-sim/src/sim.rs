@@ -400,6 +400,7 @@ pub struct VfxInstanceSim {
     pub scale: f32,
     pub intensity: f32,
     pub enable_preview_kick_arc: bool,
+    pub emission_stopped: bool,
     pub rng: VfxPrng,
     pub layers: Vec<LayerSimState>,
 }
@@ -455,6 +456,7 @@ impl VfxInstanceSim {
             scale: 1.0,
             intensity: 1.0,
             enable_preview_kick_arc,
+            emission_stopped: false,
             rng: VfxPrng::new(seed),
             layers,
         }
@@ -493,6 +495,7 @@ impl VfxInstanceSim {
 
     pub fn reset(&mut self) {
         self.time = 0.0;
+        self.emission_stopped = false;
         self.rng = VfxPrng::new(self.seed);
         if self.enable_preview_kick_arc {
             self.apply_preview_kick_arc();
@@ -550,7 +553,7 @@ impl VfxInstanceSim {
             }
             let local_t = self.time - layer_doc.timing.delay;
             let dur = layer_doc.timing.duration.max(1e-4);
-            let active = local_t >= 0.0 && local_t <= dur;
+            let active = !self.emission_stopped && local_t >= 0.0 && local_t <= dur;
             let norm_t = (local_t / dur).clamp(0.0, 1.0);
 
             let (eval_pos, eval_rot, eval_scale) =
@@ -584,8 +587,12 @@ impl VfxInstanceSim {
 
             let compiled_color = &layer_state.compiled_color;
             let compiled_updates = &layer_state.compiled_updates;
+            let is_local_space = layer_doc.space.as_deref() == Some("local");
+            let eff_origin = if is_local_space { Vec3::ZERO } else { owner_origin };
+            let eff_rot = if is_local_space { Quat::IDENTITY } else { owner_rot };
+            let eff_scale = if is_local_space { 1.0 } else { self.scale };
             if let Some(ref mut pool) = layer_state.pool {
-                let emitter_world_origin = owner_origin + owner_rot * (eval_pos * self.scale);
+                let emitter_world_origin = eff_origin + eff_rot * (eval_pos * eff_scale);
 
                 // 1) Spawn rate + SpawnPerUnit (`spacing`) + bursts
                 if active {
@@ -606,11 +613,11 @@ impl VfxInstanceSim {
                                     Self::emit_one(
                                         pool,
                                         layer_doc,
-                                        owner_origin,
-                                        owner_rot,
+                                        eff_origin,
+                                        eff_rot,
                                         eval_pos,
                                         Vec3::ZERO,
-                                        self.scale,
+                                        eff_scale,
                                         &self.params,
                                         &mut self.rng,
                                     );
@@ -623,9 +630,9 @@ impl VfxInstanceSim {
                         if spacing > 0.0 {
                             if !layer_state.has_owner_sample {
                                 layer_state.has_owner_sample = true;
-                                layer_state.last_owner_pos = owner_origin;
+                                layer_state.last_owner_pos = eff_origin;
                             } else {
-                                let delta = owner_origin - layer_state.last_owner_pos;
+                                let delta = eff_origin - layer_state.last_owner_pos;
                                 let dist = delta.length();
                                 if dist > 1e-6 {
                                     layer_state.spacing_carry += dist / spacing;
@@ -640,17 +647,17 @@ impl VfxInstanceSim {
                                         Self::emit_one(
                                             pool,
                                             layer_doc,
-                                            owner_origin,
-                                            owner_rot,
+                                            eff_origin,
+                                            eff_rot,
                                             eval_pos,
                                             slide,
-                                            self.scale,
+                                            eff_scale,
                                             &self.params,
                                             &mut self.rng,
                                         );
                                     }
                                 }
-                                layer_state.last_owner_pos = owner_origin;
+                                layer_state.last_owner_pos = eff_origin;
                             }
                         }
 
@@ -671,11 +678,11 @@ impl VfxInstanceSim {
                                     Self::emit_one(
                                         pool,
                                         layer_doc,
-                                        owner_origin,
-                                        owner_rot,
+                                        eff_origin,
+                                        eff_rot,
                                         eval_pos,
                                         Vec3::ZERO,
-                                        self.scale,
+                                        eff_scale,
                                         &self.params,
                                         &mut self.rng,
                                     );
@@ -1206,8 +1213,8 @@ impl VfxInstanceSim {
             }
         }
 
-        if !has_orientation3d && rot.abs() > 1e-6 {
-            orientation = Quat::from_rotation_y(rot);
+        if !has_orientation3d {
+            orientation = (owner_rot * Quat::from_rotation_y(rot)).normalize();
         }
 
         let world_pos = owner_origin + owner_rot * ((emitter_local_pos + local_pos) * scale) - slide;

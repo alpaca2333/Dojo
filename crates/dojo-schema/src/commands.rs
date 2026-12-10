@@ -131,6 +131,47 @@ pub struct PreviewHitboxDoc {
     pub offset: Vec3Tuple,
 }
 
+fn default_one() -> f32 {
+    1.0
+}
+
+fn default_blend_in() -> f32 {
+    0.08
+}
+
+fn default_blend_out() -> f32 {
+    0.15
+}
+
+fn default_turn_speed_deg() -> f32 {
+    3000.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_seed() -> u32 {
+    1337
+}
+
+fn default_sphere_radius() -> f32 {
+    0.6
+}
+
+fn default_angular_damping() -> f32 {
+    8.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieActionSegmentDoc {
+    pub start_time: f32,
+    pub end_time: f32,
+    #[serde(default = "default_one")]
+    pub play_rate: f32,
+}
+
 /// 1:1 Rust mirror of TypeScript `RuntimeCommand` in `src/engine/runtime/RuntimeProtocol.ts`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -164,6 +205,137 @@ pub enum RuntimeCommand {
     ApplyPieScriptEnabled {
         run_id: u32,
         changes: Vec<PieScriptEnabledChange>,
+    },
+    #[serde(rename_all = "camelCase")]
+    PlayPiePlayerAction {
+        run_id: u32,
+        action_id: u32,
+        clip_path: String,
+        #[serde(default = "default_one")]
+        play_rate: f32,
+        #[serde(default = "default_blend_in")]
+        blend_in: f32,
+        #[serde(default = "default_blend_out")]
+        blend_out: f32,
+        #[serde(default = "default_true")]
+        use_root_motion: bool,
+        #[serde(default = "default_true")]
+        lock_movement: bool,
+        #[serde(default)]
+        target_yaw_rad: Option<f32>,
+        #[serde(default = "default_turn_speed_deg")]
+        turn_speed_deg: f32,
+        #[serde(default)]
+        segments: Vec<PieActionSegmentDoc>,
+        #[serde(default)]
+        max_duration: Option<f32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    StartPiePlayerCustomMove {
+        run_id: u32,
+        distance: f32,
+        duration: f32,
+        #[serde(default)]
+        yaw_rad: Option<f32>,
+        #[serde(default = "default_true")]
+        use_ease_out_curve: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    StopPiePlayerAction {
+        run_id: u32,
+        #[serde(default)]
+        action_id: Option<u32>,
+        #[serde(default = "default_blend_out")]
+        blend_out: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPiePlayerActionRate {
+        run_id: u32,
+        action_id: u32,
+        play_rate: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPieSpaceJumpEnabled {
+        run_id: u32,
+        enabled: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    ApplyPieEntityImpulse {
+        run_id: u32,
+        entity_id: String,
+        displacement: Vec3Tuple,
+        duration: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    SpawnPieVfx {
+        run_id: u32,
+        vfx_id: u32,
+        asset_path: String,
+        position: Vec3Tuple,
+        #[serde(default)]
+        rotation_deg: Vec3Tuple,
+        #[serde(default = "default_one")]
+        scale: f32,
+        #[serde(default = "default_one")]
+        intensity: f32,
+        #[serde(default)]
+        looping: Option<bool>,
+        #[serde(default = "default_one")]
+        playback_speed: f32,
+        #[serde(default = "default_seed")]
+        seed: u32,
+        #[serde(default = "default_true")]
+        auto_destroy: bool,
+        #[serde(default)]
+        parent_entity_id: Option<String>,
+        #[serde(default)]
+        bone_name: Option<String>,
+        #[serde(default)]
+        offset: Vec3Tuple,
+        #[serde(default)]
+        params: Option<serde_json::Value>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdatePieVfx {
+        run_id: u32,
+        vfx_id: u32,
+        #[serde(default)]
+        position: Option<Vec3Tuple>,
+        #[serde(default)]
+        scale: Option<f32>,
+        #[serde(default)]
+        intensity: Option<f32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    StopPieVfx {
+        run_id: u32,
+        vfx_id: u32,
+        #[serde(default = "default_true")]
+        graceful: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    SpawnPieDynamicSphere {
+        run_id: u32,
+        entity_id: String,
+        position: Vec3Tuple,
+        velocity: Vec3Tuple,
+        #[serde(default = "default_sphere_radius")]
+        radius: f32,
+        #[serde(default = "default_angular_damping")]
+        angular_damping: f32,
+        #[serde(default)]
+        linear_damping: f32,
+        #[serde(default = "default_one")]
+        gravity_scale: f32,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        visible: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    DestroyPieDynamicEntity {
+        run_id: u32,
+        entity_id: String,
     },
     #[serde(rename_all = "camelCase")]
     SetPaused { paused: bool },
@@ -324,6 +496,16 @@ pub struct PieScriptTrigger {
     pub other_entity_id: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiePlayerActionStatus {
+    pub action_id: u32,
+    pub time: f32,
+    pub duration: f32,
+    pub active: bool,
+    pub finished: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RuntimeEvent {
@@ -401,6 +583,14 @@ pub enum RuntimeEvent {
         keys_pressed_mask: u32,
         player: Option<PieScriptTransform>,
         triggers: Vec<PieScriptTrigger>,
+        #[serde(default)]
+        aim_world_pos: Option<Vec3Tuple>,
+        #[serde(default)]
+        camera_yaw: f32,
+        #[serde(default)]
+        action_state: Option<PiePlayerActionStatus>,
+        #[serde(default)]
+        dynamic_entities: Vec<PieScriptTransform>,
     },
     #[serde(rename_all = "camelCase")]
     MotionMatchingSnapshot { snapshot: serde_json::Value },

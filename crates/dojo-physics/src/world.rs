@@ -44,6 +44,7 @@ pub struct EntityPhysicsParams {
     pub gravity_scale: Option<f32>,
     pub lock_rotations: bool,
     pub is_trigger: bool,
+    pub world_only_collision: bool,
 }
 
 impl Default for EntityPhysicsParams {
@@ -66,6 +67,7 @@ impl Default for EntityPhysicsParams {
             gravity_scale: None,
             lock_rotations: false,
             is_trigger: false,
+            world_only_collision: false,
         }
     }
 }
@@ -248,6 +250,14 @@ impl PhysicsWorld {
         if params.is_trigger {
             col_builder = col_builder.sensor(true);
         }
+        let groups = if params.world_only_collision {
+            InteractionGroups::new(Group::GROUP_3, Group::GROUP_1)
+        } else if params.body_type == BodyKind::Fixed {
+            InteractionGroups::new(Group::GROUP_1, Group::ALL)
+        } else {
+            InteractionGroups::new(Group::GROUP_2, Group::ALL)
+        };
+        col_builder = col_builder.collision_groups(groups);
 
         let collider_handle = self.collider_set.insert_with_parent(
             col_builder.build(),
@@ -286,6 +296,25 @@ impl PhysicsWorld {
 
     pub fn get_entity_physics(&self, entity_id: &str) -> Option<&EntityPhysicsHandle> {
         self.entity_handles.get(entity_id)
+    }
+
+    pub fn set_linear_velocity(&mut self, entity_id: &str, vel: Vec3) {
+        if let Some(h) = self.entity_handles.get(entity_id) {
+            if let Some(rb) = self.rigid_body_set.get_mut(h.body_handle) {
+                rb.set_linvel(vector![vel.x, vel.y, vel.z], true);
+            }
+        }
+    }
+
+    pub fn get_entity_transform(&self, entity_id: &str) -> Option<(Vec3, Quat)> {
+        let h = self.entity_handles.get(entity_id)?;
+        let rb = self.rigid_body_set.get(h.body_handle)?;
+        let iso = rb.position();
+        let t = iso.translation.vector;
+        let r = iso.rotation;
+        let rot = Quat::from_xyzw(r.i, r.j, r.k, r.w).normalize();
+        let world_offset = rot * Vec3::from_array(h.offset);
+        Some((Vec3::new(t.x, t.y, t.z) - world_offset, rot))
     }
 
     pub fn flush_query_pipeline(&mut self) {
@@ -578,6 +607,7 @@ impl PhysicsWorld {
                     .map(|c| c.prop_bool("lockRotations", false))
                     .unwrap_or(false),
                 is_trigger: col_comp.prop_bool("isTrigger", false),
+                world_only_collision: false,
             };
             self.create_entity_physics(params);
         }

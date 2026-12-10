@@ -3,14 +3,21 @@ import { dojoConsole } from '../ConsoleStore';
 import { ScriptDataStore } from '../data/ScriptDataStore';
 import type { EntityDoc } from '../scene/SceneTypes';
 import type {
+  ScriptDynamicSphereOptions,
   ScriptOverlapHit,
   ScriptPhysicsApi,
   ScriptPhysicsQueryFilter,
+  ScriptPlayActionOptions,
+  ScriptPlayerActionApi,
+  ScriptPlayerActionStatus,
   ScriptQuat,
   ScriptQueryShape,
   ScriptRaycastHit,
   ScriptShapeHit,
   ScriptVec3,
+  ScriptVfxApi,
+  VfxHandle,
+  VfxSpawnOptions,
 } from '../scripting/sdk';
 import { scriptRegistry } from '../scripting/ScriptRegistry';
 import { getScriptComponentPath, ScriptRunner, type PureScriptEntityRecord } from '../scripting/ScriptRunner';
@@ -23,8 +30,10 @@ import {
   type PieScriptEnabledChange,
   type PieScriptStep,
   type PieScriptTransform,
+  type RuntimeCommand,
   type RuntimeEvent,
 } from './RuntimeProtocol';
+import { normalizeAssetRelPath } from './WasmAssetBridge';
 import type { WasmRuntimeKernel } from './WasmRuntimeKernel';
 
 // Touch and other synthesized actions have masks but no DOM key events.
@@ -141,9 +150,54 @@ function buildBrowserPhysicsApi(
   };
 }
 
+function toVec3Tuple(
+  v: ScriptVec3 | readonly [number, number, number] | undefined,
+  fallback: [number, number, number] = [0, 0, 0],
+): [number, number, number] {
+  if (!v) return fallback;
+  if (Array.isArray(v)) {
+    return [Number(v[0]) || 0, Number(v[1]) || 0, Number(v[2]) || 0];
+  }
+  const vec = v as ScriptVec3;
+  return [Number(vec.x) || 0, Number(vec.y) || 0, Number(vec.z) || 0];
+}
+
+function collectReferencedMediaPaths(
+  value: unknown,
+  danimOut: Set<string>,
+  vfxOut: Set<string>,
+): void {
+  if (typeof value === 'string') {
+    const clean = normalizeAssetRelPath(value);
+    const lower = clean.toLowerCase();
+    if (lower.endsWith('.danim')) {
+      danimOut.add(clean);
+    } else if (lower.endsWith('.dvfx.json')) {
+      vfxOut.add(clean);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      collectReferencedMediaPaths(value[i], danimOut, vfxOut);
+    }
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      collectReferencedMediaPaths(v, danimOut, vfxOut);
+    }
+  }
+}
+
 export interface BrowserPieScriptsOptions {
+  runId?: number;
   writeEnabled?: (changes: PieScriptEnabledChange[]) => void;
   queryPhysics?: (req: PhysicsQueryRequest) => PhysicsQueryResponse;
+  sendCommand?: (cmd: RuntimeCommand) => void;
+  registerDanim?: (relPath: string, bytes: Uint8Array) => void;
+  registerVfxJson?: (relPath: string, json: string) => void;
+  assetsBaseUrl?: string;
 }
 
 /** One browser script world per Play, destroyed on Stop. Rust owns the scene and physics. */
@@ -161,9 +215,21 @@ export class BrowserPieScripts {
   private readonly runner: ScriptRunner;
   private readonly physicsApi: ScriptPhysicsApi | null;
   private readonly writeEnabled?: (changes: PieScriptEnabledChange[]) => void;
+  private readonly sendCommand?: (cmd: RuntimeCommand) => void;
+  private readonly registerDanim?: (relPath: string, bytes: Uint8Array) => void;
+  private readonly registerVfxJson?: (relPath: string, json: string) => void;
+  private readonly assetsBaseUrl: string;
+  private readonly runId: number;
   private elapsed = 0;
   private downMask = 0;
   private pressedMask = 0;
+  private aimWorldPos: ScriptVec3 | null = null;
+  private cameraYaw = Math.PI;
+  private actionState: ScriptPlayerActionStatus | null = null;
+  private nextVfxId = 1;
+  private nextActionId = 1;
+  private nextDynamicEntityId = 1;
+  private activeVfxCount = 0;
   private disposed = false;
   private started = false;
 
@@ -172,7 +238,12 @@ export class BrowserPieScripts {
     private readonly writeTransforms: (changes: PieScriptTransform[]) => void,
     options?: BrowserPieScriptsOptions,
   ) {
+    this.runId = options?.runId ?? 1;
     this.writeEnabled = options?.writeEnabled;
+    this.sendCommand = options?.sendCommand;
+    this.registerDanim = options?.registerDanim;
+    this.registerVfxJson = options?.registerVfxJson;
+    this.assetsBaseUrl = (options?.assetsBaseUrl ?? 'assets').replace(/\/+$/, '');
     this.physicsApi = options?.queryPhysics ? buildBrowserPhysicsApi(options.queryPhysics) : null;
     for (const doc of docs) {
       const entity: PureScriptEntityRecord = {
@@ -198,11 +269,228 @@ export class BrowserPieScripts {
       }
     }
     const host = this;
+    const vfxApi: ScriptVfxApi = {
+      get activeCount() {
+        return host.activeVfxCount;
+      },
+      spawn(assetPath: string, opts?: VfxSpawnOptions): VfxHandle {
+        const vfxId = host.nextVfxId++;
+        const cleanPath = normalizeAssetRelPath(assetPath);
+        let alive = true;
+        host.activeVfxCount += 1;
+        host.sendCommand?.({
+          type: 'SpawnPieVfx',
+          runId: host.runId,
+          vfxId,
+          assetPath: cleanPath,
+          position: toVec3Tuple(opts?.position),
+          rotationDeg: opts?.rotationDeg ? [...opts.rotationDeg] : [0, 0, 0],
+          scale: opts?.scale ?? 1,
+          intensity: opts?.intensity ?? 1,
+          looping: opts?.loop,
+          playbackSpeed: opts?.playbackSpeed ?? 1,
+          seed: opts?.seed ?? 1337,
+          autoDestroy: opts?.autoDestroy ?? true,
+          parentEntityId: opts?.parentEntityId ?? null,
+          boneName: opts?.boneName ?? null,
+          offset: opts?.offset ? [...opts.offset] : [0, 0, 0],
+          params: opts?.params,
+        });
+        const stopInternal = (graceful: boolean) => {
+          if (!alive) return;
+          alive = false;
+          host.activeVfxCount = Math.max(0, host.activeVfxCount - 1);
+          host.sendCommand?.({
+            type: 'StopPieVfx',
+            runId: host.runId,
+            vfxId,
+            graceful,
+          });
+        };
+        return {
+          id: vfxId,
+          assetPath: cleanPath,
+          get isAlive() {
+            return alive;
+          },
+          setParam() {},
+          setIntensity(intensity: number) {
+            if (!alive) return;
+            host.sendCommand?.({ type: 'UpdatePieVfx', runId: host.runId, vfxId, intensity });
+          },
+          setScale(scale: number) {
+            if (!alive) return;
+            host.sendCommand?.({ type: 'UpdatePieVfx', runId: host.runId, vfxId, scale });
+          },
+          setPosition(x: number, y: number, z: number) {
+            if (!alive) return;
+            host.sendCommand?.({
+              type: 'UpdatePieVfx',
+              runId: host.runId,
+              vfxId,
+              position: [x, y, z],
+            });
+          },
+          stop(stopOpts) {
+            stopInternal(stopOpts?.graceful ?? true);
+          },
+          dispose() {
+            stopInternal(false);
+          },
+        };
+      },
+    };
+
+    const actionsApi: ScriptPlayerActionApi = {
+      play(opts: ScriptPlayActionOptions): number {
+        const actionId = host.nextActionId++;
+        host.actionState = {
+          actionId,
+          time: 0,
+          duration: 1,
+          active: true,
+          finished: false,
+        };
+        host.sendCommand?.({
+          type: 'PlayPiePlayerAction',
+          runId: host.runId,
+          actionId,
+          clipPath: normalizeAssetRelPath(opts.clipPath),
+          playRate: opts.playRate ?? 1,
+          blendIn: opts.blendIn ?? 0.08,
+          blendOut: opts.blendOut ?? 0.15,
+          useRootMotion: opts.useRootMotion ?? true,
+          lockMovement: opts.lockMovement ?? true,
+          targetYawRad: opts.targetYawRad ?? null,
+          turnSpeedDeg: opts.turnSpeedDeg ?? 3000,
+          segments: opts.segments ? opts.segments.map((s) => ({
+            startTime: s.startTime,
+            endTime: s.endTime,
+            playRate: s.playRate ?? 1,
+          })) : undefined,
+          maxDuration: opts.maxDuration,
+        });
+        return actionId;
+      },
+      startCustomMove(opts) {
+        host.sendCommand?.({
+          type: 'StartPiePlayerCustomMove',
+          runId: host.runId,
+          distance: opts.distance,
+          duration: opts.duration,
+          yawRad: opts.yawRad ?? null,
+          useEaseOutCurve: opts.useEaseOutCurve ?? true,
+        });
+      },
+      stop(actionId?: number, blendOut = 0.12) {
+        host.sendCommand?.({
+          type: 'StopPiePlayerAction',
+          runId: host.runId,
+          actionId: actionId ?? null,
+          blendOut,
+        });
+      },
+      setPlayRate(actionId: number, playRate: number) {
+        host.sendCommand?.({
+          type: 'SetPiePlayerActionRate',
+          runId: host.runId,
+          actionId,
+          playRate,
+        });
+      },
+      getStatus() {
+        return host.actionState;
+      },
+      setSpaceJumpEnabled(enabled: boolean) {
+        host.sendCommand?.({
+          type: 'SetPieSpaceJumpEnabled',
+          runId: host.runId,
+          enabled: Boolean(enabled),
+        });
+      },
+      applyEntityImpulse(entityId: string, displacement: ScriptVec3, durationSec = 0) {
+        host.sendCommand?.({
+          type: 'ApplyPieEntityImpulse',
+          runId: host.runId,
+          entityId,
+          displacement: [displacement.x, displacement.y, displacement.z],
+          duration: durationSec,
+        });
+      },
+      spawnDynamicSphere(opts: ScriptDynamicSphereOptions) {
+        const id = opts.id || `__pie_dyn_${host.nextDynamicEntityId++}`;
+        const pos = toVec3Tuple(opts.position);
+        const vel = toVec3Tuple(opts.velocity);
+        const record: PureScriptEntityRecord = {
+          id,
+          name: opts.name ?? id,
+          parentId: null,
+          enabled: true,
+          tags: opts.tags ? [...opts.tags] : ['projectile'],
+          components: [],
+          position: [...pos],
+          rotationDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          signals: new SignalBus(),
+        };
+        host.entities.push(record);
+        host.byId.set(id, record);
+        for (const tag of record.tags) {
+          const matches = host.byTag.get(tag);
+          if (matches) matches.push(record);
+          else host.byTag.set(tag, [record]);
+        }
+        host.sendCommand?.({
+          type: 'SpawnPieDynamicSphere',
+          runId: host.runId,
+          entityId: id,
+          position: pos,
+          velocity: vel,
+          radius: opts.radius ?? 0.6,
+          angularDamping: opts.angularDamping ?? 8,
+          linearDamping: opts.linearDamping ?? 0,
+          gravityScale: opts.gravityScale ?? 1,
+          color: opts.color,
+          visible: opts.visible ?? false,
+        });
+        return host.runner.wrapEntity(record);
+      },
+      destroyDynamicEntity(entityId: string) {
+        host.sendCommand?.({
+          type: 'DestroyPieDynamicEntity',
+          runId: host.runId,
+          entityId,
+        });
+        const rec = host.byId.get(entityId);
+        if (rec) {
+          host.byId.delete(entityId);
+          const idx = host.entities.indexOf(rec);
+          if (idx >= 0) host.entities.splice(idx, 1);
+          for (const tag of rec.tags) {
+            const list = host.byTag.get(tag);
+            if (list) {
+              const ti = list.indexOf(rec);
+              if (ti >= 0) list.splice(ti, 1);
+            }
+          }
+          rec.signals.clear();
+        }
+      },
+      setTimeScale(scale: number) {
+        host.sendCommand?.({
+          type: 'SetTimeScale',
+          scale,
+        });
+      },
+    };
+
     this.runner = new ScriptRunner({
       get elapsedTime() { return host.elapsed; },
       signals: this.signals,
+      vfx: vfxApi,
       physics: this.physicsApi,
       data: this.dataStore.api,
+      actions: actionsApi,
       getEntity: (id) => id == null ? undefined : this.byId.get(id),
       getEntities: () => this.entities,
       findEntitiesByTag: (tag) => this.byTag.get(tag) ?? [],
@@ -211,6 +499,8 @@ export class BrowserPieScripts {
       isKeyDown: (code) => this.keysDown.has(code) || !!(this.downMask & (actionKeys[code] ?? 0)),
       wasKeyPressed: (code) => this.keysPressed.has(code) || !!(this.pressedMask & (actionKeys[code] ?? 0)),
       getMoveAxis: () => this.moveAxis,
+      getAimWorldPosition: () => this.aimWorldPos,
+      getCameraYaw: () => this.cameraYaw,
     });
   }
 
@@ -242,18 +532,58 @@ export class BrowserPieScripts {
       const dataEntries = catalog.entries.filter(
         (e) => e.kind === 'data_asset' || e.kind === 'data_table',
       );
-      if (dataEntries.length === 0) return;
-      await Promise.allSettled(
-        dataEntries.map(async (entry) => {
-          if (entry.kind === 'data_asset') {
-            const doc = await dojoAssetManager.loadDataAssetDoc(entry.path);
-            if (!this.disposed) this.dataStore.setAsset(entry.path, doc);
-          } else {
-            const doc = await dojoAssetManager.loadDataTableDoc(entry.path);
-            if (!this.disposed) this.dataStore.setTable(entry.path, doc);
-          }
-        }),
-      );
+      const danimRefs = new Set<string>();
+      const vfxRefs = new Set<string>();
+      if (dataEntries.length > 0) {
+        await Promise.allSettled(
+          dataEntries.map(async (entry) => {
+            if (entry.kind === 'data_asset') {
+              const doc = await dojoAssetManager.loadDataAssetDoc(entry.path);
+              if (!this.disposed) {
+                this.dataStore.setAsset(entry.path, doc);
+                collectReferencedMediaPaths(doc.data, danimRefs, vfxRefs);
+              }
+            } else {
+              const doc = await dojoAssetManager.loadDataTableDoc(entry.path);
+              if (!this.disposed) {
+                this.dataStore.setTable(entry.path, doc);
+                collectReferencedMediaPaths(doc.rows, danimRefs, vfxRefs);
+              }
+            }
+          }),
+        );
+      }
+      if (this.disposed || typeof fetch !== 'function') return;
+      const jobs: Promise<void>[] = [];
+      if (this.registerDanim) {
+        for (const animPath of danimRefs) {
+          jobs.push(
+            fetch(`${this.assetsBaseUrl}/${animPath}`)
+              .then(async (res) => {
+                if (!res.ok || this.disposed) return;
+                const bytes = new Uint8Array(await res.arrayBuffer());
+                if (!this.disposed) this.registerDanim?.(animPath, bytes);
+              })
+              .catch(() => {}),
+          );
+        }
+      }
+      if (this.registerVfxJson) {
+        for (const vfxPath of vfxRefs) {
+          jobs.push(
+            fetch(`${this.assetsBaseUrl}/${vfxPath}`)
+              .then(async (res) => {
+                if (!res.ok || this.disposed) return;
+                const text = await res.text();
+                if (!this.disposed) this.registerVfxJson?.(vfxPath, text);
+              })
+              .catch(() => {}),
+          );
+        }
+      }
+      if (jobs.length > 0) {
+        await Promise.allSettled(jobs);
+      }
     } catch {
       // Non-fatal if asset catalog endpoint is unavailable (e.g., unit test harness)
     }
@@ -266,6 +596,11 @@ export class BrowserPieScripts {
     this.moveAxis.y = event.moveAxisY;
     this.downMask = event.keysDownMask;
     this.pressedMask = event.keysPressedMask;
+    this.aimWorldPos = event.aimWorldPos
+      ? { x: event.aimWorldPos[0], y: event.aimWorldPos[1], z: event.aimWorldPos[2] }
+      : null;
+    this.cameraYaw = event.cameraYaw ?? Math.PI;
+    this.actionState = event.actionState ?? null;
     if (event.player) {
       const player = this.byId.get(event.player.entityId);
       if (player) {
@@ -273,6 +608,16 @@ export class BrowserPieScripts {
         player.position = position;
         player.rotationDeg = rotation;
         player.scale = scale;
+      }
+    }
+    if (event.dynamicEntities?.length) {
+      for (const dyn of event.dynamicEntities) {
+        const ent = this.byId.get(dyn.entityId);
+        if (ent) {
+          ent.position = dyn.transform.position;
+          ent.rotationDeg = dyn.transform.rotation;
+          ent.scale = dyn.transform.scale;
+        }
       }
     }
     for (const trigger of event.triggers) {
@@ -392,12 +737,29 @@ export class PieScriptCoordinator {
         }
       },
       {
+        runId: run.id,
         writeEnabled: (changes) => {
           if (this.activeRun === run) {
             this.kernel.sendCommand({ type: 'ApplyPieScriptEnabled', runId: run.id, changes });
           }
         },
         queryPhysics: (req) => this.kernel.queryPhysics(req),
+        sendCommand: (cmd) => {
+          if (this.activeRun === run) {
+            this.kernel.sendCommand(cmd);
+          }
+        },
+        registerDanim: (relPath, bytes) => {
+          if (this.activeRun === run) {
+            this.kernel.registerDanim(relPath, bytes);
+          }
+        },
+        registerVfxJson: (relPath, json) => {
+          if (this.activeRun === run) {
+            this.kernel.registerJsonAsset('vfx', relPath, json);
+          }
+        },
+        assetsBaseUrl: this.kernel.getAssetsBaseUrl(),
       },
     );
     run.host = host;

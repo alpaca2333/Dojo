@@ -8,9 +8,12 @@ import {
   ScriptContext,
   ScriptDataApi,
   ScriptDefinition,
+  ScriptDynamicSphereOptions,
   ScriptEntityApi,
   ScriptInputAPI,
   ScriptPhysicsApi,
+  ScriptPlayActionOptions,
+  ScriptPlayerActionApi,
   ScriptQuat,
   ScriptTransformApi,
   ScriptVec3,
@@ -45,6 +48,7 @@ export interface PureScriptWorldHost {
   readonly vfx?: ScriptVfxApi;
   readonly physics?: ScriptPhysicsApi | null;
   readonly data?: ScriptDataApi;
+  readonly actions?: ScriptPlayerActionApi;
   getEntity(entityId: string | null | undefined): PureScriptEntityRecord | undefined;
   getEntities(): readonly PureScriptEntityRecord[];
   findEntitiesByTag(tag: string): PureScriptEntityRecord[];
@@ -298,9 +302,16 @@ export class ScriptRunner {
   private readonly updaters: ScriptInstance[] = [];
   private readonly byEntity = new Map<string, ScriptInstance[]>();
   private nextFallbackVfxId = 1;
+  private nextFallbackActionId = 1;
 
   constructor(world: PureScriptWorldHost, inputApi: ScriptInputAPI) {
-    this.inputApi = inputApi;
+    this.inputApi = {
+      isKeyDown: (code) => inputApi.isKeyDown(code),
+      wasKeyPressed: (code) => inputApi.wasKeyPressed(code),
+      getMoveAxis: () => inputApi.getMoveAxis(),
+      getAimWorldPosition: () => inputApi.getAimWorldPosition?.() ?? null,
+      getCameraYaw: () => inputApi.getCameraYaw?.() ?? Math.PI,
+    };
     this.worldApi = this.createSealedWorldApi(world);
   }
 
@@ -323,6 +334,25 @@ export class ScriptRunner {
       },
     };
 
+    const fallbackActionsApi: ScriptPlayerActionApi = {
+      play(_options: ScriptPlayActionOptions) {
+        return self.nextFallbackActionId++;
+      },
+      stop() {},
+      setPlayRate() {},
+      getStatus() {
+        return null;
+      },
+      startCustomMove() {},
+      setSpaceJumpEnabled() {},
+      applyEntityImpulse() {},
+      spawnDynamicSphere(_options: ScriptDynamicSphereOptions) {
+        return null;
+      },
+      destroyDynamicEntity() {},
+      setTimeScale() {},
+    };
+
     return {
       get elapsedTime() {
         return world.elapsedTime;
@@ -336,6 +366,9 @@ export class ScriptRunner {
       },
       get data() {
         return world.data ?? EMPTY_SCRIPT_DATA_API;
+      },
+      get actions() {
+        return world.actions ?? fallbackActionsApi;
       },
       getEntity(entityId: string | null | undefined) {
         const ent = world.getEntity(entityId);

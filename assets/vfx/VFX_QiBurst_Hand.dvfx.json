@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "name": "VFX_QiBurst_Hand",
+  "description": "Persistent hand Qi aura buff attached to left/right hand bones while QiBurstStrike stacks remain.",
+  "duration": 1.2,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#9c4dff", "label": "Qi Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 4.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "hand_glow_motes",
+      "name": "Hand Qi Glow",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 28,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 1.2 },
+      "spawn": { "rate": 24 },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.1 },
+        { "type": "velocityDirectional", "direction": [0, 1, 0], "speed": { "range": [0.35, 0.9] }, "spreadDeg": 45 },
+        { "type": "lifetime", "value": { "range": [0.25, 0.5] } },
+        { "type": "size", "value": { "range": [0.08, 0.18] } }
+      ],
+      "update": [
+        { "type": "vortex", "strength": 4.5, "pull": 1.2 },
+        { "type": "sizeOverLife", "curve": [[0.0, 0.2], [0.25, 1.0], [1.0, 0.0]] }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialSoft",
+          "colorRamp": { "outer": "#4a00b8", "mid": "$param.accentColor", "core": "#f4e8ff", "hdrBoost": 2.4 }
+        }
+      }
+    },
+    {
+      "id": "hand_sparks",
+      "name": "Hand Qi Sparks",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 20,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 1.2 },
+      "spawn": { "rate": 16 },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.09 },
+        { "type": "velocityRadial", "speed": { "range": [0.4, 1.1] }, "upwardBias": 0.4 },
+        { "type": "lifetime", "value": { "range": [0.2, 0.4] } },
+        { "type": "size", "value": { "range": [0.03, 0.06] } }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0.0, 0.0], [0.2, 1.0], [1.0, 0.0]] }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/star4",
+          "colorRamp": { "outer": "#6d1aff", "mid": "$param.accentColor", "core": "#ffffff", "hdrBoost": 2.8 }
+        }
+      }
+    }
+  ]
+}
