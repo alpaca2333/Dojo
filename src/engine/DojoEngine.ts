@@ -51,18 +51,22 @@ import {
 } from './render/LFPStyleSettings';
 import {
   AnimationPreviewClipDoc,
-  IDojoRuntimeBridge,
   InputKeyMask,
   PickCandidate,
   PreviewActorClipDoc,
-  RuntimeBackendKind,
   RuntimeEvent,
   TelemetrySlot,
-} from './runtime/IDojoRuntimeBridge';
+} from './runtime/RuntimeProtocol';
+import { PieScriptCoordinator } from './runtime/BrowserPieScripts';
 import {
-  NativeWasmViewportHost,
-  ensureSharedNativeWasmHost,
-} from './runtime/NativeWasmRuntimeBridge';
+  WasmAssetBridge,
+  ensureSharedWasmAssetBridge,
+} from './runtime/WasmAssetBridge';
+import { WasmMotionLoader } from './runtime/WasmMotionLoader';
+import {
+  WasmRuntimeKernel,
+  ensureSharedWasmKernel,
+} from './runtime/WasmRuntimeKernel';
 import { resolveScenePrefabs } from './scene/PrefabResolver';
 import {
   ComponentDoc,
@@ -109,7 +113,9 @@ export type WorkspaceMode =
   | 'normalization_set_editor'
   | 'chooser_editor'
   | 'anim_blueprint_editor'
-  | 'vfx_editor';
+  | 'vfx_editor'
+  | 'data_asset_editor'
+  | 'data_table_editor';
 
 export type PlayState = 'edit' | 'playing' | 'paused';
 
@@ -514,6 +520,17 @@ function hexToCss(hex: number): string {
   return `#${(hex & 0xffffff).toString(16).padStart(6, '0')}`;
 }
 
+function has3dPreviewViewport(mode: WorkspaceMode): boolean {
+  return (
+    mode !== 'scene_editor' &&
+    mode !== 'prefab_editor' &&
+    mode !== 'playground' &&
+    mode !== 'script_editor' &&
+    mode !== 'data_asset_editor' &&
+    mode !== 'data_table_editor'
+  );
+}
+
 function resolvePreviewAssetKind(mode: WorkspaceMode): string {
   switch (mode) {
     case 'model_editor':
@@ -534,13 +551,11 @@ function resolvePreviewAssetKind(mode: WorkspaceMode): string {
 }
 
 /**
- * Pure-TS, Three.js-free WASM-backed engine facade implementing `IDojoRuntimeBridge`.
+ * Pure-TS, Three.js-free WASM-backed engine facade.
  * Routes all 3D viewport rendering, scene/PIE simulation, gizmos, picking, and
  * AssetPreviewWorld operations to the shared Rust/Bevy WebGPU WASM kernel (`crates/dojo-web`).
  */
-export class DojoEngine implements IDojoRuntimeBridge {
-  public readonly backendKind: RuntimeBackendKind = 'wgpu-native';
-
+export class DojoEngine {
   public debugFlags: DebugFlags = {
     showMesh: true,
     showSkeleton: false,
@@ -565,8 +580,12 @@ export class DojoEngine implements IDojoRuntimeBridge {
   private readonly sceneSessions = new Map<string, SceneSession>();
   private readonly previewCameraOwnerSet = new Set<string>();
 
-  private wasmHost: NativeWasmViewportHost | null = null;
+  private readonly kernel: WasmRuntimeKernel;
+  private readonly assetBridge: WasmAssetBridge;
+  private readonly motionLoader: WasmMotionLoader;
+  private readonly pieScripts: PieScriptCoordinator;
   private unsubscribeWasmEvents: (() => void) | null = null;
+  private unsubscribeMotionProgress: (() => void) | null = null;
   private unsubscribeAssetChanges: (() => void) | null = null;
   private pollRafId = 0;
   private lastPollTimeMs = 0;
@@ -685,14 +704,18 @@ export class DojoEngine implements IDojoRuntimeBridge {
   private snapshot: EngineSnapshot;
 
   constructor() {
-    this.wasmHost = ensureSharedNativeWasmHost();
+    this.kernel = ensureSharedWasmKernel();
+    this.assetBridge = ensureSharedWasmAssetBridge(this.kernel);
+    this.motionLoader = new WasmMotionLoader(this.kernel);
+    this.pieScripts = new PieScriptCoordinator(this.kernel);
     this.snapshot = this.buildSnapshot();
 
-    if (this.wasmHost) {
-      this.unsubscribeWasmEvents = this.wasmHost.onEvent((ev) => {
-        this.handleWasmEvent(ev);
-      });
-    }
+    this.unsubscribeWasmEvents = this.kernel.onEvent((ev) => {
+      this.handleWasmEvent(ev);
+    });
+    this.unsubscribeMotionProgress = this.motionLoader.onProgress((ev) => {
+      this.handleWasmEvent(ev);
+    });
 
     this.unsubscribeAssetChanges = dojoAssetManager.subscribeAssetChanges(
       (event) => {
@@ -701,7 +724,8 @@ export class DojoEngine implements IDojoRuntimeBridge {
         if (changedPaths.length === 0) {
           dojoVfxDocCache.invalidate();
           this.modelAssetCache.clear();
-          this.wasmHost?.sendCommand({ type: 'InvalidateAsset', assetPath: '' });
+          this.motionLoader.invalidateAsset('');
+          this.assetBridge.invalidateAsset('');
           return;
         }
         for (const p of changedPaths) {
@@ -716,10 +740,8 @@ export class DojoEngine implements IDojoRuntimeBridge {
             this.modelAssetCache.delete(`${stem}.glb`);
             this.modelAssetCache.delete(`${stem}.gltf`);
           }
-          this.wasmHost?.sendCommand({
-            type: 'InvalidateAsset',
-            assetPath: norm,
-          });
+          this.motionLoader.invalidateAsset(norm);
+          this.assetBridge.invalidateAsset(norm);
         }
       },
     );
@@ -727,7 +749,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.startTelemetryLoop();
   }
 
-  // ==================== IDojoRuntimeBridge / Subscription ====================
+  // ==================== Subscription ====================
 
   public subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -769,6 +791,8 @@ export class DojoEngine implements IDojoRuntimeBridge {
     }
     this.unsubscribeWasmEvents?.();
     this.unsubscribeWasmEvents = null;
+    this.unsubscribeMotionProgress?.();
+    this.unsubscribeMotionProgress = null;
     this.unsubscribeAssetChanges?.();
     this.unsubscribeAssetChanges = null;
     if (this.modelLoadProgressTimer !== null) {
@@ -780,8 +804,11 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.screenMessages.clear();
     const activeSession = this.getActiveSceneSession();
     if (activeSession && activeSession.playState !== 'edit') {
-      this.wasmHost?.exitPlayMode(activeSession.id);
+      this.pieScripts.endSession(activeSession.id);
+      this.kernel.sendCommand({ type: 'ExitPlayMode', sessionId: activeSession.id });
     }
+    this.motionLoader.dispose();
+    this.pieScripts.dispose();
     this.sceneSessions.clear();
     this.listeners.clear();
     this.viewportHostEl = null;
@@ -792,19 +819,26 @@ export class DojoEngine implements IDojoRuntimeBridge {
   public attachViewport(hostEl: HTMLElement): void {
     if (this.isDisposed) return;
     this.viewportHostEl = hostEl;
-    this.wasmHost = ensureSharedNativeWasmHost();
-    this.wasmHost?.attachToHost(hostEl);
+    this.kernel.attachToHost(hostEl);
   }
 
   public detachViewport(hostEl: HTMLElement): void {
     if (this.viewportHostEl === hostEl) {
       this.viewportHostEl = null;
     }
-    this.wasmHost?.detachFromHost(hostEl);
+    this.kernel.detachFromHost(hostEl);
   }
 
   public getCanvasElement(): HTMLCanvasElement | null {
-    return this.wasmHost?.getCanvas() ?? null;
+    return this.kernel.getCanvas();
+  }
+
+  public setPieScriptKey(code: string, down: boolean): void {
+    this.pieScripts.setKey(code, down);
+  }
+
+  public clearPieScriptKeys(): void {
+    this.pieScripts.clearKeys();
   }
 
   public setWorkspaceMode(mode: WorkspaceMode): void {
@@ -815,31 +849,29 @@ export class DojoEngine implements IDojoRuntimeBridge {
   }
 
   private isInPreviewMode(): boolean {
-    return (
-      this.workspaceMode !== 'scene_editor' &&
-      this.workspaceMode !== 'prefab_editor' &&
-      this.workspaceMode !== 'playground' &&
-      this.workspaceMode !== 'script_editor'
-    );
+    return has3dPreviewViewport(this.workspaceMode);
   }
 
   private syncActiveViewportTarget(): void {
-    const host = this.wasmHost;
-    if (!host) return;
     if (
       this.workspaceMode === 'scene_editor' ||
       this.workspaceMode === 'prefab_editor'
     ) {
       const session = this.getActiveSceneSession();
       const target = session && session.playState !== 'edit' ? 'pie' : 'edit';
-      host.setActiveViewport(target, session?.id ?? '');
+      this.kernel.sendCommand({ type: 'SetActiveViewport', target, id: session?.id ?? '' });
     } else if (this.workspaceMode === 'playground') {
-      host.setActiveViewport('pie', this.activeSceneSessionId ?? 'playground');
-    } else if (this.workspaceMode !== 'script_editor') {
-      host.setActiveViewport(
-        'preview',
-        this.activePreviewOwnerId ?? this.workspaceMode,
-      );
+      this.kernel.sendCommand({
+        type: 'SetActiveViewport',
+        target: 'pie',
+        id: this.activeSceneSessionId ?? 'playground',
+      });
+    } else if (has3dPreviewViewport(this.workspaceMode)) {
+      this.kernel.sendCommand({
+        type: 'SetActiveViewport',
+        target: 'preview',
+        id: this.activePreviewOwnerId ?? this.workspaceMode,
+      });
     }
   }
 
@@ -857,7 +889,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
   private async ensureScenePrefabsRegistered(doc: SceneDocument): Promise<void> {
     const prefabs = await dojoAssetManager.loadReferencedPrefabs(doc).catch(() => []);
     for (const { path, doc: prefabDoc } of prefabs) {
-      this.wasmHost?.registerPrefab(path, prefabDoc);
+      this.assetBridge.registerPrefab(path, prefabDoc);
     }
   }
 
@@ -872,7 +904,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
         seen.add(clean);
         const prefab = dojoAssetManager.getCachedPrefabDoc(clean);
         if (!prefab) continue;
-        this.wasmHost?.registerPrefab(clean, prefab);
+        this.assetBridge.registerPrefab(clean, prefab);
         walk(prefab);
       }
     };
@@ -923,11 +955,11 @@ export class DojoEngine implements IDojoRuntimeBridge {
 
     this.sceneSessions.set(sessionId, session);
     if (kind === 'prefab') {
-      this.wasmHost?.registerPrefab(sessionId, cloned);
+      this.assetBridge.registerPrefab(sessionId, cloned);
     }
-    this.wasmHost?.loadScene(sessionId, cloned);
+    this.assetBridge.loadScene(sessionId, cloned);
     if (this.activeSceneSessionId === sessionId) {
-      this.wasmHost?.setLfpStyle(lfpStyle);
+      this.kernel.sendCommand({ type: 'SetLfpStyle', settings: lfpStyle });
     }
     this.rebuildAndNotifySnapshot();
     return session;
@@ -943,18 +975,19 @@ export class DojoEngine implements IDojoRuntimeBridge {
     if (session) {
       this.registerCachedScenePrefabs(session.doc);
       if (session.kind === 'prefab') {
-        this.wasmHost?.registerPrefab(session.id, session.doc);
+        this.assetBridge.registerPrefab(session.id, session.doc);
       }
-      this.wasmHost?.loadScene(session.id, session.doc);
-      this.wasmHost?.setLfpStyle(session.lfpStyle);
-      this.wasmHost?.selectEntity(session.id, session.selectedEntityId);
-      this.wasmHost?.setGizmoMode(this.gizmoMode);
-      this.wasmHost?.setGizmoSpace(this.gizmoSpace);
-      this.wasmHost?.setGizmoSnap(this.gizmoSnap);
-      this.wasmHost?.setActiveViewport(
-        session.playState === 'edit' ? 'edit' : 'pie',
-        session.id,
-      );
+      this.assetBridge.loadScene(session.id, session.doc);
+      this.kernel.sendCommand({ type: 'SetLfpStyle', settings: session.lfpStyle });
+      this.kernel.sendCommand({ type: 'SelectEntity', sessionId: session.id, entityId: session.selectedEntityId });
+      this.kernel.sendCommand({ type: 'SetGizmoMode', mode: this.gizmoMode });
+      this.kernel.sendCommand({ type: 'SetGizmoSpace', space: this.gizmoSpace });
+      this.kernel.sendCommand({ type: 'SetGizmoSnap', enabled: this.gizmoSnap });
+      this.kernel.sendCommand({
+        type: 'SetActiveViewport',
+        target: session.playState === 'edit' ? 'edit' : 'pie',
+        id: session.id,
+      });
     }
     this.rebuildAndNotifySnapshot();
   }
@@ -973,7 +1006,8 @@ export class DojoEngine implements IDojoRuntimeBridge {
   public releaseSceneSession(sessionId: string): void {
     const session = this.sceneSessions.get(sessionId);
     if (session && session.playState !== 'edit') {
-      this.wasmHost?.exitPlayMode(sessionId);
+      this.pieScripts.endSession(sessionId);
+      this.kernel.sendCommand({ type: 'ExitPlayMode', sessionId });
     }
     this.sceneSessions.delete(sessionId);
     if (this.activeSceneSessionId === sessionId) {
@@ -1001,12 +1035,12 @@ export class DojoEngine implements IDojoRuntimeBridge {
       };
     }
     if (session.kind === 'prefab') {
-      this.wasmHost?.registerPrefab(sessionId, cloned);
+      this.assetBridge.registerPrefab(sessionId, cloned);
     }
-    this.wasmHost?.loadScene(sessionId, cloned);
+    this.assetBridge.loadScene(sessionId, cloned);
     if (this.activeSceneSessionId === sessionId) {
-      this.wasmHost?.setLfpStyle(session.lfpStyle);
-      this.wasmHost?.selectEntity(sessionId, session.selectedEntityId);
+      this.kernel.sendCommand({ type: 'SetLfpStyle', settings: session.lfpStyle });
+      this.kernel.sendCommand({ type: 'SelectEntity', sessionId, entityId: session.selectedEntityId });
     }
     this.rebuildAndNotifySnapshot();
   }
@@ -1018,7 +1052,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
     const session = this.sceneSessions.get(sessionId);
     if (!session) return;
     session.selectedEntityId = entityId;
-    this.wasmHost?.selectEntity(sessionId, entityId);
+    this.kernel.sendCommand({ type: 'SelectEntity', sessionId, entityId });
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1046,7 +1080,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
         };
       }
     }
-    this.wasmHost?.applyEntityTransform(sessionId, entityId, transform);
+    this.kernel.sendCommand({ type: 'ApplyEntityTransform', sessionId, entityId, transform });
   }
 
   public applySceneWorldSettings(
@@ -1067,14 +1101,14 @@ export class DojoEngine implements IDojoRuntimeBridge {
           ...session.lfpStyle,
           ...worldSettings.lfpStyle,
         };
-        this.wasmHost?.setLfpStyle(session.lfpStyle);
+        this.kernel.sendCommand({ type: 'SetLfpStyle', settings: session.lfpStyle });
       }
     }
     this.rebuildAndNotifySnapshot();
   }
 
   public focusSceneEntity(_sessionId: string, entityId: string): void {
-    this.wasmHost?.focusEntity(entityId);
+    this.kernel.sendCommand({ type: 'FocusEntity', entityId });
   }
 
   public async pickSceneEntities(
@@ -1082,8 +1116,8 @@ export class DojoEngine implements IDojoRuntimeBridge {
     ndcX: number,
     ndcY: number,
   ): Promise<PickCandidate[]> {
-    if (!this.wasmHost) return [];
-    return this.wasmHost.pickEntity(ndcX, ndcY);
+    const res = await this.kernel.request({ type: 'PickEntityAt', ndcX, ndcY });
+    return res?.candidates ?? [];
   }
 
   public async pickSceneEntity(
@@ -1101,15 +1135,16 @@ export class DojoEngine implements IDojoRuntimeBridge {
     ndcY: number,
   ): Promise<Vec3Tuple | null> {
     const session = this.getActiveSceneSession();
-    if (session?.id !== sessionId || session.playState !== 'edit' || !this.wasmHost) return null;
-    return this.wasmHost.pickSceneDropPoint(sessionId, ndcX, ndcY);
+    if (session?.id !== sessionId || session.playState !== 'edit') return null;
+    const res = await this.kernel.request({ type: 'PickSceneDropPoint', sessionId, ndcX, ndcY });
+    return res?.position ?? null;
   }
 
   // ==================== Gizmos & Camera ====================
 
   public setGizmoMode(mode: GizmoMode): void {
     this.gizmoMode = mode;
-    this.wasmHost?.setGizmoMode(mode);
+    this.kernel.sendCommand({ type: 'SetGizmoMode', mode });
   }
 
   public getGizmoMode(): GizmoMode {
@@ -1118,7 +1153,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
 
   public setGizmoSpace(space: GizmoSpace): void {
     this.gizmoSpace = space;
-    this.wasmHost?.setGizmoSpace(space);
+    this.kernel.sendCommand({ type: 'SetGizmoSpace', space });
   }
 
   public getGizmoSpace(): GizmoSpace {
@@ -1127,7 +1162,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
 
   public setGizmoSnap(enabled: boolean): void {
     this.gizmoSnap = enabled;
-    this.wasmHost?.setGizmoSnap(enabled);
+    this.kernel.sendCommand({ type: 'SetGizmoSnap', enabled });
   }
 
   public isGizmoSnapEnabled(): boolean {
@@ -1159,16 +1194,15 @@ export class DojoEngine implements IDojoRuntimeBridge {
   }
 
   public hitTestGizmo(ndcX: number, ndcY: number): string | null {
-    return this.wasmHost?.hitTestGizmo(ndcX, ndcY) ?? null;
+    return this.kernel.hitTestGizmo(ndcX, ndcY);
   }
 
   public beginTouchGizmoTransform(
     clientX: number,
     clientY: number,
   ): TouchGizmoDrag | null {
-    const host = this.wasmHost;
     const targetEl = this.viewportHostEl ?? this.getCanvasElement();
-    if (!host || !targetEl || this.gizmoMode === 'select') return null;
+    if (!targetEl || this.gizmoMode === 'select') return null;
     const toNdc = (cx: number, cy: number) => {
       const rect = targetEl.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
@@ -1179,25 +1213,25 @@ export class DojoEngine implements IDojoRuntimeBridge {
     };
     const startNdc = toNdc(clientX, clientY);
     if (!startNdc) return null;
-    const axis = host.hitTestGizmo(startNdc.x, startNdc.y);
+    const axis = this.kernel.hitTestGizmo(startNdc.x, startNdc.y);
     if (!axis) return null;
 
     this.setGizmoDragging(true);
-    host.gizmoPointerDown(startNdc.x, startNdc.y);
+    this.kernel.sendCommand({ type: 'GizmoPointerDown', ndcX: startNdc.x, ndcY: startNdc.y });
     let finished = false;
     return {
       move: (cx: number, cy: number) => {
         if (finished) return;
         const p = toNdc(cx, cy);
-        if (p) host.gizmoPointerMove(p.x, p.y);
+        if (p) this.kernel.sendCommand({ type: 'GizmoPointerMove', ndcX: p.x, ndcY: p.y });
       },
       finish: (cancelled: boolean) => {
         if (finished) return;
         finished = true;
         if (cancelled) {
-          host.gizmoPointerCancel();
+          this.kernel.sendCommand({ type: 'GizmoPointerCancel' });
         } else {
-          host.gizmoPointerUp();
+          this.kernel.sendCommand({ type: 'GizmoPointerUp' });
         }
         this.endGizmoDrag();
       },
@@ -1214,9 +1248,9 @@ export class DojoEngine implements IDojoRuntimeBridge {
 
   public orbitEditorCamera(dx: number, dy: number): void {
     if (this.isInPreviewMode()) {
-      this.wasmHost?.orbit(-dx * 0.0065, dy * 0.0055);
+      this.kernel.sendCommand({ type: 'OrbitCamera', deltaYaw: -dx * 0.0065, deltaPitch: dy * 0.0055 });
     } else {
-      this.wasmHost?.orbit(-dx * 0.006, dy * 0.006);
+      this.kernel.sendCommand({ type: 'OrbitCamera', deltaYaw: -dx * 0.006, deltaPitch: dy * 0.006 });
     }
   }
 
@@ -1229,32 +1263,37 @@ export class DojoEngine implements IDojoRuntimeBridge {
     // Dolly first so the surface ray uses the camera's final pose for the combined gesture.
     if (Number.isFinite(factor) && factor > 0 && factor !== 1) {
       if (this.isInPreviewMode()) {
-        this.wasmHost?.zoom(Math.log(factor) / 0.0012);
+        this.kernel.sendCommand({ type: 'ZoomCamera', delta: Math.log(factor) / 0.0012 });
       } else if (Math.abs(factor - 1) > 1e-4) {
-        this.wasmHost?.zoom((factor - 1) * 400);
+        this.kernel.sendCommand({ type: 'ZoomCamera', delta: (factor - 1) * 400 });
       }
     }
     if (dx !== 0 || dy !== 0) {
-      this.wasmHost?.pan(dx, dy, viewportHeight);
+      this.kernel.sendCommand({ type: 'PanCamera', deltaX: dx, deltaY: dy, viewportHeight });
     }
   }
 
   public resetSceneCamera(_sessionId?: string): void {
-    this.wasmHost?.resetCamera();
+    this.kernel.sendCommand({ type: 'ResetCamera' });
   }
 
   public resetPreviewCamera(distance?: number, pitch?: number): void {
     if (this.activePreviewOwnerId) {
-      this.wasmHost?.resetPreviewCamera(this.activePreviewOwnerId, distance, pitch);
+      this.kernel.sendCommand({
+        type: 'ResetPreviewCamera',
+        ownerId: this.activePreviewOwnerId,
+        distance,
+        pitch,
+      });
     }
   }
 
   public resetCamera(): void {
-    this.wasmHost?.resetCamera();
+    this.kernel.sendCommand({ type: 'ResetCamera' });
   }
 
   public resetCharacterPosition(): void {
-    this.wasmHost?.resetCamera();
+    this.kernel.sendCommand({ type: 'ResetCamera' });
   }
 
   // ==================== PIE Lifecycle ====================
@@ -1268,24 +1307,25 @@ export class DojoEngine implements IDojoRuntimeBridge {
     if (session.playState === 'paused') {
       session.playState = 'playing';
       this.paused = false;
-      this.wasmHost?.setPaused(false);
-      this.wasmHost?.setActiveViewport('pie', id);
+      this.kernel.sendCommand({ type: 'SetPaused', paused: false });
+      this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'pie', id });
       this.rebuildAndNotifySnapshot();
       return;
     }
 
     if (session.playState === 'playing') return;
     session.playState = 'playing';
-    this.wasmHost?.ensurePieMotionSource(extractPieMotionAssetPath(session.doc));
+    this.motionLoader.ensurePieMotionSource(extractPieMotionAssetPath(session.doc));
     session.pieElapsedTime = 0;
     this.paused = false;
     // Ensure referenced prefabs are installed before Rust resolves PIE entity IDs and script bindings.
     await this.ensureScenePrefabsRegistered(session.doc);
-    this.wasmHost?.loadScene(id, session.doc);
-    this.wasmHost?.enterPlayMode(id);
-    this.wasmHost?.setActiveViewport('pie', id);
-    this.wasmHost?.setPaused(false);
-    this.wasmHost?.setTimeScale(this.timeScale);
+    this.assetBridge.loadScene(id, session.doc);
+    const scriptRunId = this.pieScripts.beginSession(id);
+    this.kernel.sendCommand({ type: 'EnterPlayMode', sessionId: id, scriptRunId });
+    this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'pie', id });
+    this.kernel.sendCommand({ type: 'SetPaused', paused: false });
+    this.kernel.sendCommand({ type: 'SetTimeScale', scale: this.timeScale });
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1296,7 +1336,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
     if (!session || session.playState !== 'playing') return;
     session.playState = 'paused';
     this.paused = true;
-    this.wasmHost?.setPaused(true);
+    this.kernel.sendCommand({ type: 'SetPaused', paused: true });
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1308,7 +1348,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
     session.playState = 'paused';
     session.pieElapsedTime += 1 / 60;
     this.paused = true;
-    this.wasmHost?.setPaused(true);
+    this.kernel.sendCommand({ type: 'SetPaused', paused: true });
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1320,9 +1360,10 @@ export class DojoEngine implements IDojoRuntimeBridge {
     session.playState = 'edit';
     session.pieElapsedTime = 0;
     this.paused = false;
-    this.wasmHost?.exitPlayMode(id);
-    this.wasmHost?.setActiveViewport('edit', id);
-    this.wasmHost?.setPaused(false);
+    this.pieScripts.endSession(id);
+    this.kernel.sendCommand({ type: 'ExitPlayMode', sessionId: id });
+    this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'edit', id });
+    this.kernel.sendCommand({ type: 'SetPaused', paused: false });
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1336,22 +1377,25 @@ export class DojoEngine implements IDojoRuntimeBridge {
     ownerId: string,
     workspaceMode: WorkspaceMode,
   ): { resumed: boolean; restoredCamera: boolean } {
+    const usesPreview = has3dPreviewViewport(workspaceMode);
     const resumed =
       this.activePreviewOwnerId === ownerId &&
       this.activePreviewMode === workspaceMode;
-    const restoredCamera = this.previewCameraOwnerSet.has(ownerId);
+    const restoredCamera = usesPreview && this.previewCameraOwnerSet.has(ownerId);
 
-    this.activePreviewOwnerId = ownerId;
-    this.activePreviewMode = workspaceMode;
+    this.activePreviewOwnerId = usesPreview ? ownerId : null;
+    this.activePreviewMode = usesPreview ? workspaceMode : null;
     this.workspaceMode = workspaceMode;
-    this.previewCameraOwnerSet.add(ownerId);
 
-    if (workspaceMode !== 'scene_editor' && workspaceMode !== 'prefab_editor' && workspaceMode !== 'script_editor') {
+    if (usesPreview) {
+      this.previewCameraOwnerSet.add(ownerId);
       const assetKind = resolvePreviewAssetKind(workspaceMode);
-      this.wasmHost?.spawnPreview(ownerId, assetKind, ownerId);
-      this.wasmHost?.setActiveViewport('preview', ownerId);
-      this.wasmHost?.setLfpStyle(this.previewLfpSettings);
-      if (workspaceMode === 'anim_editor') this.wasmHost?.setDebugFlags(this.debugFlags);
+      this.kernel.sendCommand({ type: 'SpawnPreview', ownerId, assetKind, assetPath: ownerId });
+      this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'preview', id: ownerId });
+      this.kernel.sendCommand({ type: 'SetLfpStyle', settings: this.previewLfpSettings });
+      if (workspaceMode === 'anim_editor') {
+        this.kernel.sendCommand({ type: 'SetDebugFlags', flags: this.debugFlags });
+      }
     }
 
     this.rebuildAndNotifySnapshot();
@@ -1359,8 +1403,10 @@ export class DojoEngine implements IDojoRuntimeBridge {
   }
 
   public releasePreviewSession(ownerId: string): void {
-    this.previewCameraOwnerSet.delete(ownerId);
-    this.wasmHost?.releasePreview(ownerId);
+    const hadPreview = this.previewCameraOwnerSet.delete(ownerId);
+    if (hadPreview) {
+      this.kernel.sendCommand({ type: 'ReleasePreview', ownerId });
+    }
     if (this.activePreviewOwnerId === ownerId) {
       this.activePreviewOwnerId = null;
       this.previewVfxDoc = null;
@@ -1399,7 +1445,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
 
       // Share the fetched GLB bytes directly with Bevy's WASM PreloadedAssetReader so
       // SpawnPreview / SetPreviewModel doesn't download the same multi-MB GLB a second time.
-      this.wasmHost?.preloadAssetBytes(normPath, new Uint8Array(buffer));
+      this.assetBridge.preloadAssetBytes(normPath, new Uint8Array(buffer));
 
       const parsed = parseGlbForImport(buffer);
       const fileName = normPath.split('/').pop() ?? normPath;
@@ -1465,9 +1511,19 @@ export class DojoEngine implements IDojoRuntimeBridge {
     }
     const ownerId = this.activePreviewOwnerId ?? this.workspaceMode;
     if (this.workspaceMode === 'motion_db_editor' || this.workspaceMode === 'anim_editor') {
-      this.wasmHost?.setPreviewModel(ownerId, asset.assetPath ?? null, asset.meta?.rootBone ?? 'root');
+      this.kernel.sendCommand({
+        type: 'SetPreviewModel',
+        ownerId,
+        modelPath: asset.assetPath ?? null,
+        rootBone: asset.meta?.rootBone ?? 'root',
+      });
     } else if (asset.assetPath) {
-      this.wasmHost?.spawnPreview(ownerId, 'model', asset.assetPath);
+      this.kernel.sendCommand({
+        type: 'SpawnPreview',
+        ownerId,
+        assetKind: 'model',
+        assetPath: asset.assetPath,
+      });
     }
     this.rebuildAndNotifySnapshot();
   }
@@ -1496,7 +1552,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
     physics: import('./assets/ClothAsset').PhysicsAsset | null,
     showProxy: boolean, showColliders: boolean, simulate: boolean, reset = false,
   ): void {
-    this.wasmHost?.sendCommand({ type: 'ConfigureClothPreview', ownerId, cloth, physics, showProxy, showColliders, simulate, reset });
+    this.kernel.sendCommand({ type: 'ConfigureClothPreview', ownerId, cloth, physics, showProxy, showColliders, simulate, reset });
   }
 
   public getPreviewAssetPath(): string | undefined {
@@ -1515,10 +1571,12 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.animationNeedsScrubSync = true;
     this.paused = !autoPlay;
     this.sendAnimationPreviewSettings();
-    this.wasmHost?.setPaused(this.paused);
-    if (this.workspaceMode === 'anim_editor') this.wasmHost?.setTimeScale(this.timeScale);
+    this.kernel.sendCommand({ type: 'SetPaused', paused: this.paused });
+    if (this.workspaceMode === 'anim_editor') {
+      this.kernel.sendCommand({ type: 'SetTimeScale', scale: this.timeScale });
+    }
     const ownerId = this.activePreviewOwnerId ?? this.workspaceMode;
-    if (clip) this.wasmHost?.seekPreview(ownerId, this.previewPlayTime);
+    if (clip) this.kernel.sendCommand({ type: 'SeekPreview', ownerId, timeSec: this.previewPlayTime });
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1527,7 +1585,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
     if (this.workspaceMode !== 'anim_editor' || !ownerId) return;
     const clip = this.activeEditorClip;
     if (!clip?.assetPath) {
-      this.wasmHost?.setAnimationPreview(ownerId, null);
+      this.kernel.sendCommand({ type: 'SetAnimationPreview', ownerId, clip: null });
       return;
     }
     const { xz, y, yaw } = clip.rootMotionAxes;
@@ -1551,14 +1609,18 @@ export class DojoEngine implements IDojoRuntimeBridge {
         offset: boneIndex >= 0 && socket ? socket.position : [0, 0, 0],
       });
     }
-    this.wasmHost?.setAnimationPreview(ownerId, {
-      clipPath: clip.assetPath,
-      durationSec: clip.duration,
-      looping: clip.loop,
-      extractRootMotion: clip.hasRootMotion && this.extractRootMotion,
-      rootMotionAxes: [xz && !this.animationPreviewInPlace, y && !this.animationPreviewInPlace, yaw],
-      hitboxes,
-      sockets: sockets.map((socket) => ({ bone: socket.boneName, offset: socket.position })),
+    this.kernel.sendCommand({
+      type: 'SetAnimationPreview',
+      ownerId,
+      clip: {
+        clipPath: clip.assetPath,
+        durationSec: clip.duration,
+        looping: clip.loop,
+        extractRootMotion: clip.hasRootMotion && this.extractRootMotion,
+        rootMotionAxes: [xz && !this.animationPreviewInPlace, y && !this.animationPreviewInPlace, yaw],
+        hitboxes,
+        sockets: sockets.map((socket) => ({ bone: socket.boneName, offset: socket.position })),
+      },
     });
   }
 
@@ -1595,10 +1657,10 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.animationNeedsScrubSync = true;
     if (pausePlayback) {
       this.paused = true;
-      this.wasmHost?.setPaused(true);
+      this.kernel.sendCommand({ type: 'SetPaused', paused: true });
     }
     const ownerId = this.activePreviewOwnerId ?? this.workspaceMode;
-    this.wasmHost?.seekPreview(ownerId, clamped);
+    this.kernel.sendCommand({ type: 'SeekPreview', ownerId, timeSec: clamped });
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1665,8 +1727,13 @@ export class DojoEngine implements IDojoRuntimeBridge {
       this.paused = !options.autoPlay;
     }
     this.activeEditorClip = specs[0]?.clip ?? null;
-    this.wasmHost?.setPreviewActors(this.activePreviewOwnerId, actors, this.previewPlayTime);
-    this.wasmHost?.setPaused(this.paused);
+    this.kernel.sendCommand({
+      type: 'SetPreviewActors',
+      ownerId: this.activePreviewOwnerId,
+      actors,
+      timeSec: this.previewPlayTime,
+    });
+    this.kernel.sendCommand({ type: 'SetPaused', paused: this.paused });
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1723,14 +1790,14 @@ export class DojoEngine implements IDojoRuntimeBridge {
         loop: this.vfxLoop,
         playbackSpeed: this.vfxSpeed,
       };
-      this.wasmHost?.registerVfx(ownerId, JSON.stringify(syncedDoc));
-      this.wasmHost?.spawnPreview(ownerId, 'vfx', ownerId);
-      this.wasmHost?.setPaused(this.vfxPaused);
+      this.assetBridge.registerVfx(ownerId, JSON.stringify(syncedDoc));
+      this.kernel.sendCommand({ type: 'SpawnPreview', ownerId, assetKind: 'vfx', assetPath: ownerId });
+      this.kernel.sendCommand({ type: 'SetPaused', paused: this.vfxPaused });
       if (!options?.preserveTime) {
-        this.wasmHost?.seekPreview(ownerId, 0);
+        this.kernel.sendCommand({ type: 'SeekPreview', ownerId, timeSec: 0 });
       }
     } else {
-      this.wasmHost?.releasePreview(ownerId);
+      this.kernel.sendCommand({ type: 'ReleasePreview', ownerId });
     }
   }
 
@@ -1752,7 +1819,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
       this.vfxLoop = options.loop;
       if (this.previewVfxDoc) {
         const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
-        this.wasmHost?.registerVfx(
+        this.assetBridge.registerVfx(
           ownerId,
           JSON.stringify({
             ...this.previewVfxDoc,
@@ -1764,12 +1831,12 @@ export class DojoEngine implements IDojoRuntimeBridge {
     }
     if (typeof options.speed === 'number') {
       this.vfxSpeed = options.speed;
-      this.wasmHost?.setTimeScale(options.speed);
+      this.kernel.sendCommand({ type: 'SetTimeScale', scale: options.speed });
     }
     if (typeof options.seed === 'number') this.vfxSeed = options.seed;
     if (typeof options.paused === 'boolean') {
       this.vfxPaused = options.paused;
-      this.wasmHost?.setPaused(options.paused);
+      this.kernel.sendCommand({ type: 'SetPaused', paused: options.paused });
     }
   }
 
@@ -1777,24 +1844,24 @@ export class DojoEngine implements IDojoRuntimeBridge {
     this.vfxElapsed = Math.max(0, time);
     if (pausePlayback) {
       this.vfxPaused = true;
-      this.wasmHost?.setPaused(true);
+      this.kernel.sendCommand({ type: 'SetPaused', paused: true });
     }
     const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
-    this.wasmHost?.seekPreview(ownerId, this.vfxElapsed);
+    this.kernel.sendCommand({ type: 'SeekPreview', ownerId, timeSec: this.vfxElapsed });
   }
 
   public restartVfxPreview(): void {
     this.vfxElapsed = 0;
     const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
-    this.wasmHost?.seekPreview(ownerId, 0);
+    this.kernel.sendCommand({ type: 'SeekPreview', ownerId, timeSec: 0 });
   }
 
   public stepVfxPreview(dt = 1 / 60): void {
     this.vfxPaused = true;
     this.vfxElapsed = Math.max(0, this.vfxElapsed + dt * this.vfxSpeed);
     const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
-    this.wasmHost?.setPaused(true);
-    this.wasmHost?.seekPreview(ownerId, this.vfxElapsed);
+    this.kernel.sendCommand({ type: 'SetPaused', paused: true });
+    this.kernel.sendCommand({ type: 'SeekPreview', ownerId, timeSec: this.vfxElapsed });
   }
 
   public setVfxPreviewParam(_name: string, _value: unknown): void {
@@ -1840,19 +1907,19 @@ export class DojoEngine implements IDojoRuntimeBridge {
       this.seekEditorClip(0, false);
     }
     this.paused = !this.paused;
-    this.wasmHost?.setPaused(this.paused);
+    this.kernel.sendCommand({ type: 'SetPaused', paused: this.paused });
     this.rebuildAndNotifySnapshot();
   }
 
   public stepSingleFrame(): void {
     this.paused = true;
-    this.wasmHost?.setPaused(true);
+    this.kernel.sendCommand({ type: 'SetPaused', paused: true });
     this.stepEditorFrames(1);
   }
 
   public setTimeScale(scale: number): void {
     this.timeScale = Math.max(0.05, Math.min(4.0, scale));
-    this.wasmHost?.setTimeScale(this.timeScale);
+    this.kernel.sendCommand({ type: 'SetTimeScale', scale: this.timeScale });
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1980,7 +2047,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
   }
 
   public requestJump(): void {
-    this.wasmHost?.setInput({
+    this.kernel.setInput({
       moveAxisX: this.virtualMoveX,
       moveAxisY: this.virtualMoveY,
       keysDownMask:
@@ -1993,7 +2060,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
   public setVirtualMoveInput(x: number, y: number): void {
     this.virtualMoveX = x;
     this.virtualMoveY = y;
-    this.wasmHost?.setInput({
+    this.kernel.setInput({
       moveAxisX: x,
       moveAxisY: y,
       keysDownMask: this.virtualMoveGait === 'sprint' ? InputKeyMask.Sprint : 0,
@@ -2004,7 +2071,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
   public clearVirtualMoveInput(): void {
     this.virtualMoveX = 0;
     this.virtualMoveY = 0;
-    this.wasmHost?.setInput({
+    this.kernel.setInput({
       moveAxisX: 0,
       moveAxisY: 0,
       keysDownMask: InputKeyMask.None,
@@ -2037,9 +2104,10 @@ export class DojoEngine implements IDojoRuntimeBridge {
   }
 
   public projectCharacterChooserAnchor(out: CharacterScreenAnchor): boolean {
-    const host = this.viewportHostEl ?? this.wasmHost?.getCanvas()?.parentElement;
-    const w = host?.clientWidth || this.wasmHost?.getCanvas()?.clientWidth || 0;
-    const h = host?.clientHeight || this.wasmHost?.getCanvas()?.clientHeight || 0;
+    const canvas = this.kernel.getCanvas();
+    const host = this.viewportHostEl ?? canvas?.parentElement;
+    const w = host?.clientWidth || canvas?.clientWidth || 0;
+    const h = host?.clientHeight || canvas?.clientHeight || 0;
     if (!this.telemetryScreenVisible || w <= 1 || h <= 1) {
       out.visible = false;
       return false;
@@ -2060,25 +2128,25 @@ export class DojoEngine implements IDojoRuntimeBridge {
 
   public setDebugFlags(partial: Partial<DebugFlags>): void {
     this.debugFlags = { ...this.debugFlags, ...partial };
-    this.wasmHost?.setDebugFlags(partial);
+    this.kernel.sendCommand({ type: 'SetDebugFlags', flags: partial });
     this.rebuildAndNotifySnapshot();
   }
 
   public setLFPStyleSettings(partial: Partial<LFPStyleSettings>): void {
     if (this.isInPreviewMode()) {
       this.previewLfpSettings = { ...this.previewLfpSettings, ...partial };
-      this.wasmHost?.setLfpStyle(this.previewLfpSettings);
+      this.kernel.sendCommand({ type: 'SetLfpStyle', settings: this.previewLfpSettings });
     } else {
       const session = this.getActiveSceneSession();
       if (session) {
         session.lfpStyle = { ...session.lfpStyle, ...partial };
-        this.wasmHost?.setLfpStyle(session.lfpStyle);
+        this.kernel.sendCommand({ type: 'SetLfpStyle', settings: session.lfpStyle });
       } else {
         this.playgroundLfpSettings = {
           ...this.playgroundLfpSettings,
           ...partial,
         };
-        this.wasmHost?.setLfpStyle(this.playgroundLfpSettings);
+        this.kernel.sendCommand({ type: 'SetLfpStyle', settings: this.playgroundLfpSettings });
       }
     }
     this.rebuildAndNotifySnapshot();
@@ -2159,9 +2227,9 @@ export class DojoEngine implements IDojoRuntimeBridge {
     ctx2d.fillRect(0, 0, outCanvas.width, outCanvas.height);
 
     const ownerId = `contact_sheet:${options.assetPath}`;
-    this.wasmHost?.registerVfx(ownerId, JSON.stringify(doc));
-    this.wasmHost?.spawnPreview(ownerId, 'vfx', ownerId);
-    this.wasmHost?.setActiveViewport('preview', ownerId);
+    this.assetBridge.registerVfx(ownerId, JSON.stringify(doc));
+    this.kernel.sendCommand({ type: 'SpawnPreview', ownerId, assetKind: 'vfx', assetPath: ownerId });
+    this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'preview', id: ownerId });
 
     const positions: Array<[number, number]> = [
       [0, 0],
@@ -2173,7 +2241,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
     try {
       for (let i = 0; i < 4; i++) {
         const t = Math.max(0, normTimes[i]);
-        this.wasmHost?.seekPreview(ownerId, t);
+        this.kernel.sendCommand({ type: 'SeekPreview', ownerId, timeSec: t });
         await new Promise<void>((r) => requestAnimationFrame(() => r()));
         await new Promise<void>((r) => requestAnimationFrame(() => r()));
         const srcCanvas = this.getCanvasElement();
@@ -2190,7 +2258,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
         ctx2d.fillText(`#${i + 1}  t = ${t.toFixed(3)}s`, ox + 18, oy + 27);
       }
     } finally {
-      this.wasmHost?.releasePreview(ownerId);
+      this.kernel.sendCommand({ type: 'ReleasePreview', ownerId });
       this.syncActiveViewportTarget();
     }
 
@@ -2362,10 +2430,8 @@ export class DojoEngine implements IDojoRuntimeBridge {
       const messagesExpired = this.screenMessages.tick(dtSec);
       let firstRuntimeTick = false;
 
-      const host = this.wasmHost ?? ensureSharedNativeWasmHost();
-      if (host) {
-        this.wasmHost = host;
-        const t = host.readTelemetry();
+      const t = this.kernel.readTelemetry();
+      {
         const frameMs = t[TelemetrySlot.FrameTimeMs];
         firstRuntimeTick = this.telemetryFrameMs === 0 && frameMs > 0;
         if (firstRuntimeTick) {
@@ -2415,7 +2481,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
               this.previewPlayTime = clip.duration;
               this.updateAnimationPreviewUi(clip);
               this.paused = true;
-              host?.setPaused(true);
+              this.kernel.sendCommand({ type: 'SetPaused', paused: true });
             }
           }
         } else {

@@ -11,9 +11,13 @@ use bevy::{
     prelude::*,
 };
 use dojo_cloth::{
-    BodyShape, ClothDocument, ClothSolver, CollisionCapsule, PhysicsAsset, SurfaceBinding,
+    BodyShape, ClothDocument, ClothSolver, ClothWind, CollisionCapsule, PhysicsAsset,
+    SurfaceBinding,
 };
-use dojo_render::{DojoWorldRoot, LfpStyleMaterial, ModelMeshMeta, PreviewDebugDrawBuffer};
+use dojo_render::{
+    DojoEntityMarker, DojoWorldRoot, LfpStyleMaterial, ModelMeshMeta, PreviewDebugDrawBuffer,
+    WindZoneComponent,
+};
 use dojo_schema::ViewportTargetKind;
 use std::{
     collections::HashMap,
@@ -34,6 +38,7 @@ fn topology_key(surface: &dojo_cloth::ClothSurface) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     for v in &surface.vertices {
         v.position.map(f32::to_bits).hash(&mut hash);
+        v.source_vertex.hash(&mut hash);
     }
     surface.triangles.hash(&mut hash);
     hash.finish()
@@ -239,6 +244,7 @@ struct ClothInstance {
     output_positions: Vec<Vec3>,
     collider_bindings: Vec<ColliderBinding>,
     colliders: Vec<CollisionCapsule>,
+    active_colliders: Vec<CollisionCapsule>,
     playback_clock: dojo_cloth::ClothPlaybackClock,
     thickness: f32,
 }
@@ -558,22 +564,32 @@ pub(crate) fn prepare_cloth(
                 .collect();
             let mut proxy_normals = vec![Vec3::ZERO; rest.len()];
             dojo_cloth::surface_normals(&rest, &surface.triangles, &mut proxy_normals);
+            let original_positions: Vec<_> =
+                positions.iter().map(|p| Vec3::from_array(*p)).collect();
+            let triangles: Vec<_> = mesh
+                .indices()
+                .map(|i| {
+                    i.iter()
+                        .collect::<Vec<_>>()
+                        .chunks_exact(3)
+                        .map(|t| [t[0] as u32, t[1] as u32, t[2] as u32])
+                        .collect()
+                })
+                .unwrap_or_default();
             let key = (mesh_handle.0.id(), topology_key(surface));
             let bindings = if let Some(compiled) = cache.0.get(&key) {
                 compiled.clone()
             } else {
-                let bindings: Option<Vec<_>> = positions
-                    .iter()
-                    .map(|p| {
-                        SurfaceBinding::bind(
-                            Vec3::from_array(*p),
-                            &rest,
-                            &surface.triangles,
-                            &proxy_normals,
-                        )
-                    })
-                    .collect();
-                let Some(bindings) = bindings else {
+                let proxy_sources: Vec<_> =
+                    surface.vertices.iter().map(|v| v.source_vertex).collect();
+                let Some(bindings) = SurfaceBinding::bind_mesh(
+                    &original_positions,
+                    &triangles,
+                    &rest,
+                    &proxy_sources,
+                    &surface.triangles,
+                    &proxy_normals,
+                ) else {
                     continue;
                 };
                 let compiled = Arc::new(bindings);
@@ -585,7 +601,6 @@ pub(crate) fn prepare_cloth(
             };
             let collider_bindings = resolve_colliders(physics, &names).unwrap();
             let solver = ClothSolver::new(surface, collider_bindings.len()).unwrap();
-            let original_positions = positions.iter().map(|p| Vec3::from_array(*p)).collect();
             let skin_indices = indices.clone();
             let skin_weights = weights
                 .iter()
@@ -598,16 +613,6 @@ pub(crate) fn prepare_cloth(
                     }
                 })
                 .collect();
-            let triangles: Vec<_> = mesh
-                .indices()
-                .map(|i| {
-                    i.iter()
-                        .collect::<Vec<_>>()
-                        .chunks_exact(3)
-                        .map(|t| [t[0] as u32, t[1] as u32, t[2] as u32])
-                        .collect()
-                })
-                .unwrap_or_default();
             let vertex_count = positions.len();
             let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
                 Some(VertexAttributeValues::Float32x2(uvs))
@@ -679,6 +684,7 @@ pub(crate) fn prepare_cloth(
                     bitangents: vec![Vec3::ZERO; tangent_count],
                     output_positions: vec![Vec3::ZERO; vertex_count],
                     colliders: vec![CollisionCapsule::default(); collider_bindings.len()],
+                    active_colliders: Vec::with_capacity(collider_bindings.len()),
                     collider_bindings,
                     playback_clock: Default::default(),
                     thickness: surface.settings.thickness,
@@ -812,8 +818,34 @@ pub(crate) fn step_cloth(
     overrides: Res<ClothPreviewOverrides>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut debug: ResMut<PreviewDebugDrawBuffer>,
+    wind_zones: Query<(
+        &DojoEntityMarker,
+        &WindZoneComponent,
+        &GlobalTransform,
+        &InheritedVisibility,
+    )>,
+    mut wind_scratch: Local<Vec<ClothWind>>,
     mut q: ClothQueries,
 ) {
+    wind_scratch.clear();
+    if let Some(p) = pie.active.as_ref() {
+        let pie_session = p.session_id.as_str();
+        for (marker, zone, gtr, vis) in &wind_zones {
+            if !vis.get() || marker.domain_id.strip_prefix("pie:") != Some(pie_session) {
+                continue;
+            }
+            if zone.strength <= 0.0 && zone.turbulence <= 0.0 {
+                continue;
+            }
+            let (_, rot, _) = gtr.to_scale_rotation_translation();
+            wind_scratch.push(ClothWind {
+                direction: (rot * Vec3::Z).normalize_or_zero(),
+                strength: zone.strength,
+                turbulence: zone.turbulence,
+                frequency: zone.turbulence_frequency,
+            });
+        }
+    }
     for (root, body) in &q.bodies {
         if q.visibility.get(root).is_ok_and(|v| !v.get()) {
             continue;
@@ -934,15 +966,24 @@ pub(crate) fn step_cloth(
                     .solver
                     .reset(&instance.references, &instance.colliders);
             }
-            let changed = instance
-                .solver
-                .advance(dt, &instance.references, &instance.colliders)
-                || reset;
+            let active_winds: &[ClothWind] = if instance.pie { &wind_scratch } else { &[] };
+            let changed = instance.solver.advance_with_wind(
+                dt,
+                &instance.references,
+                &instance.colliders,
+                active_winds,
+            ) || reset;
             if changed {
                 dojo_cloth::surface_normals(
                     &instance.solver.positions,
                     &instance.proxy_triangles,
                     &mut instance.proxy_normals,
+                );
+                dojo_cloth::filter_active_colliders(
+                    &instance.solver.positions,
+                    instance.thickness * scale + 0.08 * scale,
+                    &instance.colliders,
+                    &mut instance.active_colliders,
                 );
                 let inv = mesh_transform.to_matrix().inverse();
                 for i in 0..instance.positions.len() {
@@ -951,7 +992,7 @@ pub(crate) fn step_cloth(
                             &instance.solver.positions,
                             &instance.proxy_normals,
                             &instance.proxy_weights,
-                            &instance.colliders,
+                            &instance.active_colliders,
                             instance.thickness * scale,
                             scale,
                         )

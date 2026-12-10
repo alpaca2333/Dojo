@@ -12,6 +12,7 @@ fn assets() -> PathBuf {
 }
 struct Fixture {
     cloth: ClothDocument,
+    surface_index: usize,
     physics: PhysicsAsset,
     skeleton: DojoSkeleton,
     inverse: Vec<Mat4>,
@@ -25,6 +26,9 @@ struct Fixture {
 }
 impl Fixture {
     fn load() -> Self {
+        Self::load_surface(0)
+    }
+    fn load_surface(surface_index: usize) -> Self {
         let cloth: ClothDocument = serde_json::from_slice(
             &std::fs::read(assets().join("cloth/SchoolGirl_Skirt.dcloth.json")).unwrap(),
         )
@@ -131,8 +135,15 @@ impl Fixture {
             .into_iter()
             .map(|m| Mat4::from_cols_array(m.as_slice().try_into().unwrap()))
             .collect();
-        let primitive = &doc["meshes"][0]["primitives"][14];
-        let triangles = read(primitive["indices"].as_u64().unwrap() as usize)
+        let surface = &cloth.surfaces[surface_index];
+        let (mesh_idx, prim_idx) = surface
+            .mesh
+            .strip_prefix("Mesh")
+            .and_then(|s| s.split_once("/Primitive"))
+            .map(|(m, p)| (m.parse::<usize>().unwrap(), p.parse::<usize>().unwrap()))
+            .unwrap();
+        let primitive = &doc["meshes"][mesh_idx]["primitives"][prim_idx];
+        let triangles: Vec<[usize; 3]> = read(primitive["indices"].as_u64().unwrap() as usize)
             .chunks_exact(3)
             .map(|t| [t[0][0] as usize, t[1][0] as usize, t[2][0] as usize])
             .collect();
@@ -152,7 +163,6 @@ impl Fixture {
                 std::array::from_fn(|i| v[i] / sum)
             })
             .collect();
-        let surface = &cloth.surfaces[0];
         let rest: Vec<_> = surface
             .vertices
             .iter()
@@ -160,10 +170,20 @@ impl Fixture {
             .collect();
         let mut normals = vec![Vec3::ZERO; rest.len()];
         surface_normals(&rest, &surface.triangles, &mut normals);
-        let bindings: Vec<SurfaceBinding> = positions
+        let render_triangles_u32: Vec<[u32; 3]> = triangles
             .iter()
-            .map(|p| SurfaceBinding::bind(*p, &rest, &surface.triangles, &normals).unwrap())
+            .map(|&[a, b, c]| [a as u32, b as u32, c as u32])
             .collect();
+        let proxy_sources: Vec<u32> = surface.vertices.iter().map(|v| v.source_vertex).collect();
+        let bindings = SurfaceBinding::bind_mesh(
+            &positions,
+            &render_triangles_u32,
+            &rest,
+            &proxy_sources,
+            &surface.triangles,
+            &normals,
+        )
+        .unwrap();
         for (binding, point) in bindings.iter().zip(&positions) {
             assert!(
                 binding.deform(&rest, &normals, 1.).distance(*point) < 1e-5,
@@ -177,6 +197,7 @@ impl Fixture {
             .collect();
         Self {
             cloth,
+            surface_index,
             physics,
             skeleton,
             inverse,
@@ -205,7 +226,7 @@ impl Fixture {
         .unwrap();
         let binding = self.skeleton.compile_binding(&clip);
         let mut pose = Pose::new(self.skeleton.bone_count());
-        let surface = &self.cloth.surfaces[0];
+        let surface = &self.cloth.surfaces[self.surface_index];
         let weights: Vec<_> = surface.vertices.iter().map(|v| v.weight).collect();
         let reference_joint = surface
             .reference_bone
@@ -672,6 +693,22 @@ fn schoolgirl_hem_has_inertial_lag_and_decaying_stop_response() {
 #[test]
 fn schoolgirl_real_actions_and_fresh_instance_determinism() {
     let fixture = Fixture::load();
+    let first = fixture.run("SchoolGirl_Fight_Idle_Root", false);
+    assert_eq!(first, fixture.run("SchoolGirl_Fight_Idle_Root", false));
+    for (name, turn) in [
+        ("SchoolGirl_Run_F_Start_Root", false),
+        ("SchoolGirl_Sprint_1_Root", true),
+        ("SchoolGirl_Run_F_Stop_Root", false),
+        ("SchoolGirl_Skill_DragonKick", false),
+    ] {
+        fixture.run(name, turn);
+    }
+}
+
+#[test]
+fn schoolgirl_hair_real_actions_and_fresh_instance_determinism() {
+    let fixture = Fixture::load_surface(1);
+    assert_eq!(fixture.cloth.surfaces[1].id, "hair");
     let first = fixture.run("SchoolGirl_Fight_Idle_Root", false);
     assert_eq!(first, fixture.run("SchoolGirl_Fight_Idle_Root", false));
     for (name, turn) in [

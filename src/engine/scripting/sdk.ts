@@ -1,15 +1,38 @@
 import {
   InferProps,
+  PropDef,
   PropSchemaMap,
   prop,
   serializePropSchema,
   SerializedPropMeta,
 } from '../scene/PropSchema';
+import type {
+  DataAssetDocument,
+  DataTableDocument,
+} from '../data/DataAssetTypes';
+import {
+  defineDataSchema,
+  isDataSchemaDefinition,
+  type DataSchemaDefinition,
+  type DataSchemaUsage,
+  type DefineDataSchemaOptions,
+  type InferDataSchema,
+} from '../data/DataSchema';
 import type { ComponentDoc, EntityTransformDoc } from '../scene/SceneTypes';
 import type { SignalListener } from './SignalBus';
 
-export { prop };
-export type { PropDef, PropSchemaMap, InferProps } from '../scene/PropSchema';
+export { prop, defineDataSchema, isDataSchemaDefinition };
+export type {
+  PropDef,
+  PropSchemaMap,
+  InferProps,
+  DataSchemaDefinition,
+  DataSchemaUsage,
+  DefineDataSchemaOptions,
+  InferDataSchema,
+  DataAssetDocument,
+  DataTableDocument,
+};
 export type { SignalListener } from './SignalBus';
 
 // ---------------------------------------------------------------------------
@@ -103,11 +126,52 @@ export interface ScriptVfxApi {
   spawn(assetPath: string, options?: VfxSpawnOptions): VfxHandle;
 }
 
+export interface ScriptPhysicsQueryFilter {
+  /** Entity IDs to ignore during the query (e.g. attacker self or owner). */
+  readonly excludeEntityIds?: readonly string[];
+  /** Optional entity ID allowlist. Empty means all entities. */
+  readonly includeEntityIds?: readonly string[];
+  /** Entity must possess all of these tags to match. */
+  readonly requiredTags?: readonly string[];
+  /** Entity must possess at least one of these tags to match (when non-empty). */
+  readonly anyTags?: readonly string[];
+  /** Entity must possess none of these tags to match. */
+  readonly excludeTags?: readonly string[];
+  /** Include sensor/trigger colliders (`isTrigger: true`). Default: false. */
+  readonly includeTriggers?: boolean;
+  /** Include solid non-trigger colliders. Default: true. */
+  readonly includeSolid?: boolean;
+  /** Maximum hits returned for multi-hit queries (1..256, default: 32). */
+  readonly maxHits?: number;
+}
+
+export type ScriptQueryShape =
+  | { readonly kind: 'sphere'; readonly radius: number }
+  | { readonly kind: 'box'; readonly halfExtents: ScriptVec3 }
+  | { readonly kind: 'capsule'; readonly halfHeight: number; readonly radius: number };
+
 export interface ScriptRaycastHit {
   readonly entityId?: string;
   readonly distance: number;
   readonly point: ScriptVec3;
   readonly normal: ScriptVec3;
+  readonly isTrigger?: boolean;
+}
+
+export interface ScriptShapeHit {
+  readonly entityId?: string;
+  readonly distance: number;
+  readonly point: ScriptVec3;
+  readonly normal: ScriptVec3;
+  readonly isTrigger?: boolean;
+}
+
+export interface ScriptOverlapHit {
+  readonly entityId?: string;
+  readonly distance: number;
+  readonly point: ScriptVec3;
+  readonly normal: ScriptVec3;
+  readonly isTrigger: boolean;
 }
 
 export interface ScriptPhysicsApi {
@@ -115,7 +179,78 @@ export interface ScriptPhysicsApi {
     origin: ScriptVec3,
     direction: ScriptVec3,
     maxDistance?: number,
+    filter?: ScriptPhysicsQueryFilter,
   ): ScriptRaycastHit | null;
+  raycastAll(
+    origin: ScriptVec3,
+    direction: ScriptVec3,
+    maxDistance?: number,
+    filter?: ScriptPhysicsQueryFilter,
+  ): ScriptRaycastHit[];
+  shapeCast(
+    shape: ScriptQueryShape,
+    origin: ScriptVec3,
+    direction: ScriptVec3,
+    maxDistance?: number,
+    rotation?: ScriptQuat,
+    filter?: ScriptPhysicsQueryFilter,
+  ): ScriptShapeHit | null;
+  shapeCastAll(
+    shape: ScriptQueryShape,
+    origin: ScriptVec3,
+    direction: ScriptVec3,
+    maxDistance?: number,
+    rotation?: ScriptQuat,
+    filter?: ScriptPhysicsQueryFilter,
+  ): ScriptShapeHit[];
+  overlap(
+    shape: ScriptQueryShape,
+    position: ScriptVec3,
+    rotation?: ScriptQuat,
+    filter?: ScriptPhysicsQueryFilter,
+  ): ScriptOverlapHit[];
+  overlapSphere(
+    center: ScriptVec3,
+    radius: number,
+    filter?: ScriptPhysicsQueryFilter,
+  ): ScriptOverlapHit[];
+  overlapBox(
+    center: ScriptVec3,
+    halfExtents: ScriptVec3,
+    rotation?: ScriptQuat,
+    filter?: ScriptPhysicsQueryFilter,
+  ): ScriptOverlapHit[];
+  overlapCapsule(
+    center: ScriptVec3,
+    halfHeight: number,
+    radius: number,
+    rotation?: ScriptQuat,
+    filter?: ScriptPhysicsQueryFilter,
+  ): ScriptOverlapHit[];
+}
+
+export interface ScriptDataTableView<
+  T extends Record<string, unknown> = Record<string, unknown>,
+> {
+  readonly rowOrder: readonly string[];
+  readonly size: number;
+  has(rowKey: string): boolean;
+  get(rowKey: string): Readonly<T> | undefined;
+  entries(): ReadonlyArray<readonly [string, Readonly<T>]>;
+  values(): ReadonlyArray<Readonly<T>>;
+}
+
+export interface ScriptDataApi {
+  getAsset<T extends Record<string, unknown> = Record<string, unknown>>(
+    assetPath: string,
+  ): Readonly<T> | undefined;
+  getTable<T extends Record<string, unknown> = Record<string, unknown>>(
+    tablePath: string,
+  ): ScriptDataTableView<T> | undefined;
+  getTableRow<T extends Record<string, unknown> = Record<string, unknown>>(
+    tablePath: string,
+    rowKey: string,
+  ): Readonly<T> | undefined;
 }
 
 export interface ScriptWorldApi {
@@ -123,6 +258,7 @@ export interface ScriptWorldApi {
   readonly signals: ScriptSignalBusApi;
   readonly vfx: ScriptVfxApi;
   readonly physics: ScriptPhysicsApi | null;
+  readonly data: ScriptDataApi;
   getEntity(entityId: string | null | undefined): ScriptEntityApi | undefined;
   getEntities(): readonly ScriptEntityApi[];
   findEntitiesByTag(tag: string): ScriptEntityApi[];

@@ -1,10 +1,12 @@
 import { AnimQuat } from '../anim/AnimMath';
 import { dojoConsole } from '../ConsoleStore';
+import { EMPTY_SCRIPT_DATA_API } from '../data/ScriptDataStore';
 import { buildDefaultProps, PropSchemaMap } from '../scene/PropSchema';
 import type { ComponentDoc, EntityTransformDoc } from '../scene/SceneTypes';
 import { SignalBus, type SignalListener } from './SignalBus';
 import {
   ScriptContext,
+  ScriptDataApi,
   ScriptDefinition,
   ScriptEntityApi,
   ScriptInputAPI,
@@ -34,6 +36,7 @@ export interface PureScriptEntityRecord {
   scale: [number, number, number];
   readonly signals: SignalBus;
   onTransformMutated?: () => void;
+  onEnabledMutated?: () => void;
 }
 
 export interface PureScriptWorldHost {
@@ -41,6 +44,7 @@ export interface PureScriptWorldHost {
   readonly signals: SignalBus;
   readonly vfx?: ScriptVfxApi;
   readonly physics?: ScriptPhysicsApi | null;
+  readonly data?: ScriptDataApi;
   getEntity(entityId: string | null | undefined): PureScriptEntityRecord | undefined;
   getEntities(): readonly PureScriptEntityRecord[];
   findEntitiesByTag(tag: string): PureScriptEntityRecord[];
@@ -264,7 +268,10 @@ function createSealedEntityApi(entity: PureScriptEntityRecord): ScriptEntityApi 
       return entity.tags.includes(tag);
     },
     setEnabled(enabled: boolean) {
-      entity.enabled = enabled;
+      const next = Boolean(enabled);
+      if (entity.enabled === next) return;
+      entity.enabled = next;
+      entity.onEnabledMutated?.();
     },
     on<T = unknown>(signalName: string, listener: SignalListener<T>) {
       return entity.signals.on(signalName, listener);
@@ -326,6 +333,9 @@ export class ScriptRunner {
       },
       get physics() {
         return world.physics ?? null;
+      },
+      get data() {
+        return world.data ?? EMPTY_SCRIPT_DATA_API;
       },
       getEntity(entityId: string | null | undefined) {
         const ent = world.getEntity(entityId);

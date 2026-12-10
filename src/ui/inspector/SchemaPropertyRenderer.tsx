@@ -17,6 +17,7 @@ import { EntityPicker, EntityPickerItem } from './controls/EntityPicker';
 import { ObjectPicker, ObjectReference, PickerOption } from './controls/ObjectPicker';
 import { SpinBox } from './controls/SpinBox';
 import { Vec3Input } from './controls/Vec3Input';
+import { buildCatalogPickerMap, DataFieldNode } from './DataFieldRenderer';
 
 export interface SchemaPropertyRendererProps {
   schema: PropSchemaMap;
@@ -51,6 +52,9 @@ function mapAssetKindToPickerKind(
   | 'scene'
   | 'prefab'
   | 'script'
+  | 'data_schema'
+  | 'data_asset'
+  | 'data_table'
   | 'vfx' {
   if (kinds.length > 1) return 'motion_source';
   const k = kinds[0];
@@ -66,6 +70,9 @@ function mapAssetKindToPickerKind(
     case 'scene':
     case 'prefab':
     case 'script':
+    case 'data_schema':
+    case 'data_asset':
+    case 'data_table':
     case 'vfx':
       return k;
     default:
@@ -135,9 +142,43 @@ export function SchemaPropertyRenderer({
     return byId;
   }, [entities, readOnly, schemaEntries]);
 
+  const compositeAssetOptions = useMemo(() => {
+    const hasComposite = schemaEntries.some(
+      ({ def }) => def.kind === 'struct' || def.kind === 'array',
+    );
+    return hasComposite ? buildCatalogPickerMap(catalog) : new Map<AssetKind, PickerOption[]>();
+  }, [catalog, schemaEntries]);
+
   return (
     <>
       {schemaEntries.map(({ key, def, enumOptions, enumLabels }) => {
+        if (def.kind === 'struct' || def.kind === 'array') {
+          const fieldPath = fieldPrefix ? `${fieldPrefix}.${key}` : key;
+          const isOverride = Boolean(overriddenKeys?.has(key));
+          return (
+            <DataFieldNode
+              key={key}
+              propKey={key}
+              label={formatPropLabel(key, def)}
+              def={def}
+              value={key in values ? values[key] : clonePropDefault(def)}
+              fieldPath={fieldPath}
+              indent={0}
+              readOnly={readOnly}
+              isOverride={isOverride}
+              onRevert={
+                onRevertOverride ? () => onRevertOverride(key) : undefined
+              }
+              assetOptionsByKind={compositeAssetOptions}
+              catalogByPath={catalogByPath}
+              entities={entities}
+              entityNameById={entityNameById}
+              onChange={(nextVal, txId) => onChange(key, nextVal, txId)}
+              onOpenAsset={onOpenAsset}
+              onSelectEntity={onSelectEntity}
+            />
+          );
+        }
         const rawVal = key in values ? values[key] : clonePropDefault(def);
         const val = coercePropValue(def, rawVal);
         const defaultVal = clonePropDefault(def);

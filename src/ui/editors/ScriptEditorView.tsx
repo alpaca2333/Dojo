@@ -16,6 +16,10 @@ import {
   ScriptUsageRef,
 } from '../../engine/assets/DojoAssetManager';
 import { scriptRegistry } from '../../engine/scripting/ScriptRegistry';
+import {
+  dataSchemaRegistry,
+  isDataSchemaPath,
+} from '../../engine/data/DataSchemaRegistry';
 import { serializeScriptDefinition } from '../../engine/scripting/sdk';
 import {
   DockPanelDef,
@@ -104,6 +108,7 @@ export function ScriptEditorView({
   const [readOnly, setReadOnly] = useState(false);
   const [scriptFilter, setScriptFilter] = useState('');
   const [scriptRev, setScriptRev] = useState(() => scriptRegistry.getRevision());
+  const [dataSchemaRev, setDataSchemaRev] = useState(() => dataSchemaRegistry.getRevision());
   const [jumpRequest, setJumpRequest] = useState<{
     path: string;
     line: number;
@@ -134,7 +139,7 @@ export function ScriptEditorView({
   const allScripts = useMemo(
     () =>
       catalog.entries
-        .filter((e) => e.kind === 'script')
+        .filter((e) => e.kind === 'script' || e.kind === 'data_schema')
         .sort((a, b) => a.path.localeCompare(b.path)),
     [catalog.entries],
   );
@@ -218,7 +223,11 @@ export function ScriptEditorView({
           loading: false,
           externalChangedBanner: false,
         });
-        void scriptRegistry.load(path, false);
+        if (isDataSchemaPath(path)) {
+          void dataSchemaRegistry.loadModule(path, false);
+        } else {
+          void scriptRegistry.load(path, false);
+        }
         void runDiagnostics(path, text);
         void refreshUsages(path);
       } catch (err) {
@@ -274,7 +283,9 @@ export function ScriptEditorView({
   useEffect(() => {
     if (catalog.entries.length === 0) return;
     const validScriptPaths = new Set(
-      catalog.entries.filter((e) => e.kind === 'script').map((e) => e.path),
+      catalog.entries
+        .filter((e) => e.kind === 'script' || e.kind === 'data_schema')
+        .map((e) => e.path),
     );
     setOpenPaths((prev) => {
       const next = prev.filter((p) => validScriptPaths.has(p));
@@ -286,11 +297,18 @@ export function ScriptEditorView({
     });
   }, [catalog.entries]);
 
-  // Subscribe to ScriptRegistry hot-reload updates so Inspector schema stays fresh
+  // Subscribe to ScriptRegistry & DataSchemaRegistry hot-reload updates so Inspector schema stays fresh
   useEffect(() => {
-    return scriptRegistry.subscribe(() => {
+    const unsubScript = scriptRegistry.subscribe(() => {
       setScriptRev(scriptRegistry.getRevision());
     });
+    const unsubSchema = dataSchemaRegistry.subscribe(() => {
+      setDataSchemaRev(dataSchemaRegistry.getRevision());
+    });
+    return () => {
+      unsubScript();
+      unsubSchema();
+    };
   }, []);
 
   // Aggregate dirty state across all open scripts for top-level "Code" tab indicator
@@ -322,7 +340,11 @@ export function ScriptEditorView({
           externalChangedBanner: false,
           saving: false,
         });
-        await scriptRegistry.load(path, true);
+        if (isDataSchemaPath(path)) {
+          await dataSchemaRegistry.loadModule(path, true);
+        } else {
+          await scriptRegistry.load(path, true);
+        }
         void runDiagnostics(path, current);
         void refreshUsages(path);
         if (!silentToast) {
@@ -444,7 +466,11 @@ export function ScriptEditorView({
                 savedSource: diskText,
                 externalChangedBanner: false,
               });
-              await scriptRegistry.load(path, true);
+              if (isDataSchemaPath(path)) {
+                await dataSchemaRegistry.loadModule(path, true);
+              } else {
+                await scriptRegistry.load(path, true);
+              }
               void runDiagnostics(path, diskText);
             } else {
               patchBuffer(path, { externalChangedBanner: true });
@@ -495,7 +521,11 @@ export function ScriptEditorView({
         savedSource: text,
         externalChangedBanner: false,
       });
-      await scriptRegistry.load(path, true);
+      if (isDataSchemaPath(path)) {
+        await dataSchemaRegistry.loadModule(path, true);
+      } else {
+        await scriptRegistry.load(path, true);
+      }
       void runDiagnostics(path, text);
       onToast(`Reloaded ${path} from disk`, 'info');
     } catch (err) {
@@ -682,10 +712,22 @@ export function ScriptEditorView({
     return sections;
   }, [sortedUsages, jumpToUsage]);
 
+  const activeIsDataSchema = useMemo(
+    () => (activePath ? isDataSchemaPath(activePath) : false),
+    [activePath],
+  );
+
   const scriptRecord = useMemo(() => {
     void scriptRev;
-    return activePath ? scriptRegistry.getRecord(activePath) : undefined;
-  }, [activePath, scriptRev]);
+    if (!activePath || activeIsDataSchema) return undefined;
+    return scriptRegistry.getRecord(activePath);
+  }, [activePath, activeIsDataSchema, scriptRev]);
+
+  const dataSchemaRecord = useMemo(() => {
+    void dataSchemaRev;
+    if (!activePath || !activeIsDataSchema) return undefined;
+    return dataSchemaRegistry.getModuleRecord(activePath);
+  }, [activePath, activeIsDataSchema, dataSchemaRev]);
 
   const serializedSchema = useMemo(() => {
     if (!activePath || !scriptRecord?.definition) return null;
@@ -1021,7 +1063,59 @@ export function ScriptEditorView({
         </div>
 
         <div style={{ padding: '8px 10px', fontSize: 11 }}>
-          {scriptRecord?.error ? (
+          {activeIsDataSchema ? (
+            dataSchemaRecord?.error ? (
+              <div style={{ color: '#f87171', fontFamily: 'var(--font-mono)' }}>
+                {dataSchemaRecord.error}
+              </div>
+            ) : dataSchemaRecord && dataSchemaRecord.schemas.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {dataSchemaRecord.schemas.map((s) => {
+                  const fieldEntries = Object.entries(s.definition.fields);
+                  return (
+                    <div
+                      key={s.id}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4,
+                        padding: '6px 8px',
+                        borderRadius: 4,
+                        background: 'var(--gray-sunken)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                        <strong style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-mono)' }}>
+                          {s.id}
+                        </strong>
+                        <span style={{ fontSize: 10, color: '#2dd4bf' }}>
+                          {s.definition.usage ?? 'both'}
+                        </span>
+                      </div>
+                      {fieldEntries.map(([fk, fDef]) => (
+                        <div
+                          key={fk}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: 10.5,
+                          }}
+                        >
+                          <span style={{ color: 'var(--text-secondary)' }}>{fk}</span>
+                          <span style={{ color: 'var(--blue-300)' }}>{fDef.kind}</span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ color: 'var(--text-muted)' }}>
+                Save schema to evaluate exported definitions.
+              </div>
+            )
+          ) : scriptRecord?.error ? (
             <div style={{ color: '#f87171', fontFamily: 'var(--font-mono)' }}>
               {scriptRecord.error}
             </div>
@@ -1228,6 +1322,8 @@ export function ScriptEditorView({
     );
   }, [
     activePath,
+    activeIsDataSchema,
+    dataSchemaRecord,
     serializedSchema,
     scriptRecord,
     activeUsages,

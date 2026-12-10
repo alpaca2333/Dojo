@@ -16,7 +16,7 @@ export function assetPath(value: unknown): string | undefined {
   return path;
 }
 export const isSource = (p: string) =>
-  /(?:\.(?:dscene|dprefab|dmm|dnorm|dchooser|dabp|dvfx|dmesh|dcloth|dphysics)\.json|\.danim|(?<!\.d)\.ts)$/i.test(p);
+  /(?:\.(?:dscene|dprefab|dmm|dnorm|dchooser|dabp|dvfx|dmesh|dcloth|dphysics|ddata|dtable)\.json|\.danim|(?<!\.d)\.ts)$/i.test(p);
 const esc = (s: string) => s.replaceAll('~', '~0').replaceAll('/', '~1');
 
 // Never decode or copy the binary animation tracks to inspect editor metadata.
@@ -47,7 +47,12 @@ export async function readDanimMetadata(file: string, size: number) {
   }
 }
 
-/** Only literal prop.asset declarations in defineScript's props object; never import gameplay code. */
+type DataFieldRefNode =
+  | { kind: 'asset'; defaultValue?: string }
+  | { kind: 'struct'; fields: Record<string, DataFieldRefNode> }
+  | { kind: 'array'; item: DataFieldRefNode };
+
+/** Only literal prop.asset declarations in defineScript/defineDataSchema; never import gameplay code. */
 export function scriptFields(
   file: string,
   text: string,
@@ -72,7 +77,8 @@ export function scriptFields(
     return value;
   };
   const propNames = new Set<string>(),
-    defineNames = new Set<string>();
+    defineNames = new Set<string>(),
+    dataSchemaDefineNames = new Set<string>();
   for (const s of ast.statements)
     if (
       ts.isImportDeclaration(s) &&
@@ -85,8 +91,44 @@ export function scriptFields(
           const name = (i.propertyName ?? i.name).text;
           if (name === 'prop') propNames.add(i.name.text);
           if (name === 'defineScript') defineNames.add(i.name.text);
+          if (name === 'defineDataSchema') dataSchemaDefineNames.add(i.name.text);
         }
     }
+
+  const parsePropNode = (expr: ts.Expression, pointer: string): DataFieldRefNode | null => {
+    if (
+      !ts.isCallExpression(expr) ||
+      !ts.isPropertyAccessExpression(expr.expression) ||
+      !propNames.has(expr.expression.expression.getText(ast))
+    ) {
+      return null;
+    }
+    const kindName = expr.expression.name.text;
+    if (kindName === 'asset') {
+      const d = member(expr.arguments[1], 'default');
+      const val = d && ts.isStringLiteralLike(d) ? d.text : '';
+      if (d && ts.isStringLiteralLike(d)) {
+        onDefault?.(pointer, d.text, d.getStart(ast), d.end);
+      }
+      return { kind: 'asset', defaultValue: val };
+    }
+    if (kindName === 'struct' && expr.arguments[0] && ts.isObjectLiteralExpression(expr.arguments[0])) {
+      const childFields: Record<string, DataFieldRefNode> = Object.create(null);
+      for (const p of expr.arguments[0].properties) {
+        if (!ts.isPropertyAssignment(p) || (!ts.isIdentifier(p.name) && !ts.isStringLiteral(p.name))) continue;
+        const k = p.name.text;
+        const parsed = parsePropNode(p.initializer, `${pointer}/${esc(k)}`);
+        if (parsed) childFields[k] = parsed;
+      }
+      return { kind: 'struct', fields: childFields };
+    }
+    if (kindName === 'array' && expr.arguments[0]) {
+      const itemNode = parsePropNode(expr.arguments[0], `${pointer}/__item`);
+      if (itemNode) return { kind: 'array', item: itemNode };
+    }
+    return null;
+  };
+
   for (const s of ast.statements)
     if (
       ts.isExportAssignment(s) &&
@@ -125,6 +167,45 @@ export function scriptFields(
         }
       return fields;
     }
+
+  const dataSchemas: Record<string, Record<string, DataFieldRefNode>> = Object.create(null);
+  let foundDataSchema = false;
+  const collectDataSchemaCall = (call: ts.CallExpression) => {
+    if (!dataSchemaDefineNames.has(call.expression.getText(ast))) return;
+    const config = call.arguments[0];
+    if (!config || !ts.isObjectLiteralExpression(config)) return;
+    const idNode = member(config, 'id');
+    const schemaId = idNode && ts.isStringLiteralLike(idNode) ? idNode.text : '';
+    if (!schemaId) return;
+    foundDataSchema = true;
+    const fieldsExpr = member(config, 'fields');
+    const schemaFields: Record<string, DataFieldRefNode> = Object.create(null);
+    if (fieldsExpr && ts.isObjectLiteralExpression(fieldsExpr)) {
+      for (const p of fieldsExpr.properties) {
+        if (!ts.isPropertyAssignment(p) || (!ts.isIdentifier(p.name) && !ts.isStringLiteral(p.name))) continue;
+        const k = p.name.text;
+        const parsed = parsePropNode(p.initializer, `/schemas/${esc(schemaId)}/${esc(k)}/default`);
+        if (parsed) schemaFields[k] = parsed;
+      }
+    }
+    dataSchemas[schemaId] = schemaFields;
+  };
+  for (const s of ast.statements) {
+    if (ts.isExportAssignment(s) && ts.isCallExpression(s.expression)) {
+      collectDataSchemaCall(s.expression);
+    } else if (ts.isVariableStatement(s)) {
+      for (const decl of s.declarationList.declarations) {
+        if (decl.initializer && ts.isCallExpression(decl.initializer)) {
+          collectDataSchemaCall(decl.initializer);
+        }
+      }
+    }
+  }
+  const normFile = file.replaceAll('\\', '/').toLowerCase();
+  if (foundDataSchema || normFile.startsWith('schemas/') || normFile.endsWith('.dschema.ts')) {
+    return { __dojoDataSchemas: dataSchemas } as unknown as Record<string, string>;
+  }
+
   throw Error('Script schema is not statically resolvable');
 }
 
@@ -146,9 +227,89 @@ export async function extractReferences(
     if (targetPath) edges.push({ sourcePath, targetPath, fieldPath, usage, ...context });
   };
   const suffix = sourcePath.toLowerCase();
+  const walkDataNodeRefs = (
+    node: DataFieldRefNode,
+    value: unknown,
+    fieldPath: string,
+  ) => {
+    if (node.kind === 'asset') {
+      add(value, fieldPath, 'property');
+    } else if (node.kind === 'struct' && value && typeof value === 'object' && !Array.isArray(value)) {
+      const obj = value as Json;
+      for (const [k, childNode] of Object.entries(node.fields)) {
+        walkDataNodeRefs(childNode, obj[k], `${fieldPath}/${esc(k)}`);
+      }
+    } else if (node.kind === 'array' && Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        walkDataNodeRefs(node.item, value[i], `${fieldPath}/${i}`);
+      }
+    }
+  };
+
   if (suffix.endsWith('.ts')) {
-    for (const [key, value] of Object.entries(doc))
-      add(value, `/props/${esc(key)}/default`, 'scriptDefault');
+    const schemas = (doc as Json).__dojoDataSchemas as
+      | Record<string, Record<string, DataFieldRefNode>>
+      | undefined;
+    if (schemas) {
+      const walkDefault = (node: DataFieldRefNode, pointer: string) => {
+        if (node.kind === 'asset') {
+          add(node.defaultValue, pointer, 'scriptDefault');
+        } else if (node.kind === 'struct') {
+          for (const [k, child] of Object.entries(node.fields)) {
+            walkDefault(child, `${pointer}/${esc(k)}`);
+          }
+        } else if (node.kind === 'array') {
+          walkDefault(node.item, `${pointer}/__item`);
+        }
+      };
+      for (const [schemaId, schemaFields] of Object.entries(schemas)) {
+        for (const [k, node] of Object.entries(schemaFields)) {
+          walkDefault(node, `/schemas/${esc(schemaId)}/${esc(k)}/default`);
+        }
+      }
+    } else {
+      for (const [key, value] of Object.entries(doc))
+        add(value, `/props/${esc(key)}/default`, 'scriptDefault');
+    }
+  } else if (suffix.endsWith('.ddata.json')) {
+    add(doc.schemaPath, '/schemaPath', 'dataSchema');
+    const sp = assetPath(doc.schemaPath);
+    if (sp && typeof doc.schemaId === 'string' && doc.data && typeof doc.data === 'object') {
+      try {
+        const schemaDoc = await loadDefinition(sp);
+        const schemaFields = (schemaDoc as Json).__dojoDataSchemas?.[doc.schemaId] as
+          | Record<string, DataFieldRefNode>
+          | undefined;
+        if (schemaFields) {
+          for (const [k, node] of Object.entries(schemaFields)) {
+            walkDataNodeRefs(node, doc.data[k], `/data/${esc(k)}`);
+          }
+        }
+      } catch {
+        warnings.add(`Unknown data schema: ${sp}`);
+      }
+    }
+  } else if (suffix.endsWith('.dtable.json')) {
+    add(doc.rowSchemaPath, '/rowSchemaPath', 'dataSchema');
+    const sp = assetPath(doc.rowSchemaPath);
+    if (sp && typeof doc.rowSchemaId === 'string' && doc.rows && typeof doc.rows === 'object') {
+      try {
+        const schemaDoc = await loadDefinition(sp);
+        const schemaFields = (schemaDoc as Json).__dojoDataSchemas?.[doc.rowSchemaId] as
+          | Record<string, DataFieldRefNode>
+          | undefined;
+        if (schemaFields) {
+          for (const [rowKey, rowVal] of Object.entries(doc.rows as Record<string, Json>)) {
+            if (!rowVal || typeof rowVal !== 'object') continue;
+            for (const [k, node] of Object.entries(schemaFields)) {
+              walkDataNodeRefs(node, rowVal[k], `/rows/${esc(rowKey)}/${esc(k)}`);
+            }
+          }
+        }
+      } catch {
+        warnings.add(`Unknown data schema: ${sp}`);
+      }
+    }
   } else if (/\.d(scene|prefab)\.json$/.test(suffix)) {
     for (const [i, e] of (doc as SceneDocument).entities.entries()) {
       const at = `/entities/${i}`,

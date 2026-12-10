@@ -8,7 +8,9 @@ export type PropKind =
   | 'color'
   | 'enum'
   | 'asset'
-  | 'entity';
+  | 'entity'
+  | 'struct'
+  | 'array';
 
 export interface PropBaseMeta {
   label?: string;
@@ -74,6 +76,21 @@ export interface EntityPropDef extends PropBaseMeta {
   default: string;
 }
 
+export interface StructPropDef<S extends PropSchemaMap = PropSchemaMap>
+  extends PropBaseMeta {
+  kind: 'struct';
+  fields: S;
+}
+
+export interface ArrayPropDef<Item extends PropDef = PropDef>
+  extends PropBaseMeta {
+  kind: 'array';
+  item: Item;
+  default?: readonly unknown[];
+  minItems?: number;
+  maxItems?: number;
+}
+
 export type PropDef =
   | NumberPropDef
   | BooleanPropDef
@@ -82,7 +99,9 @@ export type PropDef =
   | ColorPropDef
   | EnumPropDef<string>
   | AssetPropDef
-  | EntityPropDef;
+  | EntityPropDef
+  | StructPropDef<PropSchemaMap>
+  | ArrayPropDef<PropDef>;
 
 export type PropSchemaMap = Record<string, PropDef>;
 
@@ -102,7 +121,11 @@ export type InferPropValue<P extends PropDef> = P extends NumberPropDef
               ? string
               : P extends EntityPropDef
                 ? string
-                : unknown;
+                : P extends StructPropDef<infer S>
+                  ? { [K in keyof S]: InferPropValue<S[K]> }
+                  : P extends ArrayPropDef<infer Item>
+                    ? InferPropValue<Item>[]
+                    : unknown;
 
 export type InferProps<S extends PropSchemaMap> = {
   [K in keyof S]: InferPropValue<S[K]>;
@@ -120,6 +143,10 @@ export interface SerializedPropMeta {
   unit?: string;
   options?: readonly EnumOption[];
   assetKinds?: readonly AssetKind[];
+  fields?: Record<string, SerializedPropMeta>;
+  item?: SerializedPropMeta;
+  minItems?: number;
+  maxItems?: number;
 }
 
 export const prop = {
@@ -210,11 +237,44 @@ export const prop = {
       readOnly: opts?.readOnly,
     };
   },
+
+  struct<S extends PropSchemaMap>(
+    fields: S,
+    opts?: Omit<StructPropDef<S>, 'kind' | 'fields'>,
+  ): StructPropDef<S> {
+    return {
+      kind: 'struct',
+      fields,
+      ...opts,
+    };
+  },
+
+  array<Item extends PropDef>(
+    item: Item,
+    opts?: Omit<ArrayPropDef<Item>, 'kind' | 'item' | 'default'> & {
+      default?: readonly InferPropValue<Item>[];
+    },
+  ): ArrayPropDef<Item> {
+    return {
+      kind: 'array',
+      item,
+      ...opts,
+    };
+  },
 };
 
 export function clonePropDefault(def: PropDef): unknown {
   if (def.kind === 'vec3') {
     return [def.default[0], def.default[1], def.default[2]];
+  }
+  if (def.kind === 'struct') {
+    return buildDefaultProps(def.fields);
+  }
+  if (def.kind === 'array') {
+    if (Array.isArray(def.default)) {
+      return def.default.map((item) => coercePropValue(def.item, item));
+    }
+    return [];
   }
   return def.default;
 }
@@ -252,6 +312,18 @@ export function coercePropValue(def: PropDef, raw: unknown): unknown {
         if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
           return [x, y, z];
         }
+      }
+      return clonePropDefault(def);
+    }
+    case 'struct': {
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        return buildDefaultProps(def.fields, raw as Record<string, unknown>);
+      }
+      return clonePropDefault(def);
+    }
+    case 'array': {
+      if (Array.isArray(raw)) {
+        return raw.map((item) => coercePropValue(def.item, item));
       }
       return clonePropDefault(def);
     }
@@ -331,8 +403,18 @@ export function serializePropSchema(
       entry.options = def.options;
     } else if (def.kind === 'asset') {
       entry.assetKinds = def.assetKinds;
+    } else if (def.kind === 'struct') {
+      entry.fields = serializePropSchema(def.fields);
+    } else if (def.kind === 'array') {
+      entry.item = serializePropDef(def.item);
+      if (def.minItems !== undefined) entry.minItems = def.minItems;
+      if (def.maxItems !== undefined) entry.maxItems = def.maxItems;
     }
     out[key] = entry;
   }
   return out;
+}
+
+function serializePropDef(def: PropDef): SerializedPropMeta {
+  return serializePropSchema({ __item: def }).__item;
 }

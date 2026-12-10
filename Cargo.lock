@@ -2597,6 +2597,7 @@ dependencies = [
 name = "dojo-script-qjs"
 version = "0.1.0"
 dependencies = [
+ "dojo-schema",
  "dojo-script-abi",
  "rquickjs",
  "serde_json",
@@ -2638,6 +2639,7 @@ dependencies = [
  "bevy",
  "console_error_panic_hook",
  "dojo-anim",
+ "dojo-physics",
  "dojo-runtime",
  "dojo-schema",
  "dojo-vfx-sim",

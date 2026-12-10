@@ -1,21 +1,11 @@
 import type { ConsoleLevel } from '../ConsoleStore';
-import type { DebugFlags, EngineSnapshot, PlayState, WorkspaceMode } from '../DojoEngine';
+import type { DebugFlags, PlayState } from '../DojoEngine';
 import type { MotionMatchingDebugSnapshot } from '../motionmatching/schema';
 import type { LFPStyleSettings } from '../render/LFPStyleSettings';
 import type { EntityDoc, EntityTransformDoc, SceneDocument, Vec3Tuple } from '../scene/SceneTypes';
 import type { GizmoMode, GizmoSpace, TouchGizmoDrag } from '../world/ViewportToolTypes';
 
 export type { GizmoMode, GizmoSpace, TouchGizmoDrag };
-
-export type RuntimeBackendKind = 'webgl-three' | 'wgpu-native';
-
-/**
- * Resolves the active 3D runtime backend.
- * Phase 6 cutover: Dojo runs unconditionally on the Rust/Bevy WebGPU WASM kernel (`'wgpu-native'`).
- */
-export function resolveRuntimeBackendFromUrl(): RuntimeBackendKind {
-  return 'wgpu-native';
-}
 
 /**
  * Fixed offsets into the 60Hz shared `Float32Array` telemetry view exported by the Rust WASM kernel.
@@ -55,6 +45,21 @@ export const enum InputKeyMask {
   Crouch = 1 << 5,
   StrafeToggle = 1 << 6,
 }
+
+/** JSON asset categories accepted by `dojo_wasm_register_json_asset`. */
+export type JsonAssetKind =
+  | 'prefab'
+  | 'vfx'
+  | 'mm_chooser'
+  | 'mm_database'
+  | 'mm_norm_set'
+  | 'mm_schema'
+  | 'anim_blueprint';
+
+export type WasmLoadProgress =
+  | { phase: 'download'; fraction?: number }
+  | { phase: 'compile' }
+  | { phase: 'renderer' };
 
 /**
  * Normalized viewport input packet captured by React `ViewportPanel` and forwarded to WASM.
@@ -110,6 +115,77 @@ export interface PieScriptTransform {
   transform: EntityTransformDoc;
 }
 
+export interface PieScriptEnabledChange {
+  entityId: string;
+  enabled: boolean;
+}
+
+export interface PhysicsQueryVec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface PhysicsQueryQuat {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+}
+
+export type PhysicsQueryShapeDoc =
+  | { kind: 'sphere'; radius: number }
+  | { kind: 'box'; halfExtents: PhysicsQueryVec3 }
+  | { kind: 'capsule'; halfHeight: number; radius: number };
+
+export interface PhysicsQueryFilterDoc {
+  excludeEntityIds?: readonly string[];
+  includeEntityIds?: readonly string[];
+  requiredTags?: readonly string[];
+  anyTags?: readonly string[];
+  excludeTags?: readonly string[];
+  includeTriggers?: boolean;
+  includeSolid?: boolean;
+  maxHits?: number;
+}
+
+export type PhysicsQueryRequest =
+  | {
+      op: 'raycast' | 'raycastAll';
+      origin: PhysicsQueryVec3;
+      direction: PhysicsQueryVec3;
+      maxDistance: number;
+      filter?: PhysicsQueryFilterDoc;
+    }
+  | {
+      op: 'shapeCast' | 'shapeCastAll';
+      shape: PhysicsQueryShapeDoc;
+      origin: PhysicsQueryVec3;
+      direction: PhysicsQueryVec3;
+      maxDistance: number;
+      rotation?: PhysicsQueryQuat | null;
+      filter?: PhysicsQueryFilterDoc;
+    }
+  | {
+      op: 'overlap';
+      shape: PhysicsQueryShapeDoc;
+      position: PhysicsQueryVec3;
+      rotation?: PhysicsQueryQuat | null;
+      filter?: PhysicsQueryFilterDoc;
+    };
+
+export interface PhysicsQueryHitDoc {
+  entityId?: string;
+  distance: number;
+  point: PhysicsQueryVec3;
+  normal: PhysicsQueryVec3;
+  isTrigger: boolean;
+}
+
+export interface PhysicsQueryResponse {
+  hits: PhysicsQueryHitDoc[];
+}
+
 export interface PieScriptStep {
   type: 'PieScriptStep';
   runId: number;
@@ -123,6 +199,16 @@ export interface PieScriptStep {
   triggers: { entered: boolean; triggerEntityId: string; otherEntityId: string }[];
 }
 
+export interface MotionMatchingProgressEvent {
+  type: 'MotionMatchingProgress';
+  phase: string;
+  progress: number;
+  completed: number;
+  total: number;
+  loadedBytes: number;
+  label: string;
+}
+
 /**
  * Structured low-frequency commands sent from the TypeScript Editor Shell / CommandBus
  * into the Rust `dojo-runtime` kernel (1:1 Serde mirror in `crates/dojo-schema`).
@@ -134,6 +220,7 @@ export type RuntimeCommand =
   | { type: 'ExitPlayMode'; sessionId: string }
   | { type: 'PieScriptsReady'; runId: number }
   | { type: 'ApplyPieScriptTransforms'; runId: number; transforms: PieScriptTransform[] }
+  | { type: 'ApplyPieScriptEnabled'; runId: number; changes: PieScriptEnabledChange[] }
   | { type: 'SetPaused'; paused: boolean }
   | { type: 'SetTimeScale'; scale: number }
   | { type: 'SelectEntity'; sessionId: string; entityId: string | null }
@@ -186,15 +273,7 @@ export type RuntimeEvent =
   | { type: 'PieScriptMount'; runId: number; entities: EntityDoc[] }
   | PieScriptStep
   | { type: 'MotionMatchingSnapshot'; snapshot: MotionMatchingDebugSnapshot }
-  | {
-      type: 'MotionMatchingProgress';
-      phase: string;
-      progress: number;
-      completed: number;
-      total: number;
-      loadedBytes: number;
-      label: string;
-    }
+  | MotionMatchingProgressEvent
   | {
       type: 'ModelLoadStatus';
       pending: number;
@@ -203,19 +282,21 @@ export type RuntimeEvent =
       error: string | null;
     };
 
-/**
- * Backend-agnostic contract between the React/Dockview editor shell and the 3D engine runtime.
- * Implemented by legacy `DojoEngine` (Three.js) and `NativeWasmRuntimeBridge` (Rust/Bevy WASM).
- */
-export interface IDojoRuntimeBridge {
-  readonly backendKind: RuntimeBackendKind;
-  subscribe(listener: () => void): () => void;
-  getSnapshot(): EngineSnapshot;
-  attachViewport(hostEl: HTMLElement): void;
-  detachViewport(hostEl: HTMLElement): void;
-  setWorkspaceMode(mode: WorkspaceMode): void;
-  setLFPStyleSettings(patch: Partial<LFPStyleSettings>): void;
-  setDebugFlags(patch: Partial<DebugFlags>): void;
-  resetCamera(): void;
-  dispose(): void;
-}
+export type RuntimeRequestMap = {
+  PickEntityAt: { type: 'PickEntityAt'; ndcX: number; ndcY: number };
+  PickSceneDropPoint: { type: 'PickSceneDropPoint'; sessionId: string; ndcX: number; ndcY: number };
+  GetClothDiagnostics: { type: 'GetClothDiagnostics' };
+};
+
+export type RuntimeRequestType = keyof RuntimeRequestMap;
+
+export type RuntimeResponseEvent = Extract<
+  RuntimeEvent,
+  { type: 'PickResult' | 'SceneDropPointResult' | 'ClothDiagnostics' }
+>;
+
+export type RuntimeResponseMap = {
+  PickEntityAt: Extract<RuntimeEvent, { type: 'PickResult' }>;
+  PickSceneDropPoint: Extract<RuntimeEvent, { type: 'SceneDropPointResult' }>;
+  GetClothDiagnostics: Extract<RuntimeEvent, { type: 'ClothDiagnostics' }>;
+};

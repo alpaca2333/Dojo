@@ -1,0 +1,45 @@
+{
+  "format": "dojo-data-asset",
+  "version": 1,
+  "schemaId": "Game.PlayerBalanceConfig",
+  "schemaPath": "schemas/GameDataSchemas.ts",
+  "data": {
+    "maxHealth": 120,
+    "maxStamina": 100,
+    "staminaRegenPerSec": 24,
+    "movement": {
+      "walkSpeed": 2.4,
+      "runSpeed": 5.8,
+      "sprintSpeed": 8.4,
+      "jumpImpulse": 6.5,
+      "cameraOffset": [
+        0,
+        1.55,
+        0
+      ]
+    },
+    "comboMultipliers": [
+      1.0,
+      1.15,
+      1.35,
+      1.75
+    ],
+    "levelCurves": [
+      {
+        "level": 1,
+        "bonusHp": 0,
+        "bonusAtk": 0
+      },
+      {
+        "level": 2,
+        "bonusHp": 25,
+        "bonusAtk": 5
+      },
+      {
+        "level": 3,
+        "bonusHp": 60,
+        "bonusAtk": 12
+      }
+    ]
+  }
+}

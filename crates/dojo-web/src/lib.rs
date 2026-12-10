@@ -14,43 +14,74 @@ mod web_app {
             AssetMetaCheck, AssetPlugin,
         },
         prelude::*,
-        window::WindowResolution,
+        window::{PrimaryWindow, WindowEvent, WindowResized, WindowResolution},
         winit::{UpdateMode, WinitSettings},
     };
     use dojo_anim::DanimClip;
+    use dojo_physics::PhysicsWorld;
     use dojo_runtime::{
         hit_test_gizmo, AssetPreviewWorld, DojoRuntimeConfig, DojoRuntimePlugin, GizmoHitSnapshot,
-        MotionAssetBank, PrefabDocCache, RuntimeCommandQueue, RuntimeEventQueue, RuntimeGizmoState,
-        RuntimeModelAssetCache, TelemetryBuffer, VfxRenderSystemState, WebInputState,
+        MotionAssetBank, PieWorldSlot, PrefabDocCache, RuntimeCommandQueue, RuntimeEventQueue,
+        RuntimeGizmoState, RuntimeModelAssetCache, TelemetryBuffer, VfxRenderSystemState,
+        WebInputState,
     };
     use dojo_schema::{
-        RuntimeCommand, RuntimeEvent, SceneDocument, ViewportInputFrame, TELEMETRY_SLOT_COUNT,
+        PhysicsQueryRequest, PhysicsQueryResponse, RuntimeCommand, RuntimeEvent, SceneDocument,
+        ViewportInputFrame, TELEMETRY_SLOT_COUNT,
     };
     use dojo_vfx_sim::VfxDocument;
     use std::cell::RefCell;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::path::Path;
-    use std::sync::Arc;
+    use std::sync::{Arc, RwLock, Weak};
     use wasm_bindgen::prelude::*;
 
+    enum InboundJsonAsset {
+        Prefab(String, SceneDocument),
+        Vfx(String, VfxDocument),
+        MmChooser(String, String),
+        MmDatabase(String, String),
+        MmNormSet(String, String),
+        MmSchema(String, String),
+        AnimBlueprint(String, String),
+    }
+
+    struct WebBridgeState {
+        inbound_commands: VecDeque<RuntimeCommand>,
+        inbound_json_assets: Vec<InboundJsonAsset>,
+        inbound_danim: Vec<(String, Arc<DanimClip>)>,
+        inbound_mm_commits: Vec<String>,
+        inbound_input: Option<ViewportInputFrame>,
+        preloaded_assets: HashMap<String, Vec<u8>>,
+        loaded_model_keys: HashSet<String>,
+        outbound_events: VecDeque<RuntimeEvent>,
+        shared_telemetry: [f32; TELEMETRY_SLOT_COUNT],
+        shared_gizmo_snapshot: GizmoHitSnapshot,
+        pie_physics: Option<Weak<RwLock<PhysicsWorld>>>,
+        pending_resize: Option<(f32, f32)>,
+    }
+
+    impl Default for WebBridgeState {
+        fn default() -> Self {
+            Self {
+                inbound_commands: VecDeque::new(),
+                inbound_json_assets: Vec::new(),
+                inbound_danim: Vec::new(),
+                inbound_mm_commits: Vec::new(),
+                inbound_input: None,
+                preloaded_assets: HashMap::new(),
+                loaded_model_keys: HashSet::new(),
+                outbound_events: VecDeque::new(),
+                shared_telemetry: [0.0; TELEMETRY_SLOT_COUNT],
+                shared_gizmo_snapshot: GizmoHitSnapshot::default(),
+                pie_physics: None,
+                pending_resize: None,
+            }
+        }
+    }
+
     thread_local! {
-        static INBOUND_COMMANDS: RefCell<VecDeque<RuntimeCommand>> = const { RefCell::new(VecDeque::new()) };
-        static INBOUND_PREFABS: RefCell<HashMap<String, SceneDocument>> = RefCell::new(HashMap::new());
-        static INBOUND_VFX: RefCell<HashMap<String, VfxDocument>> = RefCell::new(HashMap::new());
-        static PRELOADED_ASSETS: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
-        static LOADED_MODEL_KEYS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-        static INBOUND_DANIM: RefCell<Vec<(String, Arc<DanimClip>)>> = const { RefCell::new(Vec::new()) };
-        static INBOUND_MM_CHOOSERS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
-        static INBOUND_MM_DATABASES: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
-        static INBOUND_MM_NORM_SETS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
-        static INBOUND_MM_SCHEMAS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
-        static INBOUND_ANIM_BLUEPRINTS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
-        static INBOUND_MM_COMMITS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-        static INBOUND_INPUT: RefCell<Option<ViewportInputFrame>> = const { RefCell::new(None) };
-        static OUTBOUND_EVENTS: RefCell<VecDeque<RuntimeEvent>> = const { RefCell::new(VecDeque::new()) };
-        static SHARED_TELEMETRY: RefCell<[f32; TELEMETRY_SLOT_COUNT]> = const { RefCell::new([0.0; TELEMETRY_SLOT_COUNT]) };
-        static SHARED_GIZMO_SNAPSHOT: RefCell<GizmoHitSnapshot> = RefCell::new(GizmoHitSnapshot::default());
-        static PENDING_RESIZE: RefCell<Option<(f32, f32)>> = const { RefCell::new(None) };
+        static BRIDGE: RefCell<WebBridgeState> = RefCell::new(WebBridgeState::default());
     }
 
     #[wasm_bindgen]
@@ -60,12 +91,28 @@ mod web_app {
 
     #[wasm_bindgen]
     pub fn dojo_wasm_gizmo_hit_test(ndc_x: f32, ndc_y: f32) -> String {
-        SHARED_GIZMO_SNAPSHOT.with(|cell| {
-            let snap = cell.borrow();
-            hit_test_gizmo(&snap, ndc_x, ndc_y)
+        BRIDGE.with(|cell| {
+            let state = cell.borrow();
+            hit_test_gizmo(&state.shared_gizmo_snapshot, ndc_x, ndc_y)
                 .map(|a| a.as_str().to_string())
                 .unwrap_or_default()
         })
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_physics_query(query_json: &str) -> String {
+        let Ok(req) = serde_json::from_str::<PhysicsQueryRequest>(query_json) else {
+            return r#"{"hits":[]}"#.to_string();
+        };
+        let weak = BRIDGE.with(|cell| cell.borrow().pie_physics.clone());
+        let Some(phys_arc) = weak.and_then(|w| w.upgrade()) else {
+            return r#"{"hits":[]}"#.to_string();
+        };
+        let resp = match phys_arc.try_read() {
+            Ok(phys) => phys.execute_query(&req),
+            Err(_) => PhysicsQueryResponse::default(),
+        };
+        serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"hits":[]}"#.to_string())
     }
 
     fn normalize_preloaded_key(raw: &str) -> String {
@@ -80,29 +127,28 @@ mod web_app {
         if key.is_empty() || bytes.is_empty() {
             return;
         }
-        let already_loaded = LOADED_MODEL_KEYS.with(|cell| cell.borrow().contains(&key));
-        if already_loaded {
-            return;
-        }
-        PRELOADED_ASSETS.with(|cell| {
-            cell.borrow_mut().insert(key, bytes.to_vec());
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            if state.loaded_model_keys.contains(&key) {
+                return;
+            }
+            state.preloaded_assets.insert(key, bytes.to_vec());
         });
     }
 
     #[wasm_bindgen]
     pub fn dojo_wasm_evict_preloaded_asset(rel_path: &str) {
         let key = normalize_preloaded_key(rel_path);
-        if key.is_empty() {
-            PRELOADED_ASSETS.with(|cell| cell.borrow_mut().clear());
-            LOADED_MODEL_KEYS.with(|cell| cell.borrow_mut().clear());
-        } else {
-            PRELOADED_ASSETS.with(|cell| {
-                cell.borrow_mut().remove(&key);
-            });
-            LOADED_MODEL_KEYS.with(|cell| {
-                cell.borrow_mut().remove(&key);
-            });
-        }
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            if key.is_empty() {
+                state.preloaded_assets.clear();
+                state.loaded_model_keys.clear();
+            } else {
+                state.preloaded_assets.remove(&key);
+                state.loaded_model_keys.remove(&key);
+            }
+        });
     }
 
     /// Custom Bevy `AssetReader` for WASM that serves JS-prefetched asset bytes from memory with
@@ -114,7 +160,8 @@ mod web_app {
     impl AssetReader for PreloadedWasmAssetReader {
         async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
             let key = normalize_preloaded_key(&path.to_string_lossy());
-            if let Some(bytes) = PRELOADED_ASSETS.with(|cell| cell.borrow_mut().remove(&key)) {
+            let preloaded = BRIDGE.with(|cell| cell.borrow_mut().preloaded_assets.remove(&key));
+            if let Some(bytes) = preloaded {
                 let reader: Box<dyn Reader + 'a> = Box::new(VecReader::new(bytes));
                 return Ok(reader);
             }
@@ -143,21 +190,37 @@ mod web_app {
     }
 
     #[wasm_bindgen]
-    pub fn dojo_wasm_register_prefab(rel_path: &str, doc_json: &str) -> Result<(), JsValue> {
-        let doc: SceneDocument = serde_json::from_str(doc_json)
-            .map_err(|e| JsValue::from_str(&format!("Invalid prefab JSON: {e}")))?;
-        INBOUND_PREFABS.with(|cell| {
-            cell.borrow_mut().insert(rel_path.to_string(), doc);
-        });
-        Ok(())
-    }
-
-    #[wasm_bindgen]
-    pub fn dojo_wasm_register_vfx(rel_path: &str, doc_json: &str) -> Result<(), JsValue> {
-        let doc: VfxDocument = serde_json::from_str(doc_json)
-            .map_err(|e| JsValue::from_str(&format!("Invalid VFX JSON: {e}")))?;
-        INBOUND_VFX.with(|cell| {
-            cell.borrow_mut().insert(rel_path.to_string(), doc);
+    pub fn dojo_wasm_register_json_asset(
+        kind: &str,
+        rel_path: &str,
+        json: &str,
+    ) -> Result<(), JsValue> {
+        let item = match kind {
+            "prefab" => {
+                let doc: SceneDocument = serde_json::from_str(json)
+                    .map_err(|e| JsValue::from_str(&format!("Invalid prefab JSON: {e}")))?;
+                InboundJsonAsset::Prefab(rel_path.to_string(), doc)
+            }
+            "vfx" => {
+                let doc: VfxDocument = serde_json::from_str(json)
+                    .map_err(|e| JsValue::from_str(&format!("Invalid VFX JSON: {e}")))?;
+                InboundJsonAsset::Vfx(rel_path.to_string(), doc)
+            }
+            "mm_chooser" => InboundJsonAsset::MmChooser(rel_path.to_string(), json.to_string()),
+            "mm_database" => InboundJsonAsset::MmDatabase(rel_path.to_string(), json.to_string()),
+            "mm_norm_set" => InboundJsonAsset::MmNormSet(rel_path.to_string(), json.to_string()),
+            "mm_schema" => InboundJsonAsset::MmSchema(rel_path.to_string(), json.to_string()),
+            "anim_blueprint" => {
+                InboundJsonAsset::AnimBlueprint(rel_path.to_string(), json.to_string())
+            }
+            other => {
+                return Err(JsValue::from_str(&format!(
+                    "Unknown JSON asset kind '{other}'"
+                )));
+            }
+        };
+        BRIDGE.with(|cell| {
+            cell.borrow_mut().inbound_json_assets.push(item);
         });
         Ok(())
     }
@@ -170,62 +233,20 @@ mod web_app {
         // Decode immediately into Arc<DanimClip> and drop raw bytes so WASM RAM stays compact across 717 clips
         let clip = DanimClip::decode(bytes)
             .map_err(|e| JsValue::from_str(&format!("Invalid .danim '{rel_path}': {e}")))?;
-        INBOUND_DANIM.with(|cell| {
+        BRIDGE.with(|cell| {
             cell.borrow_mut()
+                .inbound_danim
                 .push((rel_path.to_string(), Arc::new(clip)));
         });
         Ok(())
     }
 
     #[wasm_bindgen]
-    pub fn dojo_wasm_register_mm_chooser(rel_path: &str, json: &str) -> Result<(), JsValue> {
-        INBOUND_MM_CHOOSERS.with(|cell| {
-            cell.borrow_mut()
-                .push((rel_path.to_string(), json.to_string()));
-        });
-        Ok(())
-    }
-
-    #[wasm_bindgen]
-    pub fn dojo_wasm_register_mm_database(rel_path: &str, json: &str) -> Result<(), JsValue> {
-        INBOUND_MM_DATABASES.with(|cell| {
-            cell.borrow_mut()
-                .push((rel_path.to_string(), json.to_string()));
-        });
-        Ok(())
-    }
-
-    #[wasm_bindgen]
-    pub fn dojo_wasm_register_mm_norm_set(rel_path: &str, json: &str) -> Result<(), JsValue> {
-        INBOUND_MM_NORM_SETS.with(|cell| {
-            cell.borrow_mut()
-                .push((rel_path.to_string(), json.to_string()));
-        });
-        Ok(())
-    }
-
-    #[wasm_bindgen]
-    pub fn dojo_wasm_register_mm_schema(rel_path: &str, json: &str) -> Result<(), JsValue> {
-        INBOUND_MM_SCHEMAS.with(|cell| {
-            cell.borrow_mut()
-                .push((rel_path.to_string(), json.to_string()));
-        });
-        Ok(())
-    }
-
-    #[wasm_bindgen]
-    pub fn dojo_wasm_register_anim_blueprint(rel_path: &str, json: &str) -> Result<(), JsValue> {
-        INBOUND_ANIM_BLUEPRINTS.with(|cell| {
-            cell.borrow_mut()
-                .push((rel_path.to_string(), json.to_string()));
-        });
-        Ok(())
-    }
-
-    #[wasm_bindgen]
     pub fn dojo_wasm_commit_mm_source(source_path: &str) -> Result<(), JsValue> {
-        INBOUND_MM_COMMITS.with(|cell| {
-            cell.borrow_mut().push(source_path.to_string());
+        BRIDGE.with(|cell| {
+            cell.borrow_mut()
+                .inbound_mm_commits
+                .push(source_path.to_string());
         });
         Ok(())
     }
@@ -234,8 +255,8 @@ mod web_app {
     pub fn dojo_wasm_send_command(cmd_json: &str) -> Result<(), JsValue> {
         let cmd: RuntimeCommand = serde_json::from_str(cmd_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid RuntimeCommand JSON: {e}")))?;
-        INBOUND_COMMANDS.with(|cell| {
-            cell.borrow_mut().push_back(cmd);
+        BRIDGE.with(|cell| {
+            cell.borrow_mut().inbound_commands.push_back(cmd);
         });
         Ok(())
     }
@@ -244,47 +265,47 @@ mod web_app {
     pub fn dojo_wasm_set_input(input_json: &str) -> Result<(), JsValue> {
         let mut frame: ViewportInputFrame = serde_json::from_str(input_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid ViewportInputFrame JSON: {e}")))?;
-        INBOUND_INPUT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(prev) = slot.as_ref() {
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            if let Some(prev) = state.inbound_input.as_ref() {
                 // Preserve latched edge-triggered key presses & accumulated camera deltas between RAF ticks
                 frame.keys_pressed_mask |= prev.keys_pressed_mask;
                 frame.orbit_delta_yaw += prev.orbit_delta_yaw;
                 frame.orbit_delta_pitch += prev.orbit_delta_pitch;
                 frame.zoom_delta += prev.zoom_delta;
             }
-            *slot = Some(frame);
+            state.inbound_input = Some(frame);
         });
         Ok(())
     }
 
     #[wasm_bindgen]
     pub fn dojo_wasm_resize(width: f32, height: f32) {
-        if width > 1.0 && height > 1.0 {
-            PENDING_RESIZE.with(|cell| {
-                *cell.borrow_mut() = Some((width, height));
+        if width.is_finite() && height.is_finite() && width > 1.0 && height > 1.0 {
+            BRIDGE.with(|cell| {
+                cell.borrow_mut().pending_resize = Some((width, height));
             });
         }
     }
 
     #[wasm_bindgen]
     pub fn dojo_wasm_drain_events() -> String {
-        OUTBOUND_EVENTS.with(|cell| {
-            let mut q = cell.borrow_mut();
-            if q.is_empty() {
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            if state.outbound_events.is_empty() {
                 return "[]".to_string();
             }
-            let drained: Vec<RuntimeEvent> = q.drain(..).collect();
+            let drained: Vec<RuntimeEvent> = state.outbound_events.drain(..).collect();
             serde_json::to_string(&drained).unwrap_or_else(|_| "[]".to_string())
         })
     }
 
     #[wasm_bindgen]
     pub fn dojo_wasm_read_telemetry(out: &mut [f32]) {
-        SHARED_TELEMETRY.with(|cell| {
-            let src = cell.borrow();
-            let n = out.len().min(src.len());
-            out[..n].copy_from_slice(&src[..n]);
+        BRIDGE.with(|cell| {
+            let state = cell.borrow();
+            let n = out.len().min(state.shared_telemetry.len());
+            out[..n].copy_from_slice(&state.shared_telemetry[..n]);
         });
     }
 
@@ -377,11 +398,11 @@ mod web_app {
                 motion_bytes_loader: None,
             },
         })
-        .add_systems(First, pump_js_bridge_inbound)
+        .add_systems(PreUpdate, pump_js_bridge_inbound)
         .add_systems(Last, pump_js_bridge_outbound);
 
-        OUTBOUND_EVENTS.with(|cell| {
-            cell.borrow_mut().push_back(RuntimeEvent::Ready {
+        BRIDGE.with(|cell| {
+            cell.borrow_mut().outbound_events.push_back(RuntimeEvent::Ready {
                 backend: "wgpu-native".to_string(),
                 adapter_name: "WebGPU/WASM".to_string(),
             });
@@ -397,88 +418,86 @@ mod web_app {
         mut preview_world: ResMut<AssetPreviewWorld>,
         mut motion_bank: ResMut<MotionAssetBank>,
         mut web_input: ResMut<WebInputState>,
-        mut windows: Query<&mut Window>,
+        mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
+        mut window_resized: MessageWriter<WindowResized>,
+        mut window_event: MessageWriter<WindowEvent>,
     ) {
-        INBOUND_PREFABS.with(|cell| {
-            let mut map = cell.borrow_mut();
-            for (k, v) in map.drain() {
-                prefab_cache.docs.insert(k, v);
-            }
-        });
-        INBOUND_VFX.with(|cell| {
-            let mut map = cell.borrow_mut();
-            for (k, v) in map.drain() {
-                preview_world.on_vfx_doc_registered(&k, &v);
-                vfx_state.register_vfx_doc(k, v);
-            }
-        });
-        INBOUND_MM_CHOOSERS.with(|cell| {
-            let mut list = cell.borrow_mut();
-            for (rel, json) in list.drain(..) {
-                if let Err(e) = motion_bank.register_chooser_json(&rel, &json) {
-                    warn!("Dojo WASM register_mm_chooser: {e}");
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+
+            for asset in state.inbound_json_assets.drain(..) {
+                match asset {
+                    InboundJsonAsset::Prefab(k, doc) => {
+                        prefab_cache.docs.insert(k, doc);
+                    }
+                    InboundJsonAsset::Vfx(k, doc) => {
+                        preview_world.on_vfx_doc_registered(&k, &doc);
+                        vfx_state.register_vfx_doc(k, doc);
+                    }
+                    InboundJsonAsset::MmChooser(rel, json) => {
+                        if let Err(e) = motion_bank.register_chooser_json(&rel, &json) {
+                            warn!("Dojo WASM register_json_asset(mm_chooser): {e}");
+                        }
+                    }
+                    InboundJsonAsset::MmDatabase(rel, json) => {
+                        if let Err(e) = motion_bank.register_database_json(&rel, &json) {
+                            warn!("Dojo WASM register_json_asset(mm_database): {e}");
+                        }
+                    }
+                    InboundJsonAsset::MmNormSet(rel, json) => {
+                        if let Err(e) = motion_bank.register_norm_set_json(&rel, &json) {
+                            warn!("Dojo WASM register_json_asset(mm_norm_set): {e}");
+                        }
+                    }
+                    InboundJsonAsset::MmSchema(rel, json) => {
+                        if let Err(e) = motion_bank.register_schema_json(&rel, &json) {
+                            warn!("Dojo WASM register_json_asset(mm_schema): {e}");
+                        }
+                    }
+                    InboundJsonAsset::AnimBlueprint(rel, json) => {
+                        if let Err(e) = motion_bank.register_anim_blueprint_json(&rel, &json) {
+                            warn!("Dojo WASM register_json_asset(anim_blueprint): {e}");
+                        }
+                    }
                 }
             }
-        });
-        INBOUND_MM_DATABASES.with(|cell| {
-            let mut list = cell.borrow_mut();
-            for (rel, json) in list.drain(..) {
-                if let Err(e) = motion_bank.register_database_json(&rel, &json) {
-                    warn!("Dojo WASM register_mm_database: {e}");
-                }
-            }
-        });
-        INBOUND_MM_NORM_SETS.with(|cell| {
-            let mut list = cell.borrow_mut();
-            for (rel, json) in list.drain(..) {
-                if let Err(e) = motion_bank.register_norm_set_json(&rel, &json) {
-                    warn!("Dojo WASM register_mm_norm_set: {e}");
-                }
-            }
-        });
-        INBOUND_MM_SCHEMAS.with(|cell| {
-            let mut list = cell.borrow_mut();
-            for (rel, json) in list.drain(..) {
-                if let Err(e) = motion_bank.register_schema_json(&rel, &json) {
-                    warn!("Dojo WASM register_mm_schema: {e}");
-                }
-            }
-        });
-        INBOUND_ANIM_BLUEPRINTS.with(|cell| {
-            let mut list = cell.borrow_mut();
-            for (rel, json) in list.drain(..) {
-                if let Err(e) = motion_bank.register_anim_blueprint_json(&rel, &json) {
-                    warn!("Dojo WASM register_anim_blueprint: {e}");
-                }
-            }
-        });
-        INBOUND_DANIM.with(|cell| {
-            let mut list = cell.borrow_mut();
-            for (rel, clip) in list.drain(..) {
+
+            for (rel, clip) in state.inbound_danim.drain(..) {
                 motion_bank.register_danim_clip(&rel, clip);
             }
-        });
-        INBOUND_MM_COMMITS.with(|cell| {
-            let mut list = cell.borrow_mut();
-            for source_path in list.drain(..) {
+            for source_path in state.inbound_mm_commits.drain(..) {
                 motion_bank.commit_motion_source(&source_path);
             }
-        });
-        INBOUND_INPUT.with(|cell| {
-            if let Some(frame) = cell.borrow_mut().take() {
+            if let Some(frame) = state.inbound_input.take() {
                 web_input.apply_frame(frame);
             }
-        });
-        INBOUND_COMMANDS.with(|cell| {
-            let mut q = cell.borrow_mut();
-            while let Some(cmd) = q.pop_front() {
+            while let Some(cmd) = state.inbound_commands.pop_front() {
                 cmd_queue.pending.push_back(cmd);
             }
-        });
-        PENDING_RESIZE.with(|cell| {
-            if let Some((w, h)) = cell.borrow_mut().take() {
-                if let Ok(mut win) = windows.single_mut() {
-                    win.resolution.set(w, h);
+
+            if let Some((w, h)) = state.pending_resize.take() {
+                if let Ok((entity, mut win)) = windows.single_mut() {
+                    let scale = win.resolution.scale_factor();
+                    let new_pw = (w * scale) as u32;
+                    let new_ph = (h * scale) as u32;
+                    if new_pw > 0
+                        && new_ph > 0
+                        && (new_pw != win.resolution.physical_width()
+                            || new_ph != win.resolution.physical_height())
+                    {
+                        win.resolution.set(w, h);
+                        // On web, winit's `request_inner_size` returns `None` and delivers
+                        // `WindowEvent::Resized` asynchronously in a later tick. Emit
+                        // `WindowResized` immediately so Bevy's `camera_system` updates every
+                        // camera targeting this window in the same frame as `extract_windows`.
+                        let event = WindowResized {
+                            window: entity,
+                            width: win.width(),
+                            height: win.height(),
+                        };
+                        window_resized.write(event.clone());
+                        window_event.write(event.into());
+                    }
                 }
             }
         });
@@ -488,35 +507,32 @@ mod web_app {
         mut ev_queue: ResMut<RuntimeEventQueue>,
         telemetry: Res<TelemetryBuffer>,
         gizmo_state: Res<RuntimeGizmoState>,
+        pie_slot: Res<PieWorldSlot>,
         asset_server: Res<AssetServer>,
         model_cache: Res<RuntimeModelAssetCache>,
     ) {
-        if !model_cache.scenes.is_empty() {
-            LOADED_MODEL_KEYS.with(|cell| {
-                let mut set = cell.borrow_mut();
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+
+            if !model_cache.scenes.is_empty() {
                 for (key, handle) in &model_cache.scenes {
-                    if !set.contains(key) && asset_server.is_loaded_with_dependencies(handle.id()) {
-                        set.insert(key.clone());
-                        PRELOADED_ASSETS.with(|pre| {
-                            pre.borrow_mut().remove(key);
-                        });
+                    if !state.loaded_model_keys.contains(key)
+                        && asset_server.is_loaded_with_dependencies(handle.id())
+                    {
+                        state.loaded_model_keys.insert(key.clone());
+                        state.preloaded_assets.remove(key);
                     }
                 }
-            });
-        }
-        if !ev_queue.outgoing.is_empty() {
-            OUTBOUND_EVENTS.with(|cell| {
-                let mut dst = cell.borrow_mut();
-                while let Some(ev) = ev_queue.outgoing.pop_front() {
-                    dst.push_back(ev);
-                }
-            });
-        }
-        SHARED_TELEMETRY.with(|cell| {
-            cell.borrow_mut().copy_from_slice(&telemetry.slots);
-        });
-        SHARED_GIZMO_SNAPSHOT.with(|cell| {
-            *cell.borrow_mut() = gizmo_state.hit_snapshot.clone();
+            }
+            while let Some(ev) = ev_queue.outgoing.pop_front() {
+                state.outbound_events.push_back(ev);
+            }
+            state.shared_telemetry.copy_from_slice(&telemetry.slots);
+            state.shared_gizmo_snapshot = gizmo_state.hit_snapshot.clone();
+            state.pie_physics = pie_slot
+                .active
+                .as_ref()
+                .map(|pie| Arc::downgrade(&pie.physics));
         });
     }
 }

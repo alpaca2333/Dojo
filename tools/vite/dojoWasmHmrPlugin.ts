@@ -78,7 +78,7 @@ export function readWasmBundleSignature(pkgDir: string): string | null {
  * - Blocks HMR propagation for `src/engine/wasm/pkg/**`, invalidates cached module transforms,
  *   waits for both `dojo_web.js` and `dojo_web_bg.wasm` to be valid and settled, then triggers
  *   a single clean `full-reload`.
- * - Forces `full-reload` when `NativeWasmRuntimeBridge.ts` or `useNativeWasmViewport.ts` changes.
+ * - Forces `full-reload` when `WasmRuntimeKernel.ts` changes.
  * - Serves `src/engine/wasm/pkg/**` with `Cache-Control: no-store` in dev so reloads never mix
  *   a newly rebuilt JS glue module with a browser-cached WASM binary.
  */
@@ -174,8 +174,7 @@ export function dojoWasmHmrPlugin(options: DojoWasmHmrPluginOptions = {}): Plugi
       wasmPkgDir = path.resolve(config.root, 'src/engine/wasm/pkg');
       wasmPkgPrefix = `${normalizePathKey(wasmPkgDir).replace(/\/+$/, '')}/`;
       fullReloadFiles = new Set([
-        normalizePathKey(path.resolve(config.root, 'src/engine/runtime/NativeWasmRuntimeBridge.ts')),
-        normalizePathKey(path.resolve(config.root, 'src/ui/viewport/useNativeWasmViewport.ts')),
+        normalizePathKey(path.resolve(config.root, 'src/engine/runtime/WasmRuntimeKernel.ts')),
       ]);
     },
 

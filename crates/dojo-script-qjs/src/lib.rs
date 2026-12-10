@@ -1,14 +1,17 @@
 //! Embedded QuickJS-NG (`rquickjs`) ScriptVm backend for standalone native builds (desktop / mobile / iOS).
 
+use dojo_schema::PhysicsQueryRequest;
 use dojo_script_abi::{
-    host_js::DOJO_SCRIPT_HOST_JS, MountedScriptSpec, ScriptEntitySnapshot, ScriptInputSnapshot,
-    ScriptTriggerEvent, ScriptVm, ScriptVmError, ScriptWorldMutation,
+    host_js::DOJO_SCRIPT_HOST_JS, MountedScriptSpec, PhysicsQueryHandler, ScriptEntitySnapshot,
+    ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm, ScriptVmError, ScriptWorldMutation,
 };
 use rquickjs::{Context, Function, Object, Runtime};
+use std::sync::{Arc, RwLock};
 
 pub struct QuickJsScriptVm {
     _runtime: Runtime,
     context: Context,
+    physics_handler: Arc<RwLock<Option<PhysicsQueryHandler>>>,
 }
 
 // SAFETY: `QuickJsScriptVm` is strictly owned by `PieRuntimeState` and only accessed from one
@@ -21,8 +24,56 @@ impl QuickJsScriptVm {
             .map_err(|e| ScriptVmError::BackendUnavailable(format!("QuickJS Runtime init: {e}")))?;
         let context = Context::full(&runtime)
             .map_err(|e| ScriptVmError::BackendUnavailable(format!("QuickJS Context init: {e}")))?;
+        let physics_handler: Arc<RwLock<Option<PhysicsQueryHandler>>> = Arc::new(RwLock::new(None));
+        let handler_for_has = Arc::clone(&physics_handler);
+        let handler_for_query = Arc::clone(&physics_handler);
 
         context.with(|ctx| -> Result<(), ScriptVmError> {
+            let has_fn = Function::new(ctx.clone(), move || -> bool {
+                handler_for_has
+                    .read()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|_| true))
+                    .unwrap_or(false)
+            })
+            .map_err(|e| ScriptVmError::LoadError {
+                path: "<dojo-host>".to_string(),
+                message: format!("{e}"),
+            })?;
+            ctx.globals()
+                .set("__dojoHasPhysics", has_fn)
+                .map_err(|e| ScriptVmError::LoadError {
+                    path: "<dojo-host>".to_string(),
+                    message: format!("{e}"),
+                })?;
+
+            let query_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+                let guard = match handler_for_query.read() {
+                    Ok(g) => g,
+                    Err(_) => return r#"{"hits":[]}"#.to_string(),
+                };
+                let Some(ref handler) = *guard else {
+                    return r#"{"hits":[]}"#.to_string();
+                };
+                match serde_json::from_str::<PhysicsQueryRequest>(&req_json) {
+                    Ok(req) => {
+                        let resp = handler(&req);
+                        serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"hits":[]}"#.to_string())
+                    }
+                    Err(_) => r#"{"hits":[]}"#.to_string(),
+                }
+            })
+            .map_err(|e| ScriptVmError::LoadError {
+                path: "<dojo-host>".to_string(),
+                message: format!("{e}"),
+            })?;
+            ctx.globals()
+                .set("__dojoPhysicsQuery", query_fn)
+                .map_err(|e| ScriptVmError::LoadError {
+                    path: "<dojo-host>".to_string(),
+                    message: format!("{e}"),
+                })?;
+
             ctx.eval::<(), _>(DOJO_SCRIPT_HOST_JS).map_err(|e| {
                 ScriptVmError::LoadError {
                     path: "<dojo-host>".to_string(),
@@ -34,6 +85,7 @@ impl QuickJsScriptVm {
         Ok(Self {
             _runtime: runtime,
             context,
+            physics_handler,
         })
     }
 
@@ -78,6 +130,12 @@ impl QuickJsScriptVm {
 impl ScriptVm for QuickJsScriptVm {
     fn name(&self) -> &'static str {
         "quickjs-ng"
+    }
+
+    fn set_physics_query_handler(&mut self, handler: Option<PhysicsQueryHandler>) {
+        if let Ok(mut guard) = self.physics_handler.write() {
+            *guard = handler;
+        }
     }
 
     fn load_bundle(&mut self, bundle_js: &str) -> Result<(), ScriptVmError> {

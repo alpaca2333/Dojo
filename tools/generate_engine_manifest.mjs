@@ -17,11 +17,16 @@ function toPosix(p) {
   return p.split(path.sep).join('/');
 }
 
-function classifyAssetKind(fileName) {
-  const lower = fileName.toLowerCase();
+function classifyAssetKind(relPath) {
+  const lower = relPath.toLowerCase();
   if (lower.endsWith('.dscene.json')) return 'scene';
   if (lower.endsWith('.dprefab.json')) return 'prefab';
-  if (lower.endsWith('.ts') && !lower.endsWith('.d.ts')) return 'script';
+  if (lower.endsWith('.ddata.json')) return 'data_asset';
+  if (lower.endsWith('.dtable.json')) return 'data_table';
+  if (lower.endsWith('.ts') && !lower.endsWith('.d.ts')) {
+    if (lower.startsWith('schemas/') || lower.endsWith('.dschema.ts')) return 'data_schema';
+    return 'script';
+  }
   if (lower.endsWith('.glb') || lower.endsWith('.gltf')) return 'model';
   if (lower.endsWith('.danim')) return 'animation';
   if (lower.endsWith('.dschema.json')) return 'pose_schema';
@@ -38,6 +43,9 @@ function scanAssets(dir, relBase = '') {
     scene: [],
     prefab: [],
     script: [],
+    data_schema: [],
+    data_asset: [],
+    data_table: [],
     model: [],
     animation: [],
     anim_blueprint: [],
@@ -59,7 +67,7 @@ function scanAssets(dir, relBase = '') {
       if (d.isDirectory()) {
         walk(abs, rel);
       } else if (d.isFile()) {
-        const kind = classifyAssetKind(d.name);
+        const kind = classifyAssetKind(toPosix(rel));
         if (kind && grouped[kind]) {
           grouped[kind].push(toPosix(rel));
         }
@@ -278,8 +286,11 @@ export async function generateEngineManifest({ quiet = false } = {}) {
     const { serializeComponentRegistry } = await vite.ssrLoadModule(
       '/src/engine/scene/ComponentRegistry.ts',
     );
-    const { isScriptDefinition, serializeScriptDefinition } =
+    const { isScriptDefinition, serializeScriptDefinition, isDataSchemaDefinition } =
       await vite.ssrLoadModule('/src/engine/scripting/sdk.ts');
+    const { serializeDataSchema } = await vite.ssrLoadModule(
+      '/src/engine/data/DataSchema.ts',
+    );
     const {
       serializeVfxModuleRegistry,
       listBuiltinVfxUris,
@@ -312,6 +323,27 @@ export async function generateEngineManifest({ quiet = false } = {}) {
       }
     }
 
+    const dataSchemas = [];
+    for (const relSchema of assets.data_schema) {
+      try {
+        const mod = await vite.ssrLoadModule(`/assets/${relSchema}`);
+        for (const [expName, expVal] of Object.entries(mod)) {
+          if (isDataSchemaDefinition(expVal)) {
+            dataSchemas.push({
+              path: relSchema,
+              exportName: expName,
+              ...serializeDataSchema(expVal),
+            });
+          }
+        }
+      } catch (err) {
+        dataSchemas.push({
+          path: relSchema,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
     const manifest = {
       engine: 'Dojo',
       manifestVersion: 1,
@@ -320,8 +352,12 @@ export async function generateEngineManifest({ quiet = false } = {}) {
         sceneFiles: 'assets/scenes/*.dscene.json',
         prefabFiles: 'assets/prefabs/*.dprefab.json',
         scriptFiles: 'assets/scripts/*.ts',
+        dataSchemaFiles: 'assets/schemas/*.ts',
+        dataAssetFiles: 'assets/data/*.ddata.json',
+        dataTableFiles: 'assets/data/*.dtable.json',
         vfxFiles: 'assets/vfx/*.dvfx.json',
         scriptSdkImport: "import { defineScript, prop, signal } from 'dojo/script';",
+        dataSchemaSdkImport: "import { defineDataSchema, prop } from 'dojo/script';",
         builtInSignals: ['onTriggerEnter', 'onTriggerExit'],
         builtInAnimNotifies: ['vfx_spawn', 'vfx_state'],
       },
@@ -349,6 +385,7 @@ export async function generateEngineManifest({ quiet = false } = {}) {
       ],
       components,
       scripts,
+      dataSchemas,
       vfx: {
         schemaFile: '.dojo/vfx.schema.json',
         blendModes: ['premultiplied', 'additive', 'alpha', 'multiply'],

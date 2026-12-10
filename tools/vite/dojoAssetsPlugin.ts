@@ -19,6 +19,9 @@ export interface ScannedAssetEntry {
     | 'scene'
     | 'prefab'
     | 'script'
+    | 'data_schema'
+    | 'data_asset'
+    | 'data_table'
     | 'model'
     | 'animation'
     | 'pose_schema'
@@ -170,9 +173,21 @@ function scanAssetsDirectory(rootDir: string): AssetListResponse {
         } else if (lower.endsWith('.dprefab.json')) {
           kind = 'prefab';
           ext = '.dprefab.json';
+        } else if (lower.endsWith('.ddata.json')) {
+          kind = 'data_asset';
+          ext = '.ddata.json';
+        } else if (lower.endsWith('.dtable.json')) {
+          kind = 'data_table';
+          ext = '.dtable.json';
         } else if (lower.endsWith('.ts') && !lower.endsWith('.d.ts')) {
-          kind = 'script';
-          ext = '.ts';
+          const normRel = toPosix(childRel).toLowerCase();
+          if (normRel.startsWith('schemas/') || lower.endsWith('.dschema.ts')) {
+            kind = 'data_schema';
+            ext = lower.endsWith('.dschema.ts') ? '.dschema.ts' : '.ts';
+          } else {
+            kind = 'script';
+            ext = '.ts';
+          }
         } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
           kind = 'model';
           ext = lower.endsWith('.glb') ? '.glb' : '.gltf';

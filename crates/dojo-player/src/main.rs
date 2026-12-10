@@ -10,7 +10,7 @@ use bevy::{
     window::{PresentMode, WindowResolution},
 };
 use dojo_runtime::{
-    DojoRuntimeConfig, DojoRuntimePlugin, MotionAssetBytesLoader, PrefabDocCache,
+    DataAssetBank, DojoRuntimeConfig, DojoRuntimePlugin, MotionAssetBytesLoader, PrefabDocCache,
     VfxRenderSystemState,
 };
 use dojo_schema::SceneDocument;
@@ -75,6 +75,35 @@ fn preload_vfx_from_dir(assets_dir: &Path) -> VfxRenderSystemState {
     state
 }
 
+fn preload_data_from_dir(assets_dir: &Path) -> DataAssetBank {
+    let mut bank = DataAssetBank::default();
+    fn walk(base: &Path, dir: &Path, bank: &mut DataAssetBank) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(base, &p, bank);
+            } else if p.is_file() {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if name.ends_with(".ddata.json") || name.ends_with(".dtable.json") {
+                    if let (Ok(raw), Ok(rel)) = (std::fs::read_to_string(&p), p.strip_prefix(base)) {
+                        let rel_str = rel.to_string_lossy().replace('\\', "/");
+                        if name.ends_with(".ddata.json") {
+                            let _ = bank.register_asset_json(&rel_str, &raw);
+                        } else {
+                            let _ = bank.register_table_json(&rel_str, &raw);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    walk(assets_dir, assets_dir, &mut bank);
+    bank
+}
+
 fn discover_bundled_dpak() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
@@ -127,6 +156,7 @@ fn main() {
     let mut initial_scene: Option<SceneDocument> = None;
     let mut prefab_cache = PrefabDocCache::default();
     let mut vfx_state = VfxRenderSystemState::default();
+    let mut data_bank = DataAssetBank::default();
     let mut script_bundle_js: Option<String> = None;
     let motion_bytes_loader: Option<MotionAssetBytesLoader>;
     let effective_assets_dir: PathBuf;
@@ -157,6 +187,14 @@ fn main() {
                         vfx_state.register_vfx_doc(rel.clone(), doc);
                     }
                 }
+            } else if rel.ends_with(".ddata.json") {
+                if let Ok(raw) = reader.read_string(&rel) {
+                    let _ = data_bank.register_asset_json(&rel, &raw);
+                }
+            } else if rel.ends_with(".dtable.json") {
+                if let Ok(raw) = reader.read_string(&rel) {
+                    let _ = data_bank.register_table_json(&rel, &raw);
+                }
             } else if rel.ends_with(".glb")
                 || rel.ends_with(".gltf")
                 || rel.ends_with(".png")
@@ -184,6 +222,7 @@ fn main() {
             .and_then(|raw| serde_json::from_str::<SceneDocument>(&raw).ok());
         prefab_cache = preload_prefabs_from_dir(&abs_assets);
         vfx_state = preload_vfx_from_dir(&abs_assets);
+        data_bank = preload_data_from_dir(&abs_assets);
         let root = abs_assets.clone();
         motion_bytes_loader = Some(Arc::new(move |rel: &str| {
             std::fs::read(root.join(rel)).map_err(|e| format!("Failed reading {rel}: {e}"))
@@ -220,6 +259,7 @@ fn main() {
             }),
     )
     .insert_resource(prefab_cache)
+    .insert_resource(data_bank)
     .add_plugins(DojoRuntimePlugin {
         config: DojoRuntimeConfig {
             accept_native_camera_input: true,

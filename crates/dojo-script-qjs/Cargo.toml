@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dojo-schema.workspace = true
 dojo-script-abi.workspace = true
 serde_json.workspace = true
 rquickjs = "0.15.0"

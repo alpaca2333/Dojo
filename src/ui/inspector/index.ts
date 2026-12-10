@@ -22,3 +22,5 @@ export { EntityPicker, DOJO_ENTITY_DRAG_MIME } from './controls/EntityPicker';
 export type { EntityPickerProps, EntityPickerItem } from './controls/EntityPicker';
 export { SchemaPropertyRenderer } from './SchemaPropertyRenderer';
 export type { SchemaPropertyRendererProps } from './SchemaPropertyRenderer';
+export { DataFieldNode, DataFieldsRenderer, formatFieldLabel } from './DataFieldRenderer';
+export type { DataFieldsRendererProps } from './DataFieldRenderer';

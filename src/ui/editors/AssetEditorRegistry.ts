@@ -12,6 +12,8 @@ import { NormalizationSetEditorView } from './NormalizationSetEditorView';
 import { ChooserEditorView } from './ChooserEditorView';
 import { AnimBlueprintEditorView } from './AnimBlueprintEditorView';
 import { VfxEditorView } from './VfxEditorView';
+import { DataAssetEditorView } from './DataAssetEditorView';
+import { DataTableEditorView } from './DataTableEditorView';
 
 const editorRegistry = new Map<AssetKind, RegisteredAssetEditor>();
 
@@ -109,4 +111,25 @@ registerAssetEditor({
   title: '特效编辑器',
   badge: 'VFX',
   component: VfxEditorView,
+});
+
+registerAssetEditor({
+  kind: 'data_schema',
+  title: '数据结构定义',
+  badge: 'STRUCT',
+  component: ScriptEditorView,
+});
+
+registerAssetEditor({
+  kind: 'data_asset',
+  title: 'DataAsset 编辑器',
+  badge: 'DATA',
+  component: DataAssetEditorView,
+});
+
+registerAssetEditor({
+  kind: 'data_table',
+  title: 'DataTable 编辑器',
+  badge: 'TABLE',
+  component: DataTableEditorView,
 });

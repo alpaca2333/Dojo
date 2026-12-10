@@ -142,7 +142,7 @@ try {
   });
   await page("Page.navigate", { url: site });
   await wait(
-    `(()=>{for(const canvas of document.querySelectorAll('canvas')){const host=canvas.parentElement;let f=host?.[Object.keys(host).find(k=>k.startsWith('__reactFiber$'))];while(f){const p=f.memoizedProps;if(p?.engine?.wasmHost)window.testEngine=p.engine;if(p?.onOpenAsset&&p.catalog)window.openAsset=p.onOpenAsset;f=f.return;}}return !!window.openAsset&&!!window.testEngine?.wasmHost?.started})()`,
+    `(()=>{for(const canvas of document.querySelectorAll('canvas')){const host=canvas.parentElement;let f=host?.[Object.keys(host).find(k=>k.startsWith('__reactFiber$'))];while(f){const p=f.memoizedProps;if(p?.engine?.kernel)window.testEngine=p.engine;if(p?.onOpenAsset&&p.catalog)window.openAsset=p.onOpenAsset;f=f.return;}}return !!window.openAsset&&!!window.testEngine?.kernel?.isStarted})()`,
   );
   await js(`window.base=${JSON.stringify(new URL(site).pathname)};window.engine=testEngine;
     window.pane=()=>document.querySelector('.dojo-tab-pane:not(.hidden)');
@@ -151,7 +151,7 @@ try {
     window.open=async path=>{const catalog=await(await fetch(base+'__dojo_assets/list')).json();const entry=catalog.entries.find(e=>e.path===path);if(!entry)throw Error('Missing '+path);openAsset(entry);};
     window.readDoc=async path=>{let error;for(let attempt=0;attempt<6;attempt++){try{const r=await fetch(base+'__dojo_assets/file?path='+encodeURIComponent(path),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);return await r.json();}catch(e){error=e;await new Promise(r=>setTimeout(r,200*(attempt+1)));}}throw error;};
     window.currentDoc=()=>{const el=pane().querySelector('.dojo-cloth-panel');let f=el[Object.keys(el).find(k=>k.startsWith('__reactFiber$'))];while(f){let s=f.memoizedState;while(s){const v=s.memoizedState;if(v?.version===1&&v.modelPath&&(v.surfaces||v.colliders))return v;s=s.next;}f=f.return;}throw Error('Editor document not found');};
-    window.stats=()=>new Promise((resolve,reject)=>{const id=Math.floor(Math.random()*1e9);const timer=setTimeout(()=>{off();reject(Error('Cloth diagnostics timeout'))},30000);const off=engine.wasmHost.onEvent(e=>{if(e.type==='ClothDiagnostics'&&e.requestId===id){clearTimeout(timer);off();resolve(e.instances)}});engine.wasmHost.sendCommand({type:'GetClothDiagnostics',requestId:id});});
+    window.stats=async()=>{const res=await engine.kernel.request({type:'GetClothDiagnostics'},30000);if(!res)throw Error('Cloth diagnostics timeout');return res.instances;};
     window.choose=async(label,value)=>{row(label).querySelector('.dojo-picker-btn').click();await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);const input=document.querySelector('input[placeholder="Filter..."]');if(!input)throw Error('Picker did not open');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));for(let i=0;i<100;i++){await new Promise(r=>setTimeout(r,100));const item=[...document.querySelectorAll('.dojo-picker-option')].find(e=>e.textContent.trim()===value);if(item){item.click();return;}}throw Error('Picker option missing: '+value+' / '+document.querySelector('.dojo-picker-popup')?.innerText);};
     window.setInputValue=(el,value)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,String(value));el.dispatchEvent(new Event('input',{bubbles:true}));};
     void 0`);
@@ -443,30 +443,39 @@ try {
     await js("engine.enterPlayMode()");
     await wait(`stats().then(s=>s.some(i=>i.pie&&i.steps>0))`);
     await js(
-      "engine.wasmHost.setInput({moveAxisX:0,moveAxisY:1,keysDownMask:1})",
+      "engine.kernel.setInput({moveAxisX:0,moveAxisY:1,keysDownMask:1})",
     );
     await sleep(1200);
     await js(
-      "engine.wasmHost.setInput({moveAxisX:1,moveAxisY:0,keysDownMask:1})",
+      "engine.kernel.setInput({moveAxisX:1,moveAxisY:0,keysDownMask:1})",
     );
     await sleep(900);
     await js(
-      "engine.wasmHost.setInput({moveAxisX:0,moveAxisY:0,keysDownMask:0})",
+      "engine.kernel.setInput({moveAxisX:0,moveAxisY:0,keysDownMask:0})",
     );
     await sleep(600);
     const running = (await js("stats()")).filter((i) => i.pie);
-    assert.equal(running.length, 1);
-    assertClothDrawable(running[0]);
-    assert.equal(running[0].fixedError, 0);
-    assert(running[0].minRenderBodyGap >= -0.001);
-    evidence.pie.push(running[0]);
+    const expectedPieCount = JSON.parse(originals.get(clothPath)).surfaces
+      .length;
+    assert.equal(running.length, expectedPieCount);
+    for (const inst of running) {
+      assertClothDrawable(inst);
+      assert.equal(inst.fixedError, 0);
+      assert(inst.minRenderBodyGap >= -0.001);
+    }
+    evidence.pie.push(...running);
     if (run === 0) await shot("schoolgirl-pie");
     await js("engine.pausePlayMode()");
-    const paused = (await js("stats()")).find((i) => i.pie);
+    const paused = (await js("stats()"))
+      .filter((i) => i.pie)
+      .sort((a, b) => a.entity - b.entity);
     await sleep(600);
-    assert.equal(
-      (await js("stats()")).find((i) => i.pie).steps,
-      paused.steps,
+    const afterPause = (await js("stats()"))
+      .filter((i) => i.pie)
+      .sort((a, b) => a.entity - b.entity);
+    assert.deepEqual(
+      afterPause.map((i) => i.steps),
+      paused.map((i) => i.steps),
       "PIE pause must freeze cloth",
     );
     await js("engine.exitPlayMode()");
@@ -474,7 +483,7 @@ try {
   }
   assert.equal(
     new Set(evidence.pie.map((i) => i.entity)).size,
-    3,
+    3 * JSON.parse(originals.get(clothPath)).surfaces.length,
     "Each Play must create fresh instance state",
   );
   assert(

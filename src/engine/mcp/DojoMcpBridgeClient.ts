@@ -1,7 +1,7 @@
 import { dojoConsole } from '../ConsoleStore';
 import { dojoCommandHub, SceneCommand } from '../commands/CommandBus';
 import type { DojoEngine } from '../DojoEngine';
-import { getSharedNativeWasmHost } from '../runtime/NativeWasmRuntimeBridge';
+import { getSharedWasmKernel } from '../runtime/WasmRuntimeKernel';
 
 interface RpcRequestMessage {
   id: string;
@@ -48,7 +48,7 @@ export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
       switch (msg.method) {
         case 'get_runtime_diagnostics': {
           const canvas = engine.getCanvasElement();
-          const runtime = getSharedNativeWasmHost();
+          const runtime = getSharedWasmKernel();
           const rect = canvas?.getBoundingClientRect();
           result = {
             pageUrl: `${location.origin}${location.pathname}`,

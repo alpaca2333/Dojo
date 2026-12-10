@@ -1,0 +1,70 @@
+{
+  "format": "dojo-data-table",
+  "version": 1,
+  "rowSchemaId": "Game.WeaponConfig",
+  "rowSchemaPath": "schemas/GameDataSchemas.ts",
+  "rowOrder": [
+    "sword_iron",
+    "qi_gauntlet",
+    "dragon_kick_art"
+  ],
+  "rows": {
+    "sword_iron": {
+      "displayName": "Iron Practice Blade",
+      "weaponClass": "sword",
+      "rarity": "common",
+      "stats": {
+        "baseDamage": 24,
+        "attackSpeed": 1.15,
+        "critChance": 0.12,
+        "staminaCost": 10
+      },
+      "hitVfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+      "attackAnim": "animations/SchoolGirl/SchoolGirl_Attack_01.danim",
+      "tintColor": "#6ec6ff",
+      "tags": [
+        "melee",
+        "starter"
+      ],
+      "twoHanded": false
+    },
+    "qi_gauntlet": {
+      "displayName": "Spirit Qi Gauntlet",
+      "weaponClass": "fist",
+      "rarity": "rare",
+      "stats": {
+        "baseDamage": 36,
+        "attackSpeed": 1.35,
+        "critChance": 0.2,
+        "staminaCost": 14
+      },
+      "hitVfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+      "attackAnim": "animations/SchoolGirl/SchoolGirl_Attack_02.danim",
+      "tintColor": "#ff9e58",
+      "tags": [
+        "melee",
+        "qi"
+      ],
+      "twoHanded": false
+    },
+    "dragon_kick_art": {
+      "displayName": "Azure Dragon Art",
+      "weaponClass": "fist",
+      "rarity": "epic",
+      "stats": {
+        "baseDamage": 58,
+        "attackSpeed": 0.95,
+        "critChance": 0.28,
+        "staminaCost": 24
+      },
+      "hitVfx": "vfx/VFX_Qi_AAAAA.dvfx.json",
+      "attackAnim": "animations/SchoolGirl/SchoolGirl_Skill_DragonKick.danim",
+      "tintColor": "#5ae6b8",
+      "tags": [
+        "skill",
+        "aerial"
+      ],
+      "twoHanded": false
+    }
+  }
+}

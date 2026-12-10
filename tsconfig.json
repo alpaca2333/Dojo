@@ -20,5 +20,5 @@
       "dojo/script": ["src/engine/scripting/sdk.ts"]
     }
   },
-  "include": ["src", "assets/scripts"]
+  "include": ["src", "assets/scripts", "assets/schemas"]
 }

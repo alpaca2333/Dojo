@@ -33,6 +33,9 @@ export interface ObjectPickerProps {
     | 'scene'
     | 'prefab'
     | 'script'
+    | 'data_schema'
+    | 'data_asset'
+    | 'data_table'
     | 'vfx'
     | 'entity';
   placeholder?: string;

@@ -39,14 +39,14 @@ const vite = await createServer({
 });
 
 try {
-  const { NativeWasmViewportHost } = await vite.ssrLoadModule('/src/engine/runtime/NativeWasmRuntimeBridge.ts');
+  const { WasmRuntimeKernel } = await vite.ssrLoadModule('/src/engine/runtime/WasmRuntimeKernel.ts');
   const { dojoConsole, CONSOLE_CATEGORY_LABELS } = await vite.ssrLoadModule('/src/engine/ConsoleStore.ts');
   assert.equal(CONSOLE_CATEGORY_LABELS.wasm, 'WASM');
 
   // Replace only DOM attachment / frame scheduling; exercise the real mount path.
   const element = { isConnected: true, getBoundingClientRect: () => ({ width: 640, height: 360 }) };
   function makeHost() {
-    const host = new NativeWasmViewportHost();
+    const host = new WasmRuntimeKernel();
     host.attachToHost = () => { host.activeHostEl = element; };
     host.ensureCanvas = () => ({ parentElement: element });
     host.startPolling = () => {};

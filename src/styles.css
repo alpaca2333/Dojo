@@ -4582,6 +4582,60 @@ body,
   color: #34d399;
 }
 
+.dojo-asset-card-bar.ue-data-schema,
+.dojo-asset-card-accent-left.ue-data-schema {
+  background: #14b8a6;
+}
+
+.dojo-pill-badge.ue-data-schema {
+  background: rgba(20, 184, 166, 0.2);
+  color: #2dd4bf;
+}
+
+.asset-type-ink.ue-data-schema {
+  color: #2dd4bf;
+}
+
+.dojo-picker-dot.data_schema {
+  background: #14b8a6;
+}
+
+.dojo-asset-card-bar.ue-data-asset,
+.dojo-asset-card-accent-left.ue-data-asset {
+  background: #c91d55;
+}
+
+.dojo-pill-badge.ue-data-asset {
+  background: rgba(201, 29, 85, 0.24);
+  color: #f4729e;
+}
+
+.asset-type-ink.ue-data-asset {
+  color: #f4729e;
+}
+
+.dojo-picker-dot.data_asset {
+  background: #c91d55;
+}
+
+.dojo-asset-card-bar.ue-data-table,
+.dojo-asset-card-accent-left.ue-data-table {
+  background: #3e8c23;
+}
+
+.dojo-pill-badge.ue-data-table {
+  background: rgba(62, 140, 35, 0.28);
+  color: #78d656;
+}
+
+.asset-type-ink.ue-data-table {
+  color: #78d656;
+}
+
+.dojo-picker-dot.data_table {
+  background: #3e8c23;
+}
+
 .dojo-abp-root {
   display: flex;
   flex-direction: column;
@@ -5482,6 +5536,213 @@ body,
   font-size: 9.5px;
   text-align: center;
 }
+
+/* ==================== DataAsset & DataTable Editors ==================== */
+
+.dojo-data-composite-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.dojo-data-array-empty {
+  padding: 4px 8px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.dojo-data-textarea {
+  width: 100%;
+  min-height: 56px;
+  resize: vertical;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.dojo-data-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin: 8px;
+  border-radius: 4px;
+  background: rgba(234, 179, 8, 0.14);
+  color: #fde047;
+  font-size: 11px;
+}
+
+.dojo-data-side-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--gray-panel);
+  overflow: hidden;
+}
+
+.dojo-data-json-section {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.dojo-data-json-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  margin: 0;
+  background: var(--gray-sunken);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.dojo-dtable-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--gray-sunken);
+  overflow: hidden;
+}
+
+.dojo-dtable-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--gray-panel);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+}
+
+.dojo-dtable-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.dojo-dtable-viewport {
+  height: 100%;
+}
+
+.dojo-dtable-header,
+.dojo-dtable-row {
+  display: grid;
+  align-items: center;
+  height: 100%;
+}
+
+.dojo-dtable-header {
+  height: 28px;
+  background: var(--gray-panel-alt);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.dojo-dtable-row {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  cursor: pointer;
+}
+
+.dojo-dtable-row:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.dojo-dtable-row.selected {
+  background: var(--blue-tint-soft);
+}
+
+.dojo-dtable-cell {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
+  padding: 0 7px;
+  border-right: 1px solid rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+  font-size: 11px;
+}
+
+.dojo-dtable-cell.idx {
+  justify-content: center;
+  padding: 0 4px;
+}
+
+.dojo-dtable-cell.key {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.dojo-dtable-inline-input,
+.dojo-dtable-inline-select {
+  width: 100%;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  outline: none;
+}
+
+.dojo-dtable-inline-input:focus,
+.dojo-dtable-inline-select:focus {
+  background: var(--gray-sunken);
+  border-color: var(--blue-500);
+}
+
+.dojo-dtable-color-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.dojo-dtable-color-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  flex-shrink: 0;
+}
+
+.dojo-dtable-details-wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--gray-panel);
+  overflow: hidden;
+}
+
+.dojo-dtable-details-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--gray-panel-alt);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+}
+
 
 
 

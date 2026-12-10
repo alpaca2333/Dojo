@@ -60,7 +60,7 @@ pub const INPUT_KEY_CROUCH: u32 = 1 << 5;
 pub const INPUT_KEY_STRAFE_TOGGLE: u32 = 1 << 6;
 
 /// Normalized viewport input packet captured by React `ViewportPanel` and forwarded to WASM.
-/// 1:1 Serde mirror of `ViewportInputFrame` in `src/engine/runtime/IDojoRuntimeBridge.ts`.
+/// 1:1 Serde mirror of `ViewportInputFrame` in `src/engine/runtime/RuntimeProtocol.ts`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ViewportInputFrame {
@@ -131,7 +131,7 @@ pub struct PreviewHitboxDoc {
     pub offset: Vec3Tuple,
 }
 
-/// 1:1 Rust mirror of TypeScript `RuntimeCommand` in `src/engine/runtime/IDojoRuntimeBridge.ts`.
+/// 1:1 Rust mirror of TypeScript `RuntimeCommand` in `src/engine/runtime/RuntimeProtocol.ts`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RuntimeCommand {
@@ -159,6 +159,11 @@ pub enum RuntimeCommand {
     ApplyPieScriptTransforms {
         run_id: u32,
         transforms: Vec<PieScriptTransform>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ApplyPieScriptEnabled {
+        run_id: u32,
+        changes: Vec<PieScriptEnabledChange>,
     },
     #[serde(rename_all = "camelCase")]
     SetPaused { paused: bool },
@@ -302,6 +307,13 @@ pub struct PickCandidate {
 pub struct PieScriptTransform {
     pub entity_id: String,
     pub transform: EntityTransformDoc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieScriptEnabledChange {
+    pub entity_id: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

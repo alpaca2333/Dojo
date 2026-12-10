@@ -2,11 +2,13 @@
 
 pub mod host_js;
 
-use dojo_schema::EntityTransformDoc;
+use dojo_schema::{EntityTransformDoc, PhysicsQueryRequest, PhysicsQueryResponse};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use thiserror::Error;
 
 pub type EntityHandle = u32;
+pub type PhysicsQueryHandler = Arc<dyn Fn(&PhysicsQueryRequest) -> PhysicsQueryResponse + Send + Sync>;
 
 #[derive(Debug, Error)]
 pub enum ScriptVmError {
@@ -128,6 +130,7 @@ pub struct MountedScriptSpec {
 /// and Browser JS (via dojo-web WASM bridge).
 pub trait ScriptVm: Send {
     fn name(&self) -> &'static str;
+    fn set_physics_query_handler(&mut self, _handler: Option<PhysicsQueryHandler>) {}
     fn load_bundle(&mut self, bundle_js: &str) -> Result<(), ScriptVmError>;
     fn mount_scripts(
         &mut self,

@@ -5,6 +5,10 @@ import {
   dojoAssetManager,
 } from '../../engine/assets/DojoAssetManager';
 import {
+  dataSchemaRegistry,
+  type RegisteredDataSchema,
+} from '../../engine/data/DataSchemaRegistry';
+import {
   IconActivity,
   IconArrowLeft,
   IconArrowRight,
@@ -18,6 +22,7 @@ import {
   IconDockInLayout,
   IconEdit,
   IconExternal,
+  IconFile,
   IconFolder,
   IconPlus,
   IconPrefab,
@@ -35,6 +40,7 @@ import { SegmentedControl } from '../inspector';
 import { mouseNavInterceptor } from '../navigation/mouseNavInterceptor';
 import { useContextMenu } from '../primitives/ContextMenu';
 import { useDialog } from '../primitives/Dialog';
+import { Modal } from '../primitives/Modal';
 import { PopoverMenu } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
 import { useAnimationImportMesh } from './useAnimationImportMesh';
@@ -132,6 +138,7 @@ type AssetBrowserKindFilter =
   | 'all'
   | 'world'
   | 'script'
+  | 'data'
   | 'model'
   | 'animation'
   | 'motion'
@@ -144,6 +151,13 @@ function matchesKindFilter(
   if (kindFilter === 'all') return true;
   if (kindFilter === 'world') {
     return entry.kind === 'scene' || entry.kind === 'prefab';
+  }
+  if (kindFilter === 'data') {
+    return (
+      entry.kind === 'data_schema' ||
+      entry.kind === 'data_asset' ||
+      entry.kind === 'data_table'
+    );
   }
   if (kindFilter === 'motion') {
     return (
@@ -939,6 +953,111 @@ export const AssetBrowser = memo(function AssetBrowser({
     }
   };
 
+  const [createDataModal, setCreateDataModal] = useState<{
+    mode: 'asset' | 'table';
+    baseDir: string;
+    name: string;
+    schemaId: string;
+    schemas: RegisteredDataSchema[];
+  } | null>(null);
+
+  const handleCreateDataSchema = async (baseDir: string = selectedDir) => {
+    const raw = await dialog.prompt({
+      title: 'New Data Schema',
+      label: 'Schema Name',
+      defaultValue: 'ItemSchemas',
+      suffix: '.ts',
+      confirmLabel: 'Create',
+      validate: (value) => (value.trim().replace(/[\\/]+/g, '') ? null : 'Name cannot be empty.'),
+    });
+    if (!raw) return;
+    const clean = raw.trim().replace(/[\\/]+/g, '');
+    if (!clean) return;
+    try {
+      const createdPath = await dojoAssetManager.createDataSchemaAsset(
+        baseDir.startsWith('schemas') ? baseDir : 'schemas',
+        clean,
+      );
+      await onRefresh();
+      onToast(`Created assets/${createdPath}`, 'success');
+      const refreshed = await dojoAssetManager.listAssets();
+      const createdEntry = refreshed.entries.find((e) => e.path === createdPath);
+      if (createdEntry) onOpenAsset(createdEntry);
+    } catch (err) {
+      onToast(
+        `Create data schema failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      );
+    }
+  };
+
+  const openCreateDataModal = async (
+    mode: 'asset' | 'table',
+    baseDir: string = selectedDir,
+  ) => {
+    const schemaPaths = catalog.entries
+      .filter((e) => e.kind === 'data_schema')
+      .map((e) => e.path);
+    if (schemaPaths.length > 0) {
+      dataSchemaRegistry.registerPaths(schemaPaths);
+    }
+    await dataSchemaRegistry.preloadAll();
+    const schemas = dataSchemaRegistry.listSchemas(mode);
+    if (schemas.length === 0) {
+      onToast('No compatible defineDataSchema found under assets/schemas/. Create a Data Schema first.', 'error');
+      return;
+    }
+    setCreateDataModal({
+      mode,
+      baseDir: baseDir || 'data',
+      name: mode === 'asset' ? 'DA_NewConfig' : 'DT_NewTable',
+      schemaId: schemas[0].id,
+      schemas,
+    });
+  };
+
+  const submitCreateDataModal = async () => {
+    if (!createDataModal) return;
+    const clean = createDataModal.name.trim().replace(/[\\/]+/g, '');
+    if (!clean) {
+      onToast('Name cannot be empty.', 'error');
+      return;
+    }
+    const chosen = createDataModal.schemas.find(
+      (s) => s.id === createDataModal.schemaId,
+    );
+    if (!chosen) return;
+    try {
+      const createdPath =
+        createDataModal.mode === 'asset'
+          ? await dojoAssetManager.createDataAsset(
+              createDataModal.baseDir,
+              clean,
+              chosen.definition,
+              chosen.path,
+            )
+          : await dojoAssetManager.createDataTable(
+              createDataModal.baseDir,
+              clean,
+              chosen.definition,
+              chosen.path,
+            );
+      setCreateDataModal(null);
+      await onRefresh();
+      onToast(`Created assets/${createdPath}`, 'success');
+      const refreshed = await dojoAssetManager.listAssets();
+      const createdEntry = refreshed.entries.find((e) => e.path === createdPath);
+      if (createdEntry) onOpenAsset(createdEntry);
+    } catch (err) {
+      onToast(
+        `Create ${createDataModal.mode === 'asset' ? 'DataAsset' : 'DataTable'} failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        'error',
+      );
+    }
+  };
+
   const handleRename = async (entry: AssetEntry) => {
     const raw = await dialog.prompt({
       title: 'Rename Asset',
@@ -1171,6 +1290,29 @@ export const AssetBrowser = memo(function AssetBrowser({
                 ],
               },
               {
+                title: 'Data & Config',
+                items: [
+                  {
+                    id: 'new_data_schema',
+                    label: 'Data Schema (.ts)...',
+                    icon: <IconSchema size={11} />,
+                    onSelect: () => void handleCreateDataSchema(),
+                  },
+                  {
+                    id: 'new_data_asset',
+                    label: 'Data Asset (.ddata.json)...',
+                    icon: <IconFile size={11} />,
+                    onSelect: () => void openCreateDataModal('asset'),
+                  },
+                  {
+                    id: 'new_data_table',
+                    label: 'Data Table (.dtable.json)...',
+                    icon: <IconDatabase size={11} />,
+                    onSelect: () => void openCreateDataModal('table'),
+                  },
+                ],
+              },
+              {
                 title: 'Motion Matching',
                 items: [
                   {
@@ -1270,13 +1412,14 @@ export const AssetBrowser = memo(function AssetBrowser({
         </div>
 
         <div className="dojo-browser-right">
-          <div style={{ width: 296 }}>
+          <div style={{ width: 342 }}>
             <SegmentedControl
               value={kindFilter}
               options={[
                 { value: 'all', label: 'All' },
                 { value: 'world', label: 'Worlds' },
                 { value: 'script', label: 'Scripts' },
+                { value: 'data', label: 'Data' },
                 { value: 'model', label: 'Models' },
                 { value: 'animation', label: 'Anims' },
                 { value: 'motion', label: 'Motion' },
@@ -1524,6 +1667,29 @@ export const AssetBrowser = memo(function AssetBrowser({
                       label: 'New TypeScript Script...',
                       icon: <IconCode size={11} />,
                       onSelect: () => void handleCreateScript(selectedDir),
+                    },
+                  ],
+                },
+                {
+                  title: 'Data & Config',
+                  items: [
+                    {
+                      id: 'new_data_schema_ctx',
+                      label: 'New Data Schema (.ts)...',
+                      icon: <IconSchema size={11} />,
+                      onSelect: () => void handleCreateDataSchema(selectedDir),
+                    },
+                    {
+                      id: 'new_data_asset_ctx',
+                      label: 'New Data Asset (.ddata.json)...',
+                      icon: <IconFile size={11} />,
+                      onSelect: () => void openCreateDataModal('asset', selectedDir),
+                    },
+                    {
+                      id: 'new_data_table_ctx',
+                      label: 'New Data Table (.dtable.json)...',
+                      icon: <IconDatabase size={11} />,
+                      onSelect: () => void openCreateDataModal('table', selectedDir),
                     },
                   ],
                 },
@@ -1913,6 +2079,75 @@ export const AssetBrowser = memo(function AssetBrowser({
       </div>
 
       {meshDialog}
+      {createDataModal && (
+        <Modal
+          open
+          title={
+            createDataModal.mode === 'asset'
+              ? 'New Data Asset'
+              : 'New Data Table'
+          }
+          onDismiss={() => setCreateDataModal(null)}
+          onSubmit={() => void submitCreateDataModal()}
+          footer={
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+              <button
+                type="button"
+                className="dojo-btn"
+                onClick={() => setCreateDataModal(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="dojo-btn primary"
+                onClick={() => void submitCreateDataModal()}
+              >
+                Create
+              </button>
+            </div>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span className="dojo-muted">
+                {createDataModal.mode === 'asset' ? 'Data Schema' : 'Row Schema'}
+              </span>
+              <select
+                className="dojo-field-select"
+                value={createDataModal.schemaId}
+                onChange={(e) =>
+                  setCreateDataModal((prev) =>
+                    prev ? { ...prev, schemaId: e.target.value } : null,
+                  )
+                }
+              >
+                {createDataModal.schemas.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.definition.label || s.id} ({s.path})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span className="dojo-muted">
+                Asset Name ({createDataModal.mode === 'asset' ? '.ddata.json' : '.dtable.json'})
+              </span>
+              <input
+                type="text"
+                data-modal-autofocus
+                className="dojo-input"
+                value={createDataModal.name}
+                onChange={(e) =>
+                  setCreateDataModal((prev) =>
+                    prev ? { ...prev, name: e.target.value } : null,
+                  )
+                }
+              />
+            </label>
+          </div>
+        </Modal>
+      )}
       {isDragOver && (
         <div className="dojo-browser-drop-hint">
           Drop to import into assets/{selectedDir || ''}

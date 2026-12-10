@@ -3,11 +3,14 @@
 //! VFX render system, and CommandBus consumer.
 
 mod cloth;
+pub mod data_bank;
 mod pie_debug;
 pub mod player_anim;
 pub mod preview;
 mod preview_animation;
 pub mod vfx_bridge;
+
+pub use data_bank::DataAssetBank;
 
 use bevy::{
     camera::{
@@ -43,19 +46,20 @@ pub use dojo_render::{
     ModelAssetCache as RuntimeModelAssetCache,
 };
 use dojo_schema::{
-    parse_hex_color_srgb, resolve_scene_prefabs, PieScriptTransform, PieScriptTrigger,
-    RuntimeCommand, RuntimeEvent, SceneDocument, ViewportInputFrame, ViewportTargetKind,
-    WorldSettingsDoc, INPUT_KEY_CROUCH, INPUT_KEY_JUMP, INPUT_KEY_SPRINT, INPUT_KEY_STRAFE_TOGGLE,
-    INPUT_KEY_WALK, TELEMETRY_ACTIVE_CLIP_DURATION, TELEMETRY_ACTIVE_CLIP_TIME,
-    TELEMETRY_ENTITY_COUNT, TELEMETRY_FPS, TELEMETRY_FRAME_TIME_MS, TELEMETRY_MM_BEST_COST,
-    TELEMETRY_MM_POSE_INDEX, TELEMETRY_MM_SEARCH_TIME_US, TELEMETRY_PIE_ELAPSED_TIME,
-    TELEMETRY_PLAYER_GROUNDED, TELEMETRY_PLAYER_POS_X, TELEMETRY_PLAYER_POS_Y,
-    TELEMETRY_PLAYER_POS_Z, TELEMETRY_PLAYER_SCREEN_VISIBLE, TELEMETRY_PLAYER_SCREEN_X,
-    TELEMETRY_PLAYER_SCREEN_Y, TELEMETRY_PLAYER_SPEED_H, TELEMETRY_SLOT_COUNT,
+    parse_hex_color_srgb, resolve_scene_prefabs, PhysicsQueryResponse, PieScriptTransform,
+    PieScriptTrigger, RuntimeCommand, RuntimeEvent, SceneDocument, ViewportInputFrame,
+    ViewportTargetKind, WorldSettingsDoc, INPUT_KEY_CROUCH, INPUT_KEY_JUMP, INPUT_KEY_SPRINT,
+    INPUT_KEY_STRAFE_TOGGLE, INPUT_KEY_WALK, TELEMETRY_ACTIVE_CLIP_DURATION,
+    TELEMETRY_ACTIVE_CLIP_TIME, TELEMETRY_ENTITY_COUNT, TELEMETRY_FPS, TELEMETRY_FRAME_TIME_MS,
+    TELEMETRY_MM_BEST_COST, TELEMETRY_MM_POSE_INDEX, TELEMETRY_MM_SEARCH_TIME_US,
+    TELEMETRY_PIE_ELAPSED_TIME, TELEMETRY_PLAYER_GROUNDED, TELEMETRY_PLAYER_POS_X,
+    TELEMETRY_PLAYER_POS_Y, TELEMETRY_PLAYER_POS_Z, TELEMETRY_PLAYER_SCREEN_VISIBLE,
+    TELEMETRY_PLAYER_SCREEN_X, TELEMETRY_PLAYER_SCREEN_Y, TELEMETRY_PLAYER_SPEED_H,
+    TELEMETRY_SLOT_COUNT,
 };
 use dojo_script_abi::{
-    MountedScriptSpec, ScriptEntitySnapshot, ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm,
-    ScriptWorldMutation,
+    MountedScriptSpec, PhysicsQueryHandler, ScriptEntitySnapshot, ScriptInputSnapshot,
+    ScriptTriggerEvent, ScriptVm, ScriptWorldMutation,
 };
 use pie_debug::MotionTrail;
 pub use player_anim::{
@@ -67,7 +71,7 @@ pub use player_anim::{
 pub use preview::{AssetPreviewWorld, MotionMatchingCacheRes, PreviewAssetMode};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 pub use vfx_bridge::{
     step_vfx_render_system, AnimNotifyVfxBridge, SceneLightningEntry, SceneVfxPlayerEntry,
@@ -242,7 +246,7 @@ pub struct PieRuntimeState {
     pub camera_entity: Entity,
     pub entity_map: HashMap<String, Entity>,
     pub entity_meta: Vec<ScriptEntitySnapshot>,
-    pub physics: PhysicsWorld,
+    pub physics: Arc<RwLock<PhysicsWorld>>,
     pub player_entity_id: Option<String>,
     pub player_cc: Option<CharacterController>,
     pub player_anim: Option<PlayerMotionMatchingRuntime>,
@@ -336,6 +340,7 @@ impl Plugin for DojoRuntimePlugin {
             .init_resource::<MotionMatchingCacheRes>()
             .init_resource::<MotionAssetBank>()
             .init_resource::<MotionLoadJobs>()
+            .init_resource::<DataAssetBank>()
             .init_resource::<VfxRenderSystemState>()
             .add_plugins(DojoRenderPlugin)
             .add_systems(Startup, setup_initial_world)
@@ -507,8 +512,8 @@ fn reconcile_active_viewport_cameras(
         }
     }
     if let Some(oc) = edit_world.overlay_camera_entity {
-        if let Ok((mut cam, mut tr, mut proj)) = cam_q.get_mut(oc) {
-            sync_overlay_camera(&mut cam, &mut tr, &mut proj, edit_sync.as_ref(), edit_active);
+        if let Ok((cam, tr, proj)) = cam_q.get_mut(oc) {
+            sync_overlay_camera(cam, tr, proj, edit_sync.as_ref(), edit_active);
         }
     }
     if let Some(ref pie) = pie_slot.active {
@@ -528,23 +533,19 @@ fn reconcile_active_viewport_cameras(
         }
     }
     if let Some(oc) = preview_world.overlay_camera_entity {
-        if let Ok((mut cam, mut tr, mut proj)) = cam_q.get_mut(oc) {
-            sync_overlay_camera(
-                &mut cam,
-                &mut tr,
-                &mut proj,
-                preview_sync.as_ref(),
-                preview_active,
-            );
+        if let Ok((cam, tr, proj)) = cam_q.get_mut(oc) {
+            sync_overlay_camera(cam, tr, proj, preview_sync.as_ref(), preview_active);
         }
     }
 }
 
 /// Locks an always-on-top overlay camera to its source camera pose/projection and viewport activity.
+/// Takes `Mut<T>` directly so Bevy's change detection only fires when a value actually differs;
+/// deref-coercing to `&mut T` at the call site would mark `Projection` changed every frame.
 fn sync_overlay_camera(
-    cam: &mut Camera,
-    tr: &mut Transform,
-    proj: &mut Projection,
+    mut cam: Mut<Camera>,
+    mut tr: Mut<Transform>,
+    mut proj: Mut<Projection>,
     source: Option<&(Transform, Projection)>,
     active: bool,
 ) {
@@ -554,9 +555,7 @@ fn sync_overlay_camera(
     let Some((source_tr, source_proj)) = source else {
         return;
     };
-    if *tr != *source_tr {
-        *tr = *source_tr;
-    }
+    tr.set_if_neq(*source_tr);
     let proj_changed = match (&*proj, source_proj) {
         (Projection::Perspective(a), Projection::Perspective(b)) => {
             a.fov != b.fov
@@ -654,6 +653,7 @@ struct SceneSpawnAssets<'w> {
     mm_cache: ResMut<'w, MotionMatchingCacheRes>,
     motion_bank: ResMut<'w, MotionAssetBank>,
     motion_load_jobs: ResMut<'w, MotionLoadJobs>,
+    data_bank: Res<'w, DataAssetBank>,
     vfx_state: ResMut<'w, VfxRenderSystemState>,
     vfx_gizmos: Res<'w, VfxGizmoAssets>,
 }
@@ -963,13 +963,27 @@ fn process_runtime_commands(
                 }
 
                 // Spin up embedded native ScriptVm if bundle & factory are provided
+                let physics = Arc::new(RwLock::new(physics));
                 let mut script_vm = None;
                 if let (Some(ref factory), Some(ref bundle)) = (
                     &assets.config.script_vm_factory,
                     &assets.config.script_bundle_js,
                 ) {
                     if let Some(mut vm) = factory() {
-                        if vm.load_bundle(bundle).is_ok()
+                        let phys_weak = Arc::downgrade(&physics);
+                        let query_handler: PhysicsQueryHandler = Arc::new(move |req| {
+                            if let Some(p) = phys_weak.upgrade() {
+                                if let Ok(guard) = p.try_read() {
+                                    return guard.execute_query(req);
+                                }
+                            }
+                            PhysicsQueryResponse::default()
+                        });
+                        vm.set_physics_query_handler(Some(query_handler));
+                        let data_init_js = assets.data_bank.to_script_init_js();
+                        let data_ok = data_init_js.is_empty() || vm.load_bundle(&data_init_js).is_ok();
+                        if data_ok
+                            && vm.load_bundle(bundle).is_ok()
                             && vm.mount_scripts(&entity_meta, &mounts).is_ok()
                         {
                             let _ = vm.start_all();
@@ -1162,11 +1176,16 @@ fn process_runtime_commands(
                     }
                 }
                 for change in &changes {
-                    if !pie
+                    let is_kinematic = pie
                         .physics
-                        .get_entity_physics(&change.entity_id)
-                        .is_some_and(|body| body.body_type == BodyKind::Kinematic)
-                    {
+                        .read()
+                        .ok()
+                        .and_then(|phys| {
+                            phys.get_entity_physics(&change.entity_id)
+                                .map(|body| body.body_type == BodyKind::Kinematic)
+                        })
+                        .unwrap_or(false);
+                    if !is_kinematic {
                         continue;
                     }
                     let Some(&entity) = pie.entity_map.get(&change.entity_id) else {
@@ -1182,11 +1201,25 @@ fn process_runtime_commands(
                             world = parent.mul_transform(world);
                         }
                     }
-                    pie.physics.set_kinematic_target(
-                        &change.entity_id,
-                        world.translation,
-                        world.rotation,
-                    );
+                    if let Ok(mut phys) = pie.physics.write() {
+                        phys.set_kinematic_target(
+                            &change.entity_id,
+                            world.translation,
+                            world.rotation,
+                        );
+                    }
+                }
+            }
+            RuntimeCommand::ApplyPieScriptEnabled { run_id, changes } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                for change in changes {
+                    apply_pie_entity_enabled(pie, &change.entity_id, change.enabled, &mut commands);
                 }
             }
             RuntimeCommand::SetPaused { paused } => {
@@ -1386,11 +1419,13 @@ fn process_runtime_commands(
                         if let Ok(mut tr) = transforms.get_mut(pie_ent) {
                             *tr = next_tr;
                         }
-                        pie.physics.set_kinematic_target(
-                            &entity_id,
-                            next_tr.translation,
-                            next_tr.rotation,
-                        );
+                        if let Ok(mut phys) = pie.physics.write() {
+                            phys.set_kinematic_target(
+                                &entity_id,
+                                next_tr.translation,
+                                next_tr.rotation,
+                            );
+                        }
                     }
                 }
                 // Update Edit world entity when in Edit mode (or when PIE isn't active)
@@ -1900,9 +1935,34 @@ fn track_model_load_status(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn apply_pie_entity_enabled(
+    pie: &mut PieRuntimeState,
+    entity_id: &str,
+    enabled: bool,
+    commands: &mut Commands,
+) {
+    for snap in &mut pie.entity_meta {
+        if snap.id == entity_id {
+            snap.enabled = enabled;
+            break;
+        }
+    }
+    if let Some(&ent) = pie.entity_map.get(entity_id) {
+        commands.entity(ent).insert(if enabled {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+    if let Ok(mut phys) = pie.physics.write() {
+        phys.set_entity_enabled(entity_id, enabled);
+    }
+}
+
 const PIE_CAMERA_PIVOT_OFFSET: Vec3 = Vec3::new(0.0, 1.25, 0.0);
 
 fn step_pie_world(
+    mut commands: Commands,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     motion_bank: Res<MotionAssetBank>,
@@ -1989,126 +2049,142 @@ fn step_pie_world(
     }
 
     // 1. Step embedded native ScriptVm with latest entity snapshots & trigger events
-    if let Some(ref vm_lock) = pie.script_vm {
-        if let Ok(mut vm) = vm_lock.lock() {
-            for snap in &mut pie.entity_meta {
-                if let Some(&ent) = pie.entity_map.get(&snap.id) {
-                    if let Ok(tr) = transforms.get(ent) {
-                        snap.position = tr.translation.to_array();
-                        snap.quaternion = tr.rotation.to_array();
-                        snap.scale = tr.scale.to_array();
-                    }
+    let script_muts = if let Some(ref vm_lock) = pie.script_vm {
+        for snap in &mut pie.entity_meta {
+            if let Some(&ent) = pie.entity_map.get(&snap.id) {
+                if let Ok(tr) = transforms.get(ent) {
+                    snap.position = tr.translation.to_array();
+                    snap.quaternion = tr.rotation.to_array();
+                    snap.scale = tr.scale.to_array();
                 }
             }
-            let script_triggers: Vec<ScriptTriggerEvent> = pie
-                .trigger_events_scratch
-                .iter()
-                .map(|ev| ScriptTriggerEvent {
-                    kind: match ev.kind {
-                        TriggerEventKind::Enter => "enter".to_string(),
-                        TriggerEventKind::Exit => "exit".to_string(),
-                    },
-                    trigger_entity_id: ev.trigger_entity_id.clone(),
-                    other_entity_id: ev.other_entity_id.clone(),
-                })
-                .collect();
-            let script_input = ScriptInputSnapshot {
-                move_x: axis_x,
-                move_y: axis_z,
-                keys_down: vec![],
-                keys_pressed: vec![],
-            };
+        }
+        let script_triggers: Vec<ScriptTriggerEvent> = pie
+            .trigger_events_scratch
+            .iter()
+            .map(|ev| ScriptTriggerEvent {
+                kind: match ev.kind {
+                    TriggerEventKind::Enter => "enter".to_string(),
+                    TriggerEventKind::Exit => "exit".to_string(),
+                },
+                trigger_entity_id: ev.trigger_entity_id.clone(),
+                other_entity_id: ev.other_entity_id.clone(),
+            })
+            .collect();
+        let script_input = ScriptInputSnapshot {
+            move_x: axis_x,
+            move_y: axis_z,
+            keys_down: vec![],
+            keys_pressed: vec![],
+        };
+        vm_lock
+            .lock()
+            .ok()
+            .and_then(|mut vm| {
+                vm.fixed_update(
+                    dt,
+                    pie.elapsed_time,
+                    &pie.entity_meta,
+                    &script_input,
+                    &script_triggers,
+                )
+                .ok()
+            })
+    } else {
+        None
+    };
 
-            if let Ok(muts) = vm.fixed_update(
-                dt,
-                pie.elapsed_time,
-                &pie.entity_meta,
-                &script_input,
-                &script_triggers,
-            ) {
-                for m in muts {
-                    match m {
-                        ScriptWorldMutation::SetPosition { entity_id, x, y, z } => {
-                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                                if let Ok(mut tr) = transforms.get_mut(ent) {
-                                    tr.translation = Vec3::new(x, y, z);
-                                    pie.physics.set_kinematic_target(
-                                        &entity_id,
-                                        tr.translation,
-                                        tr.rotation,
-                                    );
-                                }
+    if let Some(muts) = script_muts {
+        let mut enabled_changes: Vec<(String, bool)> = Vec::new();
+        if let Ok(mut phys) = pie.physics.write() {
+            for m in muts {
+                match m {
+                    ScriptWorldMutation::SetPosition { entity_id, x, y, z } => {
+                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                            if let Ok(mut tr) = transforms.get_mut(ent) {
+                                tr.translation = Vec3::new(x, y, z);
+                                phys.set_kinematic_target(
+                                    &entity_id,
+                                    tr.translation,
+                                    tr.rotation,
+                                );
                             }
                         }
-                        ScriptWorldMutation::SetPositionY { entity_id, y } => {
-                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                                if let Ok(mut tr) = transforms.get_mut(ent) {
-                                    tr.translation.y = y;
-                                    pie.physics.set_kinematic_target(
-                                        &entity_id,
-                                        tr.translation,
-                                        tr.rotation,
-                                    );
-                                }
-                            }
-                        }
-                        ScriptWorldMutation::Translate {
-                            entity_id,
-                            dx,
-                            dy,
-                            dz,
-                        } => {
-                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                                if let Ok(mut tr) = transforms.get_mut(ent) {
-                                    tr.translation += Vec3::new(dx, dy, dz);
-                                    pie.physics.set_kinematic_target(
-                                        &entity_id,
-                                        tr.translation,
-                                        tr.rotation,
-                                    );
-                                }
-                            }
-                        }
-                        ScriptWorldMutation::RotateY { entity_id, rad } => {
-                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                                if let Ok(mut tr) = transforms.get_mut(ent) {
-                                    tr.rotate_y(rad);
-                                    pie.physics.set_kinematic_target(
-                                        &entity_id,
-                                        tr.translation,
-                                        tr.rotation,
-                                    );
-                                }
-                            }
-                        }
-                        ScriptWorldMutation::SetRotationDeg { entity_id, x, y, z } => {
-                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                                if let Ok(mut tr) = transforms.get_mut(ent) {
-                                    tr.rotation = Quat::from_euler(
-                                        EulerRot::XYZ,
-                                        x.to_radians(),
-                                        y.to_radians(),
-                                        z.to_radians(),
-                                    );
-                                    pie.physics.set_kinematic_target(
-                                        &entity_id,
-                                        tr.translation,
-                                        tr.rotation,
-                                    );
-                                }
-                            }
-                        }
-                        ScriptWorldMutation::SetScale { entity_id, x, y, z } => {
-                            if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                                if let Ok(mut tr) = transforms.get_mut(ent) {
-                                    tr.scale = Vec3::new(x, y, z);
-                                }
-                            }
-                        }
-                        _ => {}
                     }
+                    ScriptWorldMutation::SetPositionY { entity_id, y } => {
+                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                            if let Ok(mut tr) = transforms.get_mut(ent) {
+                                tr.translation.y = y;
+                                phys.set_kinematic_target(
+                                    &entity_id,
+                                    tr.translation,
+                                    tr.rotation,
+                                );
+                            }
+                        }
+                    }
+                    ScriptWorldMutation::Translate {
+                        entity_id,
+                        dx,
+                        dy,
+                        dz,
+                    } => {
+                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                            if let Ok(mut tr) = transforms.get_mut(ent) {
+                                tr.translation += Vec3::new(dx, dy, dz);
+                                phys.set_kinematic_target(
+                                    &entity_id,
+                                    tr.translation,
+                                    tr.rotation,
+                                );
+                            }
+                        }
+                    }
+                    ScriptWorldMutation::RotateY { entity_id, rad } => {
+                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                            if let Ok(mut tr) = transforms.get_mut(ent) {
+                                tr.rotate_y(rad);
+                                phys.set_kinematic_target(
+                                    &entity_id,
+                                    tr.translation,
+                                    tr.rotation,
+                                );
+                            }
+                        }
+                    }
+                    ScriptWorldMutation::SetRotationDeg { entity_id, x, y, z } => {
+                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                            if let Ok(mut tr) = transforms.get_mut(ent) {
+                                tr.rotation = Quat::from_euler(
+                                    EulerRot::XYZ,
+                                    x.to_radians(),
+                                    y.to_radians(),
+                                    z.to_radians(),
+                                );
+                                phys.set_kinematic_target(
+                                    &entity_id,
+                                    tr.translation,
+                                    tr.rotation,
+                                );
+                            }
+                        }
+                    }
+                    ScriptWorldMutation::SetScale { entity_id, x, y, z } => {
+                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                            if let Ok(mut tr) = transforms.get_mut(ent) {
+                                tr.scale = Vec3::new(x, y, z);
+                            }
+                        }
+                    }
+                    ScriptWorldMutation::SetEnabled { entity_id, enabled } => {
+                        enabled_changes.push((entity_id, enabled));
+                    }
+                    _ => {}
                 }
             }
+        }
+        for (entity_id, enabled) in enabled_changes {
+            apply_pie_entity_enabled(pie, &entity_id, enabled, &mut commands);
         }
     }
 
@@ -2116,45 +2192,47 @@ fn step_pie_world(
     let mut stepped_physics = false;
     if let Some(ref mut cc) = pie.player_cc {
         if let Some(ref mut anim) = pie.player_anim {
-            let step_res = anim.step_pie_character(
-                dt,
-                PlayerControlInput {
-                    move_dir: glam::Vec3::new(move_dir.x, move_dir.y, move_dir.z),
-                    cam_yaw,
-                    walk_held: walk,
-                    sprint_held: sprint,
-                    jump_pressed: jump,
-                    crouch_toggled,
-                    strafe_toggled,
-                },
-                cc,
-                &mut pie.physics,
-                &mut pie.trigger_events_scratch,
-                &motion_bank,
-                &mm_cache,
-                &children_q,
-                &names_q,
-                &mut bone_transforms,
-            );
-            stepped_physics = true;
+            if let Ok(mut phys) = pie.physics.write() {
+                let step_res = anim.step_pie_character(
+                    dt,
+                    PlayerControlInput {
+                        move_dir: glam::Vec3::new(move_dir.x, move_dir.y, move_dir.z),
+                        cam_yaw,
+                        walk_held: walk,
+                        sprint_held: sprint,
+                        jump_pressed: jump,
+                        crouch_toggled,
+                        strafe_toggled,
+                    },
+                    cc,
+                    &mut phys,
+                    &mut pie.trigger_events_scratch,
+                    &motion_bank,
+                    &mm_cache,
+                    &children_q,
+                    &names_q,
+                    &mut bone_transforms,
+                );
+                stepped_physics = true;
 
-            let anim_tel = step_res.telemetry;
-            telemetry.slots[TELEMETRY_ACTIVE_CLIP_TIME] = anim_tel.active_clip_time;
-            telemetry.slots[TELEMETRY_ACTIVE_CLIP_DURATION] = anim_tel.active_clip_duration;
-            telemetry.slots[TELEMETRY_MM_POSE_INDEX] = anim_tel.pose_index as f32;
-            telemetry.slots[TELEMETRY_MM_BEST_COST] = anim_tel.best_cost;
-            telemetry.slots[TELEMETRY_MM_SEARCH_TIME_US] = anim_tel.search_time_us;
+                let anim_tel = step_res.telemetry;
+                telemetry.slots[TELEMETRY_ACTIVE_CLIP_TIME] = anim_tel.active_clip_time;
+                telemetry.slots[TELEMETRY_ACTIVE_CLIP_DURATION] = anim_tel.active_clip_duration;
+                telemetry.slots[TELEMETRY_MM_POSE_INDEX] = anim_tel.pose_index as f32;
+                telemetry.slots[TELEMETRY_MM_BEST_COST] = anim_tel.best_cost;
+                telemetry.slots[TELEMETRY_MM_SEARCH_TIME_US] = anim_tel.search_time_us;
 
-            if let Some(mm_snap) = step_res.debug_snapshot {
-                if let Ok(val) = serde_json::to_value(&mm_snap) {
-                    ev_queue
-                        .outgoing
-                        .push_back(RuntimeEvent::MotionMatchingSnapshot { snapshot: val });
+                if let Some(mm_snap) = step_res.debug_snapshot {
+                    if let Ok(val) = serde_json::to_value(&mm_snap) {
+                        ev_queue
+                            .outgoing
+                            .push_back(RuntimeEvent::MotionMatchingSnapshot { snapshot: val });
+                    }
                 }
             }
-        } else {
+        } else if let Ok(mut phys) = pie.physics.write() {
             cc.update(
-                &mut pie.physics,
+                &mut phys,
                 dt,
                 move_dir,
                 sprint,
@@ -2196,7 +2274,9 @@ fn step_pie_world(
 
     if !stepped_physics {
         pie.trigger_events_scratch.clear();
-        pie.physics.step(dt, Some(&mut pie.trigger_events_scratch));
+        if let Ok(mut phys) = pie.physics.write() {
+            phys.step(dt, Some(&mut pie.trigger_events_scratch));
+        }
     }
 
     if let Some(host) = &pie.browser_scripts {
@@ -2553,5 +2633,99 @@ mod tests {
             PreviewAssetMode::classify("pose_schema", "motion/Schema.dschema.json"),
             PreviewAssetMode::PoseSchema
         );
+    }
+
+    #[test]
+    fn reconcile_active_viewport_cameras_keeps_overlay_change_detection_clean_when_idle() {
+        #[derive(Resource, Default)]
+        struct OverlayChanges {
+            camera: bool,
+            transform: bool,
+            projection: bool,
+        }
+
+        let mut app = App::new();
+        app.init_resource::<ActiveViewportState>()
+            .init_resource::<EditWorldState>()
+            .init_resource::<PieWorldSlot>()
+            .init_resource::<AssetPreviewWorld>()
+            .init_resource::<OverlayChanges>()
+            .add_systems(
+                PostUpdate,
+                (
+                    reconcile_active_viewport_cameras,
+                    |edit: Res<EditWorldState>,
+                     mut changes: ResMut<OverlayChanges>,
+                     q: Query<(Ref<Camera>, Ref<Transform>, Ref<Projection>)>| {
+                        if let Some(oc) = edit.overlay_camera_entity {
+                            let (cam, tr, proj) = q.get(oc).unwrap();
+                            changes.camera = cam.is_changed();
+                            changes.transform = tr.is_changed();
+                            changes.projection = proj.is_changed();
+                        }
+                    },
+                )
+                    .chain(),
+            );
+
+        let initial_tr = Transform::from_xyz(1.0, 2.0, 3.0);
+        let initial_proj = Projection::Perspective(PerspectiveProjection {
+            fov: 48.0_f32.to_radians(),
+            aspect_ratio: 16.0 / 9.0,
+            near: 0.1,
+            far: 500.0,
+            ..default()
+        });
+        let edit_cam = app
+            .world_mut()
+            .spawn((Camera::default(), initial_tr, initial_proj.clone()))
+            .id();
+        let overlay_cam = app
+            .world_mut()
+            .spawn((Camera::default(), initial_tr, initial_proj))
+            .id();
+        {
+            let mut edit = app.world_mut().resource_mut::<EditWorldState>();
+            edit.camera_entity = Some(edit_cam);
+            edit.overlay_camera_entity = Some(overlay_cam);
+        }
+
+        // Frame 1: newly spawned components are marked changed.
+        app.update();
+
+        // Frame 2: idle frame must not trigger DerefMut change detection on overlay camera.
+        app.update();
+        let changes = app.world().resource::<OverlayChanges>();
+        assert!(!changes.camera);
+        assert!(!changes.transform);
+        assert!(!changes.projection);
+
+        // Frame 3: real changes on the source camera still propagate to the overlay camera.
+        let moved_tr = Transform::from_xyz(4.0, 5.0, 6.0);
+        let updated_proj = Projection::Perspective(PerspectiveProjection {
+            fov: 60.0_f32.to_radians(),
+            aspect_ratio: 4.0 / 3.0,
+            near: 0.1,
+            far: 500.0,
+            ..default()
+        });
+        *app.world_mut().get_mut::<Transform>(edit_cam).unwrap() = moved_tr;
+        *app.world_mut().get_mut::<Projection>(edit_cam).unwrap() = updated_proj.clone();
+        app.update();
+        let changes = app.world().resource::<OverlayChanges>();
+        assert!(!changes.camera);
+        assert!(changes.transform);
+        assert!(changes.projection);
+        assert_eq!(*app.world().get::<Transform>(overlay_cam).unwrap(), moved_tr);
+        match (
+            app.world().get::<Projection>(overlay_cam).unwrap(),
+            &updated_proj,
+        ) {
+            (Projection::Perspective(a), Projection::Perspective(b)) => {
+                assert_eq!(a.fov, b.fov);
+                assert_eq!(a.aspect_ratio, b.aspect_ratio);
+            }
+            _ => panic!("expected perspective projection"),
+        }
     }
 }

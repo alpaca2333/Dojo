@@ -1315,6 +1315,40 @@
       },
       "components": [],
       "prefab": "prefabs/Player_SchoolGirl.dprefab.json"
+    },
+    {
+      "id": "windzone",
+      "name": "WindZone",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          -11.678,
+          4.586,
+          -1.7904
+        ],
+        "rotation": [
+          27.21,
+          46.05,
+          -42.9
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": "prefabs/WindZone.dprefab.json",
+      "overrides": {
+        "self": {
+          "components": {
+            "windZone": {
+              "strength": 6
+            }
+          }
+        }
+      }
     }
   ],
   "worldSettings": {

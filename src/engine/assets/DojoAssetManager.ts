@@ -59,6 +59,20 @@ import {
   createEmptySceneDoc,
   normalizeSceneDoc,
 } from '../scene/SceneTypes';
+import type { PropSchemaMap } from '../scene/PropSchema';
+import type { DataSchemaDefinition } from '../data/DataSchema';
+import {
+  createDataSchemaTemplate,
+  dataSchemaRegistry,
+} from '../data/DataSchemaRegistry';
+import {
+  DataAssetDocument,
+  DataTableDocument,
+  createDefaultDataAssetDoc,
+  createDefaultDataTableDoc,
+  normalizeDataAssetDoc,
+  normalizeDataTableDoc,
+} from '../data/DataAssetTypes';
 import { createScriptTemplate } from '../scripting/ScriptRegistry';
 
 /** A prefix-only gateway never forwards a site-root `/__dojo_assets` request. */
@@ -72,6 +86,9 @@ export type AssetKind =
   | 'scene'
   | 'prefab'
   | 'script'
+  | 'data_schema'
+  | 'data_asset'
+  | 'data_table'
   | 'model'
   | 'animation'
   | 'pose_schema'
@@ -2089,6 +2106,114 @@ export class DojoAssetManager {
     const relPath = joinAssetPath(destDir, `${baseName}.ts`);
     const code = content ?? createScriptTemplate(baseName);
     await this.saveScriptSource(relPath, code);
+    return relPath;
+  }
+
+  public async createDataSchemaAsset(
+    dir: string,
+    name: string,
+    content?: string,
+  ): Promise<string> {
+    const baseName = sanitizeBaseName(
+      name.replace(/\.ts$/i, '').trim() || 'NewDataSchema',
+    );
+    const destDir = dir || 'schemas';
+    const relPath = joinAssetPath(destDir, `${baseName}.ts`);
+    const code = content ?? createDataSchemaTemplate(baseName);
+    await this.saveScriptSource(relPath, code);
+    await dataSchemaRegistry.loadModule(relPath, true);
+    return relPath;
+  }
+
+  public async loadDataAssetDoc(
+    relPath: string,
+    signal?: AbortSignal,
+  ): Promise<DataAssetDocument> {
+    const text = await this.readFileText(relPath, signal);
+    if (!text) {
+      throw new Error(`DataAsset not found: "${relPath}"`);
+    }
+    const parsed = JSON.parse(text) as Partial<DataAssetDocument>;
+    const schemaPath =
+      typeof parsed.schemaPath === 'string' && parsed.schemaPath.trim()
+        ? parsed.schemaPath.trim()
+        : undefined;
+    if (schemaPath) {
+      await dataSchemaRegistry.loadModule(schemaPath, false);
+    } else {
+      await dataSchemaRegistry.preloadAll();
+    }
+    const schema = parsed.schemaId
+      ? dataSchemaRegistry.getSchemaDefinition(parsed.schemaId)
+      : null;
+    return normalizeDataAssetDoc(parsed, schema);
+  }
+
+  public async saveDataAssetDoc(
+    relPath: string,
+    doc: DataAssetDocument,
+  ): Promise<void> {
+    await this.writeFileJson(relPath, doc);
+  }
+
+  public async createDataAsset(
+    dir: string,
+    name: string,
+    schema: DataSchemaDefinition<PropSchemaMap>,
+    schemaPath?: string,
+  ): Promise<string> {
+    const cleanName =
+      sanitizeBaseName(name.replace(/\.ddata\.json$/i, '')) || 'DA_NewData';
+    const destDir = dir || 'data';
+    const relPath = joinAssetPath(destDir, `${cleanName}.ddata.json`);
+    const doc = createDefaultDataAssetDoc(schema, schemaPath);
+    await this.saveDataAssetDoc(relPath, doc);
+    return relPath;
+  }
+
+  public async loadDataTableDoc(
+    relPath: string,
+    signal?: AbortSignal,
+  ): Promise<DataTableDocument> {
+    const text = await this.readFileText(relPath, signal);
+    if (!text) {
+      throw new Error(`DataTable not found: "${relPath}"`);
+    }
+    const parsed = JSON.parse(text) as Partial<DataTableDocument>;
+    const schemaPath =
+      typeof parsed.rowSchemaPath === 'string' && parsed.rowSchemaPath.trim()
+        ? parsed.rowSchemaPath.trim()
+        : undefined;
+    if (schemaPath) {
+      await dataSchemaRegistry.loadModule(schemaPath, false);
+    } else {
+      await dataSchemaRegistry.preloadAll();
+    }
+    const schema = parsed.rowSchemaId
+      ? dataSchemaRegistry.getSchemaDefinition(parsed.rowSchemaId)
+      : null;
+    return normalizeDataTableDoc(parsed, schema);
+  }
+
+  public async saveDataTableDoc(
+    relPath: string,
+    doc: DataTableDocument,
+  ): Promise<void> {
+    await this.writeFileJson(relPath, doc);
+  }
+
+  public async createDataTable(
+    dir: string,
+    name: string,
+    schema: DataSchemaDefinition<PropSchemaMap>,
+    schemaPath?: string,
+  ): Promise<string> {
+    const cleanName =
+      sanitizeBaseName(name.replace(/\.dtable\.json$/i, '')) || 'DT_NewTable';
+    const destDir = dir || 'data';
+    const relPath = joinAssetPath(destDir, `${cleanName}.dtable.json`);
+    const doc = createDefaultDataTableDoc(schema, schemaPath);
+    await this.saveDataTableDoc(relPath, doc);
     return relPath;
   }
 

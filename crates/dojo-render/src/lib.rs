@@ -60,6 +60,7 @@ pub use procedural_sky::{ProceduralSkyMaterial, ProceduralSkyPlugin};
 pub use scene_spawner::{
     doc_from_transform, spawn_resolved_scene, transform_from_doc, DojoEntityMarker, DojoWorldRoot,
     ModelAssetCache, ModelMeshMeta, ModelMeshReady, NormalizedSkinWeights, SpawnedSceneSummary,
+    WindZoneComponent,
 };
 pub use selection_outline::SelectionOutline;
 pub use vfx_builtins::VfxBuiltinAssets;

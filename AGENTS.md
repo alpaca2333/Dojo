@@ -6,6 +6,7 @@
 
 - **按根因确定修复范围。** 先明确触发条件和预期行为，再排查受同一根因影响的路径，在负责该行为的层级修复。若只有调用方违反约定，就修调用方；若共享实现违反约定，就修共享实现，并验证现有调用方的正常行为。评审时应能说明为什么修在这一层：既不为单个复现样例添加特判，也不把无关重构纳入修复。
 - **先查现有基建，按具体需求决定扩展程度。** 实现功能前，先查阅相关文档和代码。职责、语义一致时，优先复用或扩展已有实现；不要仅因代码相似，就把业务特例塞进公共模块。确需新建时，先考虑是否有可预见的类似场景：若能说清哪些行为相同、哪些会变化，就只为明确的变化点保留扩展空间；否则先做职责清晰、容易修改的实现，不为假设中的需求搭建通用框架。
+- **修改 Rust 代码后主动重编 WASM。** 只要修改了 `crates/` 下的 Rust 文件，改动完成后必须自行执行 `npm run build:wasm`（或发布构建 `npm run build:wasm:release`）重新编译 WASM 产物，确保前端视口与 Rust 内核保持同步。
 
 ## 临时文件规范
 
@@ -43,6 +44,7 @@ docs/
 ### 开发文档速查入口
 
 - **世界、场景/预制体、脚本与 MCP 架构**：`docs/engine/design/world-scene-and-scripting-architecture.md`（前期演进调研见 `research/dojo-game-engine-architecture.md`）
+- **DataAsset 与 DataTable 配置资产系统**：`docs/engine/design/data-assets-and-tables.md`
 - **原生单内核运行时与双端打包架构（Rust + Bevy + WASM + Native）**：`docs/engine/design/native-single-kernel-runtime.md`（完整演进方案见 `research/native-runtime-architecture.md`）
 - **资产规范、Content Drawer 与专属编辑器（含 Scene / Prefab / Script）**：`docs/engine/design/asset-browser-and-editors.md`、`docs/engine/design/asset-and-preview-architecture.md`
 - **UI 视觉语言与 Docking 控件规范**：`docs/engine/design/ui-design-language.md`、`docs/engine/design/context-menu.md`

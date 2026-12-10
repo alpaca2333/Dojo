@@ -139,6 +139,134 @@ async function verifyBrowserPieScripts(vite, entities) {
   console.log('PASS: Browser PIE runs Rotator.ts and opens/closes SlidingDoor.ts with no state carried across Stop.');
 }
 
+async function verifyHealthAndHitDetectionBrowserPie(vite) {
+  const { BrowserPieScripts } = await vite.ssrLoadModule('/src/engine/runtime/BrowserPieScripts.ts');
+  const { createDefaultTransform } = await vite.ssrLoadModule('/src/engine/scene/SceneTypes.ts');
+  const { applyDamage, healEntity, queryHealth, reviveEntity } = await vite.ssrLoadModule('/assets/scripts/Health.ts');
+
+  const entities = [
+    {
+      id: 'hero',
+      name: 'Hero',
+      parentId: null,
+      enabled: true,
+      tags: ['player'],
+      transform: createDefaultTransform(),
+      components: [
+        {
+          type: 'script',
+          enabled: true,
+          script: 'scripts/Health.ts',
+          props: { maxHealth: 100, armor: 5, invulnerableDuration: 0.2, team: 'player', disableOnDeath: true },
+        },
+      ],
+    },
+    {
+      id: 'lava_zone',
+      name: 'Lava Zone',
+      parentId: null,
+      enabled: true,
+      tags: ['hazard'],
+      transform: createDefaultTransform(),
+      components: [
+        {
+          type: 'script',
+          enabled: true,
+          script: 'scripts/DamageZone.ts',
+          props: { damage: 30, team: 'hazard', tickInterval: 0.25, requiredTag: 'player', overlapRadius: 2.0 },
+        },
+      ],
+    },
+  ];
+
+  const enabledWrites = [];
+  const queryCalls = [];
+  const makeHost = () =>
+    new BrowserPieScripts(
+      entities,
+      () => {},
+      {
+        writeEnabled: (changes) => enabledWrites.push(...changes),
+        queryPhysics: (req) => {
+          queryCalls.push(req);
+          if (req.op === 'overlap') {
+            return {
+              hits: [
+                {
+                  entityId: 'hero',
+                  distance: 0.5,
+                  point: { x: 0, y: 1, z: 0 },
+                  normal: { x: 0, y: 1, z: 0 },
+                  isTrigger: false,
+                },
+              ],
+            };
+          }
+          return { hits: [] };
+        },
+      },
+    );
+
+  const host = makeHost();
+  await host.start();
+
+  const heroApi = host.runner.wrapEntity(host.byId.get('hero'));
+  assert.equal(queryHealth(heroApi)?.current, 100);
+
+  // Armor 5 reduces 30 raw -> 25 dealt, leaving 75 HP and triggering 0.2s i-frames.
+  let elapsed = 0;
+  const step = () =>
+    host.step({
+      type: 'PieScriptStep',
+      runId: 1,
+      dt: 1 / 60,
+      elapsedTime: (elapsed += 1 / 60),
+      moveAxisX: 0,
+      moveAxisY: 0,
+      keysDownMask: 0,
+      keysPressedMask: 0,
+      player: null,
+      triggers: [],
+    });
+
+  step();
+  assert.ok(queryCalls.some((q) => q.op === 'overlap'), 'DamageZone must query world.physics.overlapSphere');
+  assert.equal(queryHealth(heroApi)?.current, 75, 'First hit: 30 - 5 armor = 25 damage');
+
+  // Immediate friendly-fire hit is blocked; heal restores health up to maxHealth.
+  const ff = applyDamage(heroApi, { amount: 50, team: 'player', ignoreInvulnerability: true });
+  assert.equal(ff.applied, false);
+  assert.equal(ff.blockedReason, 'friendly_fire');
+
+  const healed = healEntity(heroApi, 15);
+  assert.equal(healed.amountHealed, 15);
+  assert.equal(queryHealth(heroApi)?.current, 90);
+
+  // Step 1 second of periodic lava ticks -> kills hero and triggers disableOnDeath.
+  for (let i = 0; i < 65; i++) step();
+  assert.equal(queryHealth(heroApi)?.isDead, true);
+  assert.equal(queryHealth(heroApi)?.current, 0);
+  assert.ok(
+    enabledWrites.some((c) => c.entityId === 'hero' && c.enabled === false),
+    'disableOnDeath must flush entity.setEnabled(false) to runtime',
+  );
+
+  // Revive re-enables hero cleanly.
+  assert.equal(reviveEntity(heroApi), true);
+  assert.equal(queryHealth(heroApi)?.isDead, false);
+  assert.equal(queryHealth(heroApi)?.current, 100);
+  host.dispose();
+
+  // New PIE run must start fresh at 100 HP.
+  const host2 = makeHost();
+  await host2.start();
+  const hero2Api = host2.runner.wrapEntity(host2.byId.get('hero'));
+  assert.equal(queryHealth(hero2Api)?.current, 100);
+  assert.equal(queryHealth(hero2Api)?.isDead, false);
+  host2.dispose();
+  console.log('PASS: Browser PIE Health.ts + DamageZone.ts + hit detection queries verified.');
+}
+
 async function verifyPrefabPropOverrides(vite, applySceneCommand, SceneCommandHistory, resolveScenePrefabs) {
   const { createDefaultTransform, normalizeSceneDoc } = await vite.ssrLoadModule('/src/engine/scene/SceneTypes.ts');
   const { buildWorldComponentItems } = await vite.ssrLoadModule('/src/ui/editors/world/worldComponentItems.ts');
@@ -309,6 +437,15 @@ async function main() {
       getKnownProceduralVfxLayerTypes,
       listBuiltinVfxUris,
     } = await vite.ssrLoadModule('/src/engine/vfx/index.ts');
+    const { dataSchemaRegistry } = await vite.ssrLoadModule(
+      '/src/engine/data/DataSchemaRegistry.ts',
+    );
+    const {
+      normalizeDataAssetDoc,
+      normalizeDataTableDoc,
+      collectDataAssetReferences,
+      collectDataTableReferences,
+    } = await vite.ssrLoadModule('/src/engine/data/DataAssetTypes.ts');
 
     // --- 1. Static Validation: Scenes, Prefabs, Scripts (`dojo/script` v2 isolation) ---
     const sceneFiles = collectFiles(ASSETS_DIR, (n) =>
@@ -317,9 +454,20 @@ async function main() {
     const prefabFiles = collectFiles(ASSETS_DIR, (n) =>
       n.toLowerCase().endsWith('.dprefab.json'),
     );
-    const scriptFiles = collectFiles(
+    const isDataSchemaRel = (rel) =>
+      rel.toLowerCase().startsWith('schemas/') ||
+      rel.toLowerCase().endsWith('.dschema.ts');
+    const allTsFiles = collectFiles(
       ASSETS_DIR,
       (n) => n.toLowerCase().endsWith('.ts') && !n.toLowerCase().endsWith('.d.ts'),
+    );
+    const dataSchemaFiles = allTsFiles.filter(isDataSchemaRel);
+    const scriptFiles = allTsFiles.filter((rel) => !isDataSchemaRel(rel));
+    const dataAssetFiles = collectFiles(ASSETS_DIR, (n) =>
+      n.toLowerCase().endsWith('.ddata.json'),
+    );
+    const dataTableFiles = collectFiles(ASSETS_DIR, (n) =>
+      n.toLowerCase().endsWith('.dtable.json'),
     );
 
     assert.ok(sceneFiles.length >= 1, 'Expected at least 1 .dscene.json asset');
@@ -451,7 +599,7 @@ async function main() {
       !/from\s+['"]three['"]|world\/Entity|world\/DojoWorld|vfx\/VfxWorldRuntime/.test(sdkSource),
       'src/engine/scripting/sdk.ts must remain backend-agnostic (zero renderer / legacy runtime imports)',
     );
-    for (const rel of scriptFiles) {
+    for (const rel of [...scriptFiles, ...dataSchemaFiles]) {
       const src = fs.readFileSync(path.join(ASSETS_DIR, rel), 'utf8');
       const importRegex = /from\s+['"]([^'"]+)['"]/g;
       let m;
@@ -459,8 +607,51 @@ async function main() {
         const spec = m[1];
         if (spec === 'three' || spec.startsWith('three/') || spec.includes('src/engine')) {
           errors.push(
-            `[${rel}] Forbidden import "${spec}": gameplay scripts must only import from 'dojo/script' or relative helpers.`,
+            `[${rel}] Forbidden import "${spec}": gameplay scripts and data schemas must only import from 'dojo/script' or relative helpers.`,
           );
+        }
+      }
+    }
+
+    // --- 1b. Data Schemas, DataAssets (*.ddata.json), DataTables (*.dtable.json) ---
+    await dataSchemaRegistry.preloadAll(dataSchemaFiles);
+    for (const rel of dataSchemaFiles) {
+      const modRec = dataSchemaRegistry.getModuleRecord(rel);
+      if (!modRec || modRec.error || modRec.schemaIds.length === 0) {
+        errors.push(
+          `[${rel}] DataSchema failed to load: ${modRec?.error ?? 'no defineDataSchema exports found'}`,
+        );
+      }
+    }
+    for (const rel of dataAssetFiles) {
+      const raw = JSON.parse(fs.readFileSync(path.join(ASSETS_DIR, rel), 'utf8'));
+      const doc = normalizeDataAssetDoc(raw);
+      const schemaRec = doc.schemaId ? dataSchemaRegistry.getSchema(doc.schemaId) : undefined;
+      if (doc.schemaId && !schemaRec) {
+        errors.push(`[${rel}] Unknown DataSchema id "${doc.schemaId}"`);
+      }
+      if (doc.schemaPath && !assetExists(doc.schemaPath)) {
+        errors.push(`[${rel}] Missing schemaPath "${doc.schemaPath}"`);
+      }
+      for (const ref of collectDataAssetReferences(doc, schemaRec?.definition)) {
+        if (!assetExists(ref)) {
+          errors.push(`[${rel}] References missing asset "${ref}"`);
+        }
+      }
+    }
+    for (const rel of dataTableFiles) {
+      const raw = JSON.parse(fs.readFileSync(path.join(ASSETS_DIR, rel), 'utf8'));
+      const doc = normalizeDataTableDoc(raw);
+      const schemaRec = doc.rowSchemaId ? dataSchemaRegistry.getSchema(doc.rowSchemaId) : undefined;
+      if (doc.rowSchemaId && !schemaRec) {
+        errors.push(`[${rel}] Unknown row DataSchema id "${doc.rowSchemaId}"`);
+      }
+      if (doc.rowSchemaPath && !assetExists(doc.rowSchemaPath)) {
+        errors.push(`[${rel}] Missing rowSchemaPath "${doc.rowSchemaPath}"`);
+      }
+      for (const ref of collectDataTableReferences(doc, schemaRec?.definition)) {
+        if (!assetExists(ref)) {
+          errors.push(`[${rel}] References missing asset "${ref}"`);
         }
       }
     }
@@ -474,6 +665,7 @@ async function main() {
     const playground = docsByPath.get('scenes/Playground.dscene.json');
     assert.ok(playground, 'Expected the Playground script fixtures');
     await verifyBrowserPieScripts(vite, resolveScenePrefabs(playground, prefabLookup).entities);
+    await verifyHealthAndHitDetectionBrowserPie(vite);
 
     // --- 2. Static Validation: VFX Assets (*.dvfx.json) ---
     const vfxFiles = collectFiles(ASSETS_DIR, (n) =>

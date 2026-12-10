@@ -253,6 +253,37 @@ export function ensureBuiltInComponentsRegistered(): void {
   });
 
   defineComponent({
+    type: 'windZone',
+    label: 'Wind Zone',
+    category: 'Physics',
+    description:
+      'Directional wind field along local +Z with gusts and turbulence acting on character cloth.',
+    props: {
+      strength: prop.number(6.0, {
+        label: 'Strength',
+        min: 0,
+        max: 40,
+        step: 0.5,
+        unit: 'm/s²',
+      }),
+      turbulence: prop.number(3.0, {
+        label: 'Turbulence',
+        min: 0,
+        max: 30,
+        step: 0.5,
+        unit: 'm/s²',
+      }),
+      turbulenceFrequency: prop.number(1.6, {
+        label: 'Gust Frequency',
+        min: 0.1,
+        max: 10,
+        step: 0.1,
+        unit: 'Hz',
+      }),
+    },
+  });
+
+  defineComponent({
     type: 'characterController',
     label: 'Character Controller',
     category: 'Character',

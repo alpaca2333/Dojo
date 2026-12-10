@@ -44,6 +44,7 @@ impl CollisionCapsule {
     }
     // Endpoint motion supplies translation and rotation perpendicular to the capsule axis.
     // Axial spin (and sphere spin) is not observable from this collision representation.
+    #[cfg(test)]
     fn velocity_at(&self, point: Vec3, start_velocity: Vec3, end_velocity: Vec3) -> Vec3 {
         let axis = self.end - self.start;
         let length_squared = axis.length_squared().max(1e-12);
@@ -61,6 +62,66 @@ impl CollisionCapsule {
     }
 }
 
+/// External directional wind acting on simulated cloth particles.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClothWind {
+    /// Unit world-space wind direction (acceleration acts along this axis).
+    pub direction: Vec3,
+    /// Steady base wind acceleration (m/s²).
+    pub strength: f32,
+    /// Spatio-temporal gust & turbulence amplitude (m/s²).
+    pub turbulence: f32,
+    /// Gust oscillation frequency (Hz).
+    pub frequency: f32,
+}
+
+impl ClothWind {
+    /// Evaluates smooth, deterministic spatio-temporal wind acceleration at `position` and `time`.
+    /// Traveling multi-octave sine waves let gusts ripple naturally across hair strands and skirts.
+    pub fn sample_acceleration(&self, position: Vec3, time: f32) -> Vec3 {
+        let dir = self.direction.normalize_or_zero();
+        if dir == Vec3::ZERO {
+            return Vec3::ZERO;
+        }
+        let strength = if self.strength.is_finite() {
+            self.strength.max(0.0)
+        } else {
+            0.0
+        };
+        let turbulence = if self.turbulence.is_finite() {
+            self.turbulence.max(0.0)
+        } else {
+            0.0
+        };
+        if strength == 0.0 && turbulence == 0.0 {
+            return Vec3::ZERO;
+        }
+        if turbulence == 0.0 {
+            return dir * strength;
+        }
+        let freq = if self.frequency.is_finite() {
+            self.frequency.clamp(0.05, 20.0)
+        } else {
+            1.6
+        };
+        let right = dir.any_orthonormal_vector();
+        let up = dir.cross(right);
+        let phase = time * freq * std::f32::consts::TAU;
+        let spatial =
+            position.dot(dir) * 2.2 + position.dot(right) * 3.1 + position.dot(up) * 1.7;
+        let gust = 0.55 * (phase - spatial).sin()
+            + 0.30 * (phase * 1.73 + spatial * 0.65 + 1.3).sin()
+            + 0.15 * (phase * 2.91 - spatial * 1.4 + 2.7).sin();
+        let sway_r = 0.45 * (phase * 1.37 + spatial * 1.2 + 0.7).sin()
+            + 0.25 * (phase * 2.41 - spatial * 0.9 + 4.1).sin();
+        let sway_u = 0.30 * (phase * 1.19 - spatial * 0.8 + 2.1).sin()
+            + 0.15 * (phase * 2.13 + spatial * 1.3 + 5.2).sin();
+        dir * (strength + turbulence * gust)
+            + right * (turbulence * sway_r)
+            + up * (turbulence * sway_u)
+    }
+}
+
 fn contact_velocity(velocity: Vec3, normal: Vec3, surface_velocity: Vec3, friction: f32) -> Vec3 {
     let mut relative = velocity - surface_velocity;
     relative -= normal * relative.dot(normal).min(0.0);
@@ -69,11 +130,125 @@ fn contact_velocity(velocity: Vec3, normal: Vec3, surface_velocity: Vec3, fricti
 }
 
 struct DistanceConstraint {
-    a: usize,
-    b: usize,
+    a: u32,
+    b: u32,
     length: f32,
-    bend: bool,
+    alpha: f32,
+    wa: f32,
+    wb: f32,
+    inv_denom: f32,
     lambda: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PreparedCapsule {
+    start: Vec3,
+    end: Vec3,
+    axis: Vec3,
+    inv_axis_len_sq: f32,
+    expanded_radius: f32,
+    expanded_radius_sq: f32,
+    start_velocity: Vec3,
+    end_velocity: Vec3,
+}
+
+impl PreparedCapsule {
+    #[inline]
+    fn from_capsule(
+        c: CollisionCapsule,
+        thickness: f32,
+        start_velocity: Vec3,
+        end_velocity: Vec3,
+    ) -> Self {
+        let axis = c.end - c.start;
+        let len_sq = axis.length_squared();
+        let expanded_radius = c.radius + thickness;
+        Self {
+            start: c.start,
+            end: c.end,
+            axis,
+            inv_axis_len_sq: if len_sq > 1e-12 { 1.0 / len_sq } else { 0.0 },
+            expanded_radius,
+            expanded_radius_sq: expanded_radius * expanded_radius,
+            start_velocity,
+            end_velocity,
+        }
+    }
+
+    #[inline]
+    fn closest(&self, p: Vec3) -> Vec3 {
+        let t = ((p - self.start).dot(self.axis) * self.inv_axis_len_sq).clamp(0.0, 1.0);
+        self.start + self.axis * t
+    }
+
+    #[inline]
+    fn project(&self, p: &mut Vec3, fallback: Vec3) -> Option<Vec3> {
+        let closest = self.closest(*p);
+        let d = *p - closest;
+        if d.length_squared() >= self.expanded_radius_sq {
+            return None;
+        }
+        let normal = d
+            .try_normalize()
+            .or_else(|| {
+                let axis = self.axis.normalize_or_zero();
+                let radial = fallback - self.closest(fallback);
+                (radial - axis * radial.dot(axis))
+                    .try_normalize()
+                    .or_else(|| (axis != Vec3::ZERO).then(|| axis.any_orthonormal_vector()))
+            })
+            .unwrap_or(Vec3::X);
+        *p = closest + normal * self.expanded_radius;
+        Some(normal)
+    }
+
+    #[inline]
+    fn velocity_at(&self, point: Vec3) -> Vec3 {
+        let t = ((point - self.start).dot(self.axis) * self.inv_axis_len_sq).clamp(0.0, 1.0);
+        let angular_velocity = self
+            .axis
+            .cross(self.end_velocity - self.start_velocity)
+            * self.inv_axis_len_sq;
+        self.start_velocity.lerp(self.end_velocity, t)
+            + angular_velocity.cross(point - self.start.lerp(self.end, t))
+    }
+}
+
+/// Filters `colliders` to those whose AABB overlaps the expanded AABB of `points`.
+/// Reuses `out` with zero heap allocation once warmed.
+pub fn filter_active_colliders(
+    points: &[Vec3],
+    margin: f32,
+    colliders: &[CollisionCapsule],
+    out: &mut Vec<CollisionCapsule>,
+) {
+    out.clear();
+    if points.is_empty() || colliders.is_empty() {
+        return;
+    }
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for &p in points {
+        min = min.min(p);
+        max = max.max(p);
+    }
+    let pad = Vec3::splat(margin.max(0.0));
+    min -= pad;
+    max += pad;
+    for &c in colliders {
+        let r = Vec3::splat(c.radius);
+        let cmin = c.start.min(c.end) - r;
+        let cmax = c.start.max(c.end) + r;
+        if cmax.x >= min.x
+            && cmin.x <= max.x
+            && cmax.y >= min.y
+            && cmin.y <= max.y
+            && cmax.z >= min.z
+            && cmin.z <= max.z
+        {
+            out.push(c);
+        }
+    }
 }
 
 /// Preallocated instance state; no allocations, asset lookups or JSON work in advance().
@@ -81,6 +256,8 @@ pub struct ClothSolver {
     pub positions: Vec<Vec3>,
     pub velocities: Vec<Vec3>,
     weights: Vec<f32>,
+    active_vertices: Vec<u32>,
+    fixed_vertices: Vec<u32>,
     previous: Vec<Vec3>,
     references: Vec<Vec3>,
     last_references: Vec<Vec3>,
@@ -90,6 +267,8 @@ pub struct ClothSolver {
     collider_end_velocities: Vec<Vec3>,
     last_colliders: Vec<CollisionCapsule>,
     colliders: Vec<CollisionCapsule>,
+    active_collider_indices: Vec<usize>,
+    prepared_colliders: Vec<PreparedCapsule>,
     constraints: Vec<DistanceConstraint>,
     settings: ClothSettings,
     accumulator: f32,
@@ -105,6 +284,16 @@ impl ClothSolver {
             .iter()
             .map(|v| Vec3::from_array(v.position))
             .collect();
+        let weights: Vec<f32> = surface.vertices.iter().map(|v| v.weight).collect();
+        let mut active_vertices = Vec::new();
+        let mut fixed_vertices = Vec::new();
+        for (i, &w) in weights.iter().enumerate() {
+            if w > 0.0 {
+                active_vertices.push(i as u32);
+            } else {
+                fixed_vertices.push(i as u32);
+            }
+        }
         let mut edges: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
         for &[a, b, c] in &surface.triangles {
             for (a, b, c) in [(a, b, c), (b, c, a), (c, a, b)] {
@@ -116,26 +305,43 @@ impl ClothSolver {
                     .push(c as usize);
             }
         }
+        let inv_h2 = 1.0 / (CLOTH_STEP * CLOTH_STEP);
+        let alpha_stretch = surface.settings.stretch_compliance * inv_h2;
+        let alpha_bend = surface.settings.bend_compliance * inv_h2;
         let mut constraints = Vec::new();
         for ((a, b), opposite) in edges {
-            constraints.push(DistanceConstraint {
-                a,
-                b,
-                length: positions[a].distance(positions[b]),
-                bend: false,
-                lambda: 0.0,
-            });
-            // Opposite-vertex distances are a cheap bending approximation, not dihedral bending.
-            if opposite.len() == 2 && opposite[0] != opposite[1] {
-                let a = opposite[0];
-                let b = opposite[1];
+            let wa = weights[a];
+            let wb = weights[b];
+            if wa + wb > 0.0 {
                 constraints.push(DistanceConstraint {
-                    a,
-                    b,
+                    a: a as u32,
+                    b: b as u32,
                     length: positions[a].distance(positions[b]),
-                    bend: true,
+                    alpha: alpha_stretch,
+                    wa,
+                    wb,
+                    inv_denom: 1.0 / (wa + wb + alpha_stretch),
                     lambda: 0.0,
                 });
+            }
+            // Opposite-vertex distances are a cheap bending approximation, not dihedral bending.
+            if opposite.len() == 2 && opposite[0] != opposite[1] {
+                let oa = opposite[0];
+                let ob = opposite[1];
+                let owa = weights[oa];
+                let owb = weights[ob];
+                if owa + owb > 0.0 {
+                    constraints.push(DistanceConstraint {
+                        a: oa as u32,
+                        b: ob as u32,
+                        length: positions[oa].distance(positions[ob]),
+                        alpha: alpha_bend,
+                        wa: owa,
+                        wb: owb,
+                        inv_denom: 1.0 / (owa + owb + alpha_bend),
+                        lambda: 0.0,
+                    });
+                }
             }
         }
         let n = positions.len();
@@ -145,13 +351,17 @@ impl ClothSolver {
             last_references: positions.clone(),
             positions,
             velocities: vec![Vec3::ZERO; n],
-            weights: surface.vertices.iter().map(|v| v.weight).collect(),
+            weights,
+            active_vertices,
+            fixed_vertices,
             contact_normals: vec![Vec3::ZERO; n],
             contact_velocities: vec![Vec3::ZERO; n],
             collider_start_velocities: vec![Vec3::ZERO; collider_count],
             collider_end_velocities: vec![Vec3::ZERO; collider_count],
             last_colliders: vec![CollisionCapsule::default(); collider_count],
             colliders: vec![CollisionCapsule::default(); collider_count],
+            active_collider_indices: Vec::with_capacity(collider_count),
+            prepared_colliders: Vec::with_capacity(collider_count),
             constraints,
             settings: surface.settings.clone(),
             accumulator: 0.0,
@@ -159,6 +369,54 @@ impl ClothSolver {
             rest_scale: 1.0,
             steps: 0,
         })
+    }
+    fn refresh_active_colliders(&mut self, next_references: &[Vec3], next_colliders: &[CollisionCapsule]) {
+        self.active_collider_indices.clear();
+        if self.active_vertices.is_empty() || next_colliders.is_empty() {
+            return;
+        }
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for &idx in &self.active_vertices {
+            let i = idx as usize;
+            let p = self.positions[i];
+            let r0 = self.last_references[i];
+            let r1 = next_references[i];
+            min = min.min(p).min(r0).min(r1);
+            max = max.max(p).max(r0).max(r1);
+        }
+        let pad = Vec3::splat(
+            (self.settings.thickness + 0.15).min(self.settings.max_distance + self.settings.thickness + 0.05)
+                * self.rest_scale,
+        );
+        min -= pad;
+        max += pad;
+        for (ci, (&c0, &c1)) in self.last_colliders.iter().zip(next_colliders).enumerate() {
+            let r = Vec3::splat(c0.radius.max(c1.radius));
+            let cmin = c0.start.min(c0.end).min(c1.start).min(c1.end) - r;
+            let cmax = c0.start.max(c0.end).max(c1.start).max(c1.end) + r;
+            if cmax.x >= min.x
+                && cmin.x <= max.x
+                && cmax.y >= min.y
+                && cmin.y <= max.y
+                && cmax.z >= min.z
+                && cmin.z <= max.z
+            {
+                self.active_collider_indices.push(ci);
+            }
+        }
+    }
+    fn prepare_step_colliders(&mut self) {
+        self.prepared_colliders.clear();
+        let thickness = self.settings.thickness * self.rest_scale;
+        for &ci in &self.active_collider_indices {
+            self.prepared_colliders.push(PreparedCapsule::from_capsule(
+                self.colliders[ci],
+                thickness,
+                self.collider_start_velocities[ci],
+                self.collider_end_velocities[ci],
+            ));
+        }
     }
     pub fn reset(&mut self, references: &[Vec3], colliders: &[CollisionCapsule]) {
         assert_eq!(references.len(), self.positions.len());
@@ -177,6 +435,8 @@ impl ClothSolver {
         // Resolve the posed body's initial overlap without advancing time or injecting velocity.
         // Otherwise the first projection becomes an artificial recovery impulse.
         if !colliders.is_empty() {
+            self.refresh_active_colliders(references, colliders);
+            self.prepare_step_colliders();
             for _ in 0..INITIAL_CONTACT_RELAXATIONS {
                 self.project_constraints();
             }
@@ -195,6 +455,15 @@ impl ClothSolver {
         references: &[Vec3],
         colliders: &[CollisionCapsule],
     ) -> bool {
+        self.advance_with_wind(dt, references, colliders, &[])
+    }
+    pub fn advance_with_wind(
+        &mut self,
+        dt: f32,
+        references: &[Vec3],
+        colliders: &[CollisionCapsule],
+        winds: &[ClothWind],
+    ) -> bool {
         assert_eq!(references.len(), self.positions.len());
         assert_eq!(colliders.len(), self.colliders.len());
         if !self.initialized || references[0].distance_squared(self.last_references[0]) > 2.25 {
@@ -209,21 +478,24 @@ impl ClothSolver {
         if count == 0 {
             return false;
         }
+        self.refresh_active_colliders(references, colliders);
         let elapsed = count as f32 * CLOTH_STEP;
-        for (i, collider) in colliders.iter().enumerate() {
-            self.collider_start_velocities[i] =
-                (collider.start - self.last_colliders[i].start) / elapsed;
-            self.collider_end_velocities[i] = (collider.end - self.last_colliders[i].end) / elapsed;
+        for &ci in &self.active_collider_indices {
+            self.collider_start_velocities[ci] =
+                (colliders[ci].start - self.last_colliders[ci].start) / elapsed;
+            self.collider_end_velocities[ci] =
+                (colliders[ci].end - self.last_colliders[ci].end) / elapsed;
         }
         for step in 0..count {
             let t = (step + 1) as f32 / count as f32;
             for (i, p) in self.references.iter_mut().enumerate() {
                 *p = self.last_references[i].lerp(references[i], t);
             }
-            for (i, c) in self.colliders.iter_mut().enumerate() {
-                *c = self.last_colliders[i].lerp(colliders[i], t);
+            for &ci in &self.active_collider_indices {
+                self.colliders[ci] = self.last_colliders[ci].lerp(colliders[ci], t);
             }
-            self.substep();
+            self.prepare_step_colliders();
+            self.substep(winds);
             self.steps += 1;
         }
         self.accumulator = (self.accumulator - count as f32 * CLOTH_STEP).max(0.0);
@@ -231,103 +503,104 @@ impl ClothSolver {
         self.last_colliders.copy_from_slice(colliders);
         true
     }
-    fn substep(&mut self) {
+    fn substep(&mut self, winds: &[ClothWind]) {
         let h = CLOTH_STEP;
         let gravity = Vec3::from_array(self.settings.gravity);
         let damping = (-self.settings.damping * h).exp();
-        self.previous.copy_from_slice(&self.positions);
-        self.contact_normals.fill(Vec3::ZERO);
-        for i in 0..self.positions.len() {
-            if self.weights[i] == 0.0 {
-                self.positions[i] = self.references[i];
-                continue;
-            }
-            self.velocities[i] = self.velocities[i] * damping + gravity * h;
-            self.positions[i] += self.velocities[i] * h;
-        }
+        let sim_time = self.steps as f32 * h;
         let drive = 1.0 - (-self.settings.animation_drive * h * h).exp();
-        for i in 0..self.positions.len() {
-            if self.weights[i] > 0.0 {
-                self.positions[i] = self.positions[i].lerp(self.references[i], drive);
+        self.previous.copy_from_slice(&self.positions);
+        for &idx in &self.fixed_vertices {
+            let i = idx as usize;
+            self.positions[i] = self.references[i];
+        }
+        for &idx in &self.active_vertices {
+            let i = idx as usize;
+            let mut accel = gravity;
+            if !winds.is_empty() {
+                let p = self.positions[i];
+                for wind in winds {
+                    accel += wind.sample_acceleration(p, sim_time);
+                }
             }
+            let vel = self.velocities[i] * damping + accel * h;
+            self.velocities[i] = vel;
+            let mut pos = self.positions[i] + vel * h;
+            if drive > 0.0 {
+                pos = pos.lerp(self.references[i], drive);
+            }
+            self.positions[i] = pos;
         }
         self.project_constraints();
         self.update_velocities();
     }
     fn project_constraints(&mut self) {
-        let h = CLOTH_STEP;
-        self.contact_normals.fill(Vec3::ZERO);
+        for &idx in &self.active_vertices {
+            self.contact_normals[idx as usize] = Vec3::ZERO;
+        }
         for constraint in &mut self.constraints {
             constraint.lambda = 0.0;
         }
-        for _ in 0..self.settings.iterations {
+        let rest_scale = self.rest_scale;
+        let max_dist_scale = self.settings.max_distance * rest_scale;
+        let has_colliders = !self.prepared_colliders.is_empty();
+        let iterations = self.settings.iterations;
+        for iter in 0..iterations {
             for c in &mut self.constraints {
-                let wa = self.weights[c.a];
-                let wb = self.weights[c.b];
-                if wa + wb == 0.0 {
-                    continue;
-                }
-                let delta = self.positions[c.a] - self.positions[c.b];
+                let a = c.a as usize;
+                let b = c.b as usize;
+                let delta = self.positions[a] - self.positions[b];
                 let len = delta.length();
                 if len < 1e-8 {
                     continue;
                 }
-                let compliance = if c.bend {
-                    self.settings.bend_compliance
-                } else {
-                    self.settings.stretch_compliance
-                };
-                let alpha = compliance / (h * h);
-                let dl =
-                    (-(len - c.length * self.rest_scale) - alpha * c.lambda) / (wa + wb + alpha);
+                let dl = (-(len - c.length * rest_scale) - c.alpha * c.lambda) * c.inv_denom;
                 c.lambda += dl;
                 let corr = delta * (dl / len);
-                self.positions[c.a] += corr * wa;
-                self.positions[c.b] -= corr * wb;
+                self.positions[a] += corr * c.wa;
+                self.positions[b] -= corr * c.wb;
             }
-            for i in 0..self.positions.len() {
-                if self.weights[i] == 0.0 {
-                    self.positions[i] = self.references[i];
-                    continue;
-                }
-                let delta = self.positions[i] - self.references[i];
-                let max = self.settings.max_distance * self.weights[i] * self.rest_scale;
-                if delta.length_squared() > max * max {
-                    self.positions[i] = self.references[i] + delta.normalize_or_zero() * max;
-                }
-                // Contacts take priority over max-distance where constraints conflict. Fixed points stay fixed.
-                for (ci, c) in self.colliders.iter().enumerate() {
-                    if let Some(n) = c.project(
-                        &mut self.positions[i],
-                        self.settings.thickness * self.rest_scale,
-                        self.references[i],
-                    ) {
-                        self.contact_normals[i] = n;
-                        self.contact_velocities[i] = c.velocity_at(
-                            self.positions[i],
-                            self.collider_start_velocities[ci],
-                            self.collider_end_velocities[ci],
-                        );
+            // Project max-distance & body contacts every other iteration and always on the final
+            // iteration, keeping final contact convergence while cutting redundant capsule tests.
+            let check_contacts = has_colliders && (iter & 1 == 1 || iter + 1 == iterations);
+            let check_bounds = check_contacts || iter + 1 == iterations;
+            if check_bounds {
+                for &idx in &self.active_vertices {
+                    let i = idx as usize;
+                    let reference = self.references[i];
+                    let mut pos = self.positions[i];
+                    let delta = pos - reference;
+                    let max = max_dist_scale * self.weights[i];
+                    if delta.length_squared() > max * max {
+                        pos = reference + delta.normalize_or_zero() * max;
                     }
+                    // Contacts take priority over max-distance where constraints conflict. Fixed points stay fixed.
+                    if check_contacts {
+                        for c in &self.prepared_colliders {
+                            if let Some(n) = c.project(&mut pos, reference) {
+                                self.contact_normals[i] = n;
+                                self.contact_velocities[i] = c.velocity_at(pos);
+                            }
+                        }
+                    }
+                    self.positions[i] = pos;
                 }
             }
         }
     }
     fn update_velocities(&mut self) {
-        let h = CLOTH_STEP;
-        for i in 0..self.positions.len() {
-            if self.weights[i] == 0.0 {
-                self.velocities[i] = Vec3::ZERO;
-                continue;
-            }
-            let mut velocity = (self.positions[i] - self.previous[i]) / h;
+        let inv_h = 1.0 / CLOTH_STEP;
+        let friction = self.settings.friction;
+        for &idx in &self.active_vertices {
+            let i = idx as usize;
+            let mut velocity = (self.positions[i] - self.previous[i]) * inv_h;
             let normal = self.contact_normals[i];
             if normal != Vec3::ZERO {
                 velocity = contact_velocity(
                     velocity,
                     normal,
                     self.contact_velocities[i],
-                    self.settings.friction,
+                    friction,
                 );
             }
             // Cap recovery impulses after deep/intersecting collider corrections.
@@ -552,5 +825,44 @@ mod tests {
             serde_json::from_str::<ClothSurface>(&serde_json::to_string(&s).unwrap()).unwrap(),
             s
         );
+    }
+    #[test]
+    fn wind_pushes_free_particles_and_turbulence_varies_across_space_and_time() {
+        let s = sheet();
+        let refs: Vec<_> = s
+            .vertices
+            .iter()
+            .map(|v| Vec3::from_array(v.position))
+            .collect();
+        let mut calm = ClothSolver::new(&s, 0).unwrap();
+        let mut windy = ClothSolver::new(&s, 0).unwrap();
+        let mut windy_repeat = ClothSolver::new(&s, 0).unwrap();
+        calm.reset(&refs, &[]);
+        windy.reset(&refs, &[]);
+        windy_repeat.reset(&refs, &[]);
+        let wind = ClothWind {
+            direction: Vec3::Z,
+            strength: 10.0,
+            turbulence: 4.0,
+            frequency: 2.0,
+        };
+        for _ in 0..60 {
+            calm.advance(1. / 60., &refs, &[]);
+            windy.advance_with_wind(1. / 60., &refs, &[], &[wind]);
+            windy_repeat.advance_with_wind(1. / 60., &refs, &[], &[wind]);
+        }
+        assert_eq!(windy.positions, windy_repeat.positions);
+        // Pinned points remain fixed under wind.
+        assert_eq!(windy.positions[0], refs[0]);
+        assert_eq!(windy.positions[1], refs[1]);
+        // Free points blow strongly in the +Z wind direction compared to calm air.
+        assert!(windy.positions[2].z > calm.positions[2].z + 0.04);
+        assert!(windy.positions[3].z > calm.positions[3].z + 0.04);
+        // Spatial & temporal turbulence gives distinct accelerations at different points/times.
+        let a0 = wind.sample_acceleration(Vec3::ZERO, 0.0);
+        let a1 = wind.sample_acceleration(Vec3::new(0.4, 0.0, 0.0), 0.0);
+        let a2 = wind.sample_acceleration(Vec3::ZERO, 0.25);
+        assert!(a0.distance(a1) > 0.1);
+        assert!(a0.distance(a2) > 0.1);
     }
 }

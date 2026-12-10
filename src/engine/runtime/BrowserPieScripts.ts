@@ -1,9 +1,31 @@
+import { dojoAssetManager } from '../assets/DojoAssetManager';
 import { dojoConsole } from '../ConsoleStore';
+import { ScriptDataStore } from '../data/ScriptDataStore';
 import type { EntityDoc } from '../scene/SceneTypes';
+import type {
+  ScriptOverlapHit,
+  ScriptPhysicsApi,
+  ScriptPhysicsQueryFilter,
+  ScriptQuat,
+  ScriptQueryShape,
+  ScriptRaycastHit,
+  ScriptShapeHit,
+  ScriptVec3,
+} from '../scripting/sdk';
 import { scriptRegistry } from '../scripting/ScriptRegistry';
 import { getScriptComponentPath, ScriptRunner, type PureScriptEntityRecord } from '../scripting/ScriptRunner';
 import { SignalBus } from '../scripting/SignalBus';
-import { InputKeyMask, type PieScriptStep, type PieScriptTransform } from './IDojoRuntimeBridge';
+import {
+  InputKeyMask,
+  type PhysicsQueryFilterDoc,
+  type PhysicsQueryRequest,
+  type PhysicsQueryResponse,
+  type PieScriptEnabledChange,
+  type PieScriptStep,
+  type PieScriptTransform,
+  type RuntimeEvent,
+} from './RuntimeProtocol';
+import type { WasmRuntimeKernel } from './WasmRuntimeKernel';
 
 // Touch and other synthesized actions have masks but no DOM key events.
 const actionKeys: Readonly<Record<string, number | undefined>> = {
@@ -13,6 +35,117 @@ const actionKeys: Readonly<Record<string, number | undefined>> = {
   KeyT: InputKeyMask.StrafeToggle,
 };
 
+function normalizeFilter(filter?: ScriptPhysicsQueryFilter): PhysicsQueryFilterDoc | undefined {
+  if (!filter) return undefined;
+  return {
+    excludeEntityIds: filter.excludeEntityIds ? [...filter.excludeEntityIds] : undefined,
+    includeEntityIds: filter.includeEntityIds ? [...filter.includeEntityIds] : undefined,
+    requiredTags: filter.requiredTags ? [...filter.requiredTags] : undefined,
+    anyTags: filter.anyTags ? [...filter.anyTags] : undefined,
+    excludeTags: filter.excludeTags ? [...filter.excludeTags] : undefined,
+    includeTriggers: filter.includeTriggers,
+    includeSolid: filter.includeSolid,
+    maxHits: filter.maxHits,
+  };
+}
+
+function buildBrowserPhysicsApi(
+  queryFn: (req: PhysicsQueryRequest) => PhysicsQueryResponse,
+): ScriptPhysicsApi {
+  return {
+    raycast(origin, direction, maxDistance = 100, filter): ScriptRaycastHit | null {
+      const res = queryFn({
+        op: 'raycast',
+        origin: { x: origin.x, y: origin.y, z: origin.z },
+        direction: { x: direction.x, y: direction.y, z: direction.z },
+        maxDistance,
+        filter: normalizeFilter(filter),
+      });
+      return res.hits[0] ?? null;
+    },
+    raycastAll(origin, direction, maxDistance = 100, filter): ScriptRaycastHit[] {
+      return queryFn({
+        op: 'raycastAll',
+        origin: { x: origin.x, y: origin.y, z: origin.z },
+        direction: { x: direction.x, y: direction.y, z: direction.z },
+        maxDistance,
+        filter: normalizeFilter(filter),
+      }).hits;
+    },
+    shapeCast(
+      shape: ScriptQueryShape,
+      origin: ScriptVec3,
+      direction: ScriptVec3,
+      maxDistance = 100,
+      rotation?: ScriptQuat,
+      filter?: ScriptPhysicsQueryFilter,
+    ): ScriptShapeHit | null {
+      const res = queryFn({
+        op: 'shapeCast',
+        shape,
+        origin: { x: origin.x, y: origin.y, z: origin.z },
+        direction: { x: direction.x, y: direction.y, z: direction.z },
+        maxDistance,
+        rotation: rotation ? { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w } : null,
+        filter: normalizeFilter(filter),
+      });
+      return res.hits[0] ?? null;
+    },
+    shapeCastAll(
+      shape: ScriptQueryShape,
+      origin: ScriptVec3,
+      direction: ScriptVec3,
+      maxDistance = 100,
+      rotation?: ScriptQuat,
+      filter?: ScriptPhysicsQueryFilter,
+    ): ScriptShapeHit[] {
+      return queryFn({
+        op: 'shapeCastAll',
+        shape,
+        origin: { x: origin.x, y: origin.y, z: origin.z },
+        direction: { x: direction.x, y: direction.y, z: direction.z },
+        maxDistance,
+        rotation: rotation ? { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w } : null,
+        filter: normalizeFilter(filter),
+      }).hits;
+    },
+    overlap(
+      shape: ScriptQueryShape,
+      position: ScriptVec3,
+      rotation?: ScriptQuat,
+      filter?: ScriptPhysicsQueryFilter,
+    ): ScriptOverlapHit[] {
+      return queryFn({
+        op: 'overlap',
+        shape,
+        position: { x: position.x, y: position.y, z: position.z },
+        rotation: rotation ? { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w } : null,
+        filter: normalizeFilter(filter),
+      }).hits.map((h) => ({
+        entityId: h.entityId ?? '',
+        distance: h.distance,
+        point: h.point,
+        normal: h.normal,
+        isTrigger: h.isTrigger,
+      }));
+    },
+    overlapSphere(center, radius, filter) {
+      return this.overlap({ kind: 'sphere', radius }, center, undefined, filter);
+    },
+    overlapBox(center, halfExtents, rotation, filter) {
+      return this.overlap({ kind: 'box', halfExtents }, center, rotation, filter);
+    },
+    overlapCapsule(center, halfHeight, radius, rotation, filter) {
+      return this.overlap({ kind: 'capsule', halfHeight, radius }, center, rotation, filter);
+    },
+  };
+}
+
+export interface BrowserPieScriptsOptions {
+  writeEnabled?: (changes: PieScriptEnabledChange[]) => void;
+  queryPhysics?: (req: PhysicsQueryRequest) => PhysicsQueryResponse;
+}
+
 /** One browser script world per Play, destroyed on Stop. Rust owns the scene and physics. */
 export class BrowserPieScripts {
   private readonly signals = new SignalBus();
@@ -20,10 +153,14 @@ export class BrowserPieScripts {
   private readonly byId = new Map<string, PureScriptEntityRecord>();
   private readonly byTag = new Map<string, PureScriptEntityRecord[]>();
   private readonly dirty = new Set<PureScriptEntityRecord>();
+  private readonly dirtyEnabled = new Set<PureScriptEntityRecord>();
+  private readonly dataStore = new ScriptDataStore();
   private readonly keysDown = new Set<string>();
   private readonly keysPressed = new Set<string>();
   private readonly moveAxis = { x: 0, y: 0 };
   private readonly runner: ScriptRunner;
+  private readonly physicsApi: ScriptPhysicsApi | null;
+  private readonly writeEnabled?: (changes: PieScriptEnabledChange[]) => void;
   private elapsed = 0;
   private downMask = 0;
   private pressedMask = 0;
@@ -33,7 +170,10 @@ export class BrowserPieScripts {
   constructor(
     docs: readonly EntityDoc[],
     private readonly writeTransforms: (changes: PieScriptTransform[]) => void,
+    options?: BrowserPieScriptsOptions,
   ) {
+    this.writeEnabled = options?.writeEnabled;
+    this.physicsApi = options?.queryPhysics ? buildBrowserPhysicsApi(options.queryPhysics) : null;
     for (const doc of docs) {
       const entity: PureScriptEntityRecord = {
         id: doc.id,
@@ -47,6 +187,7 @@ export class BrowserPieScripts {
         scale: [...doc.transform.scale],
         signals: new SignalBus(),
         onTransformMutated: () => this.dirty.add(entity),
+        onEnabledMutated: () => this.dirtyEnabled.add(entity),
       };
       this.entities.push(entity);
       this.byId.set(entity.id, entity);
@@ -60,6 +201,8 @@ export class BrowserPieScripts {
     this.runner = new ScriptRunner({
       get elapsedTime() { return host.elapsed; },
       signals: this.signals,
+      physics: this.physicsApi,
+      data: this.dataStore.api,
       getEntity: (id) => id == null ? undefined : this.byId.get(id),
       getEntities: () => this.entities,
       findEntitiesByTag: (tag) => this.byTag.get(tag) ?? [],
@@ -80,7 +223,9 @@ export class BrowserPieScripts {
         if (path) paths.add(path);
       }
     }
-    if (paths.size) await scriptRegistry.preloadAll([...paths]);
+    const loadScripts = paths.size ? scriptRegistry.preloadAll([...paths]) : Promise.resolve();
+    const loadData = this.preloadDataAssets();
+    await Promise.all([loadScripts, loadData]);
     if (this.disposed || this.started) return;
     for (const entity of this.entities) {
       this.runner.mountEntityScripts(entity, (path) => scriptRegistry.getCached(path), false);
@@ -88,6 +233,30 @@ export class BrowserPieScripts {
     this.started = true;
     this.runner.startAll();
     this.flushTransforms();
+  }
+
+  private async preloadDataAssets(): Promise<void> {
+    try {
+      const catalog = await dojoAssetManager.listAssets();
+      if (this.disposed) return;
+      const dataEntries = catalog.entries.filter(
+        (e) => e.kind === 'data_asset' || e.kind === 'data_table',
+      );
+      if (dataEntries.length === 0) return;
+      await Promise.allSettled(
+        dataEntries.map(async (entry) => {
+          if (entry.kind === 'data_asset') {
+            const doc = await dojoAssetManager.loadDataAssetDoc(entry.path);
+            if (!this.disposed) this.dataStore.setAsset(entry.path, doc);
+          } else {
+            const doc = await dojoAssetManager.loadDataTableDoc(entry.path);
+            if (!this.disposed) this.dataStore.setTable(entry.path, doc);
+          }
+        }),
+      );
+    } catch {
+      // Non-fatal if asset catalog endpoint is unavailable (e.g., unit test harness)
+    }
   }
 
   public step(event: PieScriptStep): void {
@@ -148,15 +317,103 @@ export class BrowserPieScripts {
     this.byId.clear();
     this.byTag.clear();
     this.dirty.clear();
+    this.dirtyEnabled.clear();
+    this.dataStore.clear();
     this.clearKeys();
   }
 
   private flushTransforms(): void {
-    if (!this.dirty.size) return;
-    this.writeTransforms(Array.from(this.dirty, (e) => ({
-      entityId: e.id,
-      transform: { position: e.position, rotation: e.rotationDeg, scale: e.scale },
-    })));
-    this.dirty.clear();
+    if (this.dirty.size) {
+      this.writeTransforms(Array.from(this.dirty, (e) => ({
+        entityId: e.id,
+        transform: { position: e.position, rotation: e.rotationDeg, scale: e.scale },
+      })));
+      this.dirty.clear();
+    }
+    if (this.dirtyEnabled.size) {
+      this.writeEnabled?.(Array.from(this.dirtyEnabled, (e) => ({
+        entityId: e.id,
+        enabled: e.enabled,
+      })));
+      this.dirtyEnabled.clear();
+    }
+  }
+}
+
+/**
+ * Coordinates browser-side PIE script sessions by subscribing to `WasmRuntimeKernel` events,
+ * keeping `WasmRuntimeKernel` itself completely agnostic to gameplay scripting.
+ */
+export class PieScriptCoordinator {
+  private nextRunId = 1;
+  private activeRun: { id: number; sessionId: string; host?: BrowserPieScripts } | null = null;
+  private readonly unsubscribeEvents: () => void;
+
+  constructor(private readonly kernel: WasmRuntimeKernel) {
+    this.unsubscribeEvents = this.kernel.onEvent((ev) => this.handleEvent(ev));
+  }
+
+  public beginSession(sessionId: string): number {
+    this.activeRun?.host?.dispose();
+    const id = this.nextRunId++;
+    this.activeRun = { id, sessionId };
+    return id;
+  }
+
+  public endSession(sessionId: string): void {
+    if (this.activeRun?.sessionId === sessionId) {
+      this.activeRun.host?.dispose();
+      this.activeRun = null;
+    }
+  }
+
+  public setKey(code: string, down: boolean): void {
+    this.activeRun?.host?.setKey(code, down);
+  }
+
+  public clearKeys(): void {
+    this.activeRun?.host?.clearKeys();
+  }
+
+  private handleEvent(ev: RuntimeEvent): void {
+    if (ev.type !== 'PieScriptMount' && ev.type !== 'PieScriptStep') return;
+    const run = this.activeRun;
+    if (!run || run.id !== ev.runId) return;
+    if (ev.type === 'PieScriptStep') {
+      run.host?.step(ev);
+      return;
+    }
+    if (run.host) return;
+    const host = new BrowserPieScripts(
+      ev.entities,
+      (transforms) => {
+        if (this.activeRun === run) {
+          this.kernel.sendCommand({ type: 'ApplyPieScriptTransforms', runId: run.id, transforms });
+        }
+      },
+      {
+        writeEnabled: (changes) => {
+          if (this.activeRun === run) {
+            this.kernel.sendCommand({ type: 'ApplyPieScriptEnabled', runId: run.id, changes });
+          }
+        },
+        queryPhysics: (req) => this.kernel.queryPhysics(req),
+      },
+    );
+    run.host = host;
+    void host.start().catch((error) => {
+      if (this.activeRun !== run) return;
+      dojoConsole.error('script-runtime', 'BrowserPieScripts', `Failed to start browser scripts: ${String(error)}`);
+    }).finally(() => {
+      if (this.activeRun === run) {
+        this.kernel.sendCommand({ type: 'PieScriptsReady', runId: run.id });
+      }
+    });
+  }
+
+  public dispose(): void {
+    this.unsubscribeEvents();
+    this.activeRun?.host?.dispose();
+    this.activeRun = null;
   }
 }

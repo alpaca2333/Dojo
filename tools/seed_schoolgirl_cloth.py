@@ -57,8 +57,7 @@ def rounded(v):
     return [round(x, 7) for x in v]
 
 
-def main():
-    doc, acc = read_glb(ROOT / 'assets' / MODEL)
+def build_skirt_surface(doc, acc):
     mesh_index, primitive_index, primitive = next((mi, pi, p) for mi, mesh in enumerate(doc['meshes'])
         for pi, p in enumerate(mesh['primitives']) if doc['materials'][p['material']]['name'] == 'MI_JAP_SKIRT_04')
     positions = acc(primitive['attributes']['POSITION'])
@@ -70,32 +69,124 @@ def main():
         t = max(0., min(1., (1.18 - point[1]) / 0.10))
         weight = t * t * (3 - 2 * t)
         vertices.append({'position': rounded(point), 'sourceVertex': source, 'weight': round(weight, 5)})
-    cloth = {'version': 1, 'name': 'SchoolGirl Skirt', 'modelPath': MODEL, 'physicsAsset': PHYSICS,
-        'surfaces': [{'id': 'skirt', 'name': 'Skirt', 'mesh': f'Mesh{mesh_index}/Primitive{primitive_index}',
-            # Legs push the cloth through contacts, not through the render mesh's thigh weights.
-            'referenceBone': 'pelvis', 'blendReferenceByWeight': True,
-            'vertices': vertices, 'triangles': triangles,
-            'settings': {'maxDistance': 0.4, 'animationDrive': 10, 'damping': 1.5,
-                'stretchCompliance': 0.0000001, 'bendCompliance': 0.0001, 'thickness': 0.009,
-                'friction': 0.03, 'gravity': [0, -9.81, 0], 'iterations': 8}}]}
+    return {
+        'id': 'skirt', 'name': 'Skirt', 'mesh': f'Mesh{mesh_index}/Primitive{primitive_index}',
+        # Legs push the cloth through contacts, not through the render mesh's thigh weights.
+        'referenceBone': 'pelvis', 'blendReferenceByWeight': True,
+        'vertices': vertices, 'triangles': triangles,
+        'settings': {'maxDistance': 0.4, 'animationDrive': 10, 'damping': 1.5,
+            'stretchCompliance': 0.0000001, 'bendCompliance': 0.0001, 'thickness': 0.009,
+            'friction': 0.03, 'gravity': [0, -9.81, 0], 'iterations': 8}
+    }, len(positions)
+
+
+def build_hair_surface(doc, acc, head_center=(0.0, 1.65, -0.005), head_clearance=0.102):
+    import math
+    from collections import defaultdict
+    mesh_index, primitive_index, primitive = next((mi, pi, p) for mi, mesh in enumerate(doc['meshes'])
+        for pi, p in enumerate(mesh['primitives'])
+        if doc['materials'][p['material']]['name'].startswith('MI_JAP_Hair_05'))
+    positions = acc(primitive['attributes']['POSITION'])
+    indices = [int(v[0]) for v in acc(primitive['indices'])]
+    joints = acc(primitive['attributes']['JOINTS_0'])
+    weights = acc(primitive['attributes']['WEIGHTS_0'])
+    skin = doc['skins'][0]
+    joint_names = [doc['nodes'][node]['name'] for node in skin['joints']]
+
+    proxy, triangles, sources = simplify_cloth_surface(positions, indices, cell_size=0.07)
+
+    parent = list(range(len(proxy)))
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for a, b, c in triangles:
+        ra, rb, rc = find(a), find(b), find(c)
+        parent[rb] = ra
+        parent[rc] = ra
+    comps = defaultdict(list)
+    for i in range(len(proxy)):
+        comps[find(i)].append(i)
+
+    def loose_weight(src):
+        total = sum(weights[src]) or 1.0
+        return sum(w for j, w in zip(joints[src], weights[src]) if joint_names[j].startswith('loose_')) / total
+
+    comp_max_y = {cid: max(proxy[i][1] for i in vs) for cid, vs in comps.items()}
+    comp_max_loose = {cid: max(loose_weight(sources[i]) for i in vs) for cid, vs in comps.items()}
+
+    vertices = []
+    for i, (point, source) in enumerate(zip(proxy, sources)):
+        cid = find(i)
+        # Pin scalp/bangs strands without loose_* weights, every strand's top root, and points inside head sphere.
+        if (comp_max_loose[cid] < 0.15
+                or point[1] >= comp_max_y[cid] - 0.03
+                or point[1] >= 1.63
+                or math.dist(point, head_center) <= head_clearance):
+            weight = 0.0
+        else:
+            t = max(0., min(1., (1.63 - point[1]) / 0.20))
+            weight = t * t * (3. - 2. * t)
+            if weight < 0.01:
+                weight = 0.0
+        vertices.append({'position': rounded(point), 'sourceVertex': source, 'weight': round(weight, 5)})
+    return {
+        'id': 'hair', 'name': 'Hair', 'mesh': f'Mesh{mesh_index}/Primitive{primitive_index}',
+        'referenceBone': 'head',
+        'vertices': vertices, 'triangles': triangles,
+        'settings': {'maxDistance': 0.5, 'animationDrive': 1.5, 'damping': 0.45,
+            'stretchCompliance': 0.0000001, 'bendCompliance': 0.012, 'thickness': 0.006,
+            'friction': 0.02, 'gravity': [0, -3.8, 0], 'iterations': 6}
+    }, len(positions)
+
+
+def main():
+    import sys
+    hair_only = '--hair-only' in sys.argv
+    doc, acc = read_glb(ROOT / 'assets' / MODEL)
+    hair_surface, hair_render_verts = build_hair_surface(doc, acc)
+
     skin = doc['skins'][0]
     inverse_binds = acc(skin['inverseBindMatrices'])
     ibm = {doc['nodes'][node]['name']: inverse_binds[i] for i, node in enumerate(skin['joints'])}
     origin = {name: transform(inverse(m), [0, 0, 0]) for name, m in ibm.items()}
-    bodies = []
-    def body(name, bone, start, end, radius, shape='capsule'):
-        bodies.append({'id': name, 'bone': bone, 'shape': shape, 'start': rounded(transform(ibm[bone], start)),
-            'end': rounded(transform(ibm[bone], end)), 'radius': radius, 'enabled': True})
-    for side in ['l', 'r']:
-        thigh, calf, foot = [origin[f'{part}_{side}'] for part in ['thigh', 'calf', 'foot']]
-        # Inset endpoints avoid overlapping hip/knee caps extending beyond the body silhouette.
-        lerp = lambda a, b, t: [x + (y - x) * t for x, y in zip(a, b)]
-        body('thigh_' + side, 'thigh_' + side, lerp(thigh, calf, .10), lerp(thigh, calf, .87), .10)
-        body('calf_' + side, 'calf_' + side, lerp(calf, foot, .10), lerp(calf, foot, .86), .043)
-    body('pelvis', 'pelvis', [-.045, 1.025, -.02], [.045, 1.025, -.02], .12)
-    body('torso', 'spine_02', [0, 1.17, -.022], [0, 1.40, -.022], .11)
-    body('head', 'head', [0, 1.65, -.005], [0, 1.65, -.005], .095, 'sphere')
-    physics = {'version': 1, 'name': 'SchoolGirl Body', 'modelPath': MODEL, 'colliders': bodies}
+
+    def make_body(name, bone, start, end, radius, shape='capsule'):
+        return {'id': name, 'bone': bone, 'shape': shape, 'start': rounded(transform(ibm[bone], start)),
+            'end': rounded(transform(ibm[bone], end)), 'radius': radius, 'enabled': True}
+
+    hair_colliders = [
+        make_body('neck', 'neck_01', [0, 1.49, -0.025], [0, 1.56, -0.025], 0.042),
+        make_body('upper_back', 'spine_03', [0, 1.32, -0.008], [0, 1.45, -0.022], 0.075),
+    ]
+
+    cloth_target = ROOT / 'assets' / CLOTH
+    physics_target = ROOT / 'assets' / PHYSICS
+    if hair_only and cloth_target.exists() and physics_target.exists():
+        cloth = json.loads(cloth_target.read_text())
+        cloth['surfaces'] = [s for s in cloth['surfaces'] if s['id'] != 'hair'] + [hair_surface]
+        physics = json.loads(physics_target.read_text())
+        hair_ids = {c['id'] for c in hair_colliders}
+        physics['colliders'] = [c for c in physics['colliders'] if c['id'] not in hair_ids] + hair_colliders
+    else:
+        skirt_surface, skirt_render_verts = build_skirt_surface(doc, acc)
+        cloth = {'version': 1, 'name': 'SchoolGirl Skirt', 'modelPath': MODEL, 'physicsAsset': PHYSICS,
+            'surfaces': [skirt_surface, hair_surface]}
+        bodies = []
+        for side in ['l', 'r']:
+            thigh, calf, foot = [origin[f'{part}_{side}'] for part in ['thigh', 'calf', 'foot']]
+            # Inset endpoints avoid overlapping hip/knee caps extending beyond the body silhouette.
+            lerp = lambda a, b, t: [x + (y - x) * t for x, y in zip(a, b)]
+            bodies.append(make_body('thigh_' + side, 'thigh_' + side, lerp(thigh, calf, .10), lerp(thigh, calf, .87), .10))
+            bodies.append(make_body('calf_' + side, 'calf_' + side, lerp(calf, foot, .10), lerp(calf, foot, .86), .043))
+        bodies.append(make_body('pelvis', 'pelvis', [-.045, 1.025, -.02], [.045, 1.025, -.02], .12))
+        bodies.append(make_body('torso', 'spine_02', [0, 1.17, -.022], [0, 1.40, -.022], .11))
+        bodies.append(make_body('head', 'head', [0, 1.65, -.005], [0, 1.65, -.005], .095, 'sphere'))
+        bodies.extend(hair_colliders)
+        physics = {'version': 1, 'name': 'SchoolGirl Body', 'modelPath': MODEL, 'colliders': bodies}
+        print(f'{CLOTH} [skirt]: {len(skirt_surface["vertices"])} proxy points, {len(skirt_surface["triangles"])} triangles, {skirt_render_verts} render vertices')
+
     for path, data in [(CLOTH, cloth), (PHYSICS, physics)]:
         target = ROOT / 'assets' / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -104,8 +195,8 @@ def main():
     meta = json.loads(meta_path.read_text())
     meta['clothAsset'] = CLOTH
     meta_path.write_text(json.dumps(meta, indent=2) + '\n')
-    print(f'{CLOTH}: {len(vertices)} proxy points, {len(triangles)} triangles, {len(positions)} render vertices')
-    print(f'{PHYSICS}: {len(bodies)} bone-bound colliders')
+    print(f'{CLOTH} [hair]: {len(hair_surface["vertices"])} proxy points, {len(hair_surface["triangles"])} triangles, {hair_render_verts} render vertices')
+    print(f'{PHYSICS}: {len(physics["colliders"])} bone-bound colliders')
 
 
 if __name__ == '__main__':

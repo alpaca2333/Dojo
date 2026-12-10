@@ -37,11 +37,29 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
     vec3: (def) => ({ __dojoProp: true, kind: 'vec3', default: def }),
     enum: (def) => ({ __dojoProp: true, kind: 'enum', default: def }),
     entity: () => ({ __dojoProp: true, kind: 'entity', default: '' }),
-    asset: (_k, def) => ({ __dojoProp: true, kind: 'asset', default: def || '' }),
+    asset: (_k, opts) => ({ __dojoProp: true, kind: 'asset', default: (opts && opts.default) || (typeof opts === 'string' ? opts : '') }),
+    struct: (fields) => ({ __dojoProp: true, kind: 'struct', fields: fields || {} }),
+    array: (item, opts) => ({ __dojoProp: true, kind: 'array', item, default: (opts && opts.default) || [] }),
   };
 
   function signal(description) {
     return { __dojoSignal: true, description };
+  }
+
+  function defineDataSchema(opts) {
+    return {
+      __dojoDataSchema: true,
+      id: opts.id,
+      label: opts.label,
+      description: opts.description,
+      category: opts.category,
+      usage: opts.usage || 'both',
+      fields: opts.fields || {},
+    };
+  }
+
+  function isDataSchemaDefinition(v) {
+    return !!(v && typeof v === 'object' && v.__dojoDataSchema === true);
   }
 
   function defineScript(opts) {
@@ -60,8 +78,10 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
     };
   }
 
-  global.__DOJO_SDK__ = { defineScript, prop, signal };
+  global.__DOJO_SDK__ = { defineScript, defineDataSchema, isDataSchemaDefinition, prop, signal };
   global.__DOJO_SCRIPTS__ = global.__DOJO_SCRIPTS__ || Object.create(null);
+  global.__DOJO_DATA_ASSETS__ = global.__DOJO_DATA_ASSETS__ || Object.create(null);
+  global.__DOJO_DATA_TABLES__ = global.__DOJO_DATA_TABLES__ || Object.create(null);
 
   let mutations = [];
   let entityMap = Object.create(null);
@@ -157,6 +177,132 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
     };
   }
 
+  function normDataPath(raw) {
+    return String(raw || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/^assets\//i, '');
+  }
+
+  const dataTableViewCache = Object.create(null);
+
+  function buildTableView(doc) {
+    const rowOrder = Array.isArray(doc.rowOrder) ? doc.rowOrder.slice() : Object.keys(doc.rows || {});
+    const rows = doc.rows || {};
+    return {
+      rowOrder,
+      get size() { return rowOrder.length; },
+      has(k) { return Object.prototype.hasOwnProperty.call(rows, k); },
+      get(k) { return rows[k]; },
+      entries() { return rowOrder.filter((k) => Object.prototype.hasOwnProperty.call(rows, k)).map((k) => [k, rows[k]]); },
+      values() { return rowOrder.filter((k) => Object.prototype.hasOwnProperty.call(rows, k)).map((k) => rows[k]); },
+    };
+  }
+
+  const dataApi = {
+    getAsset(path) {
+      return global.__DOJO_DATA_ASSETS__[normDataPath(path)];
+    },
+    getTable(path) {
+      const p = normDataPath(path);
+      if (dataTableViewCache[p]) return dataTableViewCache[p];
+      const doc = global.__DOJO_DATA_TABLES__[p];
+      if (!doc) return undefined;
+      dataTableViewCache[p] = buildTableView(doc);
+      return dataTableViewCache[p];
+    },
+    getTableRow(path, rowKey) {
+      const t = this.getTable(path);
+      return t ? t.get(rowKey) : undefined;
+    },
+  };
+
+  function normFilter(filter) {
+    const f = filter || {};
+    return {
+      excludeEntityIds: Array.isArray(f.excludeEntityIds) ? f.excludeEntityIds : [],
+      includeEntityIds: Array.isArray(f.includeEntityIds) ? f.includeEntityIds : [],
+      requiredTags: Array.isArray(f.requiredTags) ? f.requiredTags : [],
+      anyTags: Array.isArray(f.anyTags) ? f.anyTags : [],
+      excludeTags: Array.isArray(f.excludeTags) ? f.excludeTags : [],
+      includeTriggers: !!f.includeTriggers,
+      includeSolid: f.includeSolid !== false,
+      maxHits: typeof f.maxHits === 'number' && f.maxHits > 0 ? Math.floor(f.maxHits) : 32,
+    };
+  }
+
+  function runPhysicsQuery(req) {
+    if (typeof global.__dojoPhysicsQuery !== 'function') return [];
+    try {
+      const raw = global.__dojoPhysicsQuery(JSON.stringify(req));
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed.hits) ? parsed.hits : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  const physicsApi = {
+    raycast(origin, direction, maxDistance, filter) {
+      const hits = runPhysicsQuery({
+        op: 'raycast',
+        origin,
+        direction,
+        maxDistance: typeof maxDistance === 'number' ? maxDistance : 100,
+        filter: normFilter(filter),
+      });
+      return hits.length > 0 ? hits[0] : null;
+    },
+    raycastAll(origin, direction, maxDistance, filter) {
+      return runPhysicsQuery({
+        op: 'raycastAll',
+        origin,
+        direction,
+        maxDistance: typeof maxDistance === 'number' ? maxDistance : 100,
+        filter: normFilter(filter),
+      });
+    },
+    shapeCast(shape, origin, direction, maxDistance, rotation, filter) {
+      const hits = runPhysicsQuery({
+        op: 'shapeCast',
+        shape,
+        origin,
+        direction,
+        maxDistance: typeof maxDistance === 'number' ? maxDistance : 100,
+        rotation: rotation || null,
+        filter: normFilter(filter),
+      });
+      return hits.length > 0 ? hits[0] : null;
+    },
+    shapeCastAll(shape, origin, direction, maxDistance, rotation, filter) {
+      return runPhysicsQuery({
+        op: 'shapeCastAll',
+        shape,
+        origin,
+        direction,
+        maxDistance: typeof maxDistance === 'number' ? maxDistance : 100,
+        rotation: rotation || null,
+        filter: normFilter(filter),
+      });
+    },
+    overlap(shape, position, rotation, filter) {
+      return runPhysicsQuery({
+        op: 'overlap',
+        shape,
+        position,
+        rotation: rotation || null,
+        filter: normFilter(filter),
+      });
+    },
+    overlapSphere(center, radius, filter) {
+      return this.overlap({ kind: 'sphere', radius }, center, undefined, filter);
+    },
+    overlapBox(center, halfExtents, rotation, filter) {
+      return this.overlap({ kind: 'box', halfExtents }, center, rotation, filter);
+    },
+    overlapCapsule(center, halfHeight, radius, rotation, filter) {
+      return this.overlap({ kind: 'capsule', halfHeight, radius }, center, rotation, filter);
+    },
+  };
+
   const worldApi = {
     get elapsedTime() { return elapsedTime; },
     signals: worldSignals,
@@ -167,7 +313,13 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
         return { id: 0, assetPath, isAlive: true, setParam(){}, setIntensity(){}, setScale(){}, setPosition(){}, stop(){}, dispose(){} };
       }
     },
-    physics: null,
+    get physics() {
+      if (typeof global.__dojoHasPhysics === 'function') {
+        return global.__dojoHasPhysics() ? physicsApi : null;
+      }
+      return typeof global.__dojoPhysicsQuery === 'function' ? physicsApi : null;
+    },
+    data: dataApi,
     getEntity(id) { return id ? entityMap[id] : undefined; },
     getEntities() { return entityList; },
     findEntitiesByTag(tag) { return entityList.filter((e) => e.enabled && e.hasTag(tag)); },

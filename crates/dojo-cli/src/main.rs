@@ -18,7 +18,10 @@ use dojo_physics::{
     CharacterController, CharacterControllerConfig, PhysicsWorld, RootMotionDelta,
     TriggerEventKind,
 };
-use dojo_schema::{resolve_scene_prefabs, ResolvedEntityDoc, SceneDocument};
+use dojo_schema::{
+    collect_asset_paths_in_json, resolve_scene_prefabs, DataAssetDoc, DataTableDoc,
+    ResolvedEntityDoc, SceneDocument,
+};
 use dojo_script_abi::{
     MountedScriptSpec, ScriptEntitySnapshot, ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm,
     ScriptWorldMutation,
@@ -147,8 +150,64 @@ fn collect_dependency_closure(
                             script_files.insert(cs);
                         }
                     }
+                    for val in comp.props.values() {
+                        let mut paths = Vec::new();
+                        collect_asset_paths_in_json(val, &mut paths);
+                        for p in paths {
+                            let cp = normalize_rel_path(&p);
+                            if assets_dir.join(&cp).is_file() {
+                                asset_files.insert(cp);
+                            }
+                        }
+                    }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    // Include all DataAssets (.ddata.json) & DataTables (.dtable.json) and assets they reference
+    let mut data_queue: Vec<String> = Vec::new();
+    fn collect_dir_data_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_dir_data_files(base, &p, out);
+            } else if p.is_file() {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if name.ends_with(".ddata.json") || name.ends_with(".dtable.json") {
+                    if let Ok(rel) = p.strip_prefix(base) {
+                        out.push(normalize_rel_path(&rel.to_string_lossy()));
+                    }
+                }
+            }
+        }
+    }
+    collect_dir_data_files(assets_dir, assets_dir, &mut data_queue);
+    for rel in data_queue {
+        if asset_files.insert(rel.clone()) {
+            if let Ok(raw) = std::fs::read_to_string(assets_dir.join(&rel)) {
+                let mut referenced = Vec::new();
+                if rel.ends_with(".ddata.json") {
+                    if let Ok(doc) = serde_json::from_str::<DataAssetDoc>(&raw) {
+                        collect_asset_paths_in_json(&doc.data, &mut referenced);
+                    }
+                } else if rel.ends_with(".dtable.json") {
+                    if let Ok(doc) = serde_json::from_str::<DataTableDoc>(&raw) {
+                        for row_val in doc.rows.values() {
+                            collect_asset_paths_in_json(row_val, &mut referenced);
+                        }
+                    }
+                }
+                for r in referenced {
+                    let cr = normalize_rel_path(&r);
+                    if !cr.is_empty() && assets_dir.join(&cr).is_file() {
+                        asset_files.insert(cr);
+                    }
+                }
             }
         }
     }
@@ -327,6 +386,8 @@ fn bundle_ts_scripts_with_esbuild(
     std::fs::write(
         &shim_sdk,
         "export const defineScript = globalThis.__DOJO_SDK__.defineScript;\n\
+         export const defineDataSchema = globalThis.__DOJO_SDK__.defineDataSchema;\n\
+         export const isDataSchemaDefinition = globalThis.__DOJO_SDK__.isDataSchemaDefinition;\n\
          export const prop = globalThis.__DOJO_SDK__.prop;\n\
          export const signal = globalThis.__DOJO_SDK__.signal;\n",
     )?;
@@ -644,6 +705,163 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
         cc.position.z
     );
     vm.dispose();
+
+    println!("--- 4b. Native QuickJS-NG Health.ts + DamageZone.ts + Real Rapier Hit Detection ---");
+    {
+        let mut combat_scripts = BTreeSet::new();
+        combat_scripts.insert("scripts/Health.ts".to_string());
+        combat_scripts.insert("scripts/DamageZone.ts".to_string());
+        let combat_bundle =
+            bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &combat_scripts)?;
+
+        let mut combat_phys = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        combat_phys.create_entity_physics(dojo_physics::EntityPhysicsParams {
+            entity_id: "enemy_target".into(),
+            body_type: dojo_physics::BodyKind::Fixed,
+            position: Vec3::new(0.0, 1.0, 1.5),
+            shape: dojo_physics::ColliderShapeKind::Box,
+            size: [1.0, 2.0, 1.0],
+            ..Default::default()
+        });
+        combat_phys.register_entity_tags("enemy_target".into(), vec!["enemy".into()]);
+        combat_phys.create_entity_physics(dojo_physics::EntityPhysicsParams {
+            entity_id: "ally_target".into(),
+            body_type: dojo_physics::BodyKind::Fixed,
+            position: Vec3::new(0.0, 1.0, -1.5),
+            shape: dojo_physics::ColliderShapeKind::Box,
+            size: [1.0, 2.0, 1.0],
+            ..Default::default()
+        });
+        combat_phys.register_entity_tags("ally_target".into(), vec!["ally".into()]);
+        combat_phys.flush_query_pipeline();
+
+        let combat_phys = Arc::new(std::sync::RwLock::new(combat_phys));
+        let phys_weak = Arc::downgrade(&combat_phys);
+        let mut cvm = QuickJsScriptVm::new()?;
+        cvm.set_physics_query_handler(Some(Arc::new(move |req| {
+            if let Some(p) = phys_weak.upgrade() {
+                if let Ok(guard) = p.try_read() {
+                    return guard.execute_query(req);
+                }
+            }
+            dojo_schema::PhysicsQueryResponse::default()
+        })));
+        cvm.load_bundle(&combat_bundle)?;
+
+        let combat_entities = vec![
+            ScriptEntitySnapshot {
+                id: "damage_aura".into(),
+                name: "DamageAura".into(),
+                parent_id: None,
+                enabled: true,
+                tags: vec!["hazard".into()],
+                position: [0.0, 1.0, 0.0],
+                rotation_deg: [0.0, 0.0, 0.0],
+                quaternion: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+            },
+            ScriptEntitySnapshot {
+                id: "enemy_target".into(),
+                name: "Enemy".into(),
+                parent_id: None,
+                enabled: true,
+                tags: vec!["enemy".into()],
+                position: [0.0, 1.0, 1.5],
+                rotation_deg: [0.0, 0.0, 0.0],
+                quaternion: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+            },
+            ScriptEntitySnapshot {
+                id: "ally_target".into(),
+                name: "Ally".into(),
+                parent_id: None,
+                enabled: true,
+                tags: vec!["ally".into()],
+                position: [0.0, 1.0, -1.5],
+                rotation_deg: [0.0, 0.0, 0.0],
+                quaternion: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+            },
+        ];
+        let combat_mounts = vec![
+            MountedScriptSpec {
+                entity_id: "damage_aura".into(),
+                script_path: "scripts/DamageZone.ts".into(),
+                props: serde_json::json!({
+                    "damage": 60,
+                    "tickInterval": 0.25,
+                    "requiredTag": "enemy",
+                    "overlapRadius": 3.0
+                }),
+            },
+            MountedScriptSpec {
+                entity_id: "enemy_target".into(),
+                script_path: "scripts/Health.ts".into(),
+                props: serde_json::json!({
+                    "maxHealth": 100,
+                    "armor": 10,
+                    "invulnerableDuration": 0.1,
+                    "disableOnDeath": true
+                }),
+            },
+            MountedScriptSpec {
+                entity_id: "ally_target".into(),
+                script_path: "scripts/Health.ts".into(),
+                props: serde_json::json!({ "maxHealth": 100 }),
+            },
+        ];
+
+        cvm.mount_scripts(&combat_entities, &combat_mounts)?;
+        cvm.start_all()?;
+
+        let mut enemy_died = false;
+        let mut enemy_disabled = false;
+        let mut ally_damaged = false;
+        let c_input = ScriptInputSnapshot::default();
+        for f in 0..45 {
+            let muts = cvm.fixed_update(dt, f as f32 * dt, &combat_entities, &c_input, &[])?;
+            for m in muts {
+                match m {
+                    ScriptWorldMutation::EmitSignal { entity_id, signal, .. } => {
+                        if entity_id == "enemy_target" && signal == "onDied" {
+                            enemy_died = true;
+                        }
+                        if entity_id == "ally_target" && signal == "onDamaged" {
+                            ally_damaged = true;
+                        }
+                    }
+                    ScriptWorldMutation::SetEnabled { entity_id, enabled } => {
+                        if entity_id == "enemy_target" && !enabled {
+                            enemy_disabled = true;
+                        }
+                        if let Ok(mut p) = combat_phys.write() {
+                            p.set_entity_enabled(&entity_id, enabled);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !enemy_died || !enemy_disabled || ally_damaged {
+            bail!(
+                "Native Health+HitDetection failed (enemy_died={enemy_died}, enemy_disabled={enemy_disabled}, ally_damaged={ally_damaged})"
+            );
+        }
+        let ray_after_death = combat_phys
+            .read()
+            .unwrap()
+            .query_raycast(
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::Z,
+                10.0,
+                &dojo_schema::PhysicsQueryFilter::default(),
+            );
+        if ray_after_death.is_some() {
+            bail!("Dead & disabled enemy collider must not be hit by subsequent raycast");
+        }
+        cvm.dispose();
+        println!("PASS: Real TS Health.ts + DamageZone.ts + Rapier overlapSphere/raycast verified in QuickJS-NG.");
+    }
 
     println!("--- 5. Native Full 35-DB / 717-Clip GASP Dense Chooser Motion Matching ---");
     let t_mm = std::time::Instant::now();

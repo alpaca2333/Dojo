@@ -1,8 +1,11 @@
-use dojo_schema::{ComponentDoc, ResolvedEntityDoc};
+use dojo_schema::{
+    ComponentDoc, PhysicsQueryFilter, PhysicsQueryHit, PhysicsQueryRequest, PhysicsQueryResponse,
+    PhysicsQueryShape, ResolvedEntityDoc, ScriptVec3Doc,
+};
 use glam::{Quat, Vec3};
 use rapier3d::{
     control::{CharacterCollision, KinematicCharacterController},
-    parry::query::ShapeCastOptions,
+    parry::query::{ShapeCastOptions, ShapeCastStatus},
     prelude::*,
 };
 use std::collections::{HashMap, HashSet};
@@ -123,6 +126,7 @@ pub struct PhysicsWorld {
     collider_to_entity: HashMap<ColliderHandle, String>,
     sensor_handles: HashSet<ColliderHandle>,
     entity_handles: HashMap<String, EntityPhysicsHandle>,
+    entity_tags: HashMap<String, Vec<String>>,
 }
 
 impl PhysicsWorld {
@@ -143,6 +147,7 @@ impl PhysicsWorld {
             collider_to_entity: HashMap::new(),
             sensor_handles: HashSet::new(),
             entity_handles: HashMap::new(),
+            entity_tags: HashMap::new(),
         }
     }
 
@@ -159,6 +164,22 @@ impl PhysicsWorld {
         self.collider_to_entity.insert(handle, entity_id);
         if is_trigger {
             self.sensor_handles.insert(handle);
+        }
+    }
+
+    pub fn register_entity_tags(&mut self, entity_id: String, tags: Vec<String>) {
+        self.entity_tags.insert(entity_id, tags);
+    }
+
+    pub fn set_entity_enabled(&mut self, entity_id: &str, enabled: bool) {
+        if let Some(h) = self.entity_handles.get(entity_id) {
+            if let Some(rb) = self.rigid_body_set.get_mut(h.body_handle) {
+                rb.set_enabled(enabled);
+            }
+            if let Some(col) = self.collider_set.get_mut(h.collider_handle) {
+                col.set_enabled(enabled);
+            }
+            self.flush_query_pipeline();
         }
     }
 
@@ -481,6 +502,10 @@ impl PhysicsWorld {
         }
 
         for r in resolved {
+            if !r.entity.tags.is_empty() {
+                self.entity_tags
+                    .insert(r.entity.id.clone(), r.entity.tags.clone());
+            }
             if !r.entity.enabled {
                 continue;
             }
@@ -558,5 +583,549 @@ impl PhysicsWorld {
         }
 
         self.flush_query_pipeline();
+    }
+
+    fn matches_query_filter(
+        &self,
+        handle: ColliderHandle,
+        collider: &Collider,
+        filter: &PhysicsQueryFilter,
+        extra_excluded: Option<&HashSet<ColliderHandle>>,
+    ) -> bool {
+        if !collider.is_enabled() {
+            return false;
+        }
+        if let Some(ex) = extra_excluded {
+            if ex.contains(&handle) {
+                return false;
+            }
+        }
+        let is_trigger = self.sensor_handles.contains(&handle);
+        if is_trigger && !filter.include_triggers {
+            return false;
+        }
+        if !is_trigger && !filter.include_solid {
+            return false;
+        }
+        let entity_id = self.collider_to_entity.get(&handle);
+        if !filter.exclude_entity_ids.is_empty() {
+            if let Some(eid) = entity_id {
+                if filter.exclude_entity_ids.iter().any(|x| x == eid) {
+                    return false;
+                }
+            }
+        }
+        if !filter.include_entity_ids.is_empty() {
+            let Some(eid) = entity_id else {
+                return false;
+            };
+            if !filter.include_entity_ids.iter().any(|x| x == eid) {
+                return false;
+            }
+        }
+        if !filter.required_tags.is_empty()
+            || !filter.any_tags.is_empty()
+            || !filter.exclude_tags.is_empty()
+        {
+            let tags: &[String] = entity_id
+                .and_then(|eid| self.entity_tags.get(eid))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if !filter.required_tags.is_empty()
+                && !filter
+                    .required_tags
+                    .iter()
+                    .all(|req| tags.iter().any(|t| t == req))
+            {
+                return false;
+            }
+            if !filter.any_tags.is_empty()
+                && !filter
+                    .any_tags
+                    .iter()
+                    .any(|any| tags.iter().any(|t| t == any))
+            {
+                return false;
+            }
+            if !filter.exclude_tags.is_empty()
+                && filter
+                    .exclude_tags
+                    .iter()
+                    .any(|ex| tags.iter().any(|t| t == ex))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn build_rapier_shape(shape: &PhysicsQueryShape) -> Option<SharedShape> {
+        match shape {
+            PhysicsQueryShape::Sphere { radius } => {
+                if !radius.is_finite() {
+                    return None;
+                }
+                Some(SharedShape::ball(radius.max(0.001)))
+            }
+            PhysicsQueryShape::Box { half_extents } => {
+                if !half_extents.x.is_finite()
+                    || !half_extents.y.is_finite()
+                    || !half_extents.z.is_finite()
+                {
+                    return None;
+                }
+                Some(SharedShape::cuboid(
+                    half_extents.x.abs().max(0.001),
+                    half_extents.y.abs().max(0.001),
+                    half_extents.z.abs().max(0.001),
+                ))
+            }
+            PhysicsQueryShape::Capsule {
+                half_height,
+                radius,
+            } => {
+                if !half_height.is_finite() || !radius.is_finite() {
+                    return None;
+                }
+                Some(SharedShape::capsule_y(
+                    half_height.abs().max(0.001),
+                    radius.abs().max(0.001),
+                ))
+            }
+        }
+    }
+
+    fn make_isometry(pos: Vec3, rot: Quat) -> Isometry<f32> {
+        let q = if rot.is_finite() && rot.length_squared() > 1e-8 {
+            rot.normalize()
+        } else {
+            Quat::IDENTITY
+        };
+        Isometry::from_parts(
+            Translation::new(pos.x, pos.y, pos.z),
+            rapier3d::na::UnitQuaternion::from_quaternion(rapier3d::na::Quaternion::new(
+                q.w, q.x, q.y, q.z,
+            )),
+        )
+    }
+
+    fn to_vec3_doc(v: Vec3) -> ScriptVec3Doc {
+        ScriptVec3Doc {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+        }
+    }
+
+    pub fn query_raycast(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+        filter: &PhysicsQueryFilter,
+    ) -> Option<PhysicsQueryHit> {
+        if (!filter.include_solid && !filter.include_triggers)
+            || !origin.is_finite()
+            || !dir.is_finite()
+            || !max_distance.is_finite()
+            || max_distance <= 0.0
+        {
+            return None;
+        }
+        let dir_unit = dir.normalize_or_zero();
+        if dir_unit.length_squared() < 0.5 {
+            return None;
+        }
+        let ray = Ray::new(
+            point![origin.x, origin.y, origin.z],
+            vector![dir_unit.x, dir_unit.y, dir_unit.z],
+        );
+        let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
+        let qfilter = QueryFilter::default().predicate(&pred);
+        let (handle, inter) = self.query_pipeline.cast_ray_and_get_normal(
+            &self.rigid_body_set,
+            &self.collider_set,
+            &ray,
+            max_distance,
+            true,
+            qfilter,
+        )?;
+        let pt = ray.point_at(inter.time_of_impact);
+        let n = Vec3::new(inter.normal.x, inter.normal.y, inter.normal.z).normalize_or_zero();
+        Some(PhysicsQueryHit {
+            entity_id: self.collider_to_entity.get(&handle).cloned(),
+            distance: inter.time_of_impact,
+            point: ScriptVec3Doc {
+                x: pt.x,
+                y: pt.y,
+                z: pt.z,
+            },
+            normal: Self::to_vec3_doc(if n.length_squared() > 0.5 {
+                n
+            } else {
+                -dir_unit
+            }),
+            is_trigger: self.sensor_handles.contains(&handle),
+        })
+    }
+
+    pub fn query_raycast_all(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+        filter: &PhysicsQueryFilter,
+    ) -> Vec<PhysicsQueryHit> {
+        if (!filter.include_solid && !filter.include_triggers)
+            || !origin.is_finite()
+            || !dir.is_finite()
+            || !max_distance.is_finite()
+            || max_distance <= 0.0
+        {
+            return Vec::new();
+        }
+        let dir_unit = dir.normalize_or_zero();
+        if dir_unit.length_squared() < 0.5 {
+            return Vec::new();
+        }
+        let ray = Ray::new(
+            point![origin.x, origin.y, origin.z],
+            vector![dir_unit.x, dir_unit.y, dir_unit.z],
+        );
+        let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
+        let qfilter = QueryFilter::default().predicate(&pred);
+        let mut hits = Vec::new();
+        self.query_pipeline.intersections_with_ray(
+            &self.rigid_body_set,
+            &self.collider_set,
+            &ray,
+            max_distance,
+            true,
+            qfilter,
+            |handle, inter| {
+                let pt = ray.point_at(inter.time_of_impact);
+                let n = Vec3::new(inter.normal.x, inter.normal.y, inter.normal.z).normalize_or_zero();
+                hits.push(PhysicsQueryHit {
+                    entity_id: self.collider_to_entity.get(&handle).cloned(),
+                    distance: inter.time_of_impact,
+                    point: ScriptVec3Doc {
+                        x: pt.x,
+                        y: pt.y,
+                        z: pt.z,
+                    },
+                    normal: Self::to_vec3_doc(if n.length_squared() > 0.5 {
+                        n
+                    } else {
+                        -dir_unit
+                    }),
+                    is_trigger: self.sensor_handles.contains(&handle),
+                });
+                true
+            },
+        );
+        hits.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then_with(|| a.entity_id.cmp(&b.entity_id))
+        });
+        let limit = filter.max_hits.clamp(1, 256);
+        if hits.len() > limit {
+            hits.truncate(limit);
+        }
+        hits
+    }
+
+    fn map_shape_cast_hit(
+        &self,
+        handle: ColliderHandle,
+        origin: Vec3,
+        dir_unit: Vec3,
+        hit: &rapier3d::parry::query::ShapeCastHit,
+    ) -> PhysicsQueryHit {
+        let mut pt = Vec3::new(hit.witness2.x, hit.witness2.y, hit.witness2.z);
+        let mut n = Vec3::new(hit.normal2.x, hit.normal2.y, hit.normal2.z).normalize_or_zero();
+        if hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist || !pt.is_finite() {
+            if let Some(col) = self.collider_set.get(handle) {
+                let proj = col.shape().project_point(
+                    col.position(),
+                    &point![origin.x, origin.y, origin.z],
+                    true,
+                );
+                pt = Vec3::new(proj.point.x, proj.point.y, proj.point.z);
+            } else {
+                pt = origin;
+            }
+        }
+        if n.length_squared() < 0.5 || !n.is_finite() {
+            n = -dir_unit;
+        }
+        PhysicsQueryHit {
+            entity_id: self.collider_to_entity.get(&handle).cloned(),
+            distance: hit.time_of_impact.max(0.0),
+            point: Self::to_vec3_doc(pt),
+            normal: Self::to_vec3_doc(n),
+            is_trigger: self.sensor_handles.contains(&handle),
+        }
+    }
+
+    pub fn query_shape_cast(
+        &self,
+        shape: &PhysicsQueryShape,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+        rot: Quat,
+        filter: &PhysicsQueryFilter,
+    ) -> Option<PhysicsQueryHit> {
+        if (!filter.include_solid && !filter.include_triggers)
+            || !origin.is_finite()
+            || !dir.is_finite()
+            || !max_distance.is_finite()
+            || max_distance < 0.0
+        {
+            return None;
+        }
+        let dir_unit = dir.normalize_or_zero();
+        if dir_unit.length_squared() < 0.5 {
+            return None;
+        }
+        let shared = Self::build_rapier_shape(shape)?;
+        let iso = Self::make_isometry(origin, rot);
+        let options = ShapeCastOptions {
+            max_time_of_impact: max_distance,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
+        let qfilter = QueryFilter::default().predicate(&pred);
+        let (handle, hit) = self.query_pipeline.cast_shape(
+            &self.rigid_body_set,
+            &self.collider_set,
+            &iso,
+            &vector![dir_unit.x, dir_unit.y, dir_unit.z],
+            shared.as_ref(),
+            options,
+            qfilter,
+        )?;
+        Some(self.map_shape_cast_hit(handle, origin, dir_unit, &hit))
+    }
+
+    pub fn query_shape_cast_all(
+        &self,
+        shape: &PhysicsQueryShape,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+        rot: Quat,
+        filter: &PhysicsQueryFilter,
+    ) -> Vec<PhysicsQueryHit> {
+        if (!filter.include_solid && !filter.include_triggers)
+            || !origin.is_finite()
+            || !dir.is_finite()
+            || !max_distance.is_finite()
+            || max_distance < 0.0
+        {
+            return Vec::new();
+        }
+        let dir_unit = dir.normalize_or_zero();
+        if dir_unit.length_squared() < 0.5 {
+            return Vec::new();
+        }
+        let Some(shared) = Self::build_rapier_shape(shape) else {
+            return Vec::new();
+        };
+        let iso = Self::make_isometry(origin, rot);
+        let options = ShapeCastOptions {
+            max_time_of_impact: max_distance,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let limit = filter.max_hits.clamp(1, 256);
+        let mut excluded = HashSet::new();
+        let mut hits = Vec::new();
+
+        for _ in 0..limit {
+            let pred = |h: ColliderHandle, col: &Collider| {
+                self.matches_query_filter(h, col, filter, Some(&excluded))
+            };
+            let qfilter = QueryFilter::default().predicate(&pred);
+            let Some((handle, hit)) = self.query_pipeline.cast_shape(
+                &self.rigid_body_set,
+                &self.collider_set,
+                &iso,
+                &vector![dir_unit.x, dir_unit.y, dir_unit.z],
+                shared.as_ref(),
+                options,
+                qfilter,
+            ) else {
+                break;
+            };
+            excluded.insert(handle);
+            hits.push(self.map_shape_cast_hit(handle, origin, dir_unit, &hit));
+        }
+
+        hits.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then_with(|| a.entity_id.cmp(&b.entity_id))
+        });
+        hits
+    }
+
+    pub fn query_overlap(
+        &self,
+        shape: &PhysicsQueryShape,
+        pos: Vec3,
+        rot: Quat,
+        filter: &PhysicsQueryFilter,
+    ) -> Vec<PhysicsQueryHit> {
+        if (!filter.include_solid && !filter.include_triggers) || !pos.is_finite() {
+            return Vec::new();
+        }
+        let Some(shared) = Self::build_rapier_shape(shape) else {
+            return Vec::new();
+        };
+        let iso = Self::make_isometry(pos, rot);
+        let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
+        let qfilter = QueryFilter::default().predicate(&pred);
+        let center_pt = point![pos.x, pos.y, pos.z];
+        let limit = filter.max_hits.clamp(1, 256);
+        let mut hits = Vec::new();
+
+        self.query_pipeline.intersections_with_shape(
+            &self.rigid_body_set,
+            &self.collider_set,
+            &iso,
+            shared.as_ref(),
+            qfilter,
+            |handle| {
+                let (point_vec, normal_vec, dist) = if let Some(col) = self.collider_set.get(handle) {
+                    let proj = col.shape().project_point(col.position(), &center_pt, true);
+                    let pv = Vec3::new(proj.point.x, proj.point.y, proj.point.z);
+                    let delta = pos - pv;
+                    let d = if proj.is_inside { 0.0 } else { delta.length() };
+                    let n = if delta.length_squared() > 1e-8 {
+                        delta.normalize()
+                    } else {
+                        let col_pos = col.translation();
+                        let fallback = pos - Vec3::new(col_pos.x, col_pos.y, col_pos.z);
+                        if fallback.length_squared() > 1e-8 {
+                            fallback.normalize()
+                        } else {
+                            Vec3::Y
+                        }
+                    };
+                    (pv, n, d)
+                } else {
+                    (pos, Vec3::Y, 0.0)
+                };
+                hits.push(PhysicsQueryHit {
+                    entity_id: self.collider_to_entity.get(&handle).cloned(),
+                    distance: dist,
+                    point: Self::to_vec3_doc(point_vec),
+                    normal: Self::to_vec3_doc(normal_vec),
+                    is_trigger: self.sensor_handles.contains(&handle),
+                });
+                hits.len() < limit
+            },
+        );
+
+        hits.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then_with(|| a.entity_id.cmp(&b.entity_id))
+        });
+        hits
+    }
+
+    pub fn execute_query(&self, req: &PhysicsQueryRequest) -> PhysicsQueryResponse {
+        let hits = match req {
+            PhysicsQueryRequest::Raycast {
+                origin,
+                direction,
+                max_distance,
+                filter,
+            } => self
+                .query_raycast(
+                    Vec3::new(origin.x, origin.y, origin.z),
+                    Vec3::new(direction.x, direction.y, direction.z),
+                    *max_distance,
+                    filter,
+                )
+                .into_iter()
+                .collect(),
+            PhysicsQueryRequest::RaycastAll {
+                origin,
+                direction,
+                max_distance,
+                filter,
+            } => self.query_raycast_all(
+                Vec3::new(origin.x, origin.y, origin.z),
+                Vec3::new(direction.x, direction.y, direction.z),
+                *max_distance,
+                filter,
+            ),
+            PhysicsQueryRequest::ShapeCast {
+                shape,
+                origin,
+                direction,
+                max_distance,
+                rotation,
+                filter,
+            } => {
+                let rot = rotation
+                    .map(|q| Quat::from_xyzw(q.x, q.y, q.z, q.w))
+                    .unwrap_or(Quat::IDENTITY);
+                self.query_shape_cast(
+                    shape,
+                    Vec3::new(origin.x, origin.y, origin.z),
+                    Vec3::new(direction.x, direction.y, direction.z),
+                    *max_distance,
+                    rot,
+                    filter,
+                )
+                .into_iter()
+                .collect()
+            }
+            PhysicsQueryRequest::ShapeCastAll {
+                shape,
+                origin,
+                direction,
+                max_distance,
+                rotation,
+                filter,
+            } => {
+                let rot = rotation
+                    .map(|q| Quat::from_xyzw(q.x, q.y, q.z, q.w))
+                    .unwrap_or(Quat::IDENTITY);
+                self.query_shape_cast_all(
+                    shape,
+                    Vec3::new(origin.x, origin.y, origin.z),
+                    Vec3::new(direction.x, direction.y, direction.z),
+                    *max_distance,
+                    rot,
+                    filter,
+                )
+            }
+            PhysicsQueryRequest::Overlap {
+                shape,
+                position,
+                rotation,
+                filter,
+            } => {
+                let rot = rotation
+                    .map(|q| Quat::from_xyzw(q.x, q.y, q.z, q.w))
+                    .unwrap_or(Quat::IDENTITY);
+                self.query_overlap(
+                    shape,
+                    Vec3::new(position.x, position.y, position.z),
+                    rot,
+                    filter,
+                )
+            }
+        };
+        PhysicsQueryResponse { hits }
     }
 }

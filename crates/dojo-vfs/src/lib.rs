@@ -35,6 +35,11 @@ pub trait AssetProvider: Send + Sync {
         String::from_utf8(bytes)
             .map_err(|e| VfsError::InvalidArchive(format!("Invalid UTF-8 in {rel_path}: {e}")))
     }
+
+    fn read_json<T: serde::de::DeserializeOwned>(&self, rel_path: &str) -> Result<T, VfsError> {
+        let raw = self.read_string(rel_path)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
 }
 
 pub fn normalize_rel_path(rel: &str) -> String {

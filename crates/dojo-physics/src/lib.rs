@@ -305,4 +305,160 @@ mod tests {
         }
         assert!(cc.velocity.x.hypot(cc.velocity.z) < 0.01, "expected full stop");
     }
+
+    #[test]
+    fn verify_general_hit_detection_queries_and_filters() {
+        use dojo_schema::{PhysicsQueryFilter, PhysicsQueryRequest, PhysicsQueryShape, ScriptVec3Doc};
+
+        let mut physics = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "attacker".into(),
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(0.0, 1.0, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.35,
+            height: 1.0,
+            ..Default::default()
+        });
+        physics.register_entity_tags("attacker".into(), vec!["player".into()]);
+
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "trigger_aura".into(),
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, 1.0, 2.0),
+            shape: ColliderShapeKind::Box,
+            size: [2.0, 2.0, 1.0],
+            is_trigger: true,
+            ..Default::default()
+        });
+        physics.register_entity_tags("trigger_aura".into(), vec!["hazard".into()]);
+
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "enemy_front".into(),
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, 1.0, 4.0),
+            shape: ColliderShapeKind::Box,
+            size: [1.0, 2.0, 1.0],
+            ..Default::default()
+        });
+        physics.register_entity_tags("enemy_front".into(), vec!["enemy".into(), "armored".into()]);
+
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "enemy_back".into(),
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, 1.0, 7.0),
+            shape: ColliderShapeKind::Sphere,
+            radius: 0.6,
+            ..Default::default()
+        });
+        physics.register_entity_tags("enemy_back".into(), vec!["enemy".into()]);
+        physics.flush_query_pipeline();
+
+        // 1. Raycast excludes sensors by default, hits self unless excluded
+        let hit_self = physics.query_raycast(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::Z,
+            20.0,
+            &PhysicsQueryFilter::default(),
+        );
+        assert_eq!(hit_self.as_ref().and_then(|h| h.entity_id.as_deref()), Some("attacker"));
+
+        let hit_enemy = physics.query_raycast(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::Z,
+            20.0,
+            &PhysicsQueryFilter {
+                exclude_entity_ids: vec!["attacker".into()],
+                ..Default::default()
+            },
+        );
+        let hit_enemy = hit_enemy.expect("must hit enemy_front and skip trigger_aura");
+        assert_eq!(hit_enemy.entity_id.as_deref(), Some("enemy_front"));
+        assert!((hit_enemy.distance - 3.5).abs() < 0.02);
+
+        // 2. Raycast with include_triggers = true hits trigger_aura first
+        let hit_trig = physics.query_raycast(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::Z,
+            20.0,
+            &PhysicsQueryFilter {
+                exclude_entity_ids: vec!["attacker".into()],
+                include_triggers: true,
+                ..Default::default()
+            },
+        ).expect("must hit trigger");
+        assert_eq!(hit_trig.entity_id.as_deref(), Some("trigger_aura"));
+        assert!(hit_trig.is_trigger);
+
+        // 3. RaycastAll sorted by distance + tag filtering
+        let all_hits = physics.query_raycast_all(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::Z,
+            20.0,
+            &PhysicsQueryFilter {
+                exclude_entity_ids: vec!["attacker".into()],
+                required_tags: vec!["enemy".into()],
+                ..Default::default()
+            },
+        );
+        let ids: Vec<_> = all_hits.iter().filter_map(|h| h.entity_id.as_deref()).collect();
+        assert_eq!(ids, vec!["enemy_front", "enemy_back"]);
+
+        // 4. ShapeCastAll (melee sweep along +Z)
+        let sweep_hits = physics.query_shape_cast_all(
+            &PhysicsQueryShape::Sphere { radius: 0.45 },
+            Vec3::new(0.0, 1.0, 0.5),
+            Vec3::Z,
+            8.0,
+            glam::Quat::IDENTITY,
+            &PhysicsQueryFilter {
+                exclude_entity_ids: vec!["attacker".into()],
+                ..Default::default()
+            },
+        );
+        let sweep_ids: Vec<_> = sweep_hits.iter().filter_map(|h| h.entity_id.as_deref()).collect();
+        assert_eq!(sweep_ids, vec!["enemy_front", "enemy_back"]);
+
+        // 5. Overlap sphere around (0, 1, 4.5) radius 2.5 hits both enemy_front and enemy_back
+        let overlap_res = physics.execute_query(&PhysicsQueryRequest::Overlap {
+            shape: PhysicsQueryShape::Sphere { radius: 2.5 },
+            position: ScriptVec3Doc { x: 0.0, y: 1.0, z: 4.5 },
+            rotation: None,
+            filter: PhysicsQueryFilter {
+                exclude_tags: vec!["armored".into()],
+                ..Default::default()
+            },
+        });
+        let overlap_ids: Vec<_> = overlap_res
+            .hits
+            .iter()
+            .filter_map(|h| h.entity_id.as_deref())
+            .collect();
+        assert_eq!(overlap_ids, vec!["enemy_back"]);
+
+        // 6. Disabling entity removes it from hit detection immediately
+        physics.set_entity_enabled("enemy_front", false);
+        let after_disable = physics.query_raycast(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::Z,
+            20.0,
+            &PhysicsQueryFilter {
+                exclude_entity_ids: vec!["attacker".into()],
+                ..Default::default()
+            },
+        ).expect("must fall through to enemy_back");
+        assert_eq!(after_disable.entity_id.as_deref(), Some("enemy_back"));
+
+        physics.set_entity_enabled("enemy_front", true);
+        let after_enable = physics.query_raycast(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::Z,
+            20.0,
+            &PhysicsQueryFilter {
+                exclude_entity_ids: vec!["attacker".into()],
+                ..Default::default()
+            },
+        ).expect("must hit enemy_front again");
+        assert_eq!(after_enable.entity_id.as_deref(), Some("enemy_front"));
+    }
 }

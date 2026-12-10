@@ -454,8 +454,8 @@ export function App() {
         return;
       }
 
-      // Merge all TypeScript scripts into a single top-level "Code" workspace tab
-      if (entry.kind === 'script') {
+      // Merge all TypeScript scripts & data schemas into a single top-level "Code" workspace tab
+      if (entry.kind === 'script' || entry.kind === 'data_schema') {
         setOpenTabs((prev) =>
           prev.some((t) => t.path === CODE_WORKSPACE_TAB_PATH)
             ? prev
@@ -1075,7 +1075,8 @@ export function App() {
             <span className="dojo-status-hint">
               PIE Active · WASD Move · Shift Sprint · Space Jump · F Attack · RMB Orbit
             </span>
-          ) : activeEditorAsset?.kind === 'script' ? (
+          ) : activeEditorAsset?.kind === 'script' ||
+            activeEditorAsset?.kind === 'data_schema' ? (
             <span className="dojo-status-hint">
               Cmd+S Save &amp; HMR · Cmd+F Search · Toggle View/Edit Lock
             </span>

@@ -43,6 +43,15 @@ pub struct ModelMeshMeta {
 #[derive(Component, Debug, Default)]
 pub struct ModelMeshReady;
 
+/// Directional wind field component driving character cloth simulation in PIE.
+/// Wind blows along the entity's world-space local `+Z` axis.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct WindZoneComponent {
+    pub strength: f32,
+    pub turbulence: f32,
+    pub turbulence_frequency: f32,
+}
+
 /// Retains strong `Handle<WorldAsset>` references for loaded glTF/GLB models across scene loads,
 /// Edit <-> PIE transitions, and preview tab switches so Bevy's `AssetServer` never drops and
 /// re-decodes already-loaded models (and their embedded PNG textures / GPU resources).
@@ -859,6 +868,28 @@ pub fn spawn_resolved_scene(
                         );
                     }
                 }
+                "windZone" => {
+                    let strength = comp.prop_f32("strength", 6.0).max(0.0);
+                    let turbulence = comp.prop_f32("turbulence", 3.0).max(0.0);
+                    let turbulence_frequency =
+                        comp.prop_f32("turbulenceFrequency", 1.6).clamp(0.1, 10.0);
+                    commands.entity(entity).insert(WindZoneComponent {
+                        strength,
+                        turbulence,
+                        turbulence_frequency,
+                    });
+                    if edit_vfx_gizmos.is_some() {
+                        spawn_wind_zone_arrow_gizmo(
+                            commands,
+                            entity,
+                            meshes,
+                            std_mats,
+                            strength,
+                            turbulence,
+                            &render_layers,
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -867,6 +898,109 @@ pub fn spawn_resolved_scene(
     SpawnedSceneSummary {
         root_entity,
         entity_map,
+    }
+}
+
+/// Spawns an editor-only unlit 3D arrow gizmo pointing along local `+Z` to visualize wind direction,
+/// base strength (arrow length), and turbulence amplitude (side wind-streamline spread).
+fn spawn_wind_zone_arrow_gizmo(
+    commands: &mut Commands,
+    parent: Entity,
+    meshes: &mut Assets<Mesh>,
+    std_mats: &mut Assets<StandardMaterial>,
+    strength: f32,
+    turbulence: f32,
+    render_layers: &RenderLayers,
+) {
+    let align_z = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let len_scale = (0.75 + (strength / 12.0).min(1.5)).clamp(0.75, 2.25);
+    let shaft_len = 0.76 * len_scale;
+    let cone_len = 0.34;
+    let tail_z = -0.30;
+
+    let arrow_mat = std_mats.add(StandardMaterial {
+        base_color: Color::srgb(0.22, 0.78, 1.0),
+        unlit: true,
+        ..default()
+    });
+    let streak_mat = std_mats.add(StandardMaterial {
+        base_color: Color::srgb(0.58, 0.91, 1.0),
+        unlit: true,
+        ..default()
+    });
+
+    let shaft_mesh = meshes.add(Cylinder::new(0.042, shaft_len).mesh().resolution(12));
+    let cone_mesh = meshes.add(Cone::new(0.135, cone_len).mesh().resolution(16));
+    let hub_mesh = meshes.add(Sphere::new(0.068).mesh().ico(2).unwrap());
+
+    let shaft = commands
+        .spawn((
+            Name::new("WindGizmo:Shaft"),
+            Mesh3d(shaft_mesh),
+            MeshMaterial3d(arrow_mat.clone()),
+            KeepStandardMaterial,
+            NotShadowCaster,
+            NotShadowReceiver,
+            Transform::from_translation(Vec3::new(0.0, 0.0, tail_z + shaft_len * 0.5))
+                .with_rotation(align_z),
+            render_layers.clone(),
+        ))
+        .id();
+    let head = commands
+        .spawn((
+            Name::new("WindGizmo:Head"),
+            Mesh3d(cone_mesh),
+            MeshMaterial3d(arrow_mat.clone()),
+            KeepStandardMaterial,
+            NotShadowCaster,
+            NotShadowReceiver,
+            Transform::from_translation(Vec3::new(
+                0.0,
+                0.0,
+                tail_z + shaft_len + cone_len * 0.5,
+            ))
+            .with_rotation(align_z),
+            render_layers.clone(),
+        ))
+        .id();
+    let hub = commands
+        .spawn((
+            Name::new("WindGizmo:Hub"),
+            Mesh3d(hub_mesh),
+            MeshMaterial3d(arrow_mat),
+            KeepStandardMaterial,
+            NotShadowCaster,
+            NotShadowReceiver,
+            Transform::default(),
+            render_layers.clone(),
+        ))
+        .id();
+    commands.entity(parent).add_children(&[shaft, head, hub]);
+
+    // Sleek flanking wind-streamline bars whose lateral spread reflects turbulence amplitude.
+    let spread = 0.22 + (turbulence / 20.0).min(0.26);
+    let streak_len = (shaft_len * 0.62).max(0.32);
+    let streak_mesh = meshes.add(Cylinder::new(0.016, streak_len).mesh().resolution(8));
+    for (idx, (sx, sy, sz)) in [
+        (-spread, 0.06, tail_z + shaft_len * 0.48),
+        (spread, -0.06, tail_z + shaft_len * 0.56),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bar = commands
+            .spawn((
+                Name::new(format!("WindGizmo:Streak{idx}")),
+                Mesh3d(streak_mesh.clone()),
+                MeshMaterial3d(streak_mat.clone()),
+                KeepStandardMaterial,
+                NotShadowCaster,
+                NotShadowReceiver,
+                Transform::from_translation(Vec3::new(sx, sy, sz)).with_rotation(align_z),
+                render_layers.clone(),
+            ))
+            .id();
+        commands.entity(parent).add_child(bar);
     }
 }
 

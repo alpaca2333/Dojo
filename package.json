@@ -17,6 +17,7 @@
     "verify:cc": "node tools/verify_character_controller.mjs",
     "verify:references": "node tools/verify_asset_references.mjs",
     "verify:rename": "node tools/verify_asset_rename.mjs",
+    "verify:data": "node tools/verify_data_assets.mjs",
     "verify:scene": "node tools/verify_scene.mjs",
     "verify:cloth": "node tools/verify_cloth.mjs",
     "verify:cloth-ui": "node tools/verify_cloth_ui.mjs",

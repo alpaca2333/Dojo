@@ -8,7 +8,7 @@
       "bone": "thigh_l",
       "shape": "capsule",
       "start": [
-        0.04,
+        -0.02,
         0.04,
         0
       ],
@@ -17,7 +17,7 @@
         0.0546318,
         0.0295686
       ],
-      "radius": 0.12,
+      "radius": 0.11,
       "enabled": true
     },
     {
@@ -43,7 +43,7 @@
       "shape": "capsule",
       "start": [
         0.02,
-        -0.03,
+        -0.05,
         -0.01
       ],
       "end": [
@@ -51,7 +51,7 @@
         -0.0761207,
         -0.0388152
       ],
-      "radius": 0.12,
+      "radius": 0.11,
       "enabled": true
     },
     {
@@ -77,15 +77,15 @@
       "shape": "capsule",
       "start": [
         -0.05,
-        0.05,
+        0.04,
         0
       ],
       "end": [
-        -0.04,
+        -0.05,
         -0.045,
         0.0020039
       ],
-      "radius": 0.13,
+      "radius": 0.14,
       "enabled": true
     },
     {
@@ -102,7 +102,7 @@
         2e-7,
         0.0076852
       ],
-      "radius": 0.001,
+      "radius": 0.13,
       "enabled": true
     },
     {
@@ -120,6 +120,40 @@
         -0.008312
       ],
       "radius": 0.095,
+      "enabled": true
+    },
+    {
+      "id": "neck",
+      "bone": "neck_01",
+      "shape": "capsule",
+      "start": [
+        -0.0561822,
+        1e-7,
+        0.0151935
+      ],
+      "end": [
+        0.0133377,
+        2e-7,
+        0.0070092
+      ],
+      "radius": 0.042,
+      "enabled": true
+    },
+    {
+      "id": "upper_back",
+      "bone": "spine_03",
+      "shape": "capsule",
+      "start": [
+        0,
+        0.1,
+        0
+      ],
+      "end": [
+        0,
+        -0.1,
+        0
+      ],
+      "radius": 0.13,
       "enabled": true
     }
   ]
