@@ -1,3 +1,4 @@
+import { decodeDanim } from '../anim/DanimFormat';
 import { dojoAssetManager } from '../assets/DojoAssetManager';
 import { dojoConsole } from '../ConsoleStore';
 import { ScriptDataStore } from '../data/ScriptDataStore';
@@ -534,6 +535,12 @@ export class BrowserPieScripts {
       );
       const danimRefs = new Set<string>();
       const vfxRefs = new Set<string>();
+      for (const entry of catalog.entries) {
+        if (entry.kind === 'vfx') {
+          const clean = normalizeAssetRelPath(entry.path);
+          if (clean) vfxRefs.add(clean);
+        }
+      }
       if (dataEntries.length > 0) {
         await Promise.allSettled(
           dataEntries.map(async (entry) => {
@@ -554,23 +561,33 @@ export class BrowserPieScripts {
         );
       }
       if (this.disposed || typeof fetch !== 'function') return;
-      const jobs: Promise<void>[] = [];
-      if (this.registerDanim) {
+      if (this.registerDanim && danimRefs.size > 0) {
+        const danimJobs: Promise<void>[] = [];
         for (const animPath of danimRefs) {
-          jobs.push(
+          danimJobs.push(
             fetch(`${this.assetsBaseUrl}/${animPath}`)
               .then(async (res) => {
                 if (!res.ok || this.disposed) return;
                 const bytes = new Uint8Array(await res.arrayBuffer());
-                if (!this.disposed) this.registerDanim?.(animPath, bytes);
+                if (this.disposed) return;
+                try {
+                  const decoded = decodeDanim(bytes);
+                  collectReferencedMediaPaths(decoded.doc.notifies, danimRefs, vfxRefs);
+                  collectReferencedMediaPaths(decoded.doc.notifyStates, danimRefs, vfxRefs);
+                } catch {
+                  // Ignore malformed or partial notify metadata during preload
+                }
+                this.registerDanim?.(animPath, bytes);
               })
               .catch(() => {}),
           );
         }
+        await Promise.allSettled(danimJobs);
       }
-      if (this.registerVfxJson) {
+      if (!this.disposed && this.registerVfxJson && vfxRefs.size > 0) {
+        const vfxJobs: Promise<void>[] = [];
         for (const vfxPath of vfxRefs) {
-          jobs.push(
+          vfxJobs.push(
             fetch(`${this.assetsBaseUrl}/${vfxPath}`)
               .then(async (res) => {
                 if (!res.ok || this.disposed) return;
@@ -580,9 +597,7 @@ export class BrowserPieScripts {
               .catch(() => {}),
           );
         }
-      }
-      if (jobs.length > 0) {
-        await Promise.allSettled(jobs);
+        await Promise.allSettled(vfxJobs);
       }
     } catch {
       // Non-fatal if asset catalog endpoint is unavailable (e.g., unit test harness)
