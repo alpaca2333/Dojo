@@ -2,6 +2,7 @@
 //! readonly asset caches, short-lived PieRuntimeState container, ScriptVm execution,
 //! VFX render system, and CommandBus consumer.
 
+mod cloth;
 mod pie_debug;
 pub mod player_anim;
 pub mod preview;
@@ -12,11 +13,10 @@ use bevy::{
     camera::{
         primitives::Aabb,
         visibility::{RenderLayers, VisibilitySystems},
-        CameraOutputMode, CameraUpdateSystems, MsaaWriteback,
+        CameraUpdateSystems,
     },
     ecs::system::SystemParam,
     prelude::*,
-    render::render_resource::BlendState,
     transform::TransformSystems,
 };
 use dojo_physics::{
@@ -26,7 +26,8 @@ use dojo_physics::{
 use dojo_render::{
     apply_world_fog_to_camera, begin_gizmo_drag_session, doc_from_transform, evaluate_gizmo_drag,
     hit_test_gizmo as render_hit_test_gizmo, pick_entities_along_ray_in_domain, spawn_dojo_camera,
-    spawn_resolved_scene, srgb_to_aces_pre_exposed_color, transform_from_doc, DojoEntityMarker,
+    spawn_dojo_overlay_camera, spawn_resolved_scene, srgb_to_aces_pre_exposed_color,
+    transform_from_doc, DojoEntityMarker,
     DojoOrbitCamera, DojoRenderPlugin, GizmoState, LfpStyleGlobalSettings, LfpStyleMaterial,
     ModelAssetCache, ModelMeshMeta, ModelMeshReady, ProceduralSkyMaterial, SelectionOutline,
 };
@@ -319,6 +320,15 @@ impl Plugin for DojoRuntimePlugin {
             .init_resource::<EditWorldState>()
             .init_resource::<PieWorldSlot>()
             .init_resource::<AssetPreviewWorld>()
+            .init_resource::<cloth::ClothPreviewOverrides>()
+            .init_resource::<cloth::ClothDiagnosticsRequests>()
+            .init_resource::<cloth::ClothBindingCache>()
+            .init_asset::<cloth::ClothAsset>()
+            .init_asset::<cloth::PhysicsBodyAsset>()
+            .init_asset::<cloth::ClothModelMeta>()
+            .init_asset_loader::<cloth::ClothAssetLoader>()
+            .init_asset_loader::<cloth::PhysicsBodyLoader>()
+            .init_asset_loader::<cloth::ClothMetaLoader>()
             .init_asset::<preview_animation::PreviewClip>()
             .init_asset_loader::<preview_animation::PreviewClipLoader>()
             .init_resource::<preview::PreviewCameraPoses>()
@@ -349,6 +359,13 @@ impl Plugin for DojoRuntimePlugin {
             .add_systems(
                 PostUpdate,
                 (
+                    (cloth::prepare_cloth, cloth::step_cloth)
+                        .chain()
+                        .after(TransformSystems::Propagate)
+                        .before(dojo_render::debug_draw::DebugDrawFlush),
+                    cloth::report_cloth
+                        .after(cloth::step_cloth)
+                        .after(VisibilitySystems::CheckVisibility),
                     apply_preview_camera_pose.before(OrbitCameraTransformSync),
                     reconcile_active_viewport_cameras
                         .after(OrbitCameraTransformSync)
@@ -388,37 +405,19 @@ fn setup_initial_world(
     edit_world.camera_entity = Some(cam);
     commands.entity(cam).insert(SelectionOutline::default());
 
-    let overlay_cam = commands
-        .spawn((
-            Name::new("DojoEditOverlayCamera"),
-            Camera3d::default(),
-            Camera {
-                order: 1,
-                // Composite editor colors over the already tone-mapped world; don't run the
-                // viewport's ACES curve over the handles or its previous camera output again.
-                is_active: true,
-                clear_color: ClearColorConfig::Custom(Color::NONE),
-                msaa_writeback: MsaaWriteback::Off,
-                output_mode: CameraOutputMode::Write {
-                    blend_state: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    clear_color: ClearColorConfig::None,
-                },
-                ..default()
-            },
-            bevy::core_pipeline::tonemapping::Tonemapping::None,
-            // Minimize clustering for the unlit overlay. In Bevy 0.20 the GPU
-            // cluster pass allocates a texture even for None (zero dimensions).
-            bevy::light::cluster::ClusterConfig::Single,
-            Projection::Perspective(PerspectiveProjection {
-                fov: 48.0_f32.to_radians(),
-                near: 0.1,
-                far: 500.0,
-                ..default()
-            }),
-            initial_cam_tr,
-            RenderLayers::layer(LAYER_EDIT_OVERLAY),
-        ))
-        .id();
+    let overlay_cam = spawn_dojo_overlay_camera(
+        &mut commands,
+        initial_cam_tr,
+        PerspectiveProjection {
+            fov: 48.0_f32.to_radians(),
+            near: 0.1,
+            far: 500.0,
+            ..default()
+        },
+        RenderLayers::layer(LAYER_EDIT_OVERLAY),
+        1,
+        true,
+    );
     edit_world.overlay_camera_entity = Some(overlay_cam);
 
     if let Some(ref doc) = config.initial_scene {
@@ -481,7 +480,8 @@ fn apply_preview_camera_pose(
     }
 }
 
-/// Authoritative post-command camera activation & EditOverlayCamera transform/projection sync.
+/// Authoritative post-command camera activation & always-on-top overlay camera sync (Edit handles
+/// and Asset Preview debug geometry).
 /// Runs in `PostUpdate` after deferred entity spawns flush so newly created Preview/PIE cameras
 /// are never left inactive (preventing grey-screen zero-active-camera frames).
 /// Uses diff-writes (`set_if_neq` / value checks) so Bevy's `Changed<Camera>` / `Changed<Projection>`
@@ -508,29 +508,7 @@ fn reconcile_active_viewport_cameras(
     }
     if let Some(oc) = edit_world.overlay_camera_entity {
         if let Ok((mut cam, mut tr, mut proj)) = cam_q.get_mut(oc) {
-            if cam.is_active != edit_active {
-                cam.is_active = edit_active;
-            }
-            if let Some((e_tr, e_proj)) = edit_sync {
-                if *tr != e_tr {
-                    *tr = e_tr;
-                }
-                let proj_changed = match (&*proj, &e_proj) {
-                    (Projection::Perspective(a), Projection::Perspective(b)) => {
-                        a.fov != b.fov
-                            || a.aspect_ratio != b.aspect_ratio
-                            || a.near != b.near
-                            || a.far != b.far
-                    }
-                    (Projection::Orthographic(a), Projection::Orthographic(b)) => {
-                        a.scale != b.scale || a.near != b.near || a.far != b.far || a.area != b.area
-                    }
-                    _ => true,
-                };
-                if proj_changed {
-                    *proj = e_proj;
-                }
-            }
+            sync_overlay_camera(&mut cam, &mut tr, &mut proj, edit_sync.as_ref(), edit_active);
         }
     }
     if let Some(ref pie) = pie_slot.active {
@@ -540,12 +518,59 @@ fn reconcile_active_viewport_cameras(
             }
         }
     }
+    let mut preview_sync: Option<(Transform, Projection)> = None;
     if let Some(c) = preview_world.camera_entity {
-        if let Ok((mut cam, _, _)) = cam_q.get_mut(c) {
+        if let Ok((mut cam, tr, proj)) = cam_q.get_mut(c) {
             if cam.is_active != preview_active {
                 cam.is_active = preview_active;
             }
+            preview_sync = Some((*tr, proj.clone()));
         }
+    }
+    if let Some(oc) = preview_world.overlay_camera_entity {
+        if let Ok((mut cam, mut tr, mut proj)) = cam_q.get_mut(oc) {
+            sync_overlay_camera(
+                &mut cam,
+                &mut tr,
+                &mut proj,
+                preview_sync.as_ref(),
+                preview_active,
+            );
+        }
+    }
+}
+
+/// Locks an always-on-top overlay camera to its source camera pose/projection and viewport activity.
+fn sync_overlay_camera(
+    cam: &mut Camera,
+    tr: &mut Transform,
+    proj: &mut Projection,
+    source: Option<&(Transform, Projection)>,
+    active: bool,
+) {
+    if cam.is_active != active {
+        cam.is_active = active;
+    }
+    let Some((source_tr, source_proj)) = source else {
+        return;
+    };
+    if *tr != *source_tr {
+        *tr = *source_tr;
+    }
+    let proj_changed = match (&*proj, source_proj) {
+        (Projection::Perspective(a), Projection::Perspective(b)) => {
+            a.fov != b.fov
+                || a.aspect_ratio != b.aspect_ratio
+                || a.near != b.near
+                || a.far != b.far
+        }
+        (Projection::Orthographic(a), Projection::Orthographic(b)) => {
+            a.scale != b.scale || a.near != b.near || a.far != b.far || a.area != b.area
+        }
+        _ => true,
+    };
+    if proj_changed {
+        *proj = source_proj.clone();
     }
 }
 
@@ -622,6 +647,9 @@ struct SceneSpawnAssets<'w> {
     config: Res<'w, DojoRuntimeConfig>,
     preview_world: ResMut<'w, AssetPreviewWorld>,
     preview_camera_poses: ResMut<'w, preview::PreviewCameraPoses>,
+    cloth_overrides: ResMut<'w, cloth::ClothPreviewOverrides>,
+    cloth_diagnostics: ResMut<'w, cloth::ClothDiagnosticsRequests>,
+    cloth_bindings: ResMut<'w, cloth::ClothBindingCache>,
     editor_camera_movement: ResMut<'w, EditorCameraMovement>,
     mm_cache: ResMut<'w, MotionMatchingCacheRes>,
     motion_bank: ResMut<'w, MotionAssetBank>,
@@ -1693,7 +1721,16 @@ fn process_runtime_commands(
                     asset_path,
                 );
             }
+            RuntimeCommand::GetClothDiagnostics { request_id } => {
+                assets.cloth_diagnostics.0.push(request_id);
+            }
+            RuntimeCommand::ConfigureClothPreview { owner_id, cloth, physics, show_proxy, show_colliders, simulate, reset } => {
+                if let Err(error) = assets.cloth_overrides.configure(owner_id, cloth, physics, show_proxy, show_colliders, simulate, reset) {
+                    warn!("Invalid cloth preview: {error}");
+                }
+            }
             RuntimeCommand::ReleasePreview { owner_id } => {
+                assets.cloth_overrides.0.remove(&owner_id);
                 if active_viewport.target == ViewportTargetKind::Preview
                     && active_viewport.id == owner_id
                 {
@@ -1783,6 +1820,12 @@ fn process_runtime_commands(
                 }
             }
             RuntimeCommand::InvalidateAsset { asset_path } => {
+                if asset_path.is_empty() || asset_path.ends_with(".glb") || asset_path.ends_with(".gltf") || asset_path.ends_with(".dcloth.json") {
+                    assets.cloth_bindings.clear();
+                }
+                if asset_path.ends_with(".dmesh.json") || asset_path.ends_with(".dcloth.json") || asset_path.ends_with(".dphysics.json") {
+                    assets.asset_server.reload(asset_path.clone());
+                }
                 assets.mm_cache.0.invalidate_path(&asset_path);
                 assets.motion_bank.invalidate_asset(&asset_path);
                 assets.model_cache.invalidate(&asset_path);

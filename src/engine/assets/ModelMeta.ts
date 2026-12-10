@@ -33,6 +33,7 @@ export interface DojoModelMeta {
   ik: ModelIKConfig;
   sockets: ModelSocketDef[];
   lfpStyleOverride?: Partial<LFPStyleSettings>;
+  clothAsset?: string;
 }
 
 function findBoneNameByCandidates(
@@ -135,5 +136,6 @@ export function normalizeModelMeta(
     },
     sockets: Array.isArray(raw.sockets) ? raw.sockets : defaults.sockets,
     lfpStyleOverride: raw.lfpStyleOverride,
+    clothAsset: raw.clothAsset,
   };
 }

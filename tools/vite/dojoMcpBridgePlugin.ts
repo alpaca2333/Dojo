@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import type { Plugin } from 'vite';
 
 interface PendingRpc {
@@ -53,12 +54,12 @@ export function dojoMcpBridgePlugin(): Plugin {
     configureServer(server) {
       if (server.config.server.middlewareMode) return;
 
-      const clients = new Set<ServerResponse>();
+      const clients = new Map<ServerResponse, { id: string; userAgent: string }>();
       const pending = new Map<string, PendingRpc>();
       let seq = 1;
 
       const heartbeat = setInterval(() => {
-        for (const c of Array.from(clients)) {
+        for (const c of Array.from(clients.keys())) {
           try {
             c.write(': ping\n\n');
           } catch {
@@ -75,7 +76,7 @@ export function dojoMcpBridgePlugin(): Plugin {
           p.reject(new Error('Bridge server shutting down'));
         }
         pending.clear();
-        for (const c of Array.from(clients)) {
+        for (const c of Array.from(clients.keys())) {
           try {
             c.end();
           } catch {
@@ -90,7 +91,12 @@ export function dojoMcpBridgePlugin(): Plugin {
       server.middlewares.use(async (req, res, next) => {
         const rawUrl = req.url ?? '';
         const parsed = new URL(rawUrl, 'http://127.0.0.1');
-        const pathname = parsed.pathname;
+        // Custom middleware runs before Vite strips its base path. Keep bare local CLI
+        // endpoints working while allowing browser clients behind the application proxy.
+        const base = server.config.base.replace(/\/$/, '');
+        const pathname = base && parsed.pathname.startsWith(`${base}/`)
+          ? parsed.pathname.slice(base.length)
+          : parsed.pathname;
 
         if (!pathname.startsWith('/__dojo_mcp/')) {
           next();
@@ -107,6 +113,7 @@ export function dojoMcpBridgePlugin(): Plugin {
             sendJson(res, 200, {
               ok: true,
               connectedClients: clients.size,
+              clients: Array.from(clients.values()),
             });
             return;
           }
@@ -118,8 +125,9 @@ export function dojoMcpBridgePlugin(): Plugin {
             res.setHeader('Connection', 'keep-alive');
             res.setHeader('X-Accel-Buffering', 'no');
             res.flushHeaders?.();
-            clients.add(res);
-            res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+            const client = { id: `client_${randomUUID()}`, userAgent: req.headers['user-agent'] ?? '' };
+            clients.set(res, client);
+            res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, clientId: client.id })}\n\n`);
             req.on('close', () => {
               clients.delete(res);
             });
@@ -153,8 +161,19 @@ export function dojoMcpBridgePlugin(): Plugin {
               method?: string;
               params?: Record<string, unknown>;
               timeoutMs?: number;
+              clientId?: string;
             };
-            const client = Array.from(clients)[clients.size - 1];
+            if (body.clientId === undefined && clients.size > 1) {
+              sendJson(res, 409, { ok: false, error: 'Multiple editor devices are connected. List clients and specify clientId; no device was selected.' });
+              return;
+            }
+            const client = body.clientId !== undefined
+              ? Array.from(clients).find(([, info]) => info.id === body.clientId)?.[0]
+              : Array.from(clients.keys())[clients.size - 1];
+            if (body.clientId !== undefined && !client) {
+              sendJson(res, 404, { ok: false, error: 'Requested editor client is not connected; no other device was selected.' });
+              return;
+            }
             if (!client) {
               sendJson(res, 503, {
                 ok: false,

@@ -617,6 +617,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
   private animMode: AnimGraphMode = 'motion_matching';
   private manualClipName = '';
   private extractRootMotion = true;
+  private animationPreviewInPlace = false;
   private lockInPlaceWhenNoExtract = false;
   private enableFootIK = true;
   private enableFootLock = true;
@@ -1489,11 +1490,21 @@ export class DojoEngine implements IDojoRuntimeBridge {
     }
   }
 
+  public configureClothPreview(
+    ownerId: string,
+    cloth: import('./assets/ClothAsset').ClothDocument | null,
+    physics: import('./assets/ClothAsset').PhysicsAsset | null,
+    showProxy: boolean, showColliders: boolean, simulate: boolean, reset = false,
+  ): void {
+    this.wasmHost?.sendCommand({ type: 'ConfigureClothPreview', ownerId, cloth, physics, showProxy, showColliders, simulate, reset });
+  }
+
   public getPreviewAssetPath(): string | undefined {
     return this.previewCharacter?.assetPath;
   }
 
-  public setEditorClip(clip: DojoAnimClip | null, autoPlay = true, seekTime = 0): void {
+  public setEditorClip(clip: DojoAnimClip | null, autoPlay = true, seekTime = 0, options?: { inPlace?: boolean }): void {
+    this.animationPreviewInPlace = options?.inPlace ?? false;
     if (this.workspaceMode === 'anim_editor' && this.activeEditorClip !== clip) {
       this.animationNotifyRunner.reset();
       this.animationNotifyRunner.clearLogs();
@@ -1545,7 +1556,7 @@ export class DojoEngine implements IDojoRuntimeBridge {
       durationSec: clip.duration,
       looping: clip.loop,
       extractRootMotion: clip.hasRootMotion && this.extractRootMotion,
-      rootMotionAxes: [xz, y, yaw],
+      rootMotionAxes: [xz && !this.animationPreviewInPlace, y && !this.animationPreviewInPlace, yaw],
       hitboxes,
       sockets: sockets.map((socket) => ({ bone: socket.boneName, offset: socket.position })),
     });

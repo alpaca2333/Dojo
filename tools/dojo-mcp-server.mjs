@@ -87,6 +87,16 @@ const TOOLS = [
     },
   },
   {
+    name: 'list_editor_clients',
+    description: 'Lists connected editor client IDs and browser user agents. Select the intended device before diagnosing or controlling a multi-client session.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'get_runtime_diagnostics',
+    description: 'Reads browser visibility, canvas attachment/size and native frame telemetry without changing runtime state.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
     name: 'get_console_logs',
     description: 'Reads recent Dojo engine and TypeScript script console logs and runtime errors.',
     inputSchema: {
@@ -134,11 +144,18 @@ const TOOLS = [
   },
 ];
 
+// All browser-bound tools accept the same explicit device selector.
+for (const tool of TOOLS) {
+  if (tool.name === 'get_engine_manifest' || tool.name === 'list_editor_clients') continue;
+  tool.inputSchema.properties.clientId = { type: 'string', description: 'Connected editor ID from list_editor_clients; prevents routing to a different device.' };
+}
+
 async function callDevBridge(method, params = {}) {
+  const { clientId, ...runtimeParams } = params;
   const res = await fetch(`${DEV_URL}/__dojo_mcp/rpc`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ method, params }),
+    body: JSON.stringify({ method, params: runtimeParams, clientId }),
   });
   const data = await res.json();
   if (!res.ok || !data.ok) {
@@ -148,6 +165,11 @@ async function callDevBridge(method, params = {}) {
 }
 
 async function handleToolCall(name, args = {}) {
+  if (name === 'list_editor_clients') {
+    const res = await fetch(`${DEV_URL}/__dojo_mcp/status`);
+    if (!res.ok) throw new Error(`Dojo dev bridge error (${res.status})`);
+    return { content: [{ type: 'text', text: JSON.stringify(await res.json(), null, 2) }] };
+  }
   if (name === 'get_engine_manifest') {
     let manifest;
     if (args.refresh || !fs.existsSync(MANIFEST_PATH)) {
@@ -161,7 +183,7 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === 'capture_viewport_screenshot') {
-    const res = await callDevBridge('capture_viewport_screenshot', {});
+    const res = await callDevBridge('capture_viewport_screenshot', { clientId: args.clientId });
     return {
       content: [
         {

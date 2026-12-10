@@ -11,7 +11,7 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 实现轻量级 Vite 插件 `tools/vite/dojoAssetsPlugin.ts` 并挂载于 `vite.config.ts`，将项目根目录 `assets/` 暴露为开发态受控读写接口：
 
 - `GET /assets/<relPath>`：直接提供 `assets/` 下的静态文件访问（`.ts` 脚本文件除外，显式透传给 Vite 转换管线以支持浏览器 ESM 加载与 HMR 热更新）。
-- `GET /__dojo_assets/list`：递归扫描 `assets/`，返回目录列表 `folders[]` 与资产索引 `entries[]`（自动识别 `.dscene.json` 场景、`.dprefab.json` 预制体、`.ts` 脚本、`.glb/.gltf` 模型、`.danim` 动画及 Motion Matching / AnimBlueprint 资产，并将同级 `.dmesh.json` 归并到对应模型的 `metaPath`）。当 `fs.watch` 活跃时缓存序列化结果并在文件变更或写接口（`PUT` / `DELETE` / `mkdir` / `rename`）调用时即时失效，避免重复同步扫盘阻塞 Vite 事件循环。
+- `GET /__dojo_assets/list`：递归扫描 `assets/`，返回目录列表 `folders[]` 与资产索引 `entries[]`（自动识别 `.dscene.json` 场景、`.dprefab.json` 预制体、`.ts` 脚本、`.glb/.gltf` 模型、`.danim` 动画、`.dcloth.json` 布料、`.dphysics.json` 身体碰撞及 Motion Matching / AnimBlueprint 资产，并将同级 `.dmesh.json` 归并到对应模型的 `metaPath`）。当 `fs.watch` 活跃时缓存序列化结果并在文件变更或写接口（`PUT` / `DELETE` / `mkdir` / `rename`）调用时即时失效，避免重复同步扫盘阻塞 Vite 事件循环。
 - `GET /__dojo_assets/file?path=<relPath>`：读取文件原始字节流，附带基于 `(size, mtimeNs)` 的 `ETag` 与 `Cache-Control: no-cache`（支持 `If-None-Match` 返回 `304`，保证磁盘编辑即时生效的同时避免刷新时重复全量拉取数百个未变更 `.danim`），并挂载流 `error` / 连接 `close` 清理。客户端 `DojoAssetManager` 对批量元数据/动画加载实施有界并发（6/8 路）、瞬态错误指数退避重试、截断校验与 `AbortSignal` 取消，避免高并发连接池耗尽导致 Motion Matching 部分数据库或动作静默缺失。
 - `PUT /__dojo_assets/file?path=<relPath>`：写入或覆写文件（自动递归创建父目录）。
 - `DELETE /__dojo_assets/file?path=<relPath>`：删除文件或目录；删除模型 `.glb/.gltf` 时自动同步清理同级 `.dmesh.json`。
@@ -22,7 +22,8 @@ Dojo 是基于 Vite + React 的 Web 应用，浏览器沙盒无法直接覆写�
 - `POST /__dojo_assets/ts-diagnostics`：Body `{ path, content }`，调用 TypeScript Compiler API 对目标脚本执行增量语法与类型校验，返回行/列诊断供 `ScriptEditorView` 展示。
 - `POST /__dojo_assets/open-external`：Body `{ path, line? }`，在外部 IDE 打开指定资产文件，返回 `{ ok, editor?, error?, path }`。候选命令默认 `cursor` → `code`（可用 `DOJO_EXTERNAL_EDITOR` 覆盖），spawn 前先做 PATH 预检、spawn 后监听 `error` 事件：本机无对应 CLI 时仅返回 `ok: false` 并告警，**不会**因未捕获的 `ENOENT` 杀掉 dev server（历史崩溃点）。
 - `GET /__dojo_assets/events`：基于 Node 递归 `fs.watch(assets/, { recursive: true })` 的 Server-Sent Events（SSE）实时变更推送流（200ms 防抖合并批量写入，25s 心跳保活，且在 Vite `middlewareMode` 下自动跳过以保证无头脚本快速退出）；前端 `DojoAssetManager.subscribeAssetChanges()` 订阅后自动触发目录热刷新与脚本 HMR。
-- `/__dojo_mcp/*`（`tools/vite/dojoMcpBridgePlugin.ts`）：仅接受本机回环（`127.0.0.1` / `::1`）连接的开发态运行时桥接端点，连接 `tools/dojo-mcp-server.mjs` 与浏览器内 `DojoMcpBridgeClient`。
+- `/__dojo_mcp/*`（`tools/vite/dojoMcpBridgePlugin.ts`）：仅接受本机回环（`127.0.0.1` / `::1`）连接的开发态运行时桥接端点，连接 `tools/dojo-mcp-server.mjs` 与浏览器内 `DojoMcpBridgeClient`。浏览器请求必须带 `import.meta.env.BASE_URL`（例如 `/a/dojo-dev/__dojo_mcp/*`）；插件在 Vite base 重写之前匹配路由，因此同时接受带 base 的代理请求和本机 CLI 的无前缀请求。此前硬编码根路径在子路径部署时会连错服务或失去诊断连接。
+- `get_runtime_diagnostics` 是只读启动诊断：返回页面 origin/path（不含查询参数）、浏览器、文档可见性、Canvas 挂载/尺寸和运行时遥测。桥接当前选择最后连接的客户端，可能是遗留自动化页；诊断前必须核对 URL、浏览器和可见性，不能把后台测试页的零帧状态当成用户故障。首帧遥测也不等于 GPU 图像验证，仍需实际视口画面。
 - **构建产物同步**：在 Vite `closeBundle` 钩子中将 `assets/` 完整复制至 `dist/assets/`，保证生产静态部署也可读取只读资产。
 
 ### 子路径部署与玩法脚本

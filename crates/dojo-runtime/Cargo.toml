@@ -9,6 +9,7 @@ bevy.workspace = true
 dojo-schema.workspace = true
 dojo-anim.workspace = true
 dojo-physics.workspace = true
+dojo-cloth.workspace = true
 dojo-vfx-sim.workspace = true
 dojo-script-abi.workspace = true
 dojo-render.workspace = true

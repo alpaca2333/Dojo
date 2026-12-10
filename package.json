@@ -18,6 +18,8 @@
     "verify:references": "node tools/verify_asset_references.mjs",
     "verify:rename": "node tools/verify_asset_rename.mjs",
     "verify:scene": "node tools/verify_scene.mjs",
+    "verify:cloth": "node tools/verify_cloth.mjs",
+    "verify:cloth-ui": "node tools/verify_cloth_ui.mjs",
     "verify:timeline": "node tools/verify_animation_timeline.mjs",
     "verify:animation-mesh": "node tools/verify_animation_preview_mesh.mjs",
     "verify:animation-mesh-ui": "node tools/verify_animation_preview_mesh_ui.mjs",

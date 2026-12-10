@@ -3,6 +3,7 @@ import type { DebugFlags } from '../DojoEngine';
 import type { LFPStyleSettings } from '../render/LFPStyleSettings';
 import type { EntityTransformDoc, SceneDocument, Vec3Tuple } from '../scene/SceneTypes';
 import { BrowserPieScripts } from './BrowserPieScripts';
+import { checkWebGpuSupport, type WebGpuAdapterProvider } from './WebGpuSupport';
 import {
   PickCandidate,
   AnimationPreviewClipDoc,
@@ -476,6 +477,10 @@ export class NativeWasmViewportHost {
         }
         options.onLoadProgress?.(progress);
       };
+      dojoConsole.info('wasm', 'NativeWasmViewportHost', 'Checking WebGPU support…');
+      await checkWebGpuSupport(globalThis.isSecureContext,
+        (navigator as Navigator & { gpu?: WebGpuAdapterProvider }).gpu);
+      if (this.disposed || browserState?.reloading) return;
       report({ phase: 'download' });
       const mod = (await import('../wasm/pkg/dojo_web.js')) as unknown as DojoWasmExports;
       if (!this.wasm) {
@@ -653,7 +658,7 @@ export class NativeWasmViewportHost {
       dojoConsole.error(
         'wasm',
         'NativeWasmViewportHost',
-        `Failed to mount dojo-web WASM backend (run "npm run build:wasm"): ${message}`,
+        `Failed to start dojo-web WASM backend: ${message}`,
         { stack },
       );
       throw err;

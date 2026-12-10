@@ -170,6 +170,9 @@ impl DebugDrawBuffer {
     }
 }
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DebugDrawFlush;
+
 pub struct DebugDrawPlugin;
 
 impl Plugin for DebugDrawPlugin {
@@ -186,7 +189,7 @@ impl Plugin for DebugDrawPlugin {
                     flush_debug_draw_gizmos,
                     flush_pie_debug_gizmos,
                     flush_preview_debug_gizmos,
-                ),
+                ).in_set(DebugDrawFlush),
             );
     }
 }
@@ -203,7 +206,9 @@ fn configure_debug_gizmo_layers(mut store: ResMut<GizmoConfigStore>) {
     config.depth_bias = -1.0;
 
     let (config, _) = store.config_mut::<PreviewDebugGizmos>();
-    // Strictly isolated to the AssetPreviewWorld camera (Layer 5); never leaks into Edit or PIE.
+    // Strictly isolated to the AssetPreviewWorld overlay camera (Layer 5). That camera has its own
+    // depth buffer, so collider/skeleton wireframes are never occluded by the previewed mesh and
+    // never leak into Edit or PIE.
     config.render_layers = RenderLayers::layer(LAYER_PREVIEW_OVERLAY);
 }
 

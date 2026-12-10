@@ -161,6 +161,8 @@ export type RuntimeCommand =
   | { type: 'SpawnPreview'; ownerId: string; assetKind: string; assetPath: string }
   | { type: 'ReleasePreview'; ownerId: string }
   | { type: 'SeekPreview'; ownerId: string; timeSec: number }
+  | { type: 'GetClothDiagnostics'; requestId: number }
+  | { type: 'ConfigureClothPreview'; ownerId: string; cloth: import('../assets/ClothAsset').ClothDocument | null; physics: import('../assets/ClothAsset').PhysicsAsset | null; showProxy: boolean; showColliders: boolean; simulate: boolean; reset?: boolean }
   | { type: 'SetPreviewModel'; ownerId: string; modelPath: string | null; rootBone: string }
   | { type: 'SetAnimationPreview'; ownerId: string; clip: AnimationPreviewClipDoc | null }
   | { type: 'SetPreviewActors'; ownerId: string; actors: PreviewActorClipDoc[]; timeSec: number }
@@ -170,6 +172,7 @@ export type RuntimeCommand =
  * Low-frequency structured events emitted by the Rust runtime back to the React Editor Shell.
  */
 export type RuntimeEvent =
+  | { type: 'ClothDiagnostics'; requestId: number; instances: Array<Record<string, unknown>> }
   | { type: 'Ready'; backend: string; adapterName: string }
   | { type: 'SceneLoaded'; sessionId: string; entityCount: number }
   | { type: 'PlayStateChanged'; sessionId: string; playState: PlayState }

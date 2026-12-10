@@ -51,7 +51,8 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
   - **底部状态栏（26px）**：左侧 `Content Drawer` 入口（快捷键 `Cmd/Ctrl + Space`），右侧极简操作提示。
 - **编辑器注册表（`src/ui/editors/AssetEditorRegistry.ts`）**：
   - 定义统一组件契约 `AssetEditorProps`（`src/ui/editors/types.ts`，支持带行号/实体 ID 的 `navRequest` 跳转），通过 `registerAssetEditor({ kind, title, badge, component })` 按资产类型分发独立 Docking 编辑器视图。
-  - 当前已注册 `scene -> SceneEditorView`、`prefab -> PrefabEditorView`、`script -> ScriptEditorView`、`model -> ModelEditorView`、`animation -> AnimEditorView` 以及全部 Motion Matching / AnimBlueprint 专属编辑器；启动默认打开 `assets/scenes/Playground.dscene.json`。
+  - 当前已注册 `scene -> SceneEditorView`、`prefab -> PrefabEditorView`、`script -> ScriptEditorView`、`model -> ModelEditorView`、`animation -> AnimEditorView`、`cloth / physics -> ClothAssetEditorView` 以及全部 Motion Matching / AnimBlueprint 专属编辑器；启动默认打开 `assets/scenes/Playground.dscene.json`。
+  - 布料与身体碰撞资产使用 `.dcloth.json` / `.dphysics.json` 独立卡片，可从模型编辑器创建并绑定；专属编辑器提供代理权重画布、骨骼球体/胶囊编辑和动作预览。格式、生命周期及操作见 [角色布料](./character-cloth.md)。
 
 ### 影响范围
 - `src/App.tsx`

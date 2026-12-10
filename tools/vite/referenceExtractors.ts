@@ -16,7 +16,7 @@ export function assetPath(value: unknown): string | undefined {
   return path;
 }
 export const isSource = (p: string) =>
-  /(?:\.(?:dscene|dprefab|dmm|dnorm|dchooser|dabp|dvfx)\.json|\.danim|(?<!\.d)\.ts)$/i.test(p);
+  /(?:\.(?:dscene|dprefab|dmm|dnorm|dchooser|dabp|dvfx|dmesh|dcloth|dphysics)\.json|\.danim|(?<!\.d)\.ts)$/i.test(p);
 const esc = (s: string) => s.replaceAll('~', '~0').replaceAll('/', '~1');
 
 // Never decode or copy the binary animation tracks to inspect editor metadata.
@@ -225,6 +225,11 @@ export async function extractReferences(
       for (const [id, o] of Object.entries(e.overrides?.children ?? {}))
         await patch(o.components ?? {}, `${at}/overrides/children/${esc(id)}/components`, id);
     }
+  } else if (suffix.endsWith('.dmesh.json')) {
+    add(doc.clothAsset, '/clothAsset', 'cloth');
+  } else if (suffix.endsWith('.dcloth.json') || suffix.endsWith('.dphysics.json')) {
+    add(doc.modelPath, '/modelPath', 'model');
+    if (suffix.endsWith('.dcloth.json')) add(doc.physicsAsset, '/physicsAsset', 'physics');
   } else if (suffix.endsWith('.danim')) {
     add(doc.editor?.previewModelPath, '/editor/previewModelPath', 'preview');
     for (const key of ['notifies', 'notifyStates'])

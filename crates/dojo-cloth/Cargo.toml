@@ -1,0 +1,12 @@
+[package]
+name = "dojo-cloth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+[dev-dependencies]
+serde_json.workspace = true
+dojo-anim.workspace = true

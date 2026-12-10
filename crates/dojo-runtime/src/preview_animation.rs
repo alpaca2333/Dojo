@@ -482,8 +482,10 @@ impl SkeletalPreview {
         commands: &mut Commands,
         server: &AssetServer,
         clip: Option<AnimationPreviewClipDoc>,
-    ) -> f32 {
-        if self.animation.as_ref().map(|anim| &anim.doc) != clip.as_ref() {
+    ) -> (f32, bool) {
+        let changed = self.animation.as_ref().map(|anim| &anim.doc) != clip.as_ref();
+        let mut pose_changed = false;
+        if changed {
             let old_settings = self.animation.as_ref().map(|anim| {
                 (
                     &anim.doc.clip_path,
@@ -498,7 +500,8 @@ impl SkeletalPreview {
                     anim.root_motion_axes,
                 )
             });
-            if old_settings != new_settings {
+            pose_changed = old_settings != new_settings;
+            if pose_changed {
                 if let Some(slot) = self.slots.first_mut() {
                     slot.pose_time = None;
                     slot.placement_time = None;
@@ -529,7 +532,7 @@ impl SkeletalPreview {
                 root_trajectory: prev_trajectory,
             });
         }
-        duration(&self.actors)
+        (duration(&self.actors), pose_changed)
     }
 
     pub(crate) fn set_actors(
@@ -1067,17 +1070,25 @@ pub(crate) fn step_skeletal_preview(
             );
         }
     }
+    if ready && !preview.ready {
+        // A requested clip/rig can arrive asynchronously. Mark the frame that actually applies
+        // its first pose too, rather than resetting secondary simulation only while it loads.
+        session.timeline_revision = session.timeline_revision.wrapping_add(1);
+    }
     preview.ready = ready;
     let target_slots = preview
         .actors
         .len()
         .min(existing_slots + NEW_RIGS_PER_FRAME);
     for _ in existing_slots..target_slots {
-        preview.slots.push(ActorSlot::spawn(
-            &mut commands,
-            preview.parent,
-            &preview.model,
-        ));
+        let slot = ActorSlot::spawn(&mut commands, preview.parent, &preview.model);
+        if let Some(path) = &preview.model_path {
+            commands.entity(slot.root).insert((
+                ModelMeshMeta { asset_path: path.clone(), cast_shadow: true, receive_shadow: true },
+                RenderLayers::layer(LAYER_PREVIEW_WORLD),
+            ));
+        }
+        preview.slots.push(slot);
     }
 }
 
@@ -1209,6 +1220,7 @@ mod tests {
                 asset_path: owner.clone(),
                 mode: PreviewAssetMode::MotionDb,
                 time_sec: 0.0,
+                timeline_revision: 0,
                 duration_sec: dur,
                 slot_index: 0,
                 vfx_player: None,
@@ -1224,6 +1236,11 @@ mod tests {
             app.update();
         }
         let world = app.world_mut();
+        assert_eq!(
+            world.resource::<AssetPreviewWorld>().sessions[&owner].timeline_revision,
+            1,
+            "first applied pose marks one discontinuity"
+        );
         let preview = world.resource::<AssetPreviewWorld>().sessions[&owner]
             .skeletal_preview
             .as_ref()
@@ -1268,6 +1285,17 @@ mod tests {
         assert_eq!(
             world.resource::<TelemetryBuffer>().slots[TELEMETRY_ACTIVE_CLIP_DURATION],
             0.5
+        );
+        assert_eq!(
+            world.resource::<AssetPreviewWorld>().sessions[&owner].timeline_revision,
+            1,
+            "normal cursor evaluation does not mark a discontinuity"
+        );
+        let mut state = app.world_mut().resource_mut::<AssetPreviewWorld>();
+        state.seek(&owner, 0.4).unwrap();
+        assert_eq!(
+            state.sessions[&owner].timeline_revision, 2,
+            "an explicit same-time seek still marks a discontinuity"
         );
     }
 

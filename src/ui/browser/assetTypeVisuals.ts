@@ -20,6 +20,8 @@ export const assetTypeVisuals = {
   motion_chooser: visual(IconCompass, 'ue-chooser', 'CHOOSER', 'Motion Chooser', '.dchooser.json'),
   anim_blueprint: visual(IconBlueprint, 'ue-abp', 'ABP', 'Anim Blueprint', '.dabp.json'),
   vfx: visual(IconSparkles, 'ue-vfx', 'VFX', 'VFX System', '.dvfx.json'),
+  cloth: visual(IconSchema, 'ue-schema', 'CLOTH', 'Character Cloth', '.dcloth.json'),
+  physics: visual(IconActivity, 'ue-norm', 'PHYS', 'Physics Asset', '.dphysics.json'),
 } satisfies Record<AssetKind, ReturnType<typeof visual>>;
 
 const unknown = visual(IconFile, 'ue-file', 'FILE', 'File');

@@ -77,6 +77,8 @@ pub struct DojoModelMeta {
     pub sockets: Vec<ModelSocketDef>,
     #[serde(default)]
     pub lfp_style_override: Option<LfpStyleSettingsDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloth_asset: Option<String>,
 }
 
 fn default_meta_version() -> u32 {

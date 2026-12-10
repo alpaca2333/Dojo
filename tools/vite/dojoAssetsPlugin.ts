@@ -26,7 +26,9 @@ export interface ScannedAssetEntry {
     | 'normalization_set'
     | 'motion_chooser'
     | 'anim_blueprint'
-    | 'vfx';
+    | 'vfx'
+    | 'cloth'
+    | 'physics';
   size: number;
   mtimeMs: number;
   metaPath?: string;
@@ -192,6 +194,12 @@ function scanAssetsDirectory(rootDir: string): AssetListResponse {
         } else if (lower.endsWith('.dabp.json')) {
           kind = 'anim_blueprint';
           ext = '.dabp.json';
+        } else if (lower.endsWith('.dcloth.json')) {
+          kind = 'cloth';
+          ext = '.dcloth.json';
+        } else if (lower.endsWith('.dphysics.json')) {
+          kind = 'physics';
+          ext = '.dphysics.json';
         } else if (lower.endsWith('.dvfx.json')) {
           kind = 'vfx';
           ext = '.dvfx.json';

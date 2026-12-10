@@ -1,11 +1,12 @@
 use bevy::{
-    camera::{visibility::RenderLayers, Hdr},
+    camera::{visibility::RenderLayers, CameraOutputMode, Hdr, MsaaWriteback},
     core_pipeline::prepass::DepthPrepass,
     input::mouse::{MouseMotion, MouseWheel},
+    light::cluster::ClusterConfig,
     pbr::{DistanceFog, FogFalloff, ScreenSpaceTransmission},
     post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
-    render::view::Tonemapping,
+    render::{render_resource::BlendState, view::Tonemapping},
     transform::TransformSystems,
 };
 use dojo_schema::{parse_hex_color_srgb, SkyPreset, WorldSettingsDoc};
@@ -227,6 +228,49 @@ pub fn spawn_dojo_camera_with_projection(
             DepthPrepass,
             transform,
             orbit,
+            layers,
+        ))
+        .id()
+}
+
+/// Spawns an always-on-top overlay camera that composites unlit handle/debug geometry over the
+/// camera rendering the same target at `order - 1`.
+///
+/// The overlay gets its own depth buffer, so its content is never occluded by world meshes, which
+/// is what a depth-tested debug line on a shared camera can never guarantee. Keep the overlay
+/// transform/projection in sync with its source camera every frame (see
+/// `dojo_runtime::reconcile_active_viewport_cameras`), and keep it inactive while the viewport is
+/// not showing.
+pub fn spawn_dojo_overlay_camera(
+    commands: &mut Commands,
+    transform: Transform,
+    projection: PerspectiveProjection,
+    layers: RenderLayers,
+    order: isize,
+    is_active: bool,
+) -> Entity {
+    commands
+        .spawn((
+            Camera3d::default(),
+            Camera {
+                order,
+                is_active,
+                // Composite over the already tone-mapped world output; don't run the world
+                // camera's ACES curve over the handles or its previous camera output again.
+                clear_color: ClearColorConfig::Custom(Color::NONE),
+                msaa_writeback: MsaaWriteback::Off,
+                output_mode: CameraOutputMode::Write {
+                    blend_state: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    clear_color: ClearColorConfig::None,
+                },
+                ..default()
+            },
+            Tonemapping::None,
+            // Minimize clustering for the unlit overlay. In Bevy 0.20 the GPU cluster pass
+            // allocates a texture even for `None` (zero dimensions).
+            ClusterConfig::Single,
+            Projection::Perspective(projection),
+            transform,
             layers,
         ))
         .id()

@@ -5,6 +5,10 @@ import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 
 const originalFetch = globalThis.fetch;
+const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+const originalSecureContext = Object.getOwnPropertyDescriptor(globalThis, 'isSecureContext');
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu: { requestAdapter: async () => ({}) } } });
+Object.defineProperty(globalThis, 'isSecureContext', { configurable: true, value: true });
 const state = { reporter: undefined, startError: undefined };
 globalThis.__dojoWasmConsoleTest = state;
 const vite = await createServer({
@@ -61,7 +65,7 @@ try {
   });
   assert.deepEqual(progress, ['download', 'compile', 'renderer']);
   assert.deepEqual(dojoConsole.getEntries().map((entry) => entry.message), [
-    'Loading WASM…', 'Compiling WASM…', 'Starting WebGPU…',
+    'Checking WebGPU support…', 'Loading WASM…', 'Compiling WASM…', 'Starting WebGPU…',
     'Mounted Rust/Bevy WebGPU WASM kernel vtest; waiting for first frame',
   ]);
   assert.ok(dojoConsole.getEntries().every((entry) => entry.category === 'wasm' && entry.level === 'info'));
@@ -79,7 +83,7 @@ try {
   // Callers without a progress UI still get all loading phases in Console.
   dojoConsole.clear();
   await makeHost().mount(element);
-  assert.equal(dojoConsole.getEntries().length, 4);
+  assert.equal(dojoConsole.getEntries().length, 5);
 
   // A failed fetch produces an Error entry with the original stack and no success.
   dojoConsole.clear();
@@ -90,7 +94,7 @@ try {
   assert.equal(failed.level, 'error');
   assert.match(failed.message, /HTTP 503/);
   assert.match(failed.stack, /WASM download failed/);
-  assert.equal(dojoConsole.getEntries().length, 2);
+  assert.equal(dojoConsole.getEntries().length, 3);
 
   // winit's intentional exception remains a successful mount, real failures don't.
   globalThis.fetch = async () => mockDownload();
@@ -104,9 +108,34 @@ try {
   assert.equal(dojoConsole.getErrorCount(), 1);
   assert.match(dojoConsole.getEntries().at(-1).stack, /WebGPU unavailable/);
 
-  console.log('PASS: WASM loading phases, category, bounded renderer errors and startup failures.');
+  // Unsupported iPad/browser configurations must fail visibly before downloading WASM.
+  dojoConsole.clear();
+  navigator.gpu = undefined;
+  globalThis.fetch = async () => { assert.fail('Unsupported browser must not download WASM'); };
+  await assert.rejects(makeHost().mount(element), /WebGPU is not available/);
+  assert.equal(dojoConsole.getErrorCount(), 1);
+  assert.match(dojoConsole.getEntries().at(-1).message, /WebGPU is not available/);
+
+  const { checkWebGpuSupport } = await vite.ssrLoadModule('/src/engine/runtime/WebGpuSupport.ts');
+  await assert.rejects(checkWebGpuSupport(false, undefined), /secure context/);
+  await assert.rejects(checkWebGpuSupport(true, { requestAdapter: async () => null }), /no usable GPU adapter/);
+  await assert.rejects(checkWebGpuSupport(true, { requestAdapter() { throw new Error('adapter denied'); } }), /adapter denied/);
+  await assert.rejects(checkWebGpuSupport(true, { requestAdapter: () => new Promise(() => {}) }, 10), /timed out/);
+  let adapterRequests = 0;
+  await checkWebGpuSupport(true, { requestAdapter: async (options) => {
+    assert.deepEqual(options, { powerPreference: 'high-performance' });
+    adapterRequests++;
+    return { requestDevice() { assert.fail('Preflight must not create a GPUDevice'); } };
+  } });
+  assert.equal(adapterRequests, 1);
+
+  console.log('PASS: WASM loading phases, bounded errors; WebGPU unavailable/null/rejected/timed-out/successful adapter preflight.');
 } finally {
   await vite.close();
   globalThis.fetch = originalFetch;
+  if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+  else delete globalThis.navigator;
+  if (originalSecureContext) Object.defineProperty(globalThis, 'isSecureContext', originalSecureContext);
+  else delete globalThis.isSecureContext;
   delete globalThis.__dojoWasmConsoleTest;
 }

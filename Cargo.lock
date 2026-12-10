@@ -2502,6 +2502,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dojo-anim",
+ "dojo-cloth",
  "dojo-physics",
  "dojo-schema",
  "dojo-script-abi",
@@ -2509,6 +2510,16 @@ dependencies = [
  "dojo-vfs",
  "dojo-vfx-sim",
  "glam",
+ "serde_json",
+]
+
+[[package]]
+name = "dojo-cloth"
+version = "0.1.0"
+dependencies = [
+ "dojo-anim",
+ "glam",
+ "serde",
  "serde_json",
 ]
 
@@ -2553,6 +2564,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "dojo-anim",
+ "dojo-cloth",
  "dojo-physics",
  "dojo-render",
  "dojo-schema",

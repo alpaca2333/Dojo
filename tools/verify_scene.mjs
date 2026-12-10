@@ -568,6 +568,13 @@ async function main() {
     await vite.close();
   }
 
+  // Cloth uses the real shipped skin/animation fixtures and fresh per-instance solver state.
+  const cloth = spawnSync(process.execPath, ['tools/verify_cloth.mjs'], {
+    cwd: PROJECT_ROOT, stdio: 'inherit', env: withCargoPath(process.env),
+  });
+  if (cloth.error) throw cloth.error;
+  assert.equal(cloth.status, 0, 'Cloth asset and deterministic simulation verification failed');
+
   // --- 4. Native Single-Kernel Headless Verification ---
   runNativeDojoCliVerify();
 

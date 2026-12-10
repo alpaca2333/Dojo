@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "crates/dojo-cloth",
   "crates/dojo-schema",
   "crates/dojo-anim",
   "crates/dojo-physics",
@@ -16,6 +17,7 @@ members = [
   "crates/dojo-cli",
 ]
 default-members = [
+  "crates/dojo-cloth",
   "crates/dojo-schema",
   "crates/dojo-anim",
   "crates/dojo-physics",
@@ -82,6 +84,7 @@ console_error_panic_hook = "0.1"
 dojo-schema = { path = "crates/dojo-schema" }
 dojo-anim = { path = "crates/dojo-anim" }
 dojo-physics = { path = "crates/dojo-physics" }
+dojo-cloth = { path = "crates/dojo-cloth" }
 dojo-vfx-sim = { path = "crates/dojo-vfx-sim" }
 dojo-script-abi = { path = "crates/dojo-script-abi" }
 dojo-script-qjs = { path = "crates/dojo-script-qjs" }

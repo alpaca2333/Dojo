@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "name": "SchoolGirl Body",
+  "modelPath": "models/SchoolGirl/SK_BP_LFPCharacter_LianQiShi_Merged.glb",
+  "colliders": [
+    {
+      "id": "thigh_l",
+      "bone": "thigh_l",
+      "shape": "capsule",
+      "start": [
+        0.04,
+        0.04,
+        0
+      ],
+      "end": [
+        -0.3647357,
+        0.0546318,
+        0.0295686
+      ],
+      "radius": 0.12,
+      "enabled": true
+    },
+    {
+      "id": "calf_l",
+      "bone": "calf_l",
+      "shape": "capsule",
+      "start": [
+        -0.0398835,
+        0.0055865,
+        0.00168
+      ],
+      "end": [
+        -0.3429985,
+        0.0480443,
+        0.0144481
+      ],
+      "radius": 0.043,
+      "enabled": true
+    },
+    {
+      "id": "thigh_r",
+      "bone": "thigh_r",
+      "shape": "capsule",
+      "start": [
+        0.02,
+        -0.03,
+        -0.01
+      ],
+      "end": [
+        0.3594128,
+        -0.0761207,
+        -0.0388152
+      ],
+      "radius": 0.12,
+      "enabled": true
+    },
+    {
+      "id": "calf_r",
+      "bone": "calf_r",
+      "shape": "capsule",
+      "start": [
+        0.040075,
+        -0.0048285,
+        -0.0018739
+      ],
+      "end": [
+        0.344645,
+        -0.0415255,
+        -0.0161156
+      ],
+      "radius": 0.043,
+      "enabled": true
+    },
+    {
+      "id": "pelvis",
+      "bone": "pelvis",
+      "shape": "capsule",
+      "start": [
+        -0.05,
+        0.05,
+        0
+      ],
+      "end": [
+        -0.04,
+        -0.045,
+        0.0020039
+      ],
+      "radius": 0.13,
+      "enabled": true
+    },
+    {
+      "id": "torso",
+      "bone": "spine_02",
+      "shape": "capsule",
+      "start": [
+        -0.0731632,
+        1e-7,
+        -0.0146071
+      ],
+      "end": [
+        0.1557539,
+        2e-7,
+        0.0076852
+      ],
+      "radius": 0.001,
+      "enabled": true
+    },
+    {
+      "id": "head",
+      "bone": "head",
+      "shape": "sphere",
+      "start": [
+        0.0096613,
+        1e-7,
+        -0.008312
+      ],
+      "end": [
+        0.0096613,
+        1e-7,
+        -0.008312
+      ],
+      "radius": 0.095,
+      "enabled": true
+    }
+  ]
+}

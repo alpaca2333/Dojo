@@ -235,7 +235,7 @@
     }
   ],
   "worldSettings": {
-    "gravity": -18,
+    "gravity": [0, -18, 0],
     "ambientColor": "#b8c7dc",
     "ambientIntensity": 0.55,
     "backgroundColor": "#1c2432",

@@ -1,6 +1,7 @@
 import { dojoConsole } from '../ConsoleStore';
 import { dojoCommandHub, SceneCommand } from '../commands/CommandBus';
 import type { DojoEngine } from '../DojoEngine';
+import { getSharedNativeWasmHost } from '../runtime/NativeWasmRuntimeBridge';
 
 interface RpcRequestMessage {
   id: string;
@@ -21,14 +22,15 @@ export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
     return () => {};
   }
 
-  const es = new EventSource('/__dojo_mcp/client-stream');
+  const bridgeBase = `${import.meta.env.BASE_URL}__dojo_mcp`;
+  const es = new EventSource(`${bridgeBase}/client-stream`);
 
   const sendResult = async (
     id: string,
     payload: { ok: boolean; result?: unknown; error?: string },
   ) => {
     try {
-      await fetch('/__dojo_mcp/client-result', {
+      await fetch(`${bridgeBase}/client-result`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, ...payload }),
@@ -44,6 +46,27 @@ export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
       let result: unknown;
 
       switch (msg.method) {
+        case 'get_runtime_diagnostics': {
+          const canvas = engine.getCanvasElement();
+          const runtime = getSharedNativeWasmHost();
+          const rect = canvas?.getBoundingClientRect();
+          result = {
+            pageUrl: `${location.origin}${location.pathname}`,
+            userAgent: navigator.userAgent,
+            maxTouchPoints: navigator.maxTouchPoints,
+            workspaceMode: engine.getSnapshot().workspaceMode,
+            visibility: document.visibilityState,
+            focused: document.hasFocus(),
+            secureContext: window.isSecureContext,
+            webgpuAvailable: 'gpu' in navigator && !!navigator.gpu,
+            frameTimeMs: engine.getSnapshot().frameTimeMs,
+            telemetry: runtime ? Array.from(runtime.readTelemetry()) : null,
+            canvas: canvas && rect ? { connected: canvas.isConnected, width: canvas.width, height: canvas.height,
+              clientWidth: rect.width, clientHeight: rect.height,
+              display: getComputedStyle(canvas).display, visibility: getComputedStyle(canvas).visibility } : null,
+          };
+          break;
+        }
         case 'get_scene_graph': {
           const target = dojoCommandHub.getActiveTarget();
           const session = engine.getActiveSceneSession();

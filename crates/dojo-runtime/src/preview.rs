@@ -7,8 +7,9 @@ use bevy::{camera::visibility::RenderLayers, pbr::ExtendedMaterial, prelude::*};
 use dojo_anim::MotionMatchingAssetCache;
 use dojo_render::{
     camera::spawn_dojo_camera_with_projection, create_metric_grid_texture,
-    lfp_style::LfpStyleUniform, srgb_to_aces_pre_exposed_color, DojoOrbitCamera, LfpStyleExtension,
-    LfpStyleGlobalSettings, LfpStyleMaterial, ModelAssetCache, ModelMeshMeta,
+    lfp_style::LfpStyleUniform, spawn_dojo_overlay_camera, srgb_to_aces_pre_exposed_color,
+    DojoOrbitCamera, LfpStyleExtension, LfpStyleGlobalSettings, LfpStyleMaterial, ModelAssetCache,
+    ModelMeshMeta,
 };
 use dojo_schema::{AnimationPreviewClipDoc, PreviewActorClipDoc};
 use dojo_vfx_sim::VfxDocument;
@@ -329,18 +330,24 @@ pub struct PreviewSessionState {
     pub asset_path: String,
     pub mode: PreviewAssetMode,
     pub time_sec: f32,
+    /// Explicit seek/configuration discontinuities only; normal playback and looping never bump this.
+    pub timeline_revision: u64,
     pub duration_sec: f32,
     pub slot_index: usize,
     pub vfx_player: Option<SceneVfxPlayerEntry>,
     pub(crate) skeletal_preview: Option<SkeletalPreview>,
 }
 
-/// Isolated Asset Preview World (Layer 2 + Layer 5) with Studio Floor Grid, 3-point lighting,
-/// real 3D `VfxUberMaterial` rendering, and owner-scoped actor rigs for PSDB comparison.
+/// Isolated Asset Preview World (Layer 2 world + Layer 5 always-on-top overlay) with Studio Floor
+/// Grid, 3-point lighting, real 3D `VfxUberMaterial` rendering, and owner-scoped actor rigs for PSDB
+/// comparison.
 #[derive(Resource)]
 pub struct AssetPreviewWorld {
     pub root_entity: Option<Entity>,
     pub camera_entity: Option<Entity>,
+    /// Paired overlay camera: renders Layer 5 debug geometry (body colliders, skeleton, hitboxes)
+    /// with its own depth buffer so it stays visible inside the previewed mesh.
+    pub overlay_camera_entity: Option<Entity>,
     pub sessions: HashMap<String, PreviewSessionState>,
     pub pool: Vec<PreviewActorSlot>,
     pub active_owner_id: Option<String>,
@@ -354,6 +361,7 @@ impl Default for AssetPreviewWorld {
         Self {
             root_entity: None,
             camera_entity: None,
+            overlay_camera_entity: None,
             sessions: HashMap::new(),
             pool: Vec::with_capacity(PREVIEW_SESSION_CAPACITY),
             active_owner_id: None,
@@ -488,7 +496,9 @@ impl AssetPreviewWorld {
         if self.root_entity.is_some() {
             return;
         }
-        let cam_layers = RenderLayers::from_layers(&[LAYER_PREVIEW_WORLD, LAYER_PREVIEW_OVERLAY]);
+        // The studio camera renders only the depth-tested world; LAYER_PREVIEW_OVERLAY is
+        // composited by the paired always-on-top overlay camera below.
+        let cam_layers = RenderLayers::layer(LAYER_PREVIEW_WORLD);
         let preview_layer = RenderLayers::layer(LAYER_PREVIEW_WORLD);
         let lfp_uniform = lfp_global.build_uniform();
 
@@ -579,22 +589,32 @@ impl AssetPreviewWorld {
         orbit.accept_native_input = accept_native_input;
 
         // Match the legacy studio's framing and dark anime backdrop, not the world camera.
+        let projection = PerspectiveProjection {
+            fov: PREVIEW_FOV,
+            near: PREVIEW_NEAR,
+            far: PREVIEW_FAR,
+            ..default()
+        };
         let cam = spawn_dojo_camera_with_projection(
             commands,
-            orbit,
+            orbit.clone(),
             cam_layers,
             srgb_to_aces_pre_exposed_color([0.075, 0.086, 0.125]),
             initially_active,
-            PerspectiveProjection {
-                fov: PREVIEW_FOV,
-                near: PREVIEW_NEAR,
-                far: PREVIEW_FAR,
-                ..default()
-            },
+            projection.clone(),
+        );
+        let overlay_cam = spawn_dojo_overlay_camera(
+            commands,
+            orbit.compute_transform(),
+            projection,
+            RenderLayers::layer(LAYER_PREVIEW_OVERLAY),
+            1,
+            initially_active,
         );
 
         self.root_entity = Some(root);
         self.camera_entity = Some(cam);
+        self.overlay_camera_entity = Some(overlay_cam);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -761,6 +781,7 @@ impl AssetPreviewWorld {
                 asset_path,
                 mode,
                 time_sec: 0.0,
+                timeline_revision: 0,
                 duration_sec,
                 slot_index,
                 vfx_player,
@@ -825,6 +846,7 @@ impl AssetPreviewWorld {
     /// Advances VFX `seek(time_sec)` or animation scrub time and returns `(time_sec, duration_sec)`.
     pub fn seek(&mut self, owner_id: &str, time_sec: f32) -> Option<(f32, f32)> {
         let sess = self.sessions.get_mut(owner_id)?;
+        sess.timeline_revision = sess.timeline_revision.wrapping_add(1);
         sess.time_sec = if sess.skeletal_preview.is_some() {
             time_sec.clamp(0.0, sess.duration_sec)
         } else {
@@ -878,6 +900,7 @@ impl AssetPreviewWorld {
             root_bone,
         ));
         sess.time_sec = 0.0;
+        sess.timeline_revision = sess.timeline_revision.wrapping_add(1);
         sess.duration_sec = 0.001;
     }
 
@@ -898,7 +921,11 @@ impl AssetPreviewWorld {
         let Some(preview) = &mut sess.skeletal_preview else {
             return;
         };
-        sess.duration_sec = preview.set_animation(commands, asset_server, clip);
+        let (duration, changed) = preview.set_animation(commands, asset_server, clip);
+        sess.duration_sec = duration;
+        if changed {
+            sess.timeline_revision = sess.timeline_revision.wrapping_add(1);
+        }
         sess.time_sec = sess.time_sec.min(sess.duration_sec);
     }
 
@@ -917,6 +944,7 @@ impl AssetPreviewWorld {
             return;
         };
         sess.duration_sec = preview.set_actors(commands, asset_server, actors);
+        sess.timeline_revision = sess.timeline_revision.wrapping_add(1);
         sess.time_sec = time_sec.clamp(0.0, sess.duration_sec);
     }
 }

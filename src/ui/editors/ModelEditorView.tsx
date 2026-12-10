@@ -82,6 +82,12 @@ export function ModelEditorView({
     [animEntries],
   );
 
+  const clothOptions = useMemo<PickerOption[]>(
+    () => catalog.entries.filter(e => e.kind === 'cloth').map(e => ({ value: e.path, label: e.name })),
+    [catalog.entries],
+  );
+  const assetsByPath = useMemo(() => new Map(catalog.entries.map(e => [e.path, e])), [catalog.entries]);
+
   const boneTreeItems = useMemo(() => {
     const depthMap = new Map<number, number>();
     const q = boneFilter.trim().toLowerCase();
@@ -110,6 +116,25 @@ export function ModelEditorView({
     },
     [asset.path, engine, onDirtyChange],
   );
+
+  const createClothSetup = useCallback(async () => {
+    const base = asset.path.replace(/\.(glb|gltf)$/i, '');
+    const clothPath = `${base}.dcloth.json`, physicsPath = `${base}.dphysics.json`;
+    try {
+      for (const [path, document] of [
+        [physicsPath, { version: 1, name: `${asset.name} Body`, modelPath: asset.path, colliders: [] }],
+        [clothPath, { version: 1, name: `${asset.name} Cloth`, modelPath: asset.path, physicsAsset: physicsPath, surfaces: [] }],
+      ] as const) {
+        const existing = await dojoAssetManager.readFileText(path);
+        if (existing) {
+          if (JSON.parse(existing).modelPath !== asset.path) throw Error(`Asset already belongs to another model: ${path}`);
+        } else await dojoAssetManager.writeFileJson(path, document);
+      }
+      updateMeta(prev => ({ ...prev, clothAsset: clothPath }));
+      await onCatalogRefresh();
+      onToast('Cloth setup created. Save this model to persist its attachment.', 'success');
+    } catch (error) { onToast(error instanceof Error ? error.message : String(error), 'error'); }
+  }, [asset.path, asset.name, updateMeta, onCatalogRefresh, onToast]);
 
   const handleSave = useCallback(async () => {
     if (!meta || saving) return;
@@ -430,6 +455,15 @@ export function ModelEditorView({
           <PropertyRow label="Materials" readonly>
             <TelemetryValue value={snap.materialNames.length} />
           </PropertyRow>
+        </PropertyCategory>
+
+        <PropertyCategory title="Cloth & Body Collision">
+          <PropertyRow label="Cloth Asset" description="Shared proxy simulation for cloth and hair; save the model to attach it in PIE and native builds.">
+            <ObjectPicker value={meta.clothAsset ?? ''} options={clothOptions}
+              onChange={clothAsset => updateMeta(prev => ({ ...prev, clothAsset: clothAsset || undefined }))}
+              onLocate={() => { const entry = assetsByPath.get(meta.clothAsset ?? ''); if (entry) onOpenAsset(entry); }} />
+          </PropertyRow>
+          <button className="dojo-btn compact" onClick={() => void createClothSetup()}>Create Cloth Setup</button>
         </PropertyCategory>
 
         <PropertyCategory title="Rig & Foot IK">
@@ -806,6 +840,7 @@ export function ModelEditorView({
     handleDeleteSocket,
     updateMeta,
     updateSelectedSocket,
+    clothOptions, assetsByPath, onOpenAsset, createClothSetup,
   ]);
 
   const panels = useMemo<DockPanelDef[]>(

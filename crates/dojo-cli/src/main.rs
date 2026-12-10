@@ -2,6 +2,9 @@
 //!  - `dojo-cli verify [--assets <dir>]` : Headless native determinism + real TS script QuickJS E2E
 //!  - `dojo-cli pack --entry <scene> --out <dir> [--assets <dir>] [--name <AppName>]` : Standalone native game bundler
 
+#[cfg(test)]
+mod cloth_tests;
+
 use anyhow::{bail, Context, Result};
 use dojo_anim::{
     build_normalized_pose_search_indices, collect_chooser_database_paths,
@@ -89,8 +92,12 @@ fn collect_dependency_closure(
                         let cm = normalize_rel_path(m);
                         if !cm.is_empty() && assets_dir.join(&cm).is_file() {
                             asset_files.insert(cm.clone());
-                            let meta = cm.replace(".glb", ".dmesh.json");
+                            let meta = format!(
+                                "{}.dmesh.json",
+                                cm.rsplit_once('.').map_or(cm.as_str(), |(base, _)| base)
+                            );
                             if assets_dir.join(&meta).is_file() {
+                                collect_cloth_asset_closure(assets_dir, &cm, &meta, &mut asset_files)?;
                                 asset_files.insert(meta);
                             }
                         }
@@ -147,6 +154,40 @@ fn collect_dependency_closure(
     }
 
     Ok((asset_files, script_files))
+}
+
+/// Cloth dependencies are required, not silently dropped from a native package.
+fn collect_cloth_asset_closure(
+    assets_dir: &Path,
+    model: &str,
+    meta: &str,
+    out: &mut BTreeSet<String>,
+) -> Result<()> {
+    let doc: dojo_schema::DojoModelMeta =
+        serde_json::from_slice(&std::fs::read(assets_dir.join(meta))?)?;
+    let Some(path) = doc.cloth_asset.filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        !path.contains(['\\', ':'])
+            && path.split('/').all(|p| !p.is_empty() && p != ".." && p != "."),
+        "Invalid cloth path: {path}"
+    );
+    let cloth: dojo_cloth::ClothDocument =
+        serde_json::from_slice(&std::fs::read(assets_dir.join(&path))?)?;
+    cloth.validate().map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(cloth.model_path == model, "Cloth model mismatch: {path}");
+    let physics: dojo_cloth::PhysicsAsset =
+        serde_json::from_slice(&std::fs::read(assets_dir.join(&cloth.physics_asset))?)?;
+    physics.validate().map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        physics.model_path == model,
+        "Physics model mismatch: {}",
+        cloth.physics_asset
+    );
+    out.insert(path);
+    out.insert(cloth.physics_asset);
+    Ok(())
 }
 
 /// Recursively collects a Motion Matching source's full dependency closure:

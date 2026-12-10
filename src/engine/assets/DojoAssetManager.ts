@@ -79,7 +79,9 @@ export type AssetKind =
   | 'normalization_set'
   | 'motion_chooser'
   | 'anim_blueprint'
-  | 'vfx';
+  | 'vfx'
+  | 'cloth'
+  | 'physics';
 
 export interface ScriptDiagnostic {
   line: number;

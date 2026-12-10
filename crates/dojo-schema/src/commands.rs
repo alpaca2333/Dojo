@@ -253,6 +253,19 @@ pub enum RuntimeCommand {
         asset_path: String,
     },
     #[serde(rename_all = "camelCase")]
+    GetClothDiagnostics { request_id: u32 },
+    #[serde(rename_all = "camelCase")]
+    ConfigureClothPreview {
+        owner_id: String,
+        cloth: Option<serde_json::Value>,
+        physics: Option<serde_json::Value>,
+        show_proxy: bool,
+        show_colliders: bool,
+        simulate: bool,
+        #[serde(default)]
+        reset: bool,
+    },
+    #[serde(rename_all = "camelCase")]
     ReleasePreview { owner_id: String },
     #[serde(rename_all = "camelCase")]
     SeekPreview { owner_id: String, time_sec: f32 },
@@ -302,6 +315,8 @@ pub struct PieScriptTrigger {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RuntimeEvent {
+    #[serde(rename_all = "camelCase")]
+    ClothDiagnostics { request_id: u32, instances: Vec<serde_json::Value> },
     #[serde(rename_all = "camelCase")]
     Ready {
         backend: String,

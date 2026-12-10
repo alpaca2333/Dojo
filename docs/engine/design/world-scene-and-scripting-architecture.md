@@ -71,6 +71,7 @@
 ### 取舍与原因
 - 相比在 `DojoEngine` 上维护易遗漏的手动 `resetAllPieState()` 清单，将所有可变运行态收敛到「Play 创建、Stop 销毁」的独立对象内，使新增任何运行态字段默认跟随 PIE 生命周期自动隔离。
 - 仅在只读缓存层保留昂贵的 Motion Matching 编译产物，在保证严格状态隔离的同时，维持二次及后续 PIE 的瞬时启动体验。
+- Rust 角色布料遵循相同边界：粒子、速度、骨骼实体绑定与输出网格属于单次模型实例 `ClothInstance`，随 PIE 实体树销毁；仅高模到代理的不可变拓扑绑定可跨实例缓存。详见 [角色布料运行时](./character-cloth.md#2-运行时与状态归属)。
 
 ### 自动化防回归门禁
 - `tools/verify_scene.mjs`（`npm run verify:scene`）内置「连续多轮 PIE 确定性回归测试」：`冷启动 Run #1 -> 含蹲伏/转向/改参数/空中中止的污染 Run #2 -> 干净 Run #3`，复用同一只读 `MotionMatchingAssetCache`，逐帧断言 Run #1 与 Run #3 的位置、朝向、速度、落地状态、Motion Matching 命中 Clip/PoseIdx/Cost 与 FootLock 状态完全一致。

@@ -4,6 +4,7 @@ import { SceneEditorView } from './SceneEditorView';
 import { PrefabEditorView } from './PrefabEditorView';
 import { ScriptEditorView } from './ScriptEditorView';
 import { ModelEditorView } from './ModelEditorView';
+import { ClothAssetEditorView } from './ClothAssetEditorView';
 import { AnimEditorView, animationEditorSnapshotsEqual } from './AnimEditorView';
 import { PoseSchemaEditorView } from './PoseSchemaEditorView';
 import { MotionDbEditorView } from './MotionDbEditorView';
@@ -25,6 +26,11 @@ export function getAssetEditor(kind: AssetKind): RegisteredAssetEditor | undefin
 export function listRegisteredAssetEditors(): RegisteredAssetEditor[] {
   return Array.from(editorRegistry.values());
 }
+
+registerAssetEditor({ kind: 'cloth', title: '布料编辑器', badge: 'CLOTH', component: ClothAssetEditorView,
+  snapshotEqual: (a,b) => a.bones === b.bones && a.highlightedBoneName === b.highlightedBoneName });
+registerAssetEditor({ kind: 'physics', title: 'Physics Asset 编辑器', badge: 'PHYS', component: ClothAssetEditorView,
+  snapshotEqual: (a,b) => a.bones === b.bones && a.highlightedBoneName === b.highlightedBoneName });
 
 // Built-in Asset Editors
 registerAssetEditor({
