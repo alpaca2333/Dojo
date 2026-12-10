@@ -112,6 +112,26 @@ pub struct AnimationPreviewClipDoc {
     pub root_motion_axes: [bool; 3], // XZ, Y, yaw
     pub hitboxes: Vec<PreviewHitboxDoc>,
     pub sockets: Vec<PreviewSocketDoc>,
+    #[serde(default)]
+    pub vfx_notifies: Vec<PreviewVfxNotifyDoc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewVfxNotifyDoc {
+    pub id: String,
+    pub is_state: bool,
+    pub start_sec: f32,
+    pub end_sec: f32,
+    pub vfx: String,
+    pub bone: Option<String>,
+    pub offset: Vec3Tuple,
+    pub rotation_deg: Vec3Tuple,
+    pub scale: f32,
+    #[serde(default = "default_true")]
+    pub attached: bool,
+    #[serde(default)]
+    pub destroy_at_end: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -15,8 +15,8 @@ use dojo_anim::{
 };
 use dojo_render::{DebugDrawBuffer, ModelAssetCache, ModelMeshMeta, PreviewDebugDrawBuffer};
 use dojo_schema::{
-    parse_hex_color_srgb, AnimationPreviewClipDoc, PreviewActorClipDoc, ViewportTargetKind,
-    TELEMETRY_ACTIVE_CLIP_DURATION, TELEMETRY_ACTIVE_CLIP_TIME,
+    parse_hex_color_srgb, AnimationPreviewClipDoc, PreviewActorClipDoc, PreviewVfxNotifyDoc,
+    ViewportTargetKind, TELEMETRY_ACTIVE_CLIP_DURATION, TELEMETRY_ACTIVE_CLIP_TIME,
 };
 use std::{
     collections::HashSet,
@@ -424,6 +424,36 @@ pub(crate) struct SkeletalPreview {
 impl SkeletalPreview {
     pub(crate) fn matches_model(&self, model_path: Option<&str>, root_bone: &str) -> bool {
         self.model_path.as_deref() == model_path && self.root_bone == root_bone
+    }
+
+    pub(crate) fn animation_vfx_notifies(&self) -> &[PreviewVfxNotifyDoc] {
+        self.animation
+            .as_ref()
+            .map(|a| a.doc.vfx_notifies.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub(crate) fn animation_looping(&self) -> bool {
+        self.animation.as_ref().is_some_and(|a| a.doc.looping)
+    }
+
+    pub(crate) fn active_placement_and_bone_pos(
+        &self,
+        bone_name: Option<&str>,
+    ) -> (Transform, Option<Vec3>) {
+        let Some(slot) = self.slots.first() else {
+            return (Transform::IDENTITY, None);
+        };
+        let bone_pos = bone_name.and_then(|bn| {
+            let rig = slot.rig.as_ref()?;
+            let bi = rig.skeleton.find_bone_index(bn)?;
+            if bi >= rig.pose.component_matrices.len() {
+                return None;
+            }
+            let lp = rig.pose.component_position(bi);
+            Some(Vec3::new(lp.x, lp.y, lp.z))
+        });
+        (slot.placement, bone_pos)
     }
 
     #[allow(clippy::too_many_arguments)]

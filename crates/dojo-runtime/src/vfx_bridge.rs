@@ -1,6 +1,7 @@
 use crate::{
-    ActiveViewportState, AssetPreviewWorld, EditWorldState, PieWorldSlot, TelemetryBuffer,
-    LAYER_EDIT_WORLD, LAYER_PIE_WORLD, LAYER_PREVIEW_WORLD,
+    preview::AnimPreviewVfxEntry, ActiveViewportState, AssetPreviewWorld, EditWorldState,
+    PieWorldSlot, PreviewAssetMode, TelemetryBuffer, LAYER_EDIT_WORLD, LAYER_PIE_WORLD,
+    LAYER_PREVIEW_WORLD,
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -26,8 +27,8 @@ use dojo_render::{
     VFX_FLAG_USE_COLOR_RAMP, VFX_FLAG_USE_DISSOLVE,
 };
 use dojo_schema::{
-    parse_hex_color_srgb, ResolvedEntityDoc, ViewportTargetKind, TELEMETRY_VFX_ACTIVE_INSTANCES,
-    TELEMETRY_VFX_ACTIVE_PARTICLES,
+    parse_hex_color_srgb, PreviewVfxNotifyDoc, ResolvedEntityDoc, ViewportTargetKind,
+    TELEMETRY_VFX_ACTIVE_INSTANCES, TELEMETRY_VFX_ACTIVE_PARTICLES,
 };
 use dojo_vfx_sim::{
     eval_scalar_expr, ParticlePoolSoA, VfxBurstDoc, VfxDocument, VfxInstanceSim, VfxLayerDoc,
@@ -3387,6 +3388,78 @@ pub fn step_vfx_render_system(
             let time_scale = preview_world.time_scale;
             let active_owner = preview_world.active_owner_id.clone();
 
+            let build_anim_vfx_entry = |slot_ent: Entity,
+                                        vn: &PreviewVfxNotifyDoc,
+                                        placement: Transform,
+                                        bone_local_pos: Option<Vec3>,
+                                        bridge: &AnimNotifyVfxBridge,
+                                        seq: usize|
+             -> AnimPreviewVfxEntry {
+                let norm_path = norm_vfx_path(&vn.vfx);
+                let (mut doc, using_fallback) = match bridge.get_vfx_doc(&norm_path) {
+                    Some(d) => (d.clone(), false),
+                    None => (fallback_procedural_vfx_doc(&norm_path), true),
+                };
+                doc.looping = vn.is_state;
+                let mut player = SceneVfxPlayerEntry::new_preview(
+                    format!("anim_preview:{}:{}:{}", vn.id, seq, norm_path),
+                    slot_ent,
+                    norm_path,
+                    doc,
+                    using_fallback,
+                    1337,
+                );
+                let rot_q = Quat::from_euler(
+                    EulerRot::XYZ,
+                    vn.rotation_deg[0].to_radians(),
+                    vn.rotation_deg[1].to_radians(),
+                    vn.rotation_deg[2].to_radians(),
+                );
+                let base_rotation = glam::Quat::from_xyzw(rot_q.x, rot_q.y, rot_q.z, rot_q.w);
+                let offset = GlamVec3::new(vn.offset[0], vn.offset[1], vn.offset[2]);
+                let char_pos = GlamVec3::new(
+                    placement.translation.x,
+                    placement.translation.y,
+                    placement.translation.z,
+                );
+                let char_rot = glam::Quat::from_xyzw(
+                    placement.rotation.x,
+                    placement.rotation.y,
+                    placement.rotation.z,
+                    placement.rotation.w,
+                );
+                let local_anchor = bone_local_pos
+                    .map(|bp| GlamVec3::new(bp.x, bp.y, bp.z) + offset)
+                    .unwrap_or(offset);
+                player.sim.origin = char_pos + char_rot * local_anchor;
+                player.sim.rotation = char_rot * base_rotation;
+                player.sim.scale = vn.scale.max(0.05);
+                AnimPreviewVfxEntry {
+                    notify_id: vn.id.clone(),
+                    is_state: vn.is_state,
+                    start_sec: vn.start_sec,
+                    end_sec: vn.end_sec,
+                    bone_name: vn.bone.clone(),
+                    offset,
+                    base_rotation,
+                    scale: vn.scale.max(0.05),
+                    attached: vn.attached,
+                    destroy_at_end: vn.destroy_at_end,
+                    player,
+                }
+            };
+
+            let despawn_anim_vfx = |players: &mut Vec<AnimPreviewVfxEntry>, commands: &mut Commands| {
+                for mut e in players.drain(..) {
+                    if let Some(old_root) = e.player.take_visuals_root() {
+                        if let Ok(mut ec) = commands.get_entity(old_root) {
+                            ec.despawn();
+                        }
+                    }
+                }
+            };
+
+            let slot_entities: Vec<Entity> = preview_world.pool.iter().map(|s| s.entity).collect();
             for (owner_id, sess) in preview_world.sessions.iter_mut() {
                 let is_active = active_owner.as_deref() == Some(owner_id.as_str());
                 if let Some(ref mut entry) = sess.vfx_player {
@@ -3421,6 +3494,228 @@ pub fn step_vfx_render_system(
                     entry.set_visuals_visibility(&mut visual_xforms, &mut commands, true);
                     active_instances += 1;
                     active_particles += entry.sim.total_alive_particles();
+                }
+
+                if sess.mode == PreviewAssetMode::Animation {
+                    if !is_active {
+                        for anim_vfx in &sess.anim_vfx_players {
+                            anim_vfx
+                                .player
+                                .set_visuals_visibility(&mut visual_xforms, &mut commands, false);
+                        }
+                        continue;
+                    }
+                    let slot_ent = slot_entities
+                        .get(sess.slot_index)
+                        .copied()
+                        .unwrap_or(Entity::PLACEHOLDER);
+                    let Some(ref skeletal_preview) = sess.skeletal_preview else {
+                        continue;
+                    };
+                    let notifies = skeletal_preview.animation_vfx_notifies();
+                    let anim_looping = skeletal_preview.animation_looping();
+                    let curr_t = sess.time_sec;
+                    let dur = sess.duration_sec.max(1e-4);
+                    let prev_t = sess.anim_vfx_prev_time;
+                    let rev_changed = sess.anim_vfx_last_revision != sess.timeline_revision;
+                    let is_loop_wrap = !paused
+                        && !rev_changed
+                        && anim_looping
+                        && prev_t.is_some_and(|pt| curr_t < pt);
+                    let needs_scrub_rebuild = rev_changed
+                        || prev_t.is_none()
+                        || (paused && prev_t != Some(curr_t))
+                        || (!paused && !is_loop_wrap && prev_t.is_some_and(|pt| curr_t < pt));
+
+                    if needs_scrub_rebuild {
+                        despawn_anim_vfx(&mut sess.anim_vfx_players, &mut commands);
+                        for (idx, vn) in notifies.iter().enumerate() {
+                            let (placement, bone_pos) =
+                                skeletal_preview.active_placement_and_bone_pos(vn.bone.as_deref());
+                            if vn.is_state {
+                                if curr_t >= vn.start_sec && curr_t <= vn.end_sec {
+                                    let mut e = build_anim_vfx_entry(
+                                        slot_ent,
+                                        vn,
+                                        placement,
+                                        bone_pos,
+                                        &vfx_state.bridge,
+                                        idx,
+                                    );
+                                    e.player.sim.seek((curr_t - vn.start_sec).max(0.0));
+                                    sess.anim_vfx_players.push(e);
+                                }
+                            } else if curr_t >= vn.start_sec {
+                                let mut e = build_anim_vfx_entry(
+                                    slot_ent,
+                                    vn,
+                                    placement,
+                                    bone_pos,
+                                    &vfx_state.bridge,
+                                    idx,
+                                );
+                                let vfx_dur = e.player.sim.doc.duration.max(0.1);
+                                if curr_t <= vn.start_sec + vfx_dur {
+                                    e.player.sim.seek((curr_t - vn.start_sec).max(0.0));
+                                    sess.anim_vfx_players.push(e);
+                                }
+                            }
+                        }
+                    } else if !paused {
+                        let pt = prev_t.unwrap_or(0.0);
+                        for (idx, vn) in notifies.iter().enumerate() {
+                            if !vn.is_state {
+                                let hit = if is_loop_wrap {
+                                    (vn.start_sec > pt && vn.start_sec <= dur)
+                                        || (vn.start_sec >= 0.0 && vn.start_sec <= curr_t)
+                                } else {
+                                    let include_start = pt == 0.0 && curr_t > 0.0;
+                                    if include_start {
+                                        vn.start_sec >= pt && vn.start_sec <= curr_t
+                                    } else {
+                                        vn.start_sec > pt && vn.start_sec <= curr_t
+                                    }
+                                };
+                                if hit {
+                                    let (placement, bone_pos) = skeletal_preview
+                                        .active_placement_and_bone_pos(vn.bone.as_deref());
+                                    let mut e = build_anim_vfx_entry(
+                                        slot_ent,
+                                        vn,
+                                        placement,
+                                        bone_pos,
+                                        &vfx_state.bridge,
+                                        idx,
+                                    );
+                                    let elapsed_since = if curr_t >= vn.start_sec {
+                                        curr_t - vn.start_sec
+                                    } else {
+                                        0.0
+                                    };
+                                    if elapsed_since > 1e-4 {
+                                        e.player.sim.seek(elapsed_since);
+                                    }
+                                    sess.anim_vfx_players.push(e);
+                                }
+                            } else {
+                                let inside = curr_t >= vn.start_sec && curr_t <= vn.end_sec;
+                                let active_idx = sess.anim_vfx_players.iter().position(|p| {
+                                    p.is_state
+                                        && p.notify_id == vn.id
+                                        && !p.player.sim.emission_stopped
+                                });
+                                if inside && active_idx.is_none() {
+                                    let (placement, bone_pos) = skeletal_preview
+                                        .active_placement_and_bone_pos(vn.bone.as_deref());
+                                    let mut e = build_anim_vfx_entry(
+                                        slot_ent,
+                                        vn,
+                                        placement,
+                                        bone_pos,
+                                        &vfx_state.bridge,
+                                        idx,
+                                    );
+                                    e.player.sim.seek((curr_t - vn.start_sec).max(0.0));
+                                    sess.anim_vfx_players.push(e);
+                                } else if !inside {
+                                    if let Some(ai) = active_idx {
+                                        if sess.anim_vfx_players[ai].destroy_at_end {
+                                            let mut removed = sess.anim_vfx_players.swap_remove(ai);
+                                            if let Some(old_root) = removed.player.take_visuals_root()
+                                            {
+                                                if let Ok(mut ec) = commands.get_entity(old_root) {
+                                                    ec.despawn();
+                                                }
+                                            }
+                                        } else {
+                                            let e = &mut sess.anim_vfx_players[ai];
+                                            e.player.sim.doc.looping = false;
+                                            e.player.sim.emission_stopped = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let step_dt = if paused || needs_scrub_rebuild {
+                        0.0
+                    } else {
+                        dt * time_scale
+                    };
+                    let force_mat = paused || needs_scrub_rebuild;
+                    let mut i = 0;
+                    while i < sess.anim_vfx_players.len() {
+                        let remove_now = {
+                            let anim_vfx = &mut sess.anim_vfx_players[i];
+                            if anim_vfx.attached {
+                                let (placement, bone_pos) = skeletal_preview
+                                    .active_placement_and_bone_pos(anim_vfx.bone_name.as_deref());
+                                let char_pos = GlamVec3::new(
+                                    placement.translation.x,
+                                    placement.translation.y,
+                                    placement.translation.z,
+                                );
+                                let char_rot = glam::Quat::from_xyzw(
+                                    placement.rotation.x,
+                                    placement.rotation.y,
+                                    placement.rotation.z,
+                                    placement.rotation.w,
+                                );
+                                let local_anchor = bone_pos
+                                    .map(|bp| GlamVec3::new(bp.x, bp.y, bp.z) + anim_vfx.offset)
+                                    .unwrap_or(anim_vfx.offset);
+                                anim_vfx.player.sim.origin = char_pos + char_rot * local_anchor;
+                                anim_vfx.player.sim.rotation = char_rot * anim_vfx.base_rotation;
+                            }
+                            if step_dt > 0.0 {
+                                anim_vfx.player.sim.step(step_dt);
+                            }
+                            sync_player_visuals(
+                                &mut anim_vfx.player,
+                                if force_mat {
+                                    VFX_MAT_UPDATE_INTERVAL
+                                } else {
+                                    dt
+                                },
+                                force_mat,
+                                cam_pos,
+                                cam_rot,
+                                &mut commands,
+                                &mut assets.builtins,
+                                &mut assets.meshes,
+                                &mut assets.images,
+                                &mut assets.vfx_mats,
+                                &mut point_lights,
+                                &mut visual_xforms,
+                                &mut aabbs,
+                            );
+                            anim_vfx.player.set_visuals_visibility(
+                                &mut visual_xforms,
+                                &mut commands,
+                                true,
+                            );
+                            active_instances += 1;
+                            active_particles += anim_vfx.player.sim.total_alive_particles();
+                            !anim_vfx.player.sim.doc.looping
+                                && (anim_vfx.player.sim.emission_stopped
+                                    || anim_vfx.player.sim.time >= anim_vfx.player.sim.doc.duration)
+                                && anim_vfx.player.sim.total_alive_particles() == 0
+                        };
+                        if remove_now {
+                            let mut removed = sess.anim_vfx_players.swap_remove(i);
+                            if let Some(old_root) = removed.player.take_visuals_root() {
+                                if let Ok(mut ec) = commands.get_entity(old_root) {
+                                    ec.despawn();
+                                }
+                            }
+                        } else {
+                            i += 1;
+                        }
+                    }
+
+                    sess.anim_vfx_prev_time = Some(curr_t);
+                    sess.anim_vfx_last_revision = sess.timeline_revision;
                 }
             }
         }

@@ -95,6 +95,20 @@ export interface PreviewActorClipDoc {
   colorHex: string;
 }
 
+export interface PreviewVfxNotifyDoc {
+  id: string;
+  isState: boolean;
+  startSec: number;
+  endSec: number;
+  vfx: string;
+  bone: string | null;
+  offset: Vec3Tuple;
+  rotationDeg: Vec3Tuple;
+  scale: number;
+  attached: boolean;
+  destroyAtEnd: boolean;
+}
+
 export interface AnimationPreviewClipDoc {
   clipPath: string;
   durationSec: number;
@@ -103,6 +117,7 @@ export interface AnimationPreviewClipDoc {
   rootMotionAxes: [boolean, boolean, boolean];
   hitboxes: Array<{ startSec: number; endSec: number; radius: number; bone: string | null; offset: Vec3Tuple }>;
   sockets: Array<{ bone: string; offset: Vec3Tuple }>;
+  vfxNotifies?: PreviewVfxNotifyDoc[];
 }
 
 export interface PickCandidate {

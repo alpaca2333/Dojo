@@ -197,6 +197,7 @@ mod tests {
             ("VFX_SchoolGirl_EmptyHand_01.dvfx.json", 0.45_f32),
             ("VFX_SchoolGirl_EmptyHand_03.dvfx.json", 0.36_f32),
             ("VFX_SchoolGirl_EmptyHand_04.dvfx.json", 0.36_f32),
+            ("VFX_SchoolGirl_EmptyHand_Defend.dvfx.json", 0.36_f32),
         ] {
             let raw = std::fs::read_to_string(manifest_dir.join("../../assets/vfx").join(file))
                 .unwrap_or_else(|e| panic!("read {file}: {e}"));

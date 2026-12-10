@@ -1609,6 +1609,84 @@ export class DojoEngine {
         offset: boneIndex >= 0 && socket ? socket.position : [0, 0, 0],
       });
     }
+    const parseVec3 = (raw: unknown, fallback: [number, number, number]): [number, number, number] =>
+      Array.isArray(raw)
+        ? [Number(raw[0]) || 0, Number(raw[1]) || 0, Number(raw[2]) || 0]
+        : fallback;
+    const vfxNotifies: NonNullable<AnimationPreviewClipDoc['vfxNotifies']> = [];
+    const neededVfxPaths = new Set<string>();
+    for (const n of clip.danimDoc?.notifies ?? []) {
+      const kind = (n.type ?? '').toLowerCase();
+      if (kind !== 'spawnvfx' && kind !== 'playvfx' && kind !== 'vfx' && kind !== 'vfx_spawn') continue;
+      const vfx = String(n.payload?.vfx ?? n.payload?.vfxPath ?? '').trim();
+      if (!vfx) continue;
+      neededVfxPaths.add(vfx);
+      const sockName = typeof n.payload?.socket === 'string' ? n.payload.socket.trim() : '';
+      const sock = sockName ? bySocketName.get(sockName) : undefined;
+      const reqBone =
+        typeof n.payload?.bone === 'string'
+          ? n.payload.bone.trim()
+          : typeof n.payload?.boneOrSocket === 'string'
+            ? n.payload.boneOrSocket.trim()
+            : '';
+      const rawBone = sock?.boneName || reqBone || (sockName && sockName.toLowerCase() !== 'root' ? sockName : '');
+      const bone = rawBone && skeleton && skeleton.findBoneIndex(rawBone) >= 0 ? rawBone : null;
+      const rawOff = parseVec3(n.payload?.offset, [0, 0, 0]);
+      const sockOff = bone && sock ? sock.position : ([0, 0, 0] as [number, number, number]);
+      vfxNotifies.push({
+        id: n.id,
+        isState: false,
+        startSec: n.time,
+        endSec: n.time,
+        vfx,
+        bone,
+        offset: [sockOff[0] + rawOff[0], sockOff[1] + rawOff[1], sockOff[2] + rawOff[2]],
+        rotationDeg: parseVec3(n.payload?.rotationDeg, [0, 0, 0]),
+        scale: typeof n.payload?.scale === 'number' && Number.isFinite(n.payload.scale) ? n.payload.scale : 1.0,
+        attached: (n.payload?.attached ?? n.payload?.attach) !== false,
+        destroyAtEnd: false,
+      });
+    }
+    for (const st of clip.danimDoc?.notifyStates ?? []) {
+      const kind = (st.type ?? '').toLowerCase();
+      if (kind !== 'trailvfx' && kind !== 'timedvfx' && kind !== 'vfx_state') continue;
+      const vfx = String(st.payload?.vfx ?? st.payload?.vfxPath ?? '').trim();
+      if (!vfx) continue;
+      neededVfxPaths.add(vfx);
+      const sockName = typeof st.payload?.socket === 'string' ? st.payload.socket.trim() : '';
+      const sock = sockName ? bySocketName.get(sockName) : undefined;
+      const reqBone =
+        typeof st.payload?.bone === 'string'
+          ? st.payload.bone.trim()
+          : typeof st.payload?.boneOrSocket === 'string'
+            ? st.payload.boneOrSocket.trim()
+            : '';
+      const rawBone = sock?.boneName || reqBone || (sockName && sockName.toLowerCase() !== 'root' ? sockName : '');
+      const bone = rawBone && skeleton && skeleton.findBoneIndex(rawBone) >= 0 ? rawBone : null;
+      const rawOff = parseVec3(st.payload?.offset, [0, 0, 0]);
+      const sockOff = bone && sock ? sock.position : ([0, 0, 0] as [number, number, number]);
+      vfxNotifies.push({
+        id: st.id,
+        isState: true,
+        startSec: st.startTime,
+        endSec: st.startTime + st.duration,
+        vfx,
+        bone,
+        offset: [sockOff[0] + rawOff[0], sockOff[1] + rawOff[1], sockOff[2] + rawOff[2]],
+        rotationDeg: parseVec3(st.payload?.rotationDeg, [0, 0, 0]),
+        scale: typeof st.payload?.scale === 'number' && Number.isFinite(st.payload.scale) ? st.payload.scale : 1.0,
+        attached: st.payload?.attached !== false,
+        destroyAtEnd: st.payload?.destroyAtEnd === true,
+      });
+    }
+    for (const vfxPath of neededVfxPaths) {
+      void dojoVfxDocCache
+        .getOrLoad(vfxPath, (p) => dojoAssetManager.loadVfxDoc(p))
+        .then((cached) => {
+          this.assetBridge.registerVfx(vfxPath, JSON.stringify(cached.doc));
+        })
+        .catch(() => {});
+    }
     this.kernel.sendCommand({
       type: 'SetAnimationPreview',
       ownerId,
@@ -1620,6 +1698,7 @@ export class DojoEngine {
         rootMotionAxes: [xz && !this.animationPreviewInPlace, y && !this.animationPreviewInPlace, yaw],
         hitboxes,
         sockets: sockets.map((socket) => ({ bone: socket.boneName, offset: socket.position })),
+        vfxNotifies,
       },
     });
   }

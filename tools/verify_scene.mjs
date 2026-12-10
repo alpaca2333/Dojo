@@ -440,6 +440,26 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
       atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_01.dvfx.json'),
     'SchoolGirl_Attack_04_03.danim must carry SpawnVFX notifies for EmptyHand_04 and EmptyHand_01',
   );
+  const defendDanim = readDanim('animations/SchoolGirl/SchoolGirl_DefendKick.danim');
+  assert.ok(
+    defendDanim.doc.notifies.some(
+      (n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_Defend.dvfx.json',
+    ),
+    'SchoolGirl_DefendKick.danim must carry SpawnVFX notify for VFX_SchoolGirl_EmptyHand_Defend',
+  );
+  const qiSuckDanim = readDanim('animations/SchoolGirl/SchoolGirl_Skill_QiSuck.danim');
+  assert.ok(
+    qiSuckDanim.doc.notifyStates.some(
+      (ns) =>
+        ns.type === 'TrailVFX' &&
+        ns.payload?.vfx === 'vfx/VFX_Qi_SuckPulse.dvfx.json' &&
+        ns.payload?.bone === 'foot_r',
+    ) &&
+      qiSuckDanim.doc.notifies.some(
+        (n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_04.dvfx.json',
+      ),
+    'SchoolGirl_Skill_QiSuck.danim must carry TrailVFX (VFX_Qi_SuckPulse on foot_r) and SpawnVFX (EmptyHand_04)',
+  );
   const dragonKickBuf = fs.readFileSync(
     path.join(ASSETS_DIR, 'animations/SchoolGirl/SchoolGirl_Skill_DragonKick.danim'),
   );

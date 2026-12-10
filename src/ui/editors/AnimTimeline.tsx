@@ -161,6 +161,7 @@ export const AnimTimeline = React.memo(function AnimTimeline({
   // Drag horizontal item (Notify / SyncMarker / Section)
   const startDragTimePoint = (
     e: React.PointerEvent,
+    origTime: number,
     onUpdateTime: (newTime: number) => void,
   ) => {
     if (e.button !== 0) return;
@@ -168,17 +169,27 @@ export const AnimTimeline = React.memo(function AnimTimeline({
     const laneEl = laneRef.current;
     if (!laneEl) return;
     const rect = laneEl.getBoundingClientRect();
+    const startMouseX = e.clientX;
+    let dragging = false;
 
     const onMove = (ev: PointerEvent) => {
-      const t = clampAndSnap(clientXToTime(ev.clientX, rect));
+      const dx = ev.clientX - startMouseX;
+      if (!dragging) {
+        if (Math.abs(dx) < 3) return;
+        dragging = true;
+      }
+      const dt = (dx / Math.max(1, rect.width)) * duration;
+      const t = clampAndSnap(origTime + dt);
       onUpdateTime(t);
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   // Drag NotifyState body or left/right resize handles
@@ -1029,7 +1040,7 @@ export const AnimTimeline = React.memo(function AnimTimeline({
                       }}
                       onPointerDown={(e) => {
                         onSelect({ kind: 'section', id: sec.id });
-                        startDragTimePoint(e, (t) =>
+                        startDragTimePoint(e, sec.time, (t) =>
                           onMutateDoc((prev) => ({
                             ...prev,
                             sections: prev.sections.map((s) =>
@@ -1083,7 +1094,7 @@ export const AnimTimeline = React.memo(function AnimTimeline({
                       }}
                       onPointerDown={(e) => {
                         onSelect({ kind: 'syncMarker', id: sm.id });
-                        startDragTimePoint(e, (t) =>
+                        startDragTimePoint(e, sm.time, (t) =>
                           onMutateDoc((prev) => ({
                             ...prev,
                             syncMarkers: prev.syncMarkers.map((m) =>
@@ -1313,7 +1324,7 @@ export const AnimTimeline = React.memo(function AnimTimeline({
                           }}
                           onPointerDown={(e) => {
                             onSelect({ kind: 'notify', id: n.id });
-                            startDragTimePoint(e, (t) =>
+                            startDragTimePoint(e, n.time, (t) =>
                               onMutateDoc((prev) => ({
                                 ...prev,
                                 notifies: prev.notifies.map((item) =>

@@ -57,12 +57,15 @@ import {
   SegmentedControl,
   SelectField,
   SpinBox,
-  TelemetryValue,
   TextField,
   Vec3Input,
 } from '../inspector';
 import { VirtualList } from '../primitives/VirtualList';
 import { ViewportPanel } from '../viewport/ViewportPanel';
+import {
+  VfxModulePayloadInspector,
+  VfxProceduralPropsInspector,
+} from './VfxModulePayloadInspector';
 import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
 import { AssetEditorProps } from './types';
 import { useAssetEditorLifecycle } from './useAssetEditorLifecycle';
@@ -561,6 +564,11 @@ export function VfxEditorView({
         value: d.type,
         label: d.label,
       })),
+    [],
+  );
+
+  const proceduralMetaByType = useMemo(
+    () => new Map(listProceduralVfxLayerMeta().map((d) => [d.type, d])),
     [],
   );
 
@@ -1567,6 +1575,23 @@ export function VfxEditorView({
       if (!mod) {
         return <PropertyInspector header={<span>Module Details</span>} />;
       }
+      const commitModule = (nextMod: Record<string, unknown>) => {
+        mutateDoc((prev) => {
+          const target = prev.layers.find(
+            (l): l is VfxParticleLayerDoc =>
+              l.id === selectedLayer.id && l.kind === 'particles',
+          );
+          if (!target) return prev;
+          const arr = selection.stage === 'init' ? target.init : target.update;
+          if (arr && arr[selection.index]) {
+            arr[selection.index] = {
+              ...(nextMod as VfxModuleCall),
+              type: mod.type,
+            };
+          }
+          return prev;
+        });
+      };
       return (
         <PropertyInspector
           header={
@@ -1575,33 +1600,15 @@ export function VfxEditorView({
             </span>
           }
         >
-          <PropertyCategory title="Module Payload" defaultOpen>
-            {def?.niagaraEquivalent && (
-              <PropertyRow label="Niagara Equiv">
-                <TelemetryValue value={def.niagaraEquivalent} />
-              </PropertyRow>
+          <VfxModulePayloadInspector
+            mod={mod}
+            def={def}
+            systemParams={doc.params}
+            onCommit={commitModule}
+            renderRawJson={() => (
+              <JsonObjectEditor value={mod} onCommit={commitModule} />
             )}
-            <JsonObjectEditor
-              value={mod}
-              onCommit={(nextMod) => {
-                mutateDoc((prev) => {
-                  const target = prev.layers.find(
-                    (l): l is VfxParticleLayerDoc =>
-                      l.id === selectedLayer.id && l.kind === 'particles',
-                  );
-                  if (!target) return prev;
-                  const arr = selection.stage === 'init' ? target.init : target.update;
-                  if (arr && arr[selection.index]) {
-                    arr[selection.index] = {
-                      ...(nextMod as VfxModuleCall),
-                      type: mod.type,
-                    };
-                  }
-                  return prev;
-                });
-              }}
-            />
-          </PropertyCategory>
+          />
         </PropertyInspector>
       );
     }
@@ -1845,7 +1852,22 @@ export function VfxEditorView({
         )}
 
         {selectedLayer.kind === 'procedural' && (
-          <PropertyCategory title="Procedural Layer" defaultOpen>
+          <PropertyCategory
+            title="Procedural Layer"
+            defaultOpen
+            advanced={
+              <PropertyRow label="Raw JSON" fieldPath="procedural.props" multiline>
+                <JsonObjectEditor
+                  value={selectedLayer.props ?? {}}
+                  onCommit={(nextProps) =>
+                    updateLayer((l) => {
+                      if (l.kind === 'procedural') l.props = nextProps;
+                    })
+                  }
+                />
+              </PropertyRow>
+            }
+          >
             <PropertyRow label="Layer Type">
               <SelectField
                 value={selectedLayer.proceduralType}
@@ -1857,9 +1879,13 @@ export function VfxEditorView({
                 }
               />
             </PropertyRow>
-            <JsonObjectEditor
-              value={selectedLayer.props ?? {}}
-              onCommit={(nextProps) =>
+            <VfxProceduralPropsInspector
+              proceduralType={selectedLayer.proceduralType}
+              props={selectedLayer.props ?? {}}
+              defaultProps={
+                proceduralMetaByType.get(selectedLayer.proceduralType)?.defaultProps
+              }
+              onUpdateProps={(nextProps) =>
                 updateLayer((l) => {
                   if (l.kind === 'procedural') l.props = nextProps;
                 })
@@ -1894,6 +1920,7 @@ export function VfxEditorView({
     asset.path,
     meshOptions,
     proceduralOptions,
+    proceduralMetaByType,
     mutateDoc,
     onDirtyChange,
     syncPreview,

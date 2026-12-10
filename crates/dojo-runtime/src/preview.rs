@@ -325,6 +325,20 @@ pub struct PreviewActorSlot {
     pub in_use: bool,
 }
 
+pub struct AnimPreviewVfxEntry {
+    pub notify_id: String,
+    pub is_state: bool,
+    pub start_sec: f32,
+    pub end_sec: f32,
+    pub bone_name: Option<String>,
+    pub offset: glam::Vec3,
+    pub base_rotation: glam::Quat,
+    pub scale: f32,
+    pub attached: bool,
+    pub destroy_at_end: bool,
+    pub player: SceneVfxPlayerEntry,
+}
+
 pub struct PreviewSessionState {
     pub owner_id: String,
     pub asset_kind: String,
@@ -337,6 +351,9 @@ pub struct PreviewSessionState {
     pub slot_index: usize,
     pub vfx_player: Option<SceneVfxPlayerEntry>,
     pub(crate) skeletal_preview: Option<SkeletalPreview>,
+    pub anim_vfx_players: Vec<AnimPreviewVfxEntry>,
+    pub anim_vfx_prev_time: Option<f32>,
+    pub anim_vfx_last_revision: u64,
 }
 
 /// Isolated Asset Preview World (Layer 2 world + Layer 5 always-on-top overlay) with Studio Floor
@@ -787,6 +804,9 @@ impl AssetPreviewWorld {
                 slot_index,
                 vfx_player,
                 skeletal_preview: None,
+                anim_vfx_players: Vec::new(),
+                anim_vfx_prev_time: None,
+                anim_vfx_last_revision: 0,
             },
         );
         self.active_owner_id = Some(owner_id);
@@ -797,6 +817,42 @@ impl AssetPreviewWorld {
     pub fn on_vfx_doc_registered(&mut self, path: &str, doc: &VfxDocument) {
         let key = norm_vfx_path(path);
         for sess in self.sessions.values_mut() {
+            if sess.mode == PreviewAssetMode::Animation {
+                let slot_ent = self.pool[sess.slot_index].entity;
+                for anim_vfx in &mut sess.anim_vfx_players {
+                    if norm_vfx_path(&anim_vfx.player.vfx_path) != key {
+                        continue;
+                    }
+                    let prev_t = anim_vfx.player.sim.time;
+                    let was_looping = anim_vfx.player.sim.doc.looping;
+                    let was_stopped = anim_vfx.player.sim.emission_stopped;
+                    let prev_origin = anim_vfx.player.sim.origin;
+                    let prev_rot = anim_vfx.player.sim.rotation;
+                    let prev_scale = anim_vfx.player.sim.scale;
+                    if let Some(old_root) = anim_vfx.player.take_visuals_root() {
+                        self.pending_despawn_roots.push(old_root);
+                    }
+                    let mut next_doc = doc.clone();
+                    next_doc.looping = was_looping;
+                    let mut next_entry = SceneVfxPlayerEntry::new_preview(
+                        anim_vfx.player.entity_id.clone(),
+                        slot_ent,
+                        key.clone(),
+                        next_doc,
+                        false,
+                        1337,
+                    );
+                    next_entry.sim.origin = prev_origin;
+                    next_entry.sim.rotation = prev_rot;
+                    next_entry.sim.scale = prev_scale;
+                    next_entry.sim.emission_stopped = was_stopped;
+                    if prev_t > 0.0 {
+                        next_entry.sim.seek(prev_t);
+                    }
+                    anim_vfx.player = next_entry;
+                }
+                continue;
+            }
             if sess.mode != PreviewAssetMode::Vfx {
                 continue;
             }
@@ -830,6 +886,11 @@ impl AssetPreviewWorld {
         if let Some(mut sess) = self.sessions.remove(owner_id) {
             if let Some(ref mut entry) = sess.vfx_player {
                 if let Some(old_root) = entry.take_visuals_root() {
+                    self.pending_despawn_roots.push(old_root);
+                }
+            }
+            for mut entry in sess.anim_vfx_players.drain(..) {
+                if let Some(old_root) = entry.player.take_visuals_root() {
                     self.pending_despawn_roots.push(old_root);
                 }
             }
@@ -900,6 +961,12 @@ impl AssetPreviewWorld {
             model_path,
             root_bone,
         ));
+        for mut entry in sess.anim_vfx_players.drain(..) {
+            if let Some(old_root) = entry.player.take_visuals_root() {
+                self.pending_despawn_roots.push(old_root);
+            }
+        }
+        sess.anim_vfx_prev_time = None;
         sess.time_sec = 0.0;
         sess.timeline_revision = sess.timeline_revision.wrapping_add(1);
         sess.duration_sec = 0.001;
@@ -925,6 +992,12 @@ impl AssetPreviewWorld {
         let (duration, changed) = preview.set_animation(commands, asset_server, clip);
         sess.duration_sec = duration;
         if changed {
+            for mut entry in sess.anim_vfx_players.drain(..) {
+                if let Some(old_root) = entry.player.take_visuals_root() {
+                    self.pending_despawn_roots.push(old_root);
+                }
+            }
+            sess.anim_vfx_prev_time = None;
             sess.timeline_revision = sess.timeline_revision.wrapping_add(1);
         }
         sess.time_sec = sess.time_sec.min(sess.duration_sec);

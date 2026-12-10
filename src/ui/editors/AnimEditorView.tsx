@@ -35,6 +35,7 @@ import { DojoAnimClip } from '../../engine/anim/AnimClip';
 import { findBestSkeletalMesh, type SkeletalMeshAsset } from '../../engine/assets/SkeletalMeshBinding';
 import { useEngineSelector } from '../../engine/useEngineSelector';
 import { AnimTimeline, TimelineSelection } from './AnimTimeline';
+import { AnimNotifyPayloadInspector } from './AnimNotifyPayloadInspector';
 import {
   DockPanelDef,
   DojoDockWorkspace,
@@ -42,7 +43,6 @@ import {
 import { ViewportPanel } from '../viewport/ViewportPanel';
 import {
   BoolToggle,
-  JsonPayloadField,
   ObjectPicker,
   PickerOption,
   PropertyCategory,
@@ -223,6 +223,27 @@ export function AnimEditorView({
         sublabel: m.dir || undefined,
       })),
     [skeletalMeshes],
+  );
+
+  const vfxEntries = useMemo(
+    () => catalog.entries.filter((e) => e.kind === 'vfx'),
+    [catalog.entries],
+  );
+  const vfxEntryByPath = useMemo(() => {
+    const map = new Map<string, AssetEntry>();
+    for (let i = 0; i < vfxEntries.length; i++) {
+      map.set(vfxEntries[i].path, vfxEntries[i]);
+    }
+    return map;
+  }, [vfxEntries]);
+  const vfxOptions = useMemo<PickerOption[]>(
+    () =>
+      vfxEntries.map((v) => ({
+        value: v.path,
+        label: v.name,
+        sublabel: v.dir || undefined,
+      })),
+    [vfxEntries],
   );
 
   const socketAndBoneOptions = useMemo<PickerOption[]>(() => {
@@ -521,6 +542,33 @@ export function AnimEditorView({
     if (found) onOpenAsset(found);
   }, [previewModelPath, modelEntryByPath, onOpenAsset]);
 
+  const updatePayloadStructured = useCallback(
+    (
+      nextPayload: Record<string, unknown>,
+      target: 'notify' | 'notifyState',
+      id: string,
+    ) => {
+      setPayloadError(null);
+      setPayloadText(JSON.stringify(nextPayload, null, 2));
+      if (target === 'notify') {
+        mutateDoc((p) => ({
+          ...p,
+          notifies: p.notifies.map((n) =>
+            n.id === id ? { ...n, payload: nextPayload } : n,
+          ),
+        }));
+      } else {
+        mutateDoc((p) => ({
+          ...p,
+          notifyStates: p.notifyStates.map((ns) =>
+            ns.id === id ? { ...ns, payload: nextPayload } : ns,
+          ),
+        }));
+      }
+    },
+    [mutateDoc],
+  );
+
   const applyPayloadJson = useCallback(
     (text: string, target: 'notify' | 'notifyState', id: string) => {
       setPayloadText(text);
@@ -813,39 +861,30 @@ export function AnimEditorView({
                 }
               />
             </PropertyRow>
-
-            <PropertyRow
-              label="Payload"
-              fieldPath="notify.payload"
-              description="Custom JSON metadata passed to gameplay listeners."
-              multiline
-            >
-              <JsonPayloadField
-                value={payloadText}
-                error={payloadError}
-                onChange={(txt) =>
-                  applyPayloadJson(txt, 'notify', selectedNotify.id)
-                }
-              />
-            </PropertyRow>
           </PropertyCategory>
+
+          <AnimNotifyPayloadInspector
+            kind="notify"
+            notifyType={selectedNotify.type}
+            payload={selectedNotify.payload ?? {}}
+            payloadText={payloadText}
+            payloadError={payloadError}
+            socketAndBoneOptions={socketAndBoneOptions}
+            vfxOptions={vfxOptions}
+            vfxEntryByPath={vfxEntryByPath}
+            onUpdatePayload={(next) =>
+              updatePayloadStructured(next, 'notify', selectedNotify.id)
+            }
+            onApplyPayloadJson={(txt) =>
+              applyPayloadJson(txt, 'notify', selectedNotify.id)
+            }
+            onOpenAsset={onOpenAsset}
+          />
         </PropertyInspector>
       );
     }
 
     if (selectedNotifyState) {
-      const isHitbox = selectedNotifyState.type === 'HitboxWindow';
-      const hitboxSocket =
-        typeof selectedNotifyState.payload?.socket === 'string'
-          ? selectedNotifyState.payload.socket
-          : typeof selectedNotifyState.payload?.bone === 'string'
-            ? selectedNotifyState.payload.bone
-            : '';
-      const hitboxRadius =
-        typeof selectedNotifyState.payload?.radius === 'number'
-          ? selectedNotifyState.payload.radius
-          : 0.22;
-
       return (
         <PropertyInspector>
           <PropertyCategory title="Notify State" actions={deleteBtn}>
@@ -991,83 +1030,25 @@ export function AnimEditorView({
                 }
               />
             </PropertyRow>
-
-            {isHitbox && (
-              <>
-                <PropertyRow
-                  label="Attach To"
-                  fieldPath="payload.socket"
-                  description="Socket or bone hosting the hitbox volume."
-                >
-                  <ObjectPicker
-                    kind="socket"
-                    value={hitboxSocket}
-                    options={socketAndBoneOptions}
-                    onChange={(v) => {
-                      const nextPayload = {
-                        ...selectedNotifyState.payload,
-                        socket: v,
-                      };
-                      setPayloadText(JSON.stringify(nextPayload, null, 2));
-                      mutateDoc((p) => ({
-                        ...p,
-                        notifyStates: p.notifyStates.map((ns) =>
-                          ns.id === selectedNotifyState.id
-                            ? { ...ns, payload: nextPayload }
-                            : ns,
-                        ),
-                      }));
-                    }}
-                  />
-                </PropertyRow>
-
-                <PropertyRow
-                  label="Radius"
-                  fieldPath="payload.radius"
-                  description="Hitbox sphere radius in meters."
-                  defaultValueText="0.22 m"
-                >
-                  <SpinBox
-                    value={hitboxRadius}
-                    min={0.04}
-                    max={1.2}
-                    step={0.01}
-                    precision={2}
-                    unit="m"
-                    onChange={(v) => {
-                      const nextPayload = {
-                        ...selectedNotifyState.payload,
-                        radius: v,
-                      };
-                      setPayloadText(JSON.stringify(nextPayload, null, 2));
-                      mutateDoc((p) => ({
-                        ...p,
-                        notifyStates: p.notifyStates.map((ns) =>
-                          ns.id === selectedNotifyState.id
-                            ? { ...ns, payload: nextPayload }
-                            : ns,
-                        ),
-                      }));
-                    }}
-                  />
-                </PropertyRow>
-              </>
-            )}
-
-            <PropertyRow
-              label="Payload"
-              fieldPath="notifyState.payload"
-              multiline
-            >
-              <JsonPayloadField
-                value={payloadText}
-                error={payloadError}
-                onChange={(txt) =>
-                  applyPayloadJson(txt, 'notifyState', selectedNotifyState.id)
-                }
-              />
-            </PropertyRow>
           </PropertyCategory>
+
+          <AnimNotifyPayloadInspector
+            kind="notifyState"
+            notifyType={selectedNotifyState.type}
+            payload={selectedNotifyState.payload ?? {}}
+            payloadText={payloadText}
+            payloadError={payloadError}
+            socketAndBoneOptions={socketAndBoneOptions}
+            vfxOptions={vfxOptions}
+            vfxEntryByPath={vfxEntryByPath}
+            onUpdatePayload={(next) =>
+              updatePayloadStructured(next, 'notifyState', selectedNotifyState.id)
+            }
+            onApplyPayloadJson={(txt) =>
+              applyPayloadJson(txt, 'notifyState', selectedNotifyState.id)
+            }
+            onOpenAsset={onOpenAsset}
+          />
         </PropertyInspector>
       );
     }
@@ -1475,6 +1456,8 @@ export function AnimEditorView({
     payloadText,
     payloadError,
     socketAndBoneOptions,
+    vfxOptions,
+    vfxEntryByPath,
     previewModelPath,
     switchingModel,
     modelOptions,
@@ -1483,7 +1466,9 @@ export function AnimEditorView({
     handleLocatePreviewModel,
     renderBoneMatchRow,
     mutateDoc,
+    updatePayloadStructured,
     applyPayloadJson,
+    onOpenAsset,
   ]);
 
   const renderTimelinePanel = useCallback(() => {
