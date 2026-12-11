@@ -11,6 +11,7 @@ pub mod lfp_style;
 pub mod lightning_material;
 pub mod picking;
 pub mod primitives;
+pub mod render_features;
 pub mod procedural_sky;
 pub mod scene_spawner;
 mod selection_outline;
@@ -72,6 +73,9 @@ pub use vfx_material::{
     VFX_FLAG_USE_COLOR_RAMP, VFX_FLAG_USE_DISSOLVE,
 };
 
+/// Shared directional-shadow budget for scene/PIE and asset-preview lights.
+pub const DOJO_SHADOW_CASCADES: usize = 2;
+
 pub struct DojoRenderPlugin;
 
 impl Plugin for DojoRenderPlugin {
@@ -80,6 +84,7 @@ impl Plugin for DojoRenderPlugin {
             .init_resource::<VfxBuiltinAssets>()
             .init_resource::<vfx_gizmo::VfxGizmoAssets>()
             .add_plugins((
+                render_features::RenderFeaturesPlugin,
                 LfpStylePlugin,
                 ProceduralSkyPlugin,
                 DojoCameraPlugin,

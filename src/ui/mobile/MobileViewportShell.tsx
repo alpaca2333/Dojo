@@ -3,6 +3,7 @@ import { DEFAULT_SCENE_PATH, type DojoEngine } from '../../engine/DojoEngine';
 import { dojoAssetManager } from '../../engine/assets/DojoAssetManager';
 import { ViewportPanel } from '../viewport/ViewportPanel';
 import { MobilePlayerControls } from './MobilePlayerControls';
+import { startupProgress } from '../../engine/runtime/StartupProgress';
 
 // Own a session separate from the desktop tab for the same scene asset.
 const MOBILE_SCENE_SESSION_ID = `mobile:${DEFAULT_SCENE_PATH}`;
@@ -23,6 +24,7 @@ export const MobileViewportShell = memo(function MobileViewportShell({
 
   useEffect(() => {
     const abort = new AbortController();
+    startupProgress.beginScene(MOBILE_SCENE_SESSION_ID);
     engine.setWorkspaceMode('scene_editor');
     engine.addScreenMessage('Loading default scene…', {
       key: MOBILE_SCENE_STATUS_KEY,
@@ -41,9 +43,13 @@ export const MobileViewportShell = memo(function MobileViewportShell({
         if (abort.signal.aborted) return;
         engine.activateSceneSession(MOBILE_SCENE_SESSION_ID, 'scene_editor');
         await engine.enterPlayMode(MOBILE_SCENE_SESSION_ID);
-        if (!abort.signal.aborted) engine.removeScreenMessage(MOBILE_SCENE_STATUS_KEY);
+        if (!abort.signal.aborted) {
+          startupProgress.scenePrepared(MOBILE_SCENE_SESSION_ID);
+          engine.removeScreenMessage(MOBILE_SCENE_STATUS_KEY);
+        }
       } catch (error) {
         if (abort.signal.aborted) return;
+        startupProgress.fail(error);
         engine.releaseSceneSession(MOBILE_SCENE_SESSION_ID);
         engine.addScreenMessage('Could not play the default scene. Reload to try again.', {
           key: MOBILE_SCENE_STATUS_KEY,

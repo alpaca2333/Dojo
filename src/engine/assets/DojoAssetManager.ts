@@ -73,7 +73,7 @@ import {
   normalizeDataAssetDoc,
   normalizeDataTableDoc,
 } from '../data/DataAssetTypes';
-import { createScriptTemplate } from '../scripting/ScriptRegistry';
+import { createScriptTemplate, scriptRegistry } from '../scripting/ScriptRegistry';
 
 /** A prefix-only gateway never forwards a site-root `/__dojo_assets` request. */
 function assetApiUrl(pathAndQuery: string): string {
@@ -166,7 +166,11 @@ export interface AssetChangeEvent {
   revision: number;
   paths: string[];
   ts: number;
-  reason?: 'fs' | 'reconnect';
+  reason?: 'fs' | 'reconnect' | 'reload' | 'manual';
+  /** Paths to refresh in editors, excluding this window's saves and committed rename migrations. */
+  editorPaths?: string[];
+  /** The freshly downloaded source for a manual Code workspace reload. */
+  scriptSource?: string;
 }
 
 function getModelMetaPath(modelPath: string): string {
@@ -307,7 +311,24 @@ export class DojoAssetManager {
   private renameParticipant: AssetRenameParticipant | null = null;
   private renameInProgress = false;
   private remoteRenameId: string | null = null;
-  private deferredAssetChange = false;
+  private readonly deferredAssetChanges: AssetChangeEvent[] = [];
+
+  /** Bypass the HTTP cache for an explicit reload; publish only after the read succeeds. */
+  public async reloadAsset(entry: AssetEntry, canApply: () => boolean | Promise<boolean> = () => true): Promise<boolean> {
+    if (this.renameInProgress) throw Error('Asset rename in progress; retry reload.');
+    const bytes = await this.readFileArrayBuffer(entry.path, undefined, undefined, 'reload');
+    if (!await canApply()) return false;
+    if (this.renameInProgress) throw Error('Asset rename in progress; retry reload.');
+    this.emitAssetChange({
+      revision: this.lastRevision,
+      paths: entry.metaPath ? [entry.path, entry.metaPath] : [entry.path],
+      ts: Date.now(),
+      reason: 'manual',
+      scriptSource: entry.kind === 'script' || entry.kind === 'data_schema'
+        ? new TextDecoder().decode(bytes) : undefined,
+    });
+    return true;
+  }
 
   public registerRenameParticipant(participant: AssetRenameParticipant): () => void {
     this.renameParticipant = participant;
@@ -340,10 +361,7 @@ export class DojoAssetManager {
     } finally {
       this.renameInProgress = false;
       this.remoteRenameId = null;
-      if (this.deferredAssetChange) {
-        this.deferredAssetChange = false;
-        this.emitAssetChange({ revision: this.lastRevision, paths: [], ts: Date.now(), reason: 'reconnect' });
-      }
+      for (const event of this.deferredAssetChanges.splice(0)) this.emitAssetChange(event);
     }
   }
 
@@ -365,7 +383,14 @@ export class DojoAssetManager {
   }
 
   private emitAssetChange(event: AssetChangeEvent): void {
-    if (this.renameInProgress) { this.deferredAssetChange = true; return; }
+    if (this.renameInProgress) { this.deferredAssetChanges.push(event); return; }
+    const editorPaths = event.editorPaths ?? event.paths;
+    if (editorPaths.some(path => path.toLowerCase().endsWith('.ts'))) {
+      void scriptRegistry.reloadChanged(editorPaths);
+      void dataSchemaRegistry.reloadChanged(editorPaths);
+    }
+    for (const path of event.paths) this.skeletalMeshCache.delete(path);
+    if (!event.paths.length) this.skeletalMeshCache.clear();
     if (
       event.paths.length === 0 ||
       event.paths.some((p) => p.toLowerCase().endsWith('.dprefab.json'))
@@ -459,14 +484,19 @@ export class DojoAssetManager {
           revision?: number;
           paths?: string[];
           ts?: number;
+          reason?: 'fs' | 'reload';
+          writes?: Array<[string, string]>;
         };
         const rev = parsed.revision ?? this.lastRevision + 1;
         this.lastRevision = rev;
+        const paths = parsed.paths ?? [];
+        const handledPaths = new Set(parsed.writes?.filter(([, writer]) => writer === '' || writer === this.clientId).map(([path]) => path));
         this.emitAssetChange({
           revision: rev,
-          paths: parsed.paths ?? [],
+          paths,
+          editorPaths: paths.filter(path => !handledPaths.has(path)),
           ts: parsed.ts ?? Date.now(),
-          reason: 'fs',
+          reason: parsed.reason === 'reload' ? 'reload' : 'fs',
         });
       } catch {
         this.emitAssetChange({
@@ -504,6 +534,7 @@ export class DojoAssetManager {
     relPath: string,
     onProgress?: (progress: ByteDownloadProgress) => void,
     signal?: AbortSignal,
+    cache: 'no-cache' | 'reload' = 'no-cache',
   ): Promise<ArrayBuffer> {
     const url = assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(relPath)}`);
     let lastError: unknown = null;
@@ -511,7 +542,7 @@ export class DojoAssetManager {
     for (let attempt = 0; attempt <= FETCH_MAX_RETRIES; attempt++) {
       throwIfAborted(signal);
       try {
-        const res = await fetch(url, { cache: 'no-cache', signal });
+        const res = await fetch(url, { cache, signal });
         if (!res.ok) {
           const msg = `Failed to read "${relPath}" (${res.status})`;
           if (!isRetryableHttpStatus(res.status)) {
@@ -650,7 +681,7 @@ export class DojoAssetManager {
         ? new Uint8Array(bytes).buffer
         : bytes;
     const res = await fetch(
-      assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(relPath)}`),
+      assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(relPath)}&clientId=${encodeURIComponent(this.clientId)}`),
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/octet-stream' },

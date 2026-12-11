@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import type {
   DebugFlags,
   DojoEngine,
@@ -25,15 +25,7 @@ import { PointerFrameProbe } from './PointerFrameProbe';
 import { useEditorViewportTouch } from './useEditorViewportTouch';
 import { useNativeWasmViewport } from './useNativeWasmViewport';
 import { useViewportSelectionGuard } from './useViewportSelectionGuard';
-
-const ViewportFpsBadge = React.memo(function ViewportFpsBadge({
-  engine,
-}: {
-  engine: DojoEngine;
-}) {
-  const fps = useSyncExternalStore(engine.subscribeFps, engine.getFps);
-  return <span className="dojo-viewport-fps">{fps} FPS</span>;
-});
+import { ViewportStatUnit } from './ViewportStatUnit';
 
 export interface ViewportPanelProps {
   engine: DojoEngine;
@@ -445,11 +437,10 @@ export function ViewportPanel({
                 <IconCameraReset size={13} />
               </button>
             </RichTooltip>
-            {effectiveActive && (mode === 'anim_editor' || mode === 'vfx_editor') ? (
-              <PointerFrameProbe key={mode} engine={engine}>
-                <ViewportFpsBadge engine={engine} />
-              </PointerFrameProbe>
-            ) : <ViewportFpsBadge engine={engine} />}
+            {effectiveActive && (mode === 'anim_editor' || mode === 'vfx_editor') && (
+              <PointerFrameProbe key={mode} engine={engine}>Pointer Probe</PointerFrameProbe>
+            )}
+            <ViewportStatUnit engine={engine} active={effectiveActive} />
           </div>
         </div>
       )}
@@ -493,6 +484,7 @@ export function ViewportPanel({
             )}
         </div>
         <ScreenMessageOverlay engine={engine} />
+        {chromeless && <ViewportStatUnit engine={engine} active={effectiveActive} floating />}
       </div>
     </div>
   );

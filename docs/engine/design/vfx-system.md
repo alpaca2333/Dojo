@@ -265,15 +265,18 @@ Dojo 主体采用 `LFPStyleMaterial` 赛璐璐硬阴影着色与 `LFPStylePipeli
    - `vfx_spawn`（瞬发 `Notify`）：命中火花、踏地尘埃，支持按骨骼/Socket 名称定位与局部偏移；
    - `vfx_state`（区间 `NotifyState`）：武器刀光 Ribbon、蓄力光环，在 `onBegin` 创建并绑定骨骼/双 Socket，`onEnd(interrupted)` 自动调用 `graceful stop`，动作被打断时拖尾自然收束不硬切。
 4. **专属资产编辑器（`VfxEditorView`）**：
-   - 严格使用 `src/ui/editors/useAssetEditorLifecycle.ts`（页签保活、不随 `isActive` 重载磁盘资产），复用 `AssetPreviewScene` 独立暗灰工作室舞台（内置可选地面/角色剪影参考以便检视高度与深度相交线）；
-   - 布局遵循 Dojo Docking 规范：左侧图层与模块树、中央 3D 视口 + 底部时间轴 Scrubbing（Play/Pause/Step/Loop/Speed/Seed/重置）、右侧 Details 检查器（参数、曲线、色带与 Uber 材质属性）；图层或粒子模块列表超过 50 项时强制使用 `VirtualList`。
+   - 严格使用 `src/ui/editors/useAssetEditorLifecycle.ts`（页签保活、不随 `isActive` 重载磁盘资产），复用 Rust `AssetPreviewWorld` 独立工作室舞台；VFX 预览默认隐藏工作室地板/网格（时间轴 `Ground` 开关经 `SetPreviewGroundVisible` 重新开启，角色剪影参考开关仍保留），模型/动画预览则保留地板作为落地基准；
+   - 布局遵循 Dojo Docking 规范：左侧图层与模块树、中央 3D 视口 + 底部时间轴 Scrubbing（Play/Pause/Step/Speed/重置）、右侧 Details 检查器（参数、曲线、色带与 Uber 材质属性）；图层或粒子模块列表超过 50 项时强制使用 `VirtualList`。
+   - 为便于反复检查一次性特效，时间轴播放始终循环；检查器中的 `Asset Loop` 仍编辑 `.dvfx.json` 的 `loop`，不控制预览。编辑器按页签注册独立的循环预览副本，避免覆盖场景、PIE 或动画通知读取的原始资产。播放头读取 Bevy 模拟游标（编辑器倍速只应用一次），暂停后可拖动到末帧，继续播放才回绕。
 
 ### 取舍与原因
 - 统一以 `vfx_spawn` / `vfx_state` 接入现有 `AnimNotifyRunner`，既在 PIE 中生效，也能在 `AnimEditorView` 拖动动画时间轴时实时同步预览刀光和命中帧（`syncForScrub` 驱动 `seek`）。
+- VFX 预览默认不显示工作室地板：特效多为 HDR 自发光 / 半透明叠加，地板既接收阴影又提供错误的高度基准，会干扰特效亮度与深度相交判读；`Ground` 开关保留，需要核对落地高度或地面相交光时才临时开启。
 
 ### 影响范围
 - `src/engine/scene/ComponentRegistry.ts`、`src/engine/commands/CommandBus.ts`、`src/ui/editors/world/WorldEditorCore.tsx`、`src/engine/scripting/sdk.ts`、`src/engine/anim/AnimNotifyRunner.ts`
-- `src/ui/editors/VfxEditorView.tsx`、`src/ui/editors/AssetEditorRegistry.ts`
+- `src/ui/editors/VfxEditorView.tsx`、`src/ui/editors/AssetEditorRegistry.ts`、`src/engine/runtime/RuntimeProtocol.ts`、`src/engine/DojoEngine.ts`
+- `crates/dojo-schema/src/commands.rs`、`crates/dojo-runtime/src/preview.rs`（工作室地面实体与 `Ground` 可见性同步）
 
 ---
 

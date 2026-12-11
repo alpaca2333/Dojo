@@ -9,15 +9,9 @@ import {
 import { BlackHoleActorManager, solveProjectileLaunchVelocity } from './BlackHoleActor';
 
 /**
- * Exact UE Montage notifies ported from `SchoolGirl_Skill_QiSuck_Montage`:
- * - Segment: [0.0..2.0] @ 1.5x (montage duration 1.333s)
- * - ForbidInterrupt: 0.000 -> 0.5270s
- * - DisableInputs(All, Attack, Move): 0.000 -> 0.5286s
- * - Script(SpawnBlackHole): @0.3745s
+ * Spawn point from `SchoolGirl_Skill_QiSuck_Montage`; windows are on the .danim clip.
  */
 const QISUCK_NOTIFIES: readonly SkillNotifySpec[] = [
-  { kind: 'ForbidInterrupt', start: 0.0, duration: 0.527 },
-  { kind: 'DisableInputs', start: 0.0, duration: 0.5286, inputTypes: ['All', 'Attack', 'Move'] },
   { kind: 'Script', time: 0.3745, tag: 'SpawnBlackHole' },
 ];
 

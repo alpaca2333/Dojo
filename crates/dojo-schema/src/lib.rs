@@ -4,6 +4,8 @@ pub mod scene;
 pub mod prefab;
 pub mod mesh;
 pub mod commands;
+pub mod render_features;
+pub use render_features::RenderFeatures;
 pub mod data;
 pub mod physics_query;
 

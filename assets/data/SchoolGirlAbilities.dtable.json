@@ -83,7 +83,7 @@
         "rightHandBone": "hand_r"
       },
       "params": {
-        "duration": 0.33,
+        "duration": 0,
         "offsetForward": 0.4,
         "pullSpeed": 0,
         "launchSpeed": 0,

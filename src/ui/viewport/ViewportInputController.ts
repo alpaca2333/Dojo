@@ -38,6 +38,15 @@ function isTextInputFocused(): boolean {
   return Boolean(el.closest('.cm-editor'));
 }
 
+function viewportKeyCode(ev: KeyboardEvent): string {
+  // iPadOS external keyboards can report Space by key only.
+  return ev.key === ' ' || ev.key === 'Spacebar' ? 'Space' : ev.code;
+}
+
+function isSpaceActivationTarget(ev: KeyboardEvent): boolean {
+  return ev.target instanceof Element && Boolean(ev.target.closest('button, summary, [role="button"], [role="menuitem"]'));
+}
+
 export function isPreviewMode(mode: WorkspaceMode): boolean {
   return mode !== 'scene_editor' && mode !== 'prefab_editor' &&
     mode !== 'playground' && mode !== 'script_editor';
@@ -231,6 +240,7 @@ export class ViewportInputController {
       return;
     }
     if (isTextInputFocused()) return;
+    const keyCode = viewportKeyCode(ev);
     const curMode = this.ctx.getMode();
     const preview = isPreviewMode(curMode);
     if (preview || this.isWorldEditActive()) {
@@ -253,8 +263,8 @@ export class ViewportInputController {
         ev.preventDefault();
         if (!ev.repeat) this.engine.resetPreviewCamera();
       } else if (curMode === 'anim_editor' || curMode === 'motion_db_editor') {
-        if (ev.code === 'Space') {
-          if (ev.target instanceof Element && ev.target.closest('button, [role="button"], [role="menuitem"]')) return;
+        if (keyCode === 'Space') {
+          if (isSpaceActivationTarget(ev)) return;
           ev.preventDefault();
           if (!ev.repeat) this.engine.togglePause();
         } else if (ev.code === 'ArrowRight' || ev.code === 'ArrowLeft') {
@@ -265,16 +275,20 @@ export class ViewportInputController {
       return;
     }
 
-    const isLivePie = this.isLivePie();
-    if (!isLivePie) return;
-    const isNewPress = !this.keysDown.has(ev.code);
-    this.keysDown.add(ev.code);
-    this.engine.setPieScriptKey(ev.code, true);
+    if (!this.isLivePie()) return;
+    if (keyCode === 'Space') {
+      if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || isSpaceActivationTarget(ev)) return;
+      // The viewport owns Jump, including repeats that would otherwise scroll the page.
+      ev.preventDefault();
+    }
+    const isNewPress = !this.keysDown.has(keyCode);
+    this.keysDown.add(keyCode);
+    this.engine.setPieScriptKey(keyCode, true);
     let pressedMask = InputKeyMask.None;
-    if (isNewPress && ev.code === 'Space') pressedMask |= InputKeyMask.Jump;
-    if (isNewPress && ev.code === 'KeyC') pressedMask |= InputKeyMask.Crouch;
-    if (isNewPress && (ev.code === 'Tab' || ev.code === 'KeyT')) {
-      if (ev.code === 'Tab') ev.preventDefault();
+    if (isNewPress && !ev.repeat && keyCode === 'Space') pressedMask |= InputKeyMask.Jump;
+    if (isNewPress && keyCode === 'KeyC') pressedMask |= InputKeyMask.Crouch;
+    if (isNewPress && (keyCode === 'Tab' || keyCode === 'KeyT')) {
+      if (keyCode === 'Tab') ev.preventDefault();
       pressedMask |= InputKeyMask.StrafeToggle;
     }
     this.emitKeyboardInput(pressedMask);
@@ -285,9 +299,9 @@ export class ViewportInputController {
       const fly = this.getActiveFly();
       if (fly) this.emitCameraMovement(fly);
     }
-    if (!this.keysDown.has(ev.code)) return;
-    this.keysDown.delete(ev.code);
-    this.engine.setPieScriptKey(ev.code, false);
+    const keyCode = viewportKeyCode(ev);
+    if (!this.keysDown.delete(keyCode)) return;
+    this.engine.setPieScriptKey(keyCode, false);
     this.emitKeyboardInput(InputKeyMask.None);
   };
 

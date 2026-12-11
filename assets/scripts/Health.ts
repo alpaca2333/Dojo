@@ -8,7 +8,19 @@ export const COMBAT_APPLY_DAMAGE = 'combat:applyDamage';
 export const COMBAT_HEAL = 'combat:heal';
 export const COMBAT_REVIVE = 'combat:revive';
 export const COMBAT_SET_INVULNERABLE = 'combat:setInvulnerable';
+export const COMBAT_QUERY_INVULNERABLE = 'combat:queryInvulnerable';
 export const COMBAT_QUERY_HEALTH = 'combat:queryHealth';
+
+export interface InvulnerabilityQuery {
+  active: boolean;
+}
+
+function isInvulnerable(entity: ScriptEntityApi, invulnTimer: number): boolean {
+  if (invulnTimer > 0) return true;
+  const query: InvulnerabilityQuery = { active: false };
+  entity.emit(COMBAT_QUERY_INVULNERABLE, query);
+  return query.active;
+}
 
 const RESULT_KEY = '__dojoCombatResult';
 
@@ -302,7 +314,7 @@ export default defineScript({
       max: state.max,
       ratio: state.max > 0 ? state.current / state.max : 0,
       isDead: state.isDead,
-      isInvulnerable: state.invulnTimer > 0,
+      isInvulnerable: isInvulnerable(entity, state.invulnTimer),
       team: props.team,
     });
 
@@ -440,7 +452,7 @@ export default defineScript({
         fail('dead');
         return;
       }
-      if (!dmg.ignoreInvulnerability && state.invulnTimer > 0) {
+      if (!dmg.ignoreInvulnerability && isInvulnerable(entity, state.invulnTimer)) {
         fail('invulnerable');
         return;
       }
@@ -565,7 +577,7 @@ export default defineScript({
           max: state.max,
           ratio: state.max > 0 ? state.current / state.max : 0,
           isDead: false,
-          isInvulnerable: state.invulnTimer > 0,
+          isInvulnerable: isInvulnerable(entity, state.invulnTimer),
           team: props.team,
         });
       }

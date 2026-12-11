@@ -9,19 +9,10 @@ import {
 } from '../../combat/SkillComponent';
 
 /**
- * Exact UE Montage notifies ported from `SchoolGirl_Dash_8_Montage`:
- * - SequenceLength = 0.5778s
- * - DisableInputs(Move, Skills): 0.000 -> 0.2445s
- * - ForbidInterrupt: 0.000 -> 0.2429s
- * - AllowNextAttackStage: 0.000 -> 0.5778s
- * - Unselectable (iframe): 0.0372 -> 0.2386s (duration 0.2013s)
- * - CustomMove (C02_Dash_Attack_Distance): @0.0503s, Distance=3.5m, Duration=0.53s
+ * Curve-driven displacement from `SchoolGirl_Dash_8_Montage`.
+ * Combo, interrupt, input and invulnerability windows are on the .danim clip.
  */
 const DASH_NOTIFIES: readonly SkillNotifySpec[] = [
-  { kind: 'DisableInputs', start: 0.0, duration: 0.2445, inputTypes: ['Move', 'Skills'] },
-  { kind: 'ForbidInterrupt', start: 0.0, duration: 0.2429 },
-  { kind: 'AllowNextAttackStage', start: 0.0, duration: 0.5778 },
-  { kind: 'Unselectable', start: 0.0372, duration: 0.2013 },
   { kind: 'CustomMove', time: 0.0503, distance: 3.5, duration: 0.53, useEaseOutCurve: true },
 ];
 

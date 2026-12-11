@@ -2,7 +2,7 @@ use bevy::{
     camera::{visibility::RenderLayers, CameraOutputMode, Hdr, MsaaWriteback},
     core_pipeline::prepass::DepthPrepass,
     input::mouse::{MouseMotion, MouseWheel},
-    light::cluster::ClusterConfig,
+    light::{cluster::ClusterConfig, ShadowFilteringMethod},
     pbr::{DistanceFog, FogFalloff, ScreenSpaceTransmission},
     post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
@@ -177,13 +177,14 @@ pub fn apply_world_fog_to_camera(
         let rgb = parse_hex_color_srgb(&world_settings.fog_color, [0.753, 0.839, 0.933]);
         let start = world_settings.fog_near.max(0.1);
         let end = world_settings.fog_far.max(start + 1.0);
-        commands.entity(camera_entity).insert(DistanceFog {
+        let fog = DistanceFog {
             color: srgb_to_aces_pre_exposed_color(rgb),
             falloff: FogFalloff::Linear { start, end },
             ..default()
-        });
+        };
+        commands.entity(camera_entity).insert((fog.clone(), crate::render_features::AuthoredFog(Some(fog))));
     } else {
-        commands.entity(camera_entity).remove::<DistanceFog>();
+        commands.entity(camera_entity).remove::<DistanceFog>().insert(crate::render_features::AuthoredFog(None));
     }
 }
 
@@ -223,6 +224,9 @@ pub fn spawn_dojo_camera_with_projection(
     commands
         .spawn((
             Camera3d::default(),
+            crate::render_features::RenderFeatureCamera { overlay: false },
+            ShadowFilteringMethod::Gaussian,
+            Msaa::Off,
             Hdr,
             ScreenSpaceTransmission::default(),
             Camera {
@@ -232,24 +236,25 @@ pub fn spawn_dojo_camera_with_projection(
             },
             Projection::Perspective(projection),
             Tonemapping::AcesFitted,
-            Bloom {
-                intensity: 0.20,
-                low_frequency_boost: 0.35,
-                low_frequency_boost_curvature: 0.55,
-                high_pass_frequency: 1.0,
-                prefilter: BloomPrefilter {
-                    threshold: 2.35,
-                    threshold_softness: 0.35,
-                },
-                composite_mode: BloomCompositeMode::Additive,
-                ..default()
-            },
+            dojo_bloom(),
             DepthPrepass,
             transform,
             orbit,
             layers,
         ))
         .id()
+}
+
+pub(crate) fn dojo_bloom() -> Bloom {
+    Bloom {
+        intensity: 0.20,
+        low_frequency_boost: 0.35,
+        low_frequency_boost_curvature: 0.55,
+        high_pass_frequency: 1.0,
+        prefilter: BloomPrefilter { threshold: 2.35, threshold_softness: 0.35 },
+        composite_mode: BloomCompositeMode::Additive,
+        ..default()
+    }
 }
 
 /// Spawns an always-on-top overlay camera that composites unlit handle/debug geometry over the
@@ -271,6 +276,9 @@ pub fn spawn_dojo_overlay_camera(
     commands
         .spawn((
             Camera3d::default(),
+            crate::render_features::RenderFeatureCamera { overlay: true },
+            ShadowFilteringMethod::Gaussian,
+            Msaa::Off,
             Camera {
                 order,
                 is_active,
@@ -355,6 +363,29 @@ fn sync_orbit_camera_transform(
 mod tests {
     use super::*;
     use crate::{lfp_style::LfpEnvironmentLighting, procedural_sky::sky_uniform_for_preset};
+
+    #[test]
+    fn shared_cameras_use_gaussian_shadow_filtering() {
+        let mut app = App::new();
+        app.add_systems(Startup, |mut commands: Commands| {
+            spawn_dojo_camera(
+                &mut commands, DojoOrbitCamera::default(), RenderLayers::default(), Color::BLACK, true,
+            );
+            spawn_dojo_camera_with_projection(
+                &mut commands, DojoOrbitCamera::default(), RenderLayers::default(), Color::BLACK,
+                true, PerspectiveProjection::default(),
+            );
+            spawn_dojo_overlay_camera(
+                &mut commands, Transform::default(), PerspectiveProjection::default(),
+                RenderLayers::default(), 1, true,
+            );
+        });
+        app.update();
+        let mut cameras = app.world_mut().query_filtered::<&ShadowFilteringMethod, With<Camera3d>>();
+        let filters: Vec<_> = cameras.iter(app.world()).collect();
+        assert_eq!(filters.len(), 3);
+        assert!(filters.iter().all(|f| matches!(f, ShadowFilteringMethod::Gaussian)));
+    }
 
     #[test]
     fn orbit_target_reaches_render_and_overlay_transforms_in_the_same_frame() {

@@ -69,7 +69,7 @@ Dojo 的 `.dvfx.json` 格式在设计阶段即对标 UE Niagara Stack 语义（�
 ### 3.3 Niagara 模块 → Dojo 模块映射
 | UE Niagara 模块 | Dojo `.dvfx.json` 对应写法 | 说明 |
 | :--- | :--- | :--- |
-| `EmitterState` (`Loop Behavior: Once`, `Duration: 1.0`) | `doc.duration: 1.0`, `layer.timing: { delay: 0, duration: 1.0 }` | 编辑器中可开启 `doc.loop: true` 方便循环预览 |
+| `EmitterState` (`Loop Behavior: Once`, `Duration: 1.0`) | `doc.loop: false`，`doc.duration: 1.0`, `layer.timing: { delay: 0, duration: 1.0 }` | 编辑器预览始终循环，不需修改资产 Loop |
 | `SpawnBurst_Instantaneous` | `spawn.bursts: [{ time, count }]` | 1:1 映射 |
 | `SpawnPerUnit` (+ `Interpolated Spawn`) | `spawn.spacing`（米） | `cm ÷ 100`；Dojo 按帧位移沿轨迹插值铺开，并由编辑器自动启用踢击预览弧 |
 | `InitializeParticle` (Lifetime / Size / Color / UV Flip) | `init`: `lifetime` / `size` / `color` / `uvFlip` | 随机范围用 `{ "range": [min, max] }`；`Sprite UV Mode: Random X/Y` → `{ "type": "uvFlip", "randomU": true, "randomV": true }` |

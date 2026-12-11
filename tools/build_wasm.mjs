@@ -55,41 +55,50 @@ function renameWithRetry(src, dest, maxAttempts = 12) {
   }
 }
 
-function validateStagedArtifacts(stagingDir) {
-  const required = ['dojo_web.js', 'dojo_web.d.ts', 'dojo_web_bg.wasm'];
-  for (const name of required) {
-    const filePath = path.join(stagingDir, name);
-    const stat = fs.statSync(filePath, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.size === 0) {
+function prepareStagedArtifacts(stagingDir) {
+  const artifacts = new Map(fs.readdirSync(stagingDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map(({ name }) => [name, fs.readFileSync(path.join(stagingDir, name))]));
+  for (const name of ['dojo_web.js', 'dojo_web.d.ts', 'dojo_web_bg.wasm']) {
+    if (!artifacts.get(name)?.length) {
       throw new Error(`Staged WASM build is missing or empty: ${name}`);
     }
   }
 
-  const wasmPath = path.join(stagingDir, 'dojo_web_bg.wasm');
-  const fd = fs.openSync(wasmPath, 'r');
-  try {
-    const header = Buffer.alloc(4);
-    const bytesRead = fs.readSync(fd, header, 0, 4, 0);
-    if (bytesRead < 4 || !header.equals(WASM_MAGIC)) {
-      throw new Error('Staged dojo_web_bg.wasm does not start with valid WebAssembly magic bytes.');
-    }
-  } finally {
-    fs.closeSync(fd);
+  const wasm = artifacts.get('dojo_web_bg.wasm');
+  if (!wasm.subarray(0, WASM_MAGIC.length).equals(WASM_MAGIC)) {
+    throw new Error('Staged dojo_web_bg.wasm does not start with valid WebAssembly magic bytes.');
+  }
+  // On a shared mount, wasm-opt can read only the header and successfully emit
+  // an empty module. Validate the actual module and its startup export before publishing.
+  const exports = WebAssembly.Module.exports(new WebAssembly.Module(wasm));
+  if (!exports.some(({ name, kind }) => name === 'dojo_wasm_start' && kind === 'function')) {
+    throw new Error('Staged dojo_web_bg.wasm is missing the dojo_wasm_start export.');
   }
 
-  const jsText = fs.readFileSync(path.join(stagingDir, 'dojo_web.js'), 'utf8');
+  const jsText = artifacts.get('dojo_web.js').toString('utf8');
   if (!jsText.includes('dojo_wasm_start')) {
     throw new Error('Staged dojo_web.js is missing expected dojo_wasm_start export.');
   }
+
+  // wgpu 30.0.2 binds these GPUAdapterInfo fields as u32, but Safari can omit them.
+  // Use wgpu-types' AdapterInfo::new metadata defaults without enabling any GPU feature.
+  let compatibleJs = jsText;
+  for (const [field, fallback] of [['subgroupMinSize', 4], ['subgroupMaxSize', 128]]) {
+    const getter = `const ret = arg0.${field};`;
+    const offset = compatibleJs.indexOf(getter);
+    if (offset === -1 || compatibleJs.indexOf(getter, offset + getter.length) !== -1) {
+      throw new Error(`Unexpected wasm-bindgen ${field} getter; review the WebGPU adapter info compatibility fix.`);
+    }
+    compatibleJs = compatibleJs.replace(getter, `const ret = arg0.${field} ?? ${fallback};`);
+  }
+  artifacts.set('dojo_web.js', Buffer.from(compatibleJs));
+  return artifacts;
 }
 
-function publishStagedArtifacts(stagingDir, pkgDir) {
+function publishStagedArtifacts(artifacts, pkgDir) {
   fs.mkdirSync(pkgDir, { recursive: true });
-
-  const stagedEntries = fs
-    .readdirSync(stagingDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => entry.name);
+  const stagedEntries = [...artifacts.keys()];
 
   // Publish the .wasm binary first and dojo_web.js last so any observer reading dojo_web.js
   // sees the matching dojo_web_bg.wasm already in place.
@@ -100,27 +109,30 @@ function publishStagedArtifacts(stagingDir, pkgDir) {
   };
   stagedEntries.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b));
 
-  const stagedSet = new Set(stagedEntries);
   const tmpSuffix = `.${process.pid}.${Date.now()}.tmp`;
-
-  for (const name of stagedEntries) {
-    const src = path.join(stagingDir, name);
-    const dest = path.join(pkgDir, name);
-    const tmpDest = path.join(pkgDir, `.${name}${tmpSuffix}`);
-    try {
-      fs.copyFileSync(src, tmpDest);
-      renameWithRetry(tmpDest, dest);
-    } catch (err) {
-      fs.rmSync(tmpDest, { force: true });
-      throw err;
+  const stagedWrites = [];
+  try {
+    // Prepare every temporary file before replacing any published file. Do not
+    // truncate generated JS or use file-to-file copy on the mounted workspace.
+    for (const name of stagedEntries) {
+      const file = { dest: path.join(pkgDir, name), temp: path.join(pkgDir, `.${name}${tmpSuffix}`) };
+      const bytes = artifacts.get(name);
+      stagedWrites.push(file);
+      fs.writeFileSync(file.temp, bytes);
+      if (!fs.readFileSync(file.temp).equals(bytes)) {
+        throw new Error(`Could not write the complete staged ${name}.`);
+      }
     }
+    for (const { temp, dest } of stagedWrites) renameWithRetry(temp, dest);
+  } finally {
+    for (const { temp } of stagedWrites) fs.rmSync(temp, { force: true });
   }
 
   // Clean up any obsolete files or stale temp files from prior runs.
   for (const existing of fs.readdirSync(pkgDir, { withFileTypes: true })) {
     if (!existing.isFile()) continue;
     const isStaleTmp = existing.name.startsWith('.') && existing.name.endsWith('.tmp');
-    if (isStaleTmp || (!existing.name.startsWith('.') && !stagedSet.has(existing.name))) {
+    if (isStaleTmp || (!existing.name.startsWith('.') && !artifacts.has(existing.name))) {
       fs.rmSync(path.join(pkgDir, existing.name), { force: true });
     }
   }
@@ -166,8 +178,8 @@ function main() {
       return;
     }
 
-    validateStagedArtifacts(stagingDir);
-    publishStagedArtifacts(stagingDir, PKG_DIR);
+    const artifacts = prepareStagedArtifacts(stagingDir);
+    publishStagedArtifacts(artifacts, PKG_DIR);
   } finally {
     fs.rmSync(stagingDir, { recursive: true, force: true });
   }

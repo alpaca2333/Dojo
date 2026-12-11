@@ -1,5 +1,6 @@
 import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import { checkWebGpuSupport, type WebGpuAdapterProvider } from './WebGpuSupport';
+import { startupProgress } from './StartupProgress';
 import {
   type JsonAssetKind,
   type PhysicsQueryRequest,
@@ -31,6 +32,13 @@ interface DojoWasmExports {
   dojo_wasm_resize: (width: number, height: number) => void;
   dojo_wasm_drain_events: () => string;
   dojo_wasm_read_telemetry: (out: Float32Array) => void;
+  dojo_wasm_set_stat_unit_enabled?: (enabled: boolean) => void;
+  dojo_wasm_read_stat_unit?: (out: Float32Array) => void;
+  dojo_wasm_read_render_performance?: (out: Float32Array) => void;
+  dojo_wasm_reset_render_performance?: () => void;
+  dojo_wasm_read_startup?: (out: Uint32Array) => void;
+  dojo_wasm_startup_error?: () => string;
+  dojo_wasm_finish_startup?: () => void;
   dojo_wasm_start: (canvasSelector: string, assetsBaseUrl: string) => void;
 }
 
@@ -464,6 +472,8 @@ export class WasmRuntimeKernel {
           this.attachToHost(this.activeHostEl);
         }
 
+        const startup = startupProgress.getSnapshot();
+        if (!startup.active || startup.error) mod.dojo_wasm_finish_startup?.();
         this.startPolling();
         for (const fn of this.mountedListeners) fn();
         dojoConsole.info(
@@ -491,10 +501,25 @@ export class WasmRuntimeKernel {
     return run;
   }
 
+  public readStartup(out: Uint32Array): boolean {
+    if (!this.isStarted) return false;
+    if (!this.wasm?.dojo_wasm_read_startup) {
+      startupProgress.fail('WASM 版本与编辑器不匹配，请刷新页面加载最新运行时。');
+      return false;
+    }
+    this.wasm.dojo_wasm_read_startup(out);
+    const error = this.wasm.dojo_wasm_startup_error?.();
+    if (error) startupProgress.fail(error);
+    return true;
+  }
+
+  public finishStartup(): void { this.wasm?.dojo_wasm_finish_startup?.(); }
+
   private sendCommandNow(cmd: RuntimeCommand): void {
     if (!this.wasm || this.disposed) return;
     try {
       this.wasm.dojo_wasm_send_command(JSON.stringify(cmd));
+      if (cmd.type === 'SetActiveViewport') startupProgress.viewport(cmd.id);
     } catch (err) {
       dojoConsole.warn(
         'engine',
@@ -606,6 +631,24 @@ export class WasmRuntimeKernel {
     return this.telemetryView;
   }
 
+  public setStatUnitEnabled(enabled: boolean): void {
+    if (this.isStarted) this.wasm?.dojo_wasm_set_stat_unit_enabled?.(enabled);
+  }
+
+  public readStatUnit(out: Float32Array): void {
+    if (this.isStarted) this.wasm?.dojo_wasm_read_stat_unit?.(out);
+  }
+
+  public readRenderPerformance(out: Float32Array): boolean {
+    if (!this.isStarted || !this.wasm?.dojo_wasm_read_render_performance) return false;
+    this.wasm.dojo_wasm_read_render_performance(out);
+    return true;
+  }
+
+  public resetRenderPerformance(): void {
+    if (this.isStarted) this.wasm?.dojo_wasm_reset_render_performance?.();
+  }
+
   public registerJsonAsset(kind: JsonAssetKind, relPath: string, json: string): boolean {
     if (!this.wasm?.dojo_wasm_register_json_asset || this.disposed) return false;
     this.wasm.dojo_wasm_register_json_asset(kind, relPath, json);
@@ -652,6 +695,7 @@ export class WasmRuntimeKernel {
           try {
             const events = JSON.parse(raw) as RuntimeEvent[];
             for (const ev of events) {
+              startupProgress.event(ev);
               if (
                 ev.type === 'PickResult' ||
                 ev.type === 'SceneDropPointResult' ||

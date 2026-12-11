@@ -267,9 +267,51 @@ async function verifyHealthAndHitDetectionBrowserPie(vite) {
   console.log('PASS: Browser PIE Health.ts + DamageZone.ts + hit detection queries verified.');
 }
 
+async function verifyPieMotionSourceAfterPrefabReload(vite, sceneDoc, prefabLookup) {
+  const { DojoEngine } = await vite.ssrLoadModule('/src/engine/DojoEngine.ts');
+  const { dojoAssetManager } = await vite.ssrLoadModule('/src/engine/assets/DojoAssetManager.ts');
+  const { PieScriptCoordinator } = await vite.ssrLoadModule('/src/engine/runtime/BrowserPieScripts.ts');
+  const commands = [];
+  const motionSources = [];
+  const registrations = [];
+  const kernel = { onEvent: () => () => {}, sendCommand: (command) => commands.push(command) };
+  const session = { doc: sceneDoc, playState: 'edit', pieElapsedTime: 0 };
+  const engine = Object.assign(Object.create(DojoEngine.prototype), {
+    sceneSessions: new Map([['schoolgirl', session]]),
+    pieScripts: new PieScriptCoordinator(kernel),
+    ensureScenePrefabsRegistered: () => new Promise((resolve) => registrations.push(resolve)),
+    motionLoader: { ensurePieMotionSource: (source) => motionSources.push(source) },
+    assetBridge: { loadScene: () => {} },
+    kernel,
+    rebuildAndNotifySnapshot: () => {},
+  });
+  const getCachedPrefabDoc = dojoAssetManager.getCachedPrefabDoc;
+  try {
+    dojoAssetManager.getCachedPrefabDoc = () => null; // Simulate a file watcher eviction.
+    const cancelled = engine.enterPlayMode('schoolgirl');
+    engine.exitPlayMode('schoolgirl');
+    const started = engine.enterPlayMode('schoolgirl');
+    registrations.shift()();
+    await cancelled;
+    assert.deepEqual(motionSources, [], 'A stopped run must not start loading motion assets');
+    assert.ok(!commands.some((command) => command.type === 'EnterPlayMode'));
+    dojoAssetManager.getCachedPrefabDoc = prefabLookup;
+    registrations.shift()();
+    await started;
+    assert.deepEqual(motionSources, ['motion/ABP_SchoolGirl_EmptyHand.dabp.json']);
+    assert.equal(commands.filter((command) => command.type === 'EnterPlayMode').length, 1);
+  } finally {
+    dojoAssetManager.getCachedPrefabDoc = getCachedPrefabDoc;
+    engine.pieScripts.dispose();
+  }
+  console.log('PASS: PIE resolves the motion source after a cold prefab lookup and ignores cancelled runs.');
+}
+
 async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   const { BrowserPieScripts } = await vite.ssrLoadModule('/src/engine/runtime/BrowserPieScripts.ts');
   const { queryHealth, applyDamage } = await vite.ssrLoadModule('/assets/scripts/Health.ts');
+  const { decodeDanim } = await vite.ssrLoadModule('/src/engine/anim/DanimFormat.ts');
+  const readDanim = (rel) => decodeDanim(new Uint8Array(fs.readFileSync(path.join(ASSETS_DIR, rel))));
   const abilitiesTable = JSON.parse(
     fs.readFileSync(path.join(ASSETS_DIR, 'data/SchoolGirlAbilities.dtable.json'), 'utf8'),
   );
@@ -315,14 +357,16 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
 
   let t = 0;
   let activeAction = null;
-  const tick = (dt = 1 / 60, dynPos = null) => {
+  let sampleWindows = () => ({});
+  const tick = (dt = 1 / 60, dynPos = null, playbackDt = dt) => {
     t += dt;
-    if (activeAction) {
-      activeAction.time += dt;
+    if (activeAction?.active) {
+      activeAction.time += playbackDt;
       if (activeAction.time >= activeAction.duration) {
         activeAction.active = false;
         activeAction.finished = true;
       }
+      activeAction.windows = activeAction.active ? sampleWindows(activeAction.time) : {};
     }
     const dynamicEntities = dynPos
       ? [{
@@ -355,6 +399,30 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     const last = plays[plays.length - 1];
     if (last) {
       activeAction = { actionId: last.actionId, time: 0, duration: dur, active: true, finished: false };
+      const { doc } = readDanim(last.clipPath);
+      // Fake the kernel step's windows from the authored source-clip intervals (not TS ability timings).
+      sampleWindows = (time) => {
+        let clipTime = time;
+        for (const seg of last.segments ?? []) {
+          const end = Math.min(seg.endTime, doc.duration);
+          const span = (end - seg.startTime) / seg.playRate;
+          clipTime = seg.startTime + Math.min(time, span) * seg.playRate;
+          if (time <= span) break;
+          time -= span;
+        }
+        const flags = {};
+        for (const w of doc.notifyStates) {
+          if (clipTime < w.startTime || clipTime >= w.startTime + w.duration) continue;
+          if (w.type === 'DisableInputs') {
+            for (const type of w.payload.inputTypes) {
+              for (const k of type === 'All' ? ['Move', 'Attack', 'Skills'] : [type]) flags[`disable${k}`] = true;
+            }
+          } else {
+            flags[w.type[0].toLowerCase() + w.type.slice(1)] = true;
+          }
+        }
+        return flags;
+      };
     }
   };
 
@@ -366,8 +434,14 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   host.setKey('Space', true);
   tick(1 / 60);
   host.setKey('Space', false);
-  trackLatestAction(0.867);
+  trackLatestAction(0.5778);
   assert.equal(activated[activated.length - 1], 'EmptyHand_Dash');
+  tick(0.1);
+  // Advancing world time alone (e.g. hitstop) must not close an animation window.
+  for (let i = 0; i < 30; i++) tick(1 / 60, null, 0);
+  assert.equal(queryHealth(playerApi).isInvulnerable, true, 'Dash iframe must follow clip time');
+  tick(0.15);
+  assert.equal(queryHealth(playerApi).isInvulnerable, false, 'Dash iframe ends at the authored clip boundary');
   for (let i = 0; i < 60; i++) tick(1 / 60);
 
   // KeyE -> QiBurstAttack (instant buff, spawns hand_l & hand_r VFX)
@@ -385,16 +459,28 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   const hpBeforeAttack = queryHealth(dummyApi).current;
   const attackClips = [];
   for (let stage = 0; stage < 4; stage++) {
-    host.setKey('MouseLeft', true);
-    tick(1 / 60);
-    host.setKey('MouseLeft', false);
+    if (stage !== 1) { // Stage 2 was activated from buffered input below.
+      host.setKey('MouseLeft', true);
+      tick(1 / 60);
+      host.setKey('MouseLeft', false);
+    }
     const plays = sentCommands.filter((c) => c.type === 'PlayPiePlayerAction');
     const lastPlay = plays[plays.length - 1];
     attackClips.push(lastPlay.clipPath);
     trackLatestAction(stage === 2 ? 1.889 : stage === 3 ? 2.183 : 1.0);
-    // Advance past DisableInputs(Attack) + AllowNextAttackStage into combo window
-    const waitFrames = stage === 2 ? 32 : 28;
-    for (let i = 0; i < waitFrames; i++) tick(1 / 60);
+    if (stage === 0) {
+      // Early LMB is buffered; it cannot start the next clip until both gates pass.
+      for (let i = 0; i < 16; i++) tick();
+      host.setKey('MouseLeft', true);
+      tick();
+      host.setKey('MouseLeft', false);
+      assert.equal(activated.filter((n) => n === 'EmptyHand_Attack').length, 1);
+      for (let i = 0; i < 4; i++) tick();
+      assert.equal(activated.filter((n) => n === 'EmptyHand_Attack').length, 2);
+    } else {
+      const waitFrames = stage === 2 ? 32 : 28;
+      for (let i = 0; i < waitFrames; i++) tick();
+    }
   }
   assert.deepEqual(
     attackClips,
@@ -416,8 +502,6 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   for (let i = 0; i < 120; i++) tick(1 / 60);
 
   // KeyQ -> DragonKick (5.0m CustomMove + TrailVFX notifyState on .danim + fire damage)
-  const { decodeDanim } = await vite.ssrLoadModule('/src/engine/anim/DanimFormat.ts');
-  const readDanim = (rel) => decodeDanim(new Uint8Array(fs.readFileSync(path.join(ASSETS_DIR, rel))));
   const atk1 = readDanim('animations/SchoolGirl/SchoolGirl_Attack_01.danim');
   const atk2 = readDanim('animations/SchoolGirl/SchoolGirl_Attack_02.danim');
   const atk3 = readDanim('animations/SchoolGirl/SchoolGirl_Attack_03.danim');
@@ -480,13 +564,18 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   host.setKey('KeyQ', false);
   trackLatestAction(1.933);
   assert.equal(activated[activated.length - 1], 'EmptyHand_DragonKick');
-  for (let i = 0; i < 40; i++) tick(1 / 60);
+  for (let i = 0; i < 25; i++) tick(1 / 60);
+  assert.notEqual(activeAction.windows.allowMoveCancel, true, 'DragonKick startup must not allow locomotion cancel');
+  for (let i = 0; i < 15; i++) tick(1 / 60);
   assert.ok(
     sentCommands.some((c) => c.type === 'StartPiePlayerCustomMove' && c.distance === 5.0),
     'DragonKick must trigger 5.0m CustomMove',
   );
   assert.ok(queryHealth(dummyApi).current < hpBeforeKick, 'DragonKick must deal fire damage');
-  for (let i = 0; i < 90; i++) tick(1 / 60);
+  assert.equal(activeAction.windows.allowMoveCancel, true, 'DragonKick recovery must allow locomotion before clip end');
+  // Deliver the kernel move-cancel status while the outgoing visual pose is still blending.
+  Object.assign(activeAction, { moveCancelled: true, active: false, finished: true, windows: {} });
+  tick();
 
   // MouseRight -> Defend (blocks incoming enemy attack during Defending window & spawns Defend_Spark)
   host.setKey('MouseRight', true);
@@ -494,7 +583,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   host.setKey('MouseRight', false);
   trackLatestAction(1.167);
   assert.equal(activated[activated.length - 1], 'EmptyHand_Defend');
-  for (let i = 0; i < 5; i++) tick(1 / 60); // advance past Defending notify @0.0519s
+  for (let i = 0; i < 5; i++) tick(1 / 60); // advance into Defending after clip/segment time mapping
   const playerHpBefore = queryHealth(playerApi).current;
   const blockedRes = applyDamage(playerApi, {
     amount: 20,
@@ -509,7 +598,10 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_Defend_Spark.dvfx.json'),
     'Defend block must spawn VFX_Defend_Spark',
   );
-  for (let i = 0; i < 120; i++) tick(1 / 60);
+  for (let i = 0; i < 25; i++) tick();
+  assert.equal(activeAction.active, true);
+  assert.equal(queryHealth(playerApi).isInvulnerable, false, 'Defending ends before the montage ends');
+  for (let i = 0; i < 95; i++) tick(1 / 60);
 
   // KeyR -> BlackHole (spawns dynamic sphere, pulls targets, ticks damage, and explodes with VFX_Qi_Explosion)
   host.setKey('KeyR', true);
@@ -944,6 +1036,7 @@ async function main() {
     await verifyHealthAndHitDetectionBrowserPie(vite);
     const schoolGirlScene = docsByPath.get('scenes/SchoolGirl_Locomotion.dscene.json');
     assert.ok(schoolGirlScene, 'Expected SchoolGirl_Locomotion.dscene.json');
+    await verifyPieMotionSourceAfterPrefabReload(vite, schoolGirlScene, prefabLookup);
     await verifySchoolGirlAbilitiesBrowserPie(
       vite,
       resolveScenePrefabs(schoolGirlScene, prefabLookup).entities,

@@ -7,9 +7,7 @@ import type {
 } from '../../combat/SkillComponent';
 
 /**
- * Exact UE Montage notifies ported from `SchoolGirl_Skill_DragonKick_Montage`:
- * - ForbidInterrupt: 0.000 -> 0.5270s
- * - DisableInputs(All, Attack, Move): 0.000 -> 0.5286s
+ * Point events from `SchoolGirl_Skill_DragonKick_Montage` (windows are on the .danim clip):
  * - CustomMove(C02_Dash_Attack_Distance): @0.2371s, Distance=5.0m (500cm), Duration=0.15s
  * - HitDetection(SchoolGirl_DragonKick): @0.2627s (+ sweep followups during dash)
  *
@@ -46,8 +44,6 @@ export function createSchoolGirlDragonKickAbility(): AbilityInstance {
       });
 
       const notifies: SkillNotifySpec[] = [
-        { kind: 'ForbidInterrupt', start: 0.0, duration: 0.527 },
-        { kind: 'DisableInputs', start: 0.0, duration: 0.5286, inputTypes: ['All', 'Attack', 'Move'] },
         {
           kind: 'CustomMove',
           time: 0.2371,

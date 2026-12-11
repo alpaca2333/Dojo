@@ -288,9 +288,12 @@ export function ScriptEditorView({
         .map((e) => e.path),
     );
     setOpenPaths((prev) => {
-      const next = prev.filter((p) => validScriptPaths.has(p));
+      const next = prev.filter((p) => {
+        const buffer = buffersRef.current[p];
+        return validScriptPaths.has(p) || Boolean(buffer && buffer.source !== buffer.savedSource);
+      });
       if (next.length === prev.length) return prev;
-      if (!validScriptPaths.has(activePathRef.current)) {
+      if (!next.includes(activePathRef.current)) {
         setActivePath(next[next.length - 1] ?? '');
       }
       return next;
@@ -323,9 +326,18 @@ export function ScriptEditorView({
 
   const anyDirty = dirtyPaths.length > 0;
 
+  const reportedDirtyPaths = useRef(new Set<string>());
   useEffect(() => {
     onDirtyChange(asset.path, anyDirty);
-  }, [asset.path, anyDirty, onDirtyChange]);
+    const next = new Set(dirtyPaths);
+    for (const path of reportedDirtyPaths.current) if (!next.has(path)) onDirtyChange(path, false);
+    for (const path of next) if (!reportedDirtyPaths.current.has(path)) onDirtyChange(path, true);
+    reportedDirtyPaths.current = next;
+  }, [asset.path, anyDirty, dirtyPaths, onDirtyChange]);
+  useEffect(() => () => {
+    for (const path of reportedDirtyPaths.current) onDirtyChange(path, false);
+    reportedDirtyPaths.current.clear();
+  }, [onDirtyChange]);
 
   const saveScriptByPath = useCallback(
     async (path: string, silentToast = false) => {
@@ -445,42 +457,37 @@ export function ScriptEditorView({
 
   // Live filesystem sync for all opened scripts when AI or external IDE modifies them on disk
   useEffect(() => {
-    return dojoAssetManager.subscribeAssetChanges((ev) => {
-      const opened = openPathsRef.current;
-      for (const path of opened) {
-        const hit = ev.paths.some((p) => p === path || p.endsWith(`/${path}`));
-        if (!hit) continue;
+    const pending = new Map<string, AbortController>();
+    const unsubscribe = dojoAssetManager.subscribeAssetChanges((ev) => {
+      const paths = new Set(ev.editorPaths ?? ev.paths);
+      for (const path of openPathsRef.current) {
+        if (!paths.has(path)) continue;
+        pending.get(path)?.abort();
+        const request = new AbortController();
+        pending.set(path, request);
         void (async () => {
           try {
-            const diskText = await dojoAssetManager.loadScriptSource(path);
+            const diskText = ev.scriptSource ?? await dojoAssetManager.loadScriptSource(path, request.signal);
             const cur = buffersRef.current[path];
-            if (!cur) return;
-            if (diskText === cur.source) {
-              patchBuffer(path, { savedSource: diskText });
+            if (request.signal.aborted || !cur || cur.loading || cur.saving || !openPathsRef.current.includes(path)) return;
+            if (ev.reason !== 'manual' && cur.source !== cur.savedSource && diskText !== cur.source) {
+              if (diskText !== cur.savedSource) patchBuffer(path, { externalChangedBanner: true });
               return;
             }
-            const isBufDirty = cur.source !== cur.savedSource;
-            if (!isBufDirty) {
-              patchBuffer(path, {
-                source: diskText,
-                savedSource: diskText,
-                externalChangedBanner: false,
-              });
-              if (isDataSchemaPath(path)) {
-                await dataSchemaRegistry.loadModule(path, true);
-              } else {
-                await scriptRegistry.load(path, true);
-              }
-              void runDiagnostics(path, diskText);
-            } else {
-              patchBuffer(path, { externalChangedBanner: true });
-            }
+            patchBuffer(path, { source: diskText, savedSource: diskText, externalChangedBanner: false });
+            if (diskText !== cur.source) void runDiagnostics(path, diskText);
           } catch {
-            // ignore transient read errors
+            // A transient read failure or deletion must not replace a local buffer.
+          } finally {
+            if (pending.get(path) === request) pending.delete(path);
           }
         })();
       }
     });
+    return () => {
+      unsubscribe();
+      for (const request of pending.values()) request.abort();
+    };
   }, [patchBuffer, runDiagnostics]);
 
   useEffect(() => {

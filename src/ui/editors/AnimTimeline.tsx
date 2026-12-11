@@ -9,7 +9,6 @@ import {
 } from '../../engine/anim/DanimFormat';
 import {
   IconChevronDown,
-  IconLoop,
   IconMagnet,
   IconPlus,
   IconStepBack,
@@ -669,18 +668,6 @@ export const AnimTimeline = React.memo(function AnimTimeline({
           </RichTooltip>
 
           <TimelineSpeed engine={engine} />
-
-          <RichTooltip simpleText="Loop">
-            <button
-              type="button"
-              className={`dojo-icon-btn sm ${doc.loop ? 'active' : ''}`}
-              onClick={() =>
-                onMutateDoc((prev) => ({ ...prev, loop: !prev.loop }))
-              }
-            >
-              <IconLoop size={12} />
-            </button>
-          </RichTooltip>
 
           <TimelineTime engine={engine} duration={duration} sampleRate={sampleRate} totalFrames={totalFrames} />
         </div>

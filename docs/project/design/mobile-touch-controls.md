@@ -158,6 +158,7 @@ engine.setVirtualMoveGait('walk' | 'run' | 'sprint');
 
 - 圆形 `JUMP` 按钮在 `pointerdown` 立即调用 `engine.requestJump()`，与桌面 `Space` 完全同源：设置 `jumpQueued`，下一模拟帧被 `CharacterController` / Motion Matching 消费；蹲伏状态下会同时解除蹲伏。
 - 边沿触发：按下一次只请求一次跳跃，`click` 仅用于键盘 / 辅助技术（`detail === 0`），避免触屏 pointerdown 后再合成 click 造成二段跳。
+- PIE 和移动端试玩消费物理键盘的 `Space` 时，同步取消浏览器默认滚动（含长按重复）；兼容 iPad 仅报告键值的外接键盘。输入框、按钮和 `Ctrl/Cmd + Space` 等组合键仍由各自控件处理，编辑态不全局禁用空格滚动。
 - 支持第二根手指在摇杆保持移动时点按跳跃；同时跳跃方向沿用当前摇杆输入。
 
 ### 4.4 双指操作与事件隔离

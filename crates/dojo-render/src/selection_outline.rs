@@ -88,7 +88,8 @@ impl Plugin for SelectionOutlinePlugin {
                 Core3d,
                 draw_outline
                     .in_set(Core3dSystems::PostProcess)
-                    .after(tonemapping),
+                    .after(tonemapping)
+                    .before(bevy::anti_alias::fxaa::fxaa),
             );
     }
 }

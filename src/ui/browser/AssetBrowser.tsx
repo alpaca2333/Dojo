@@ -53,6 +53,7 @@ export interface AssetBrowserProps {
   onOpenAsset: (entry: AssetEntry) => void;
   onViewReferences?: (entry: AssetEntry) => void;
   onRename: (from: string, to: string) => Promise<{ files: number; positions: number }>;
+  onReload: (entry: AssetEntry) => Promise<void>;
   onRefresh: () => Promise<void>;
   onToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
   onDockInLayout?: () => void;
@@ -179,6 +180,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   onOpenAsset,
   onViewReferences,
   onRename,
+  onReload,
   onRefresh,
   onToast,
   onDockInLayout,
@@ -1902,6 +1904,12 @@ export const AssetBrowser = memo(function AssetBrowser({
                               icon: <IconExternal size={11} />,
                               onSelect: () => onOpenAsset(entry),
                             },
+                            ...(import.meta.env.DEV ? [{
+                              id: 'reload',
+                              label: 'Reload from Server',
+                              icon: <IconRefresh size={11} />,
+                              onSelect: () => void onReload(entry),
+                            }] : []),
                             ...(import.meta.env.DEV && onViewReferences ? [{
                               id: 'references', label: 'View References',
                               onSelect: () => onViewReferences(entry),

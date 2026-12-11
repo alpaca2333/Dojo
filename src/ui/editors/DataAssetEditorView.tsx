@@ -268,23 +268,6 @@ export function DataAssetEditorView({
     },
   });
 
-  // Live reload when schema or self changes on disk
-  useEffect(() => {
-    return dojoAssetManager.subscribeAssetChanges((ev) => {
-      void dataSchemaRegistry.reloadChanged(ev.paths);
-      const selfChanged = ev.paths.some((p) => p === asset.path);
-      if (selfChanged && !dirty) {
-        void dojoAssetManager.loadDataAssetDoc(asset.path).then((fresh) => {
-          docRef.current = fresh;
-          setDoc(fresh);
-          const json = JSON.stringify(fresh);
-          savedJsonRef.current = json;
-          setSavedJson(json);
-        });
-      }
-    });
-  }, [asset.path, dirty]);
-
   // Tab-scoped Undo/Redo keyboard shortcuts
   useEffect(() => {
     if (!isActive) return;

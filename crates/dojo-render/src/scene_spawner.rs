@@ -129,6 +129,8 @@ pub fn doc_from_transform(tr: &Transform) -> EntityTransformDoc {
 pub struct SpawnedSceneSummary {
     pub root_entity: Entity,
     pub entity_map: HashMap<String, Entity>,
+    /// Authored-visible model wrappers deferred by the caller; reveal with `Visibility::Inherited`.
+    pub deferred_models: Vec<Entity>,
 }
 
 fn hex_u32_to_srgb(hex: u32) -> Color {
@@ -498,6 +500,7 @@ pub fn spawn_resolved_scene(
     world_settings: &WorldSettingsDoc,
     render_layers: RenderLayers,
     edit_vfx_gizmos: Option<&VfxGizmoAssets>,
+    defer_models_for: Option<&str>,
 ) -> SpawnedSceneSummary {
     // 0. Pre-scan scene hemisphere light & world sky preset so every LfpStyleMaterial receives
     //    the exact hemisphere sky/ground colors & sky IBL intensity from frame 0.
@@ -586,6 +589,7 @@ pub fn spawn_resolved_scene(
     }
 
     let mut entity_map = HashMap::with_capacity(resolved.len());
+    let mut deferred_models = Vec::new();
 
     // 1. Spawn entity nodes. Create editor icons independently of preview playback.
     for rdoc in resolved {
@@ -739,6 +743,7 @@ pub fn spawn_resolved_scene(
                                 scene_uri, ent_doc.id
                             );
                             let scene_handle = model_cache.load_scene(asset_server, clean);
+                            let deferred = visible && defer_models_for == Some(ent_doc.id.as_str());
                             let model_child = commands
                                 .spawn((
                                     Name::new(format!("ModelMesh:{}", ent_doc.id)),
@@ -749,7 +754,7 @@ pub fn spawn_resolved_scene(
                                         receive_shadow,
                                     },
                                     local_tr,
-                                    if visible {
+                                    if visible && !deferred {
                                         Visibility::Inherited
                                     } else {
                                         Visibility::Hidden
@@ -758,6 +763,9 @@ pub fn spawn_resolved_scene(
                                 ))
                                 .id();
                             commands.entity(entity).add_child(model_child);
+                            if deferred {
+                                deferred_models.push(model_child);
+                            }
                         }
                     }
                 }
@@ -794,7 +802,7 @@ pub fn spawn_resolved_scene(
                                         ..default()
                                     },
                                     CascadeShadowConfigBuilder {
-                                        num_cascades: 3,
+                                        num_cascades: crate::DOJO_SHADOW_CASCADES,
                                         first_cascade_far_bound: 14.0,
                                         maximum_distance: shadow_range * 2.5,
                                         ..default()
@@ -898,6 +906,7 @@ pub fn spawn_resolved_scene(
     SpawnedSceneSummary {
         root_entity,
         entity_map,
+        deferred_models,
     }
 }
 

@@ -155,6 +155,7 @@ export function ModelEditorView({
     }
   }, [asset.path, meta, saving, onDirtyChange, onCatalogRefresh, onToast]);
 
+  const loadedModelRef = useRef<Awaited<ReturnType<typeof engine.loadModel>> | null>(null);
   const { loading } = useAssetEditorLifecycle({
     assetPath: asset.path,
     workspaceMode: 'model_editor',
@@ -165,9 +166,7 @@ export function ModelEditorView({
       setPreviewAnimPath('');
       const loaded = await engine.loadModel(asset.path);
       if (signal.cancelled) return;
-      engine.mountPreviewCharacter(loaded, false);
-      engine.setEditorClip(null);
-      engine.setDebugFlags({ showSockets: true });
+      loadedModelRef.current = loaded;
       if (loaded.meta) {
         setMeta(loaded.meta);
         setSelectedSocketId(loaded.meta.sockets[0]?.id ?? null);
@@ -177,7 +176,11 @@ export function ModelEditorView({
     },
     onActivate: async (ctx, signal) => {
       if (ctx.resumed) return;
-      if (!ctx.isInitialActivation) {
+      if (ctx.isInitialActivation) {
+        if (loadedModelRef.current) engine.mountPreviewCharacter(loadedModelRef.current, false);
+        engine.setEditorClip(null);
+        engine.setDebugFlags({ showSockets: true });
+      } else {
         if (engine.getPreviewAssetPath() !== asset.path) {
           const loaded = await engine.loadModel(asset.path);
           if (signal.cancelled) return;

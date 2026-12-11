@@ -7,9 +7,53 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <title>Dojo — Web 3D Gameplay & Animation Sandbox</title>
+    <style>
+      #dojo-startup { position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; background:#050506; color:#ececef; font:14px system-ui,sans-serif; padding:24px; overflow:auto; touch-action:pan-y; }
+      #dojo-startup .startup-card { width:min(460px,100%); max-height:calc(100vh - 48px); max-height:calc(100dvh - 48px); overflow:auto; text-align:center; }
+      #dojo-startup .startup-brand { font-size:52px; font-weight:750; letter-spacing:.23em; padding-left:.23em; margin-bottom:36px; }
+      #dojo-startup-task { min-height:24px; }
+      #dojo-startup-detail { color:#9e9ea7; font-size:12px; margin-top:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      #dojo-startup-detail:empty, #dojo-startup-pipelines:empty { display:none; }
+      #dojo-startup-detail.is-error { color:#ff9a9a; }
+      #dojo-startup-progress { display:block; width:100%; height:4px; margin:24px 0 16px; accent-color:#4da3ff; }
+      #dojo-startup-progress[hidden], #dojo-startup-actions[hidden] { display:none; }
+      #dojo-startup-pipelines { color:#aaaab4; font-size:12px; font-variant-numeric:tabular-nums; }
+      #dojo-startup-actions { margin-top:20px; }
+      #dojo-startup button { border:0; border-radius:5px; padding:10px 14px; margin:4px; background:#25252a; color:#ececef; cursor:pointer; }
+      #dojo-startup button:focus-visible { outline:2px solid #4da3ff; }
+    </style>
+    <script>
+      // Kept outside the module entry: Vite replaces that tag in production builds.
+      window.addEventListener('error', function (event) {
+        if (!(event.target instanceof HTMLScriptElement) || event.target.type !== 'module') return;
+        function showModuleError() {
+          if (!document.getElementById('dojo-startup')) return;
+          document.getElementById('dojo-startup-task').textContent = '编辑器加载失败';
+          document.getElementById('dojo-startup-progress').hidden = true;
+          document.getElementById('dojo-startup-continue').hidden = true;
+          document.getElementById('dojo-startup-actions').hidden = false;
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', showModuleError, { once: true });
+        else showModuleError();
+      }, true);
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root" inert></div>
+    <div id="dojo-startup" role="region" aria-label="Dojo 启动">
+      <div class="startup-card">
+        <div class="startup-brand">DOJO</div>
+        <div id="dojo-startup-task" role="status" aria-live="polite">加载中…</div>
+        <div id="dojo-startup-detail"></div>
+        <progress id="dojo-startup-progress" max="1" aria-label="当前阶段进度"></progress>
+        <div id="dojo-startup-pipelines"></div>
+        <noscript>Dojo 需要启用 JavaScript。</noscript>
+        <div id="dojo-startup-actions" hidden>
+          <button id="dojo-startup-reload" type="button" onclick="location.reload()">重新加载</button>
+          <button id="dojo-startup-continue" type="button">进入编辑器</button>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,6 +1,7 @@
 import { defineScript, prop, signal } from 'dojo/script';
 import { createQiBurstStrikeAffix } from '../../combat/QiBurstStrikeAffix';
 import { SkillComponent, type SkillSlot } from '../../combat/SkillComponent';
+import { COMBAT_QUERY_INVULNERABLE, type InvulnerabilityQuery } from '../../Health';
 import { BlackHoleActorManager } from './BlackHoleActor';
 import { createSchoolGirlAttackAbility } from './SchoolGirl_EmptyHand_AttackAbility';
 import { createSchoolGirlBlackHoleAbility } from './SchoolGirl_EmptyHand_BlackHoleAbility';
@@ -80,7 +81,12 @@ export default defineScript({
     // Space is bound to Dash for SchoolGirl
     world.actions.setSpaceJumpEnabled(false);
 
-    // Intercept damage blocked during Defend / Unselectable windows -> trigger OnDefended FX & slowmo only when Defending
+    // Use the current action sample, not a second countdown that could outlive the animation.
+    entity.on<InvulnerabilityQuery>(COMBAT_QUERY_INVULNERABLE, (query) => {
+      if (skillComp.isDefending() || skillComp.isUnselectable()) query.active = true;
+    });
+
+    // Only the Defending window triggers the parry FX and slow motion.
     entity.on<{ reason?: string; sourceEntityId?: string }>('onDamageBlocked', (ev) => {
       if (ev?.reason !== 'invulnerable') return;
       if (!skillComp.isDefending()) return;

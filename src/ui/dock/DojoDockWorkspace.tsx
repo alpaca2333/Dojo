@@ -51,10 +51,17 @@ export interface DockPanelDef {
   defaultSidebarSide?: SidebarSide;
   /** Panels that start minimized in sidebar when building default layout */
   defaultMinimized?: boolean;
+  /** Tools may open floating to preserve the viewport's pixel dimensions. */
+  defaultFloating?: boolean;
   /** Optional dirty dot on tab */
   dirty?: boolean;
   render: () => React.ReactNode;
 }
+
+const EMPTY_TOOL_PANELS: DockPanelDef[] = [];
+export const DockToolPanelsContext = createContext<DockPanelDef[]>(EMPTY_TOOL_PANELS);
+const DockPanelVisibleContext = createContext(true);
+export const useDockPanelVisible = () => useContext(DockPanelVisibleContext);
 
 export interface WindowPanelStatus {
   id: string;
@@ -281,8 +288,14 @@ const DockPanelSlot = memo(function DockPanelSlot({ api }: IDockviewPanelProps) 
   );
 
   const renderFn = useSyncExternalStore(subscribe, getSnapshot);
+  const subscribeVisibility = useCallback((notify: () => void) => {
+    const subscription = api.onDidVisibilityChange(notify);
+    return () => subscription.dispose();
+  }, [api]);
+  const getVisibility = useCallback(() => api.isVisible, [api]);
+  const visible = useSyncExternalStore(subscribeVisibility, getVisibility);
   if (!renderFn) return null;
-  return <>{renderFn()}</>;
+  return <DockPanelVisibleContext.Provider value={visible}>{renderFn()}</DockPanelVisibleContext.Provider>;
 });
 
 const DojoDockTab = memo(function DojoDockTab({
@@ -524,9 +537,11 @@ export const DojoDockWorkspace = forwardRef<
   DojoDockHandle,
   DojoDockWorkspaceProps
 >(function DojoDockWorkspace(
-  { workspaceKey, panels, buildDefaultLayout, onLayoutStateChange },
+  { workspaceKey, panels: workspacePanels, buildDefaultLayout, onLayoutStateChange },
   ref,
 ) {
+  const tools = useContext(DockToolPanelsContext);
+  const panels = useMemo(() => [...workspacePanels, ...tools], [workspacePanels, tools]);
   const apiRef = useRef<DockviewApi | null>(null);
   const buildDefaultRef = useRef(buildDefaultLayout);
   buildDefaultRef.current = buildDefaultLayout;
@@ -692,9 +707,11 @@ export const DojoDockWorkspace = forwardRef<
         id: def.id,
         component: 'slot',
         title: def.title,
-        position: refPanel
-          ? { referencePanel: refPanel, direction: fallbackDir }
-          : undefined,
+        ...(def.defaultFloating && !position ? {
+          floating: { width: Math.min(620, window.innerWidth - 40), height: Math.min(700, window.innerHeight - 100), x: 40, y: 30 },
+        } : {
+          position: refPanel ? { referencePanel: refPanel, direction: fallbackDir } : undefined,
+        }),
       });
 
       persistState(nextSidebar);

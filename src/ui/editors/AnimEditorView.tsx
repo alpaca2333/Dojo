@@ -77,10 +77,25 @@ const NOTIFY_PRESETS = [
 const NOTIFY_STATE_PRESETS = [
   'HitboxWindow',
   'ComboCancelWindow',
+  'AllowNextAttackStage',
+  'AllowMoveCancel',
+  'ForbidInterrupt',
+  'DisableInputs',
+  'Defending',
+  'Unselectable',
   'HyperArmor',
   'MotionWarpWindow',
   'TrailVFX',
 ];
+const NOTIFY_STATE_OPTIONS = NOTIFY_STATE_PRESETS.map((type) => ({ value: type, label: type }));
+const ACTION_WINDOW_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  AllowNextAttackStage: 'Allows buffered attack input to chain while attack input is enabled.',
+  AllowMoveCancel: 'Allows directional input to cancel the action and blend back to locomotion.',
+  ForbidInterrupt: 'Blocks ordinary interrupts, including movement cancel.',
+  DisableInputs: 'Blocks the input types selected below while this window is active.',
+  Defending: 'Blocks damage and enables the defend response while active.',
+  Unselectable: 'Blocks damage and ordinary interrupts while active.',
+};
 
 // Playback clock, curves and live notifications belong to their own panel subscriptions.
 export function animationEditorSnapshotsEqual(a: EngineSnapshot, b: EngineSnapshot): boolean {
@@ -472,6 +487,12 @@ export function AnimEditorView({
     selection?.kind === 'notifyState'
       ? doc?.notifyStates.find((ns) => ns.id === selection.id) ?? null
       : null;
+  const notifyStateType = selectedNotifyState?.type;
+  const notifyStateTypeOptions = useMemo(() => (
+    notifyStateType !== undefined && !NOTIFY_STATE_PRESETS.includes(notifyStateType)
+      ? [...NOTIFY_STATE_OPTIONS, { value: notifyStateType, label: notifyStateType }]
+      : NOTIFY_STATE_OPTIONS
+  ), [notifyStateType]);
   const selectedSyncMarker =
     selection?.kind === 'syncMarker'
       ? doc?.syncMarkers.find((m) => m.id === selection.id) ?? null
@@ -891,13 +912,11 @@ export function AnimEditorView({
             <PropertyRow
               label="Type"
               fieldPath="notifyState.type"
-              description="State window identifier."
+              description={ACTION_WINDOW_DESCRIPTIONS[selectedNotifyState.type] ?? 'State window identifier.'}
             >
               <SelectField
                 value={selectedNotifyState.type}
-                options={Array.from(
-                  new Set([...NOTIFY_STATE_PRESETS, selectedNotifyState.type]),
-                ).map((t) => ({ value: t, label: t }))}
+                options={notifyStateTypeOptions}
                 onChange={(v) =>
                   mutateDoc((p) => ({
                     ...p,
@@ -929,7 +948,7 @@ export function AnimEditorView({
             <PropertyRow
               label="Start"
               fieldPath="notifyState.startTime"
-              description="Window start timestamp in seconds."
+              description="Start time in source clip seconds (before montage retiming)."
             >
               <SpinBox
                 value={selectedNotifyState.startTime}
@@ -1242,7 +1261,7 @@ export function AnimEditorView({
             />
           </PropertyRow>
 
-          <PropertyRow label="Loop" fieldPath="doc.loop">
+          <PropertyRow label="Asset Loop" fieldPath="doc.loop">
             <BoolToggle
               checked={doc.loop}
               onChange={(v) => mutateDoc((p) => ({ ...p, loop: v }))}
@@ -1449,6 +1468,7 @@ export function AnimEditorView({
     doc,
     selectedNotify,
     selectedNotifyState,
+    notifyStateTypeOptions,
     selectedCurve,
     selectedCurveKey,
     selectedSyncMarker,

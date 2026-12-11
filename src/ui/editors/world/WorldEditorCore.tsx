@@ -379,7 +379,7 @@ export function WorldEditorCore({
           setDoc(afterDoc);
           engine.applySceneEntityTransform(asset.path, entityId, after);
         },
-      });
+      }, signal);
       if (signal.cancelled) return;
       setPrefabRev((revision) => revision + 1);
       const firstId = loaded.entities[0]?.id ?? null;
@@ -440,30 +440,22 @@ export function WorldEditorCore({
     };
   }, [asset.path, engine]);
 
-  // Reload script metadata & prefab edits from external FS/AI changes automatically
+  // Self reloads are handled by the tab host. Refresh referenced prefabs without
+  // replacing this editor's draft or scanning and loading every prefab.
   useEffect(() => {
-    return dojoAssetManager.subscribeAssetChanges((ev) => {
-      void scriptRegistry.reloadChanged(ev.paths);
-      const changedSelf = ev.paths.some((p) => p === asset.path);
-      const changedPrefab = ev.paths.some((p) => p.endsWith('.dprefab.json'));
-      if (changedPrefab) {
-        void dojoAssetManager.preloadAllPrefabs().then(() => {
-          if (docRef.current) {
-            setPrefabRev((revision) => revision + 1);
-            void engine.reloadSceneSession(asset.path, docRef.current);
-          }
-        });
-      }
-      if (changedSelf && !dirty) {
-        void dojoAssetManager.loadSceneDoc(asset.path).then((fresh) => {
-          docRef.current = fresh;
-          setDoc(fresh);
-          setSavedJson(JSON.stringify(fresh));
-          void engine.reloadSceneSession(asset.path, fresh);
-        });
-      }
+    let cancelled = false;
+    const unsubscribe = dojoAssetManager.subscribeAssetChanges((ev) => {
+      if (!ev.paths.some(path => path !== asset.path && path.endsWith('.dprefab.json'))) return;
+      const snap = engine.getSnapshot();
+      if (!docRef.current || (snap.activeSceneSessionId === asset.path && snap.playState !== 'edit')) return;
+      void engine.reloadSceneSession(asset.path, docRef.current).then(() => {
+        if (!cancelled) setPrefabRev(revision => revision + 1);
+      }).catch(err => {
+        if (!cancelled) onToast(`Prefab refresh failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      });
     });
-  }, [asset.path, dirty, engine]);
+    return () => { cancelled = true; unsubscribe(); };
+  }, [asset.path, engine, onToast]);
 
   const isPlaying =
     snap.activeSceneSessionId === asset.path && snap.playState !== 'edit';

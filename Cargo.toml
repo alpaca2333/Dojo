@@ -61,6 +61,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
   "touch",
   "zstd_rust",
   "bevy_asset",
+  "bevy_anti_alias",
   "bevy_core_pipeline",
   "bevy_gltf",
   "bevy_pbr",
@@ -91,6 +92,10 @@ dojo-script-qjs = { path = "crates/dojo-script-qjs" }
 dojo-vfs = { path = "crates/dojo-vfs" }
 dojo-render = { path = "crates/dojo-render" }
 dojo-runtime = { path = "crates/dojo-runtime" }
+
+# Bevy 0.20.1 + opt-in per-frame pipeline creation budget; see docs/engine/tech/pipeline-creation-budget.md.
+[patch.crates-io]
+bevy_render = { path = "vendor/bevy_render" }
 
 # Fast incremental dev builds with optimized third-party dependencies (Bevy/Rapier 60fps in dev)
 [profile.dev]

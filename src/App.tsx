@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { DEFAULT_SCENE_PATH, DojoEngine, type EngineSnapshot } from './engine/DojoEngine';
+import { startupProgress } from './engine/runtime/StartupProgress';
 import { describeConsoleError, dojoConsole } from './engine/ConsoleStore';
 import { useEngineSelector } from './engine/useEngineSelector';
 import {
@@ -21,7 +22,14 @@ import { getAssetEditor } from './ui/editors/AssetEditorRegistry';
 import type { AssetNavRequest, AssetOpenTarget } from './ui/editors/types';
 import { AssetEditorDraftContext, TabActivityContext } from './ui/editors/useAssetEditorLifecycle';
 import { AssetEditorDraftStore } from './ui/browser/AssetEditorDraftStore';
-import type { DojoDockHandle } from './ui/dock/DojoDockWorkspace';
+import { DockToolPanelsContext, type DockPanelDef, type DojoDockHandle } from './ui/dock/DojoDockWorkspace';
+import { RenderPerformancePanel } from './ui/panels/RenderPerformancePanel';
+import { OPEN_RENDER_PERFORMANCE, RENDER_PERFORMANCE_PANEL } from './engine/render/RenderPerformance';
+
+const RENDER_TOOL_PANELS: DockPanelDef[] = [{
+  id: RENDER_PERFORMANCE_PANEL, title: 'Rendering Performance', defaultFloating: true,
+  render: () => <RenderPerformancePanel />,
+}];
 import {
   IconActivity,
   IconBlueprint,
@@ -197,6 +205,8 @@ export function App() {
   const [openTabs, setOpenTabs] = useState<AssetEntry[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>('');
   const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({});
+  const dirtyMapRef = useRef(dirtyMap);
+  dirtyMapRef.current = dirtyMap;
   const draftStore = useRef(new AssetEditorDraftStore());
   const [editorRevisions, setEditorRevisions] = useState<Record<string, number>>({});
   const [navMap, setNavMap] = useState<Record<string, AssetNavRequest>>({});
@@ -305,7 +315,10 @@ export function App() {
       const defaultEntry =
         entries.find((e) => e.path === DEFAULT_SCENE_PATH) ??
         entries.find((e) => e.kind === 'scene');
-      if (!defaultEntry) return;
+      if (!defaultEntry) {
+        startupProgress.fail('未找到初始场景。可进入编辑器创建或打开场景。');
+        return;
+      }
       setOpenTabs((prev) =>
         prev.some((t) => t.path === defaultEntry.path)
           ? prev
@@ -322,6 +335,7 @@ export function App() {
       return;
     }
     catalogRefreshInFlightRef.current = true;
+    if (!initialSceneOpenedRef.current) startupProgress.stage('正在扫描资产目录…');
     setCatalogLoading(true);
     try {
       do {
@@ -333,15 +347,15 @@ export function App() {
           initialSceneOpenedRef.current = true;
           openDefaultScene(data.entries);
         } else {
+          const entriesByPath = new Map(data.entries.map(entry => [entry.path, entry]));
           const isTabStillValid = (path: string) =>
-            path === CODE_WORKSPACE_TAB_PATH ||
-            data.entries.some((e) => e.path === path);
+            path === CODE_WORKSPACE_TAB_PATH || entriesByPath.has(path) || Boolean(dirtyMapRef.current[path]);
           setOpenTabs((prev) =>
             prev
               .map((t) =>
                 t.path === CODE_WORKSPACE_TAB_PATH
                   ? t
-                  : (data.entries.find((e) => e.path === t.path) ?? t),
+                  : (entriesByPath.get(t.path) ?? t),
               )
               .filter((t) => isTabStillValid(t.path)),
           );
@@ -356,6 +370,7 @@ export function App() {
         }
       } while (catalogRefreshQueuedRef.current);
     } catch (err) {
+      startupProgress.fail(err);
       showToast(
         `Scan failed: ${err instanceof Error ? err.message : String(err)}`,
         'error',
@@ -372,6 +387,7 @@ export function App() {
     setEngine(instance);
     void instance.init().catch((err: unknown) => {
       if (!active) return;
+      startupProgress.fail(err);
       const { message, stack } = describeConsoleError(err);
       dojoConsole.error('engine', 'App', `Engine initialization failed: ${message}`, {
         code: 'ENGINE_INIT_FAILED', stack,
@@ -388,10 +404,32 @@ export function App() {
     };
   }, [refreshCatalog]);
 
-  // Live filesystem sync: subscribe to server-side fs.watch SSE events + window focus fallback
+  // Only restart the affected individual editors; the Code workspace reloads its
+  // own buffers by path. Unrelated keep-alive tabs retain their preview and undo state.
   useEffect(() => {
-    const unsubscribe = dojoAssetManager.subscribeAssetChanges(() => {
-      void refreshCatalog();
+    if (!engine) return;
+    const unsubscribe = dojoAssetManager.subscribeAssetChanges(event => {
+      if (event.reason !== 'manual') void refreshCatalog();
+      const paths = new Set(event.editorPaths ?? event.paths);
+      if (!paths.size) return;
+      const playing = selectPlayingSession(engine.getSnapshot());
+      const matching = openTabsRef.current.filter(tab =>
+        tab.path !== CODE_WORKSPACE_TAB_PATH && tab.path !== playing && (
+          paths.has(tab.path) || (tab.kind === 'model' && paths.has(tab.path.replace(/\.(glb|gltf)$/i, '.dmesh.json')))
+        ));
+      const reload = matching.filter(tab =>
+        !draftStore.current.has(tab.path) && (event.reason === 'manual' || !dirtyMapRef.current[tab.path]));
+      if (reload.length) {
+        setEditorRevisions(prev => {
+          const next = { ...prev };
+          for (const { path } of reload) next[path] = (prev[path] ?? 0) + 1;
+          return next;
+        });
+      }
+      const dirty = matching.filter(tab => dirtyMapRef.current[tab.path]);
+      if (event.reason !== 'manual' && dirty.length) {
+        showToast(`Changed on server; kept unsaved edits in ${dirty.length === 1 ? dirty[0].name : `${dirty.length} tabs`}.`);
+      }
     });
 
     const onFocusOrVisible = () => {
@@ -407,7 +445,7 @@ export function App() {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [refreshCatalog]);
+  }, [engine, refreshCatalog, showToast]);
 
   // Global Cmd/Ctrl + Space shortcut for UE5 Content Drawer
   useEffect(() => {
@@ -440,6 +478,8 @@ export function App() {
   const playingSession = useEngineSelector(engine, selectPlayingSession);
 
   const handleDirtyChange = useCallback((assetPath: string, dirty: boolean) => {
+    if (Boolean(dirtyMapRef.current[assetPath]) === dirty) return;
+    dirtyMapRef.current = { ...dirtyMapRef.current, [assetPath]: dirty };
     setDirtyMap((prev) => {
       if (Boolean(prev[assetPath]) === dirty) return prev;
       return { ...prev, [assetPath]: dirty };
@@ -661,6 +701,32 @@ export function App() {
 
   const renameAsset = useCallback((from: string, to: string) => dojoAssetManager.renamePath(from, to), []);
 
+  const reloadAsset = useCallback(async (entry: AssetEntry) => {
+    if (!engine) return;
+    const canReload = () => selectPlayingSession(engine.getSnapshot()) !== entry.path;
+    if (!canReload()) {
+      showToast('Stop the play session before reloading this scene.');
+      return;
+    }
+    try {
+      const applied = await dojoAssetManager.reloadAsset(entry, async () => {
+        if (!canReload()) {
+          showToast('Stop the play session before reloading this scene.');
+          return false;
+        }
+        return !dirtyMapRef.current[entry.path] || dialog.confirm({
+          title: 'Reload Asset',
+          message: `Discard unsaved edits to "${entry.name}" and reload it from the server?`,
+          confirmLabel: 'Discard and Reload',
+          danger: true,
+        });
+      });
+      if (applied) showToast(`Fetched ${entry.name} from server.`, 'success');
+    } catch (err) {
+      showToast(`Reload failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  }, [dialog, engine, showToast]);
+
   const renderDockedBrowser = useCallback(
     () => (
       <AssetBrowser
@@ -669,6 +735,7 @@ export function App() {
         openAssetPath={activeEditorAsset?.path ?? null}
         mode="docked"
         onRename={renameAsset}
+        onReload={reloadAsset}
         onViewReferences={viewReferences}
         onOpenAsset={handleOpenAsset}
         onRefresh={refreshCatalog}
@@ -681,11 +748,18 @@ export function App() {
       activeEditorAsset?.path,
       viewReferences,
       renameAsset,
+      reloadAsset,
       handleOpenAsset,
       refreshCatalog,
       showToast,
     ],
   );
+
+  useEffect(() => {
+    const open = () => getActiveDock()?.dockPanel(RENDER_PERFORMANCE_PANEL);
+    window.addEventListener(OPEN_RENDER_PERFORMANCE, open);
+    return () => window.removeEventListener(OPEN_RENDER_PERFORMANCE, open);
+  }, [getActiveDock]);
 
   const windowMenuSections = useMemo<PopoverMenuSection[]>(() => {
     void dockRevision;
@@ -965,6 +1039,7 @@ export function App() {
 
       {/* Main Dock Stage (Keep-Alive Tabs: switching tabs never unmounts or reloads editors) */}
       <div className="dojo-main-stage">
+        <DockToolPanelsContext.Provider value={RENDER_TOOL_PANELS}>
         <AssetEditorDraftContext.Provider value={draftStore.current}>
         <ReferenceWorkspace request={referenceRequest} catalog={catalog} openLocation={openReferenceLocation}>
         {engine &&
@@ -1026,6 +1101,7 @@ export function App() {
 
         </ReferenceWorkspace>
         </AssetEditorDraftContext.Provider>
+        </DockToolPanelsContext.Provider>
         {/* Transient Bottom Content Drawer (UE5 Ctrl/Cmd + Space) */}
         {drawerOpen && (
           <div
@@ -1043,6 +1119,7 @@ export function App() {
               openAssetPath={activeEditorAsset?.path ?? null}
               mode="drawer"
               onRename={renameAsset}
+              onReload={reloadAsset}
               onViewReferences={viewReferences}
               onOpenAsset={handleOpenAsset}
               onRefresh={refreshCatalog}

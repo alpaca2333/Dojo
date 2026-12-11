@@ -110,6 +110,8 @@ function resolveCategoryTitle(type: string): string {
       return 'Lightning';
     case 'ComboCancelWindow':
       return 'Combo Cancel';
+    case 'DisableInputs':
+      return 'Blocked Inputs';
     case 'GameplayEvent':
       return 'Gameplay Event';
     case 'MotionWarpWindow':
@@ -608,6 +610,21 @@ export function AnimNotifyPayloadInspector({
         />
       </PropertyRow>,
     );
+  } else if (kind === 'notifyState' && notifyType === 'DisableInputs') {
+    handledKeys.add('inputTypes');
+    const types = Array.isArray(payload.inputTypes) ? payload.inputTypes : [];
+    for (const type of ['All', 'Move', 'Attack', 'Skills']) {
+      primaryRows.push(
+        <PropertyRow key={type} label={type} fieldPath={`${fieldPrefix}.inputTypes.${type}`}>
+          <BoolToggle
+            checked={types.includes(type)}
+            onChange={(checked) => patchPayload({
+              inputTypes: checked ? [...types, type] : types.filter((t) => t !== type),
+            })}
+          />
+        </PropertyRow>,
+      );
+    }
   } else if (notifyType === 'ComboCancelWindow') {
     const cancelInto = Array.isArray(payload.cancelInto)
       ? payload.cancelInto.filter((x): x is string => typeof x === 'string')

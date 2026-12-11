@@ -212,14 +212,16 @@ fn configure_debug_gizmo_layers(mut store: ResMut<GizmoConfigStore>) {
     config.render_layers = RenderLayers::layer(LAYER_PREVIEW_OVERLAY);
 }
 
-fn flush_debug_draw_gizmos(mut buf: ResMut<DebugDrawBuffer>, mut gizmos: Gizmos) {
+fn flush_debug_draw_gizmos(mut buf: ResMut<DebugDrawBuffer>, mut gizmos: Gizmos, features: Res<crate::render_features::RenderFeatureSettings>) {
+    if !features.0.debug_draw { buf.clear(); return; }
     for seg in buf.lines() {
         gizmos.line(seg.start, seg.end, seg.color);
     }
     buf.clear();
 }
 
-fn flush_pie_debug_gizmos(mut buf: ResMut<PieDebugDrawBuffer>, mut gizmos: Gizmos<PieDebugGizmos>) {
+fn flush_pie_debug_gizmos(mut buf: ResMut<PieDebugDrawBuffer>, mut gizmos: Gizmos<PieDebugGizmos>, features: Res<crate::render_features::RenderFeatureSettings>) {
+    if !features.0.debug_draw { buf.0.clear(); return; }
     for seg in buf.0.lines() {
         gizmos.line(seg.start, seg.end, seg.color);
     }
@@ -229,7 +231,9 @@ fn flush_pie_debug_gizmos(mut buf: ResMut<PieDebugDrawBuffer>, mut gizmos: Gizmo
 fn flush_preview_debug_gizmos(
     mut buf: ResMut<PreviewDebugDrawBuffer>,
     mut gizmos: Gizmos<PreviewDebugGizmos>,
+    features: Res<crate::render_features::RenderFeatureSettings>,
 ) {
+    if !features.0.debug_draw { buf.0.clear(); return; }
     for seg in buf.0.lines() {
         gizmos.line(seg.start, seg.end, seg.color);
     }

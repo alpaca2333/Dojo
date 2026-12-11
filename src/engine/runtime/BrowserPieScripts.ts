@@ -720,6 +720,10 @@ export class PieScriptCoordinator {
     return id;
   }
 
+  public isCurrentRun(runId: number): boolean {
+    return this.activeRun?.id === runId;
+  }
+
   public endSession(sessionId: string): void {
     if (this.activeRun?.sessionId === sessionId) {
       this.activeRun.host?.dispose();

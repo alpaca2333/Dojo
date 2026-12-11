@@ -11,6 +11,7 @@ import {
   setSharedWasmBootPromise,
 } from '../../engine/runtime/WasmRuntimeKernel';
 import { ViewportInputController } from './ViewportInputController';
+import { startupProgress } from '../../engine/runtime/StartupProgress';
 
 const WASM_BOOT_MESSAGE_KEY = 'native_wasm_boot';
 const WASM_ERROR_MESSAGE_KEY = 'native_wasm_error';
@@ -103,6 +104,7 @@ export function useNativeWasmViewport(
       let stage = 'Preparing viewport';
       const errors = new Set<string>();
       const reportError = (source: string, message: string) => {
+        startupProgress.fail(`[${source}] ${message}`);
         if (errors.size >= 5) return;
         const entry = `[${source}] ${message}`;
         if (errors.has(entry)) return;
@@ -119,12 +121,12 @@ export function useNativeWasmViewport(
         text: string,
         progress: ScreenMessageProgress = 'indeterminate',
         detail?: string,
-      ) => engine.addScreenMessage(text, {
-        key: WASM_BOOT_MESSAGE_KEY,
-        duration: 0,
-        progress,
-        detail,
-      });
+      ) => {
+        startupProgress.stage(text, detail, typeof progress === 'number' ? progress : undefined);
+        engine.addScreenMessage(text, {
+          key: WASM_BOOT_MESSAGE_KEY, duration: 0, progress, detail,
+        });
+      };
 
       const bootPromise = (async () => {
         dojoConsole.info('wasm', 'NativeWasmViewport', 'Preparing viewport…');
@@ -145,6 +147,7 @@ export function useNativeWasmViewport(
         await kernel.mount(currentHost, {
           assetsBaseUrl: base,
           onBeforeStart: async () => {
+            showProgress('Loading initial scene assets…');
             prepared = await preparePromise;
             assetBridge.flushPreparedAndPending(prepared);
           },

@@ -63,8 +63,9 @@ Dojo 同时承载两种不可妥协的运行形态：
 **Motion Matching 数据 PIE 懒加载**：
 - **背景 / 问题**：浏览器宿主曾在视口挂载时下载默认 GASP Dense（35 库 / 717 clips）。编辑场景、打开资产预览、或试玩没有动作匹配角色的关卡都会占用带宽和 WASM 内存。原生播放器则在开窗前同步解码整库，没有动作源的场景也会落到默认 Chooser。
 - **选定方案**：Edit 视口挂载和 LoadScene 不读取 Chooser、Database、Schema 或 `.danim`。只有 `EnterPlayMode`，且展开后的场景同时有启用的 `characterController` 与 `animPipeline.motionAsset`（`animMode` 缺省或为 `motion_matching`）时，才加载该源。没有动作源不回退到默认库。浏览器按源路径缓存，二次 PIE 不重复下载；相关资产变更后清掉该缓存，下次 PIE 重新拉取。进行中的下载可被新源或失效中止，不提交过期结果。原生播放器把目录或 `.dpak` 读取推迟到同一次 `EnterPlayMode`，在后台线程解码后再并入只读 `MotionAssetBank`，索引构建仍走原有帧切片 / 并行路径。Stop 只销毁本局控制器，不释放已解码资产。
-- **取舍**：首局 PIE 才会出现下载和建索引进度，角色在索引就绪前保持绑定姿势。换取编辑态零动作库开销，以及无角色场景不再加载数百 MB 数据。
-- **影响范围**：`src/engine/runtime/WasmMotionLoader.ts`、`src/engine/DojoEngine.ts`、`crates/dojo-runtime/src/player_anim.rs`、`crates/dojo-runtime/src/lib.rs`、`crates/dojo-player/src/main.rs`。
+- **首次进 PIE 的动画就绪顺序**：浏览器补齐 Prefab 缓存后才解析动作源（包括 `animMode: state_machine` 的 Blueprint），已 Stop 的启动请求不继续提交。Rust 等 Blueprint 和依赖片段提交后才绑定状态机，避免缓存半套 clip。配置了动作源的玩家模型在 PIE 中等第一份采样姿势写入骨骼后再显示，同帧恢复模型的继承可见性，不改写实体或模型的作者隐藏设置。未配置动作源的场景与编辑、预览视口不受此显示门槛影响。
+- **取舍**：冷启动时场景与物理仍可开始，沿用动画下载和索引进度；玩家模型在等待期间不显示，不用绑定姿势冒充已就绪，也不靠固定延时。启动后无需逐帧检查模型，Stop 随 PIE 世界销毁待显示状态。
+- **影响范围**：`src/engine/runtime/WasmMotionLoader.ts`、`src/engine/DojoEngine.ts`、`crates/dojo-runtime/src/player_anim.rs`、`crates/dojo-runtime/src/lib.rs`、`crates/dojo-render/src/scene_spawner.rs`、`crates/dojo-player/src/main.rs`。
 
 **Web Motion Matching 索引构建**：桌面和手机共用完整 GASP Dense（35 库／717 clips），不裁剪动画。下载从进入 PIE 开始，而不是编辑器启动时。整库提取会占用浏览器的渲染和输入线程，首库未完成时 UI 就像一直卡在 0。Rust 现在在库内保留 clip/pose 游标，每 8 个采样检查约 4 ms 的帧内预算，并按已提取 pose 报告进度。共享归一化另起一帧，PCA/KD-Tree 每帧最多组装一个库。原生同步提取复用同一算法，特征顺序、排除规则和索引结果保持一致。触屏设备只降低 .danim 下载并发，遇到缺失资产或空索引显示错误，而不是停在加载状态。
 
@@ -82,7 +83,9 @@ Dojo 同时承载两种不可妥协的运行形态：
 - **`VfxUberMaterial`**：统一二次元风格化特效 WGSL 着色器，支持 Premultiplied Alpha、噪声 Dissolve 溶解、Soft Particles 深度软化与 Intersection Glow 相交辉光。
 - **编辑器视觉工具**：`DebugDrawBuffer`（65536 线段预分配缓冲，热路径零分配）、3D Transform Gizmo，以及精确三角形级射线拾取（`PickEntityAt` -> `PickResult`）。
 - **Transform Gizmo**：Rust 保留旧 TransformControls 的细红／绿／蓝轴、双端移动锥头、双端缩放方块、半透明平面手柄及朝相机的三色旋转半环。拾取沿用同一几何尺寸和视角裁剪，不命中负轴空白或半环背面；负轴缩放手柄向外拉同样放大。编辑叠层用独立的透明 SDR 通道合成，避免世界的 HDR/ACES 改变轴色或重复处理场景颜色。
-- **选中描边**：`dojo-runtime` 将选中实体传给 Edit Camera；`dojo-render` 只遍历该实体的子树，复用 Bevy 深度预通道的网格、蒙皮和 Alpha Mask，将选中网格的深度写入独立纹理。合成仅从该纹理提取外轮廓，不采样场景深度，因此像 Gizmo 一样位于场景前方。约 2 个渲染像素宽的黄色描边在色调映射后绘制，Gizmo 手柄在其后合成，保持最高优先级。相比放大网格或换材质，该方案保持线宽不随镜头远近改变，也不会给物体表面上色；代价是有选中网格时增加一次选中网格深度绘制和一次画面合成。不创建额外相机或复制场景实体。复用单采样深度纹理与绑定组，不改变场景 MSAA；合成裁到选中网格的投影包围矩形（含描边留边），不能保守估算范围时回退到全视口。无选中网格则跳过两个通道。
+- **阴影预算**：共享相机使用 Gaussian 过滤柔化边缘（Hardware 2×2 曾减负，但锯齿过强）；场景／PIE 与资产预览的投影方向光仍统一为 2 级级联。保持 2048² 贴图与各路径原有距离／偏移配置，接受部分过滤成本以恢复边缘质量，不增加全屏模糊，见 `rendering-performance-window.md`。
+- **抗锯齿**：共享渲染器默认使用 Bevy 内置 FXAA（High 阈值），主场景与编辑叠层均为单采样，只有主场景运行 FXAA。Rendering Performance 提供 Off / FXAA / MSAA 4× 互斥选择；不改变 HDR、Bloom 或分辨率，详见 `rendering-performance-window.md`。
+- **选中描边**：`dojo-runtime` 将选中实体传给 Edit Camera；`dojo-render` 只遍历该实体的子树，复用 Bevy 深度预通道的网格、蒙皮和 Alpha Mask，将选中网格的深度写入独立纹理。合成仅从该纹理提取外轮廓，不采样场景深度，因此像 Gizmo 一样位于场景前方。约 2 个渲染像素宽的黄色描边在色调映射后、FXAA 前绘制，Gizmo 手柄在其后合成，保持最高优先级。相比放大网格或换材质，该方案保持线宽不随镜头远近改变，也不会给物体表面上色；代价是有选中网格时增加一次选中网格深度绘制和一次画面合成。不创建额外相机或复制场景实体。复用单采样深度纹理与绑定组，不改变场景 MSAA；合成裁到选中网格的投影包围矩形（含描边留边），不能保守估算范围时回退到全视口。无选中网格则跳过两个通道。
 
 ## 5. `dojo/script` v2 与嵌入式脚本引擎
 
@@ -158,7 +161,7 @@ Dojo 同时承载两种不可妥协的运行形态：
 
 - **背景 / 问题**：Bevy/winit WebGPU 运行时在浏览器中是单页生命周期单例，绑定单一 `<canvas id="dojo-native-wgpu-canvas">` 与单个 `GPUDevice`。开发态后台重编 WASM 时：`wasm-pack` 直接覆写 `src/engine/wasm/pkg/` 且 `wasm-opt` 阶段耗时数十秒；同时 `dojo_web.js` 的变更会沿 `WasmRuntimeKernel.ts` 向上冒泡至 React Fast Refresh 边界（`ViewportPanel.tsx` / `App.tsx`），导致 Vite 在同一 JS Realm 内热重估桥接模块并在同一 `<canvas>` 上启动第二个 Bevy/WebGPU `GPUDevice`，引发 `[TextureView] is associated with [Device], and cannot be used with [Device]` 校验崩溃。
 - **选定方案**：
-  1. **暂存构建与原子发布**：`npm run build:wasm` / `build:wasm:release` 通过 `tools/build_wasm.mjs` 先在 `.tmp/wasm-staging/` 完成 `wasm-pack` 与 `wasm-opt`，校验产物完整（含 `\0asm` 魔数与 `dojo_wasm_start` 导出）后再按同文件系统临时文件 `rename` 原子替换 `src/engine/wasm/pkg/`（`.wasm` 先于 `.js`）。
+  1. **暂存构建与原子发布**：`npm run build:wasm` / `build:wasm:release` 通过 `tools/build_wasm.mjs` 先在 `.tmp/wasm-staging/` 完成 `wasm-pack` 与 `wasm-opt`，验证 JS 启动入口和 WASM 模块实际导出的 `dojo_wasm_start`。从同一批校验过的字节准备并复读校验整套同目录临时文件，再 `rename` 替换 `src/engine/wasm/pkg/`（`.wasm` 先于 `.js`）；避免在共享盘上截断重写生成的 JS 或在复制后续文件时留下半套产物。共享盘上的 `wasm-opt` 可能输出只有魔数和版本号的合法空模块，不能仅凭魔数或退出码验收。
   2. **Vite HMR 全页刷新边界与无缓存**：`tools/vite/dojoWasmHmrPlugin.ts` 拦截 `src/engine/wasm/pkg/**` 与 `WasmRuntimeKernel.ts` 的 `handleHotUpdate`（返回 `[]` 阻断局部 HMR）；等待 `.js` 与 `.wasm` 均校验通过且防抖稳定后统一清理模块图缓存并发送单次 `full-reload`，同时对开发态 `src/engine/wasm/pkg/` 请求强制 `Cache-Control: no-store`（前端 `fetch` 在 `DEV` 下亦传 `cache: 'no-store'`）；`vite.config.ts` 忽略 `.tmp/` 与 `target/`。纯 React UI 组件以及资产/动作加载器、输入控制器等模块均不再触发整页重载。
   3. **浏览器运行时双启兜底**：`WasmRuntimeKernel.ts` 将宿主/启动态登记到 `globalThis[Symbol.for('dojo.nativeWasmRuntimeState')]` 并增加 `import.meta.hot` `accept`/`dispose` 边界；任何上游依赖冒泡或异常二次挂载都会拒绝再次调用 `dojo_wasm_start`，改为触发单次整页刷新。
 - **取舍与原因**：优先在编译发布、Vite 服务与运行时三层彻底隔离，而非尝试在 Bevy/winit WASM 内部实现未受上游支持的进程内重启；UI 面板热更新体验不受影响。

@@ -118,7 +118,7 @@ export class AnimNotifyRunner {
   }
 
   /**
-   * Advances notify evaluation over [prevTime -> currTime] for a playing clip.
+   * Advances notify evaluation over [prevTime -> currTime] using the playback clock's loop policy.
    */
   public step(
     clip: DojoAnimClip | null,
@@ -127,6 +127,7 @@ export class AnimNotifyRunner {
     weight: number,
     dt: number,
     callbacks?: AnimNotifyCallbacks,
+    looping = clip?.loop ?? false,
   ): void {
     if (!clip || !clip.danimDoc) {
       this.reset(callbacks, true);
@@ -139,7 +140,7 @@ export class AnimNotifyRunner {
     this.lastClip = clip;
 
     const doc = clip.danimDoc;
-    const wrapped = clip.loop && currTime < prevTime;
+    const wrapped = looping && currTime < prevTime;
 
     // 1) Fire instant Notifies crossed in [prevTime -> currTime]
     if (dt > 0) {

@@ -2,7 +2,9 @@ import type { ConsoleLevel } from '../ConsoleStore';
 import type { DebugFlags, PlayState } from '../DojoEngine';
 import type { MotionMatchingDebugSnapshot } from '../motionmatching/schema';
 import type { LFPStyleSettings } from '../render/LFPStyleSettings';
+import type { RenderFeatures } from '../render/RenderFeatures';
 import type { EntityDoc, EntityTransformDoc, SceneDocument, Vec3Tuple } from '../scene/SceneTypes';
+import type { ScriptPlayerActionStatus } from '../scripting/sdk';
 import type { GizmoMode, GizmoSpace, TouchGizmoDrag } from '../world/ViewportToolTypes';
 
 export type { GizmoMode, GizmoSpace, TouchGizmoDrag };
@@ -207,13 +209,7 @@ export interface PieActionSegmentDoc {
   playRate?: number;
 }
 
-export interface PiePlayerActionStatus {
-  actionId: number;
-  time: number;
-  duration: number;
-  active: boolean;
-  finished: boolean;
-}
+export type PiePlayerActionStatus = ScriptPlayerActionStatus;
 
 export interface PieScriptStep {
   type: 'PieScriptStep';
@@ -335,6 +331,7 @@ export type RuntimeCommand =
   | { type: 'GizmoPointerUp' }
   | { type: 'GizmoPointerCancel' }
   | { type: 'SetLfpStyle'; settings: Partial<LFPStyleSettings> }
+  | { type: 'SetRenderFeatures'; features: RenderFeatures }
   | { type: 'SetDebugFlags'; flags: Partial<DebugFlags> }
   | { type: 'ResetCamera' }
   | { type: 'ResetPreviewCamera'; ownerId: string; distance?: number; pitch?: number }
@@ -348,6 +345,7 @@ export type RuntimeCommand =
   | { type: 'PickSceneDropPoint'; sessionId: string; ndcX: number; ndcY: number; requestId: number }
   | { type: 'SpawnPreview'; ownerId: string; assetKind: string; assetPath: string }
   | { type: 'ReleasePreview'; ownerId: string }
+  | { type: 'SetPreviewGroundVisible'; visible: boolean }
   | { type: 'SeekPreview'; ownerId: string; timeSec: number }
   | { type: 'GetClothDiagnostics'; requestId: number }
   | { type: 'ConfigureClothPreview'; ownerId: string; cloth: import('../assets/ClothAsset').ClothDocument | null; physics: import('../assets/ClothAsset').PhysicsAsset | null; showProxy: boolean; showColliders: boolean; simulate: boolean; reset?: boolean }
@@ -360,6 +358,7 @@ export type RuntimeCommand =
  * Low-frequency structured events emitted by the Rust runtime back to the React Editor Shell.
  */
 export type RuntimeEvent =
+  | { type: 'RenderFeaturesChanged'; features: RenderFeatures }
   | { type: 'ClothDiagnostics'; requestId: number; instances: Array<Record<string, unknown>> }
   | { type: 'Ready'; backend: string; adapterName: string }
   | { type: 'SceneLoaded'; sessionId: string; entityCount: number }

@@ -7,6 +7,7 @@ import {
 } from 'react';
 import type { DojoEngine, WorkspaceMode } from '../../engine/DojoEngine';
 import type { AssetEditorDraft } from '../../engine/assets/AssetRename';
+import { startupProgress } from '../../engine/runtime/StartupProgress';
 import type { AssetEditorDraftStore } from '../browser/AssetEditorDraftStore';
 
 /**
@@ -134,6 +135,7 @@ export function useAssetEditorLifecycle({
     setLoaded(false);
 
     if (isActiveRef.current) {
+      if (workspaceMode === 'scene_editor' || workspaceMode === 'prefab_editor') startupProgress.beginScene(assetPath);
       const session = engine.activatePreviewSession(assetPath, workspaceMode);
       initialRestoredCameraRef.current = session.restoredCamera;
     }
@@ -148,10 +150,12 @@ export function useAssetEditorLifecycle({
             await renameDraftRef.current.restore(draft);
             draftStore?.restored(assetPath, draft);
           }
+          startupProgress.scenePrepared(assetPath);
           setLoaded(true);
         }
       } catch (err) {
         if (!signal.cancelled) {
+          if (isActiveRef.current && (workspaceMode === 'scene_editor' || workspaceMode === 'prefab_editor')) startupProgress.fail(err);
           onLoadErrorRef.current?.(err);
         }
       } finally {

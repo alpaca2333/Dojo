@@ -3,7 +3,7 @@ use crate::{
     vfx_bridge::{fallback_procedural_vfx_doc, norm_vfx_path, SceneVfxPlayerEntry},
     LAYER_PREVIEW_OVERLAY, LAYER_PREVIEW_WORLD,
 };
-use bevy::{camera::visibility::RenderLayers, pbr::ExtendedMaterial, prelude::*};
+use bevy::{camera::visibility::RenderLayers, light::CascadeShadowConfigBuilder, pbr::ExtendedMaterial, prelude::*};
 use dojo_anim::MotionMatchingAssetCache;
 use dojo_render::{
     camera::spawn_dojo_camera_with_projection, create_metric_grid_texture,
@@ -362,6 +362,9 @@ pub struct PreviewSessionState {
 #[derive(Resource)]
 pub struct AssetPreviewWorld {
     pub root_entity: Option<Entity>,
+    /// Studio ground stage (floor + metric grid). Hidden for VFX previews unless
+    /// `ground_visible` is enabled, kept visible for actor/model previews as a grounding reference.
+    pub floor_entity: Option<Entity>,
     pub camera_entity: Option<Entity>,
     /// Paired overlay camera: renders Layer 5 debug geometry (body colliders, skeleton, hitboxes)
     /// with its own depth buffer so it stays visible inside the previewed mesh.
@@ -369,6 +372,8 @@ pub struct AssetPreviewWorld {
     pub sessions: HashMap<String, PreviewSessionState>,
     pub pool: Vec<PreviewActorSlot>,
     pub active_owner_id: Option<String>,
+    /// VFX editor `Ground` toggle: drives the studio ground stage in VFX previews.
+    pub ground_visible: bool,
     pub paused: bool,
     pub time_scale: f32,
     pub pending_despawn_roots: Vec<Entity>,
@@ -378,11 +383,13 @@ impl Default for AssetPreviewWorld {
     fn default() -> Self {
         Self {
             root_entity: None,
+            floor_entity: None,
             camera_entity: None,
             overlay_camera_entity: None,
             sessions: HashMap::new(),
             pool: Vec::with_capacity(PREVIEW_SESSION_CAPACITY),
             active_owner_id: None,
+            ground_visible: false,
             paused: false,
             time_scale: 1.0,
             pending_despawn_roots: Vec::new(),
@@ -483,23 +490,27 @@ fn spawn_stylized_mannequin(
     mat_handle
 }
 
-fn lookup_vfx_doc(
-    vfx_docs: &HashMap<String, VfxDocument>,
-    asset_path: &str,
-    owner_id: &str,
-) -> Option<VfxDocument> {
-    let norm_asset = norm_vfx_path(asset_path);
-    if let Some(d) = vfx_docs.get(&norm_asset) {
-        return Some(d.clone());
-    }
-    let norm_owner = norm_vfx_path(owner_id);
-    if let Some(d) = vfx_docs.get(&norm_owner) {
-        return Some(d.clone());
-    }
-    None
+fn seek_vfx_preview(player: &mut SceneVfxPlayerEntry, time: f32, duration: f32) -> f32 {
+    let time = time.max(0.0);
+    // Scrubbing to the last frame isn't a playback wrap. Explicit samples beyond
+    // the timeline (e.g. contact sheets) retain the simulator's usual behavior.
+    let looping = player.sim.doc.looping;
+    player.sim.doc.looping = looping && time > duration;
+    player.sim.seek(time);
+    player.sim.doc.looping = looping;
+    time
 }
 
 impl AssetPreviewWorld {
+    /// Studio ground stage visibility for the currently focused preview session.
+    /// VFX previews hide it (the Ground toggle can re-enable it); every other preview mode keeps it.
+    pub fn floor_visible_for(&self, active_preview_id: Option<&str>) -> bool {
+        let vfx_preview = active_preview_id
+            .and_then(|id| self.sessions.get(id))
+            .is_some_and(|sess| sess.mode == PreviewAssetMode::Vfx);
+        !vfx_preview || self.ground_visible
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn ensure_initialized(
         &mut self,
@@ -568,6 +579,10 @@ impl AssetPreviewWorld {
                     shadow_maps_enabled: true,
                     ..default()
                 },
+                CascadeShadowConfigBuilder {
+                    num_cascades: dojo_render::DOJO_SHADOW_CASCADES,
+                    ..default()
+                }.build(),
                 Transform::from_xyz(3.8, 6.4, 4.2).looking_at(Vec3::new(0.0, 0.9, 0.0), Vec3::Y),
                 preview_layer.clone(),
             ))
@@ -631,6 +646,7 @@ impl AssetPreviewWorld {
         );
 
         self.root_entity = Some(root);
+        self.floor_entity = Some(floor_ent);
         self.camera_entity = Some(cam);
         self.overlay_camera_entity = Some(overlay_cam);
     }
@@ -654,7 +670,7 @@ impl AssetPreviewWorld {
             // Hot-rebuild VFX session whenever SpawnPreview arrives with a real/updated doc
             if existing.mode == PreviewAssetMode::Vfx {
                 existing.asset_path = asset_path.clone();
-                if let Some(doc) = lookup_vfx_doc(vfx_docs, &asset_path, &owner_id) {
+                if let Some(doc) = vfx_docs.get(&norm_vfx_path(&asset_path)).cloned() {
                     let prev_time = existing.time_sec;
                     let slot_ent = self.pool[active_slot].entity;
                     if let Some(ref mut prev_player) = existing.vfx_player {
@@ -662,7 +678,7 @@ impl AssetPreviewWorld {
                             self.pending_despawn_roots.push(old_root);
                         }
                     }
-                    let duration = doc.duration.max(0.1);
+                    let duration = doc.duration.max(0.05);
                     let mut next_entry = SceneVfxPlayerEntry::new_preview(
                         owner_id.clone(),
                         slot_ent,
@@ -671,9 +687,8 @@ impl AssetPreviewWorld {
                         false,
                         1337,
                     );
-                    if prev_time > 0.0 {
-                        next_entry.sim.seek(prev_time);
-                    }
+                    existing.time_sec =
+                        seek_vfx_preview(&mut next_entry, prev_time.min(duration), duration);
                     existing.duration_sec = duration;
                     existing.vfx_player = Some(next_entry);
                 }
@@ -757,11 +772,11 @@ impl AssetPreviewWorld {
                 commands.entity(slot_ent).add_child(model_ent);
             }
             PreviewAssetMode::Vfx => {
-                let (doc, using_fallback) = match lookup_vfx_doc(vfx_docs, &asset_path, &owner_id) {
-                    Some(d) => (d, false),
+                let (doc, using_fallback) = match vfx_docs.get(&norm_vfx_path(&asset_path)) {
+                    Some(d) => (d.clone(), false),
                     None => (fallback_procedural_vfx_doc(&asset_path), true),
                 };
-                duration_sec = doc.duration.max(0.1);
+                duration_sec = doc.duration.max(0.05);
                 let entry = SceneVfxPlayerEntry::new_preview(
                     owner_id.clone(),
                     slot_ent,
@@ -856,7 +871,7 @@ impl AssetPreviewWorld {
             if sess.mode != PreviewAssetMode::Vfx {
                 continue;
             }
-            if norm_vfx_path(&sess.asset_path) != key && norm_vfx_path(&sess.owner_id) != key {
+            if norm_vfx_path(&sess.asset_path) != key {
                 continue;
             }
             let prev_time = sess.time_sec;
@@ -874,10 +889,12 @@ impl AssetPreviewWorld {
                 false,
                 1337,
             );
-            if prev_time > 0.0 {
-                next_entry.sim.seek(prev_time);
-            }
-            sess.duration_sec = doc.duration.max(0.1);
+            sess.duration_sec = doc.duration.max(0.05);
+            sess.time_sec = seek_vfx_preview(
+                &mut next_entry,
+                prev_time.min(sess.duration_sec),
+                sess.duration_sec,
+            );
             sess.vfx_player = Some(next_entry);
         }
     }
@@ -909,17 +926,15 @@ impl AssetPreviewWorld {
     pub fn seek(&mut self, owner_id: &str, time_sec: f32) -> Option<(f32, f32)> {
         let sess = self.sessions.get_mut(owner_id)?;
         sess.timeline_revision = sess.timeline_revision.wrapping_add(1);
-        sess.time_sec = if sess.skeletal_preview.is_some() {
+        sess.time_sec = if let Some(entry) = &mut sess.vfx_player {
+            seek_vfx_preview(entry, time_sec, sess.duration_sec)
+        } else if sess.skeletal_preview.is_some() {
             time_sec.clamp(0.0, sess.duration_sec)
         } else {
             time_sec.max(0.0)
         };
         if let Some(slot) = self.pool.get_mut(sess.slot_index) {
             slot.time_sec = sess.time_sec;
-        }
-        if let Some(ref mut entry) = sess.vfx_player {
-            entry.sim.seek(sess.time_sec);
-            sess.duration_sec = entry.sim.doc.duration.max(0.1);
         }
         Some((sess.time_sec, sess.duration_sec))
     }

@@ -141,6 +141,7 @@ pub struct LfpStyleGlobalSettings {
     pub settings: LfpStyleSettingsDoc,
     pub env: LfpEnvironmentLighting,
     pub dirty: bool,
+    pub render_features: dojo_schema::RenderFeatures,
 }
 
 impl Default for LfpStyleGlobalSettings {
@@ -149,13 +150,20 @@ impl Default for LfpStyleGlobalSettings {
             settings: LfpStyleSettingsDoc::default(),
             env: LfpEnvironmentLighting::default(),
             dirty: false,
+            render_features: default(),
         }
     }
 }
 
 impl LfpStyleGlobalSettings {
     pub fn build_uniform(&self) -> LfpStyleUniform {
-        LfpStyleUniform::from_settings_and_env(&self.settings, &self.env)
+        let mut uniform = LfpStyleUniform::from_settings_and_env(&self.settings, &self.env);
+        if !self.render_features.stylized { uniform.enabled = 0.0; }
+        if !self.render_features.environment_lighting {
+            uniform.hemi_intensity = 0.0;
+            uniform.env_intensity = 0.0;
+        }
+        uniform
     }
 }
 
@@ -190,7 +198,13 @@ impl Plugin for LfpStylePlugin {
 fn sync_lfp_style_uniforms(
     mut global: ResMut<LfpStyleGlobalSettings>,
     mut mats: ResMut<Assets<LfpStyleMaterial>>,
+    features: Res<crate::render_features::RenderFeatureSettings>,
 ) {
+    if global.render_features.stylized != features.0.stylized
+        || global.render_features.environment_lighting != features.0.environment_lighting {
+        global.render_features = features.0.clone();
+        global.dirty = true;
+    }
     if !global.dirty {
         return;
     }

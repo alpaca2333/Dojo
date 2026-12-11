@@ -71,15 +71,19 @@ function resolveInsideRoot(rootDir: string, relPath: string): string | null {
   return null;
 }
 
-function readBodyBuffer(req: IncomingMessage): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer | string) => {
-      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
-  });
+async function readBodyBuffer(req: IncomingMessage, maxBytes = Infinity): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk as Buffer;
+    size += bytes.length;
+    if (size > maxBytes) {
+      req.resume();
+      throw new QueryError(413, 'Request body too large');
+    }
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks, size);
 }
 
 function sendJson(res: ServerResponse, status: number, data: unknown): void {
@@ -102,13 +106,17 @@ function getMimeType(filePath: string): string {
   return 'application/octet-stream';
 }
 
+function assetFileStamp(stat: fs.BigIntStats): string {
+  return `${stat.size}-${stat.mtimeNs}-${stat.ctimeNs}-${stat.ino}`;
+}
+
 function streamFileResponse(
   req: IncomingMessage,
   res: ServerResponse,
   abs: string,
 ): void {
   const stat = fs.statSync(abs, { bigint: true });
-  const etag = `W/"${stat.size}-${stat.mtimeNs}"`;
+  const etag = `W/"${assetFileStamp(stat)}"`;
   res.setHeader('ETag', etag);
   res.setHeader('Cache-Control', 'no-cache');
 
@@ -578,6 +586,17 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
       reconcile.unref();
       let renaming = false, mutationEpoch = 0;
       const pendingPaths = new Set<string>();
+      // Match the actual file version, not just the path: an Agent may edit a file
+      // between a browser save and the debounced notification.
+      const pendingWrites = new Map<string, { stamp: string | undefined; clientId: string }>();
+      const fileStamp = (rel: string) => {
+        try {
+          const stat = fs.statSync(path.join(rootDir, rel), { bigint: true, throwIfNoEntry: false });
+          return stat ? assetFileStamp(stat) : '';
+        } catch {
+          return undefined;
+        }
+      };
       let revision = 0;
       let debounceTimer: ReturnType<typeof setTimeout> | null = null;
       let watcher: fs.FSWatcher | null = null;
@@ -587,19 +606,10 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
         cachedListPayload = null;
       };
 
-      const broadcastChange = () => {
-        debounceTimer = null;
+      const publishChange = (paths: string[], reason: 'fs' | 'reload', writes: Array<[string, string]> = []) => {
         revision += 1;
-        invalidateListCache();
-        const paths = Array.from(pendingPaths);
-        pendingPaths.clear();
         if (sseClients.size === 0) return;
-
-        const payload = JSON.stringify({
-          revision,
-          paths,
-          ts: Date.now(),
-        });
+        const payload = JSON.stringify({ revision, paths, reason, writes, ts: Date.now() });
         const frame = `event: assets-changed\ndata: ${payload}\n\n`;
         for (const client of Array.from(sseClients)) {
           try {
@@ -610,7 +620,23 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
         }
       };
 
-      const scheduleBroadcast = (rawRelPath?: string) => {
+      const broadcastChange = () => {
+        debounceTimer = null;
+        invalidateListCache();
+        const paths = [...pendingPaths];
+        pendingPaths.clear();
+        const writes = new Map(pendingWrites);
+        pendingWrites.clear();
+        for (let i = 0; i < paths.length || i === 0; i += 64) {
+          const batch = paths.slice(i, i + 64);
+          publishChange(batch, 'fs', batch.flatMap((rel): Array<[string, string]> => {
+            const write = writes.get(rel);
+            return write?.stamp !== undefined && fileStamp(rel) === write.stamp ? [[rel, write.clientId]] : [];
+          }));
+        }
+      };
+
+      const scheduleBroadcast = (rawRelPath?: string, clientId?: string) => {
         invalidateListCache();
         if (!rawRelPath) references.change();
         if (rawRelPath) {
@@ -620,9 +646,8 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             return;
           }
           references.change(normalized);
-          if (pendingPaths.size < 64) {
-            pendingPaths.add(normalized);
-          }
+          pendingPaths.add(normalized);
+          if (clientId !== undefined) pendingWrites.set(normalized, { clientId, stamp: fileStamp(normalized) });
         }
         if (debounceTimer) {
           clearTimeout(debounceTimer);
@@ -760,6 +785,65 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
           if (pathname === '/__dojo_assets/references/rebuild' && req.method === 'POST') {
             references.rebuild(); sendJson(res, 202, {ok:true}); return;
           }
+          if (pathname === '/__dojo_assets/reload' && req.method === 'POST') {
+            if (renaming) { sendJson(res, 409, { error: 'Asset rename in progress; retry reload' }); return; }
+            if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+              sendJson(res, 415, { error: 'Expected application/json' });
+              return;
+            }
+            let requested: unknown;
+            try {
+              const body = JSON.parse((await readBodyBuffer(req, 64 * 1024)).toString('utf8'));
+              requested = body?.paths;
+            } catch (err) {
+              sendJson(res, err instanceof QueryError ? err.status : 400, { error: 'Invalid reload request body' });
+              return;
+            }
+            if (!Array.isArray(requested) || requested.length === 0 || requested.length > 64) {
+              sendJson(res, 400, { error: 'Expected 1–64 asset paths' });
+              return;
+            }
+            const files = new Map<string, string>();
+            const realRoot = fs.realpathSync(rootDir);
+            for (const rel of requested) {
+              const abs = typeof rel === 'string' && !rel.includes('\0') ? resolveInsideRoot(rootDir, rel) : null;
+              const key = abs ? toPosix(path.relative(rootDir, abs)) : '';
+              if (!abs || !key || key.split('/').some(segment => segment.startsWith('.'))) {
+                sendJson(res, 400, { error: 'Invalid asset path' });
+                return;
+              }
+              if (!fs.statSync(abs, { throwIfNoEntry: false })?.isFile()) {
+                sendJson(res, 404, { error: `File not found: ${key}` });
+                return;
+              }
+              if (!fs.realpathSync(abs).startsWith(realRoot + path.sep)) {
+                sendJson(res, 400, { error: 'Invalid asset path' });
+                return;
+              }
+              files.set(key, abs);
+            }
+            if (renaming) { sendJson(res, 409, { error: 'Asset rename in progress; retry reload' }); return; }
+            invalidateListCache();
+            for (const [rel, abs] of files) {
+              references.change(rel);
+              if (rel.toLowerCase().endsWith('.ts')) {
+                for (const mod of server.moduleGraph.getModulesByFile(toPosix(abs)) ?? []) {
+                  server.moduleGraph.invalidateModule(mod);
+                }
+              }
+              // The explicit notification supersedes any pending filesystem notice for this file.
+              pendingPaths.delete(rel);
+              pendingWrites.delete(rel);
+            }
+            if (!pendingPaths.size && debounceTimer) {
+              clearTimeout(debounceTimer);
+              debounceTimer = null;
+            }
+            const paths = [...files.keys()];
+            publishChange(paths, 'reload');
+            sendJson(res, 202, { ok: true, paths });
+            return;
+          }
           if (pathname === '/__dojo_assets/list' && req.method === 'GET') {
             if (watcher && cachedListPayload !== null) {
               res.statusCode = 200;
@@ -803,7 +887,8 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
               if (renaming || epoch !== mutationEpoch) { sendJson(res, 409, { error: 'Asset rename in progress; retry save' }); return; }
               fs.mkdirSync(path.dirname(abs), { recursive: true });
               fs.writeFileSync(abs, body);
-              scheduleBroadcast(toPosix(path.relative(rootDir, abs)));
+              const clientId = parsed.searchParams.get('clientId') || undefined;
+              scheduleBroadcast(toPosix(path.relative(rootDir, abs)), clientId);
               sendJson(res, 200, {
                 ok: true,
                 path: toPosix(path.relative(rootDir, abs)),
@@ -887,14 +972,9 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
               }
               const response = participants!.finish(result);
               participants = undefined;
-              // Publish the whole committed change set, even if it exceeds the normal 64-path SSE batch.
-              for (const p of result.changed) {
-                if (pendingPaths.size === 64 && !pendingPaths.has(p)) {
-                  if (debounceTimer) clearTimeout(debounceTimer);
-                  broadcastChange();
-                }
-                scheduleBroadcast(p);
-              }
+              // Rename participants already migrated their open drafts. Treat these
+              // versions as handled by all editors, but still invalidate their caches.
+              for (const p of result.changed) scheduleBroadcast(p, '');
               sendJson(res, 200, { ok: true, path: body.to, ...response });
             } catch (err) {
               participants?.finish(null);

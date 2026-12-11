@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 
-const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
+const vite = await createServer({
+  configFile: false,
+  server: { middlewareMode: true, watch: null },
+  optimizeDeps: { noDiscovery: true },
+  appType: 'custom',
+});
 try {
   const { findTimelineCurveKey: hit } = await vite.ssrLoadModule('/src/ui/editors/AnimTimelineCurve.tsx');
   const key = (id, time, value = 0.5) => ({ id, time, value, interp: 'linear' });
@@ -43,6 +48,68 @@ try {
   assert.equal(hit(indexed, 100000, 100000, 54, 50000.25, 27)?.id, '50004');
   assert.ok(reads < 100, `Expected local indexed access, got ${reads} reads`);
   console.log('PASS: Timeline curve picking, overlap, selected radius, clamped values, zoom and dense-key indexing.');
+
+  const { DojoEngine } = await vite.ssrLoadModule('/src/engine/DojoEngine.ts');
+  const { TelemetrySlot } = await vite.ssrLoadModule('/src/engine/runtime/RuntimeProtocol.ts');
+  const commands = [];
+  const registeredVfx = new Map();
+  const telemetry = new Float32Array(64);
+  let tick;
+  let now = performance.now();
+  globalThis.requestAnimationFrame = callback => { tick = callback; return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  const engine = new DojoEngine();
+  try {
+    engine.kernel.sendCommand = command => commands.push(command);
+    engine.kernel.readTelemetry = () => telemetry;
+    engine.assetBridge.registerVfx = (key, json) => registeredVfx.set(key, JSON.parse(json));
+    const frame = time => {
+      telemetry[TelemetrySlot.ActiveClipTime] = time;
+      telemetry[TelemetrySlot.ActiveClipDuration] = 1;
+      tick(now += 100);
+    };
+
+    const clip = {
+      assetPath: 'animations/OneShot.danim', duration: 1, loop: false,
+      rootMotionAxes: { xz: true, y: false, yaw: true },
+      danimDoc: { loop: false, notifyStates: [], curves: [], notifies: [
+        { id: 'start', time: 0, minWeight: 0, type: 'Test', payload: {} },
+        { id: 'end', time: 1, minWeight: 0, type: 'Test', payload: {} },
+      ] },
+    };
+    engine.activatePreviewSession(clip.assetPath, 'anim_editor');
+    engine.setEditorClip(clip);
+    assert.equal(commands.find(cmd => cmd.type === 'SetAnimationPreview').clip.looping, true);
+    frame(1);
+    assert.equal(engine.getSnapshot().paused, false, 'A one-shot asset must not stop the preview at the end');
+    frame(0.125);
+    assert.equal(engine.getSnapshot().currentTime, 0.125);
+    assert.equal(engine.getSnapshot().recentNotifyLogs[0].id, 'start', 'The next cycle fires starting notifies');
+    engine.seekEditorClip(1);
+    frame(1);
+    assert.equal(engine.getSnapshot().currentTime, 1, 'Paused scrubbing can still reach the last frame');
+    assert.equal(clip.loop, false);
+
+    const vfxPath = 'vfx/OneShot.dvfx.json';
+    const vfx = Object.freeze({ duration: 1, loop: false, playbackSpeed: 2 });
+    engine.activatePreviewSession(vfxPath, 'vfx_editor');
+    engine.setPreviewVfxDoc(vfx);
+    const previewKey = commands.find(cmd => cmd.type === 'SpawnPreview' && cmd.ownerId === vfxPath).assetPath;
+    assert.notEqual(previewKey, vfxPath, 'The original VFX asset must not be overridden');
+    assert.deepEqual(registeredVfx.get(previewKey), { duration: 1, loop: true, playbackSpeed: 1 });
+    frame(0.9375);
+    assert.equal(engine.getVfxPreviewState().elapsed, 0.9375);
+    frame(0.0625);
+    assert.equal(engine.getVfxPreviewState().elapsed, 0.0625, 'The VFX playhead follows the wrapped simulation time');
+    engine.seekVfxPreview(1);
+    frame(1);
+    assert.equal(engine.getVfxPreviewState().elapsed, 1);
+    console.log('PASS: One-shot animation and VFX assets loop only in preview; playheads follow WASM telemetry.');
+  } finally {
+    engine.dispose();
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  }
 } finally {
   await vite.close();
 }

@@ -433,25 +433,6 @@ export function DataTableEditorView({
     },
   });
 
-  useEffect(() => {
-    return dojoAssetManager.subscribeAssetChanges((ev) => {
-      void dataSchemaRegistry.reloadChanged(ev.paths);
-      const selfChanged = ev.paths.some((p) => p === asset.path);
-      if (selfChanged && !dirty) {
-        void dojoAssetManager.loadDataTableDoc(asset.path).then((fresh) => {
-          docRef.current = fresh;
-          setDoc(fresh);
-          setSelectedRowKey((k) =>
-            k && fresh.rows[k] ? k : (fresh.rowOrder[0] ?? null),
-          );
-          const json = JSON.stringify(fresh);
-          savedJsonRef.current = json;
-          setSavedJson(json);
-        });
-      }
-    });
-  }, [asset.path, dirty]);
-
   // Row mutations
   const generateUniqueRowKey = useCallback(
     (rows: Record<string, unknown>, base = 'Row'): string => {

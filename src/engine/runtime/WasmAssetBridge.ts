@@ -1,5 +1,6 @@
 import type { SceneDocument } from '../scene/SceneTypes';
 import type { WasmRuntimeKernel } from './WasmRuntimeKernel';
+import { startupProgress } from './StartupProgress';
 
 const MODEL_PREFETCH_GRACE_MS = 250;
 
@@ -118,13 +119,12 @@ export class WasmAssetBridge {
         refs.map(async (p) => {
           try {
             const res = await fetch(`${base}/${p}`);
-            if (res.ok) {
-              const pDoc = (await res.json()) as SceneDocument;
-              prefabs.push({ path: p, doc: pDoc });
-              loadedDocs.push(pDoc);
-            }
-          } catch {
-            // ignore missing optional prefab
+            if (!res.ok) throw new Error(`${p}: HTTP ${res.status}`);
+            const pDoc = (await res.json()) as SceneDocument;
+            prefabs.push({ path: p, doc: pDoc });
+            loadedDocs.push(pDoc);
+          } catch (error) {
+            startupProgress.fail(error);
           }
         }),
       );
@@ -168,11 +168,10 @@ export class WasmAssetBridge {
       Array.from(vfxPathSet).map(async (v) => {
         try {
           const res = await fetch(`${base}/${v}`);
-          if (res.ok) {
-            vfxDocs.push({ path: v, docJson: await res.text() });
-          }
-        } catch {
-          // ignore missing optional VFX doc
+          if (!res.ok) throw new Error(`${v}: HTTP ${res.status}`);
+          vfxDocs.push({ path: v, docJson: await res.text() });
+        } catch (error) {
+          startupProgress.fail(error);
         }
       }),
     );
@@ -323,15 +322,16 @@ export class WasmAssetBridge {
       }
       this.fetchingVfxPaths.add(vfxPath);
       void fetch(`${base}/${vfxPath}`)
-        .then((res) => (res.ok ? res.text() : null))
+        .then((res) => {
+          if (!res.ok) throw new Error(`${vfxPath}: HTTP ${res.status}`);
+          return res.text();
+        })
         .then((docJson) => {
           if (docJson && !this.disposed) {
             this.registerVfx(vfxPath, docJson);
           }
         })
-        .catch(() => {
-          // ignore missing optional VFX asset
-        })
+        .catch(error => startupProgress.fail(error))
         .finally(() => {
           this.fetchingVfxPaths.delete(vfxPath);
         });
@@ -361,6 +361,10 @@ export class WasmAssetBridge {
           this.fetchingModelPaths.delete(modelPath);
         });
     }
+  }
+
+  public getPendingLoadCount(): number {
+    return this.fetchingModelPaths.size + this.fetchingVfxPaths.size;
   }
 
   public dispose(): void {

@@ -7,7 +7,7 @@ import {
   type ScriptVec3,
   type VfxHandle,
 } from 'dojo/script';
-import { applyDamage, grantInvulnerability, queryHealth } from '../Health';
+import { applyDamage, queryHealth } from '../Health';
 import { AffixManager } from './AffixSystem';
 import { CharacterActionState, CharacterStateMachine } from './CharacterStateMachine';
 
@@ -19,8 +19,6 @@ export type SkillSlot =
   | 'Slot2'
   | 'Slot3'
   | 'Slot_Ultimate';
-
-export type SkillInputType = 'Move' | 'Attack' | 'Skills' | 'All';
 
 export interface HitBoxEntryConfig {
   shape: 'box' | 'sphere' | 'capsule';
@@ -77,16 +75,8 @@ export interface SkillTimelineEvent {
   action: () => void;
 }
 
-/**
- * Declarative UE Montage notify/window descriptor migrated 1:1 from UE `AnimNotify_SkillEvent`
- * and `AnimNotifyState_*` tracks.
- */
+/** Scripted montage events. Gameplay windows are authored as .danim NotifyStates. */
 export type SkillNotifySpec =
-  | { kind: 'ForbidInterrupt'; start: number; duration: number }
-  | { kind: 'DisableInputs'; start: number; duration: number; inputTypes: readonly SkillInputType[] }
-  | { kind: 'AllowNextAttackStage'; start: number; duration: number }
-  | { kind: 'Defending'; start: number; duration: number }
-  | { kind: 'Unselectable'; start: number; duration: number }
   | { kind: 'SnapToTarget'; time: number; snapDistance: number; snapThreshold: number; snapTime: number }
   | { kind: 'CustomMove'; time: number; distance: number; duration: number; useEaseOutCurve?: boolean }
   | { kind: 'HitDetection'; time: number; index?: number }
@@ -167,12 +157,7 @@ export class SkillComponent {
   private readonly cooldownUntil = new Map<SkillSlot, number>();
   private readonly timelineEvents: SkillTimelineEvent[] = [];
   private readonly timedVfxHandles: VfxHandle[] = [];
-  private readonly disableInputUntil: Record<SkillInputType, number> = {
-    Move: -1,
-    Attack: -1,
-    Skills: -1,
-    All: -1,
-  };
+  private continueAttackStage = false;
 
   private ctx!: ScriptContext;
   private tablePath: string;
@@ -182,11 +167,6 @@ export class SkillComponent {
   private hitstopActionId = 0;
   private hitstopBaseRate = 1;
   private slowmoTimer = 0;
-
-  public allowNextAttackStageUntil = -1;
-  public forbidInterruptUntil = -1;
-  public defendingUntil = -1;
-  public unselectableUntil = -1;
 
   constructor(
     tablePath = SkillComponent.DEFAULT_TABLE_PATH,
@@ -235,79 +215,40 @@ export class SkillComponent {
     return { rowName, config };
   }
 
+  private get actionStatus() {
+    const status = this.ctx.world.actions.getStatus();
+    return this.activeActionId > 0 && status?.actionId === this.activeActionId ? status : null;
+  }
+
+  private get actionWindows() {
+    const status = this.actionStatus;
+    return status?.active ? status.windows : undefined;
+  }
+
   public isAllowNextAttackStage(): boolean {
-    return this.elapsed <= this.allowNextAttackStageUntil;
+    return this.actionWindows?.allowNextAttackStage ?? false;
   }
 
   public isUnselectable(): boolean {
-    return this.elapsed <= this.unselectableUntil;
+    return this.actionWindows?.unselectable ?? false;
   }
 
   public isAllowInterrupt(): boolean {
-    return this.elapsed >= this.forbidInterruptUntil && !this.isUnselectable();
+    const windows = this.actionWindows;
+    return !windows?.forbidInterrupt && !windows?.unselectable;
   }
 
   public isDefending(): boolean {
-    return this.elapsed <= this.defendingUntil;
+    return this.actionWindows?.defending ?? false;
   }
 
   public isInputEnabled(type: 'Move' | 'Attack' | 'Skills'): boolean {
-    const now = this.elapsed;
-    if (now <= this.disableInputUntil.All) return false;
-    return now > this.disableInputUntil[type];
-  }
-
-  public disableInputs(types: readonly SkillInputType[], durationSec: number): void {
-    const until = this.elapsed + Math.max(0, durationSec);
-    for (const t of types) {
-      if (until > this.disableInputUntil[t]) {
-        this.disableInputUntil[t] = until;
-      }
+    const windows = this.actionWindows;
+    switch (type) {
+      case 'Move': return !windows?.disableMove;
+      case 'Attack': return !windows?.disableAttack;
+      case 'Skills': return !windows?.disableSkills;
     }
-  }
-
-  public openNextAttackStageWindow(durationSec: number): void {
-    this.allowNextAttackStageUntil = this.elapsed + Math.max(0, durationSec);
-  }
-
-  public forbidNextAttackStage(): void {
-    this.allowNextAttackStageUntil = -1;
-  }
-
-  public openForbidInterruptWindow(durationSec: number): void {
-    this.forbidInterruptUntil = Math.max(
-      this.forbidInterruptUntil,
-      this.elapsed + Math.max(0, durationSec),
-    );
-  }
-
-  public openDefendingWindow(durationSec: number): void {
-    const dur = Math.max(0, durationSec);
-    this.defendingUntil = Math.max(this.defendingUntil, this.elapsed + dur);
-    if (dur > 0) {
-      grantInvulnerability(this.ctx.entity, dur);
-    }
-  }
-
-  public openUnselectableWindow(durationSec: number): void {
-    const dur = Math.max(0, durationSec);
-    this.unselectableUntil = Math.max(this.unselectableUntil, this.elapsed + dur);
-    if (dur > 0) {
-      grantInvulnerability(this.ctx.entity, dur);
-    }
-  }
-
-  public clearWindows(preserveNextAttackStage = false): void {
-    if (!preserveNextAttackStage) {
-      this.allowNextAttackStageUntil = -1;
-    }
-    this.forbidInterruptUntil = -1;
-    this.defendingUntil = -1;
-    this.unselectableUntil = -1;
-    this.disableInputUntil.Move = -1;
-    this.disableInputUntil.Attack = -1;
-    this.disableInputUntil.Skills = -1;
-    this.disableInputUntil.All = -1;
   }
 
   public stopTimedVfx(): void {
@@ -318,8 +259,8 @@ export class SkillComponent {
   }
 
   public advanceAttackStage(maxStage: number): number {
-    const stage = this.stateMachine.advanceAttackStage(maxStage, this.isAllowNextAttackStage());
-    this.forbidNextAttackStage();
+    const stage = this.stateMachine.advanceAttackStage(maxStage, this.continueAttackStage);
+    this.continueAttackStage = false;
     return stage;
   }
 
@@ -381,17 +322,19 @@ export class SkillComponent {
       this.cooldownUntil.set(slot, this.elapsed + entry.config.cooldownSec);
     }
 
+    // Read the outgoing window before replacing the action ID. Only the combo decision is carried over.
+    this.continueAttackStage = ability.stateKind === 'Attack' && this.isAllowNextAttackStage();
     if (this.activeAbility) {
       this.activeAbility.onCancel?.(this);
       this.timelineEvents.length = 0;
       this.stopTimedVfx();
-      this.clearWindows(ability.stateKind === 'Attack');
     }
 
     this.activeAbility = ability;
     this.activeActionId = 0;
     this.stateMachine.enter(ability.stateKind, entry.rowName);
     ability.onActivate(this, entry.config);
+    this.continueAttackStage = false;
     return true;
   }
 
@@ -475,21 +418,6 @@ export class SkillComponent {
   ): void {
     for (const n of notifies) {
       switch (n.kind) {
-        case 'ForbidInterrupt':
-          this.scheduleTimelineEvent(n.start, () => this.openForbidInterruptWindow(n.duration));
-          break;
-        case 'DisableInputs':
-          this.scheduleTimelineEvent(n.start, () => this.disableInputs(n.inputTypes, n.duration));
-          break;
-        case 'AllowNextAttackStage':
-          this.scheduleTimelineEvent(n.start, () => this.openNextAttackStageWindow(n.duration));
-          break;
-        case 'Defending':
-          this.scheduleTimelineEvent(n.start, () => this.openDefendingWindow(n.duration));
-          break;
-        case 'Unselectable':
-          this.scheduleTimelineEvent(n.start, () => this.openUnselectableWindow(n.duration));
-          break;
         case 'SnapToTarget':
           this.scheduleTimelineEvent(n.time, () => {
             this.snapToNearestTarget(n.snapDistance, n.snapThreshold, n.snapTime);
@@ -583,7 +511,6 @@ export class SkillComponent {
     }
     this.timelineEvents.length = 0;
     this.stopTimedVfx();
-    this.clearWindows();
     this.activeAbility = null;
     this.activeActionId = 0;
     this.stateMachine.finish(ownerRowName);
@@ -747,12 +674,17 @@ export class SkillComponent {
     }
 
     if (this.activeAbility) {
-      const actionStatus = this.ctx.world.actions.getStatus();
-      // Sync notify evaluation to Montage playback time when playing an action so Hitstop never causes notify drift
-      const evalTime =
-        this.activeActionId > 0 && actionStatus && actionStatus.actionId === this.activeActionId
-          ? actionStatus.time
-          : this.stateMachine.elapsedInState;
+      const actionStatus = this.actionStatus;
+      if (actionStatus?.moveCancelled) {
+        const ability = this.activeAbility;
+        this.finishActiveAbility(ability.rowName);
+        ability.onCancel?.(this);
+        return;
+      }
+      // Scripted point events use Montage time; missing/stale action samples must not advance them.
+      const evalTime = this.activeActionId > 0
+        ? actionStatus?.time ?? -1
+        : this.stateMachine.elapsedInState;
 
       for (let i = 0; i < this.timelineEvents.length; i++) {
         const ev = this.timelineEvents[i];
@@ -764,12 +696,7 @@ export class SkillComponent {
 
       this.activeAbility.onUpdate?.(this, dt);
 
-      if (
-        this.activeActionId > 0 &&
-        actionStatus &&
-        actionStatus.actionId === this.activeActionId &&
-        (actionStatus.finished || !actionStatus.active)
-      ) {
+      if (actionStatus && (actionStatus.finished || !actionStatus.active)) {
         const finishedId = this.activeActionId;
         this.activeActionId = 0;
         this.activeAbility.onActionFinished?.(this, finishedId);
@@ -785,6 +712,7 @@ export class SkillComponent {
     this.timelineEvents.length = 0;
     this.stopTimedVfx();
     this.activeAbility = null;
+    this.activeActionId = 0;
     this.affixes.dispose();
   }
 }

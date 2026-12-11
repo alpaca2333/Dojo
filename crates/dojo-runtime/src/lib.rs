@@ -256,6 +256,7 @@ pub struct PieRuntimeState {
     pub player_entity_id: Option<String>,
     pub player_cc: Option<CharacterController>,
     pub player_anim: Option<PlayerMotionMatchingRuntime>,
+    deferred_player_models: Vec<Entity>,
     motion_trail: MotionTrail,
     pub script_vm: Option<Mutex<Box<dyn ScriptVm>>>,
     browser_scripts: Option<BrowserPieScripts>,
@@ -308,6 +309,8 @@ impl Default for DojoRuntimeConfig {
     }
 }
 
+pub use dojo_render::render_features::RenderFeatureSettings;
+
 pub struct DojoRuntimePlugin {
     pub config: DojoRuntimeConfig,
 }
@@ -357,6 +360,7 @@ impl Plugin for DojoRuntimePlugin {
                 Update,
                 (
                     process_runtime_commands,
+                    sync_preview_ground_stage,
                     step_editor_camera_movement,
                     step_motion_bank_build_system,
                     step_pie_world,
@@ -494,6 +498,33 @@ fn apply_preview_camera_pose(
     }
 }
 
+/// Keep the preview studio ground stage in sync with the focused preview session: VFX previews hide
+/// the floor/grid (the editor `Ground` toggle can restore it), actor/model previews keep it.
+/// Diff-writes `Visibility` so idle frames stay free of visibility-propagation churn.
+fn sync_preview_ground_stage(
+    active_viewport: Res<ActiveViewportState>,
+    preview_world: Res<AssetPreviewWorld>,
+    mut vis_q: Query<&mut Visibility>,
+) {
+    let Some(floor) = preview_world.floor_entity else {
+        return;
+    };
+    let active_preview_id = (active_viewport.target == ViewportTargetKind::Preview)
+        .then_some(active_viewport.id.as_str());
+    let show = preview_world.floor_visible_for(active_preview_id);
+    let Ok(mut visibility) = vis_q.get_mut(floor) else {
+        return;
+    };
+    let desired = if show {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    if *visibility != desired {
+        *visibility = desired;
+    }
+}
+
 /// Authoritative post-command camera activation & always-on-top overlay camera sync (Edit handles
 /// and Asset Preview debug geometry).
 /// Runs in `PostUpdate` after deferred entity spawns flush so newly created Preview/PIE cameras
@@ -506,7 +537,9 @@ fn reconcile_active_viewport_cameras(
     pie_slot: Res<PieWorldSlot>,
     preview_world: Res<AssetPreviewWorld>,
     mut cam_q: Query<(&mut Camera, &mut Transform, &mut Projection)>,
+    features: Option<Res<dojo_render::render_features::RenderFeatureSettings>>,
 ) {
+    let overlays = features.as_ref().is_none_or(|f| f.0.overlays);
     let edit_active = active_viewport.target == ViewportTargetKind::Edit;
     let pie_active = active_viewport.target == ViewportTargetKind::Pie;
     let preview_active = active_viewport.target == ViewportTargetKind::Preview;
@@ -522,7 +555,7 @@ fn reconcile_active_viewport_cameras(
     }
     if let Some(oc) = edit_world.overlay_camera_entity {
         if let Ok((cam, tr, proj)) = cam_q.get_mut(oc) {
-            sync_overlay_camera(cam, tr, proj, edit_sync.as_ref(), edit_active);
+            sync_overlay_camera(cam, tr, proj, edit_sync.as_ref(), edit_active && overlays);
         }
     }
     if let Some(ref pie) = pie_slot.active {
@@ -543,7 +576,7 @@ fn reconcile_active_viewport_cameras(
     }
     if let Some(oc) = preview_world.overlay_camera_entity {
         if let Ok((cam, tr, proj)) = cam_q.get_mut(oc) {
-            sync_overlay_camera(cam, tr, proj, preview_sync.as_ref(), preview_active);
+            sync_overlay_camera(cam, tr, proj, preview_sync.as_ref(), preview_active && overlays);
         }
     }
 }
@@ -838,6 +871,7 @@ fn process_runtime_commands(
                     &ws,
                     RenderLayers::layer(LAYER_EDIT_WORLD),
                     Some(&assets.vfx_gizmos),
+                    None,
                 );
 
                 assets
@@ -1017,6 +1051,7 @@ fn process_runtime_commands(
                     &ws,
                     RenderLayers::layer(LAYER_PIE_WORLD),
                     None,
+                    pie_motion_source.as_ref().and(player_entity_id.as_deref()),
                 );
 
                 assets
@@ -1121,6 +1156,7 @@ fn process_runtime_commands(
                     player_entity_id,
                     player_cc,
                     player_anim,
+                    deferred_player_models: summary.deferred_models,
                     motion_trail: MotionTrail::default(),
                     script_vm,
                     browser_scripts,
@@ -1575,6 +1611,11 @@ fn process_runtime_commands(
                     pie.time_scale = clamped;
                 }
                 assets.preview_world.time_scale = clamped;
+            }
+            RuntimeCommand::SetRenderFeatures { features } => {
+                let features = features.validated();
+                commands.insert_resource(dojo_render::render_features::RenderFeatureSettings(features.clone()));
+                ev_queue.outgoing.push_back(RuntimeEvent::RenderFeaturesChanged { features });
             }
             RuntimeCommand::SetLfpStyle { settings } => {
                 assets.lfp_global.settings = settings;
@@ -2114,6 +2155,9 @@ fn process_runtime_commands(
                 }
                 assets.preview_camera_poses.release(&owner_id);
                 assets.preview_world.release(&mut commands, &owner_id);
+            }
+            RuntimeCommand::SetPreviewGroundVisible { visible } => {
+                assets.preview_world.ground_visible = visible;
             }
             RuntimeCommand::SeekPreview { owner_id, time_sec } => {
                 if let Some((t, dur)) = assets.preview_world.seek(&owner_id, time_sec) {
@@ -2706,6 +2750,13 @@ fn step_pie_world(
                 );
                 stepped_physics = true;
 
+                // Apply before PostUpdate propagates transforms/visibility into render extraction.
+                if step_res.animated_pose_applied && !pie.deferred_player_models.is_empty() {
+                    for model in pie.deferred_player_models.drain(..) {
+                        commands.entity(model).insert(Visibility::Inherited);
+                    }
+                }
+
                 let anim_tel = step_res.telemetry;
                 telemetry.slots[TELEMETRY_ACTIVE_CLIP_TIME] = anim_tel.active_clip_time;
                 telemetry.slots[TELEMETRY_ACTIVE_CLIP_DURATION] = anim_tel.active_clip_duration;
@@ -3006,6 +3057,7 @@ fn sync_edit_selection_outline(
     edit: Res<EditWorldState>,
     pie: Res<PieWorldSlot>,
     mut outlines: Query<&mut SelectionOutline>,
+    features: Res<dojo_render::render_features::RenderFeatureSettings>,
 ) {
     let Some(mut outline) = edit
         .camera_entity
@@ -3013,7 +3065,7 @@ fn sync_edit_selection_outline(
     else {
         return;
     };
-    let selected = if viewport.target == ViewportTargetKind::Edit && pie.active.is_none() {
+    let selected = if features.0.selection_outline && viewport.target == ViewportTargetKind::Edit && pie.active.is_none() {
         edit.selected_entity_id
             .as_ref()
             .and_then(|id| edit.entity_map.get(id).copied())
@@ -3030,6 +3082,7 @@ fn sync_editor_gizmo_target(
     mut gizmo_state: ResMut<GizmoState>,
     cam_q: Query<(&DojoOrbitCamera, &Projection)>,
     globals: Query<&GlobalTransform>,
+    features: Res<RenderFeatureSettings>,
 ) {
     if let Some(cam_ent) = edit_world.camera_entity {
         if let Ok((orbit, proj)) = cam_q.get(cam_ent) {
@@ -3045,7 +3098,7 @@ fn sync_editor_gizmo_target(
         }
     }
 
-    if active_viewport.target != ViewportTargetKind::Edit || pie_slot.active.is_some() {
+    if !features.0.overlays || active_viewport.target != ViewportTargetKind::Edit || pie_slot.active.is_some() {
         gizmo_state.target_world_pos = None;
         gizmo_state.drag = None;
         gizmo_state.active_axis = None;

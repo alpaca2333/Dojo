@@ -15,7 +15,7 @@ interface AttackStageMontageDef {
 }
 
 /**
- * Exact UE Montage segments & SkillEvent notifies ported 1:1 from:
+ * UE Montage segments & point events ported from (windows are on the .danim clips):
  * - SchoolGirl_Attack_01_Montage / SchoolGirl_Attack_01
  * - SchoolGirl_Attack_02_Montage / SchoolGirl_Attack_02
  * - SchoolGirl_Attack_03_Montage / SchoolGirl_Attack_03
@@ -26,25 +26,17 @@ const ATTACK_STAGES: readonly AttackStageMontageDef[] = [
     blendIn: 0.1,
     blendOut: 0.25,
     notifies: [
-      { kind: 'ForbidInterrupt', start: 0.0, duration: 0.343 },
-      { kind: 'DisableInputs', start: 0.0, duration: 0.3447, inputTypes: ['Move', 'Skills'] },
-      { kind: 'DisableInputs', start: 0.0, duration: 0.3447, inputTypes: ['Attack'] },
       { kind: 'SnapToTarget', time: 0.0, snapDistance: 1.0, snapThreshold: 3.5, snapTime: 0.1 },
       { kind: 'HitDetection', time: 0.2049, index: 0 },
-      { kind: 'AllowNextAttackStage', start: 0.2895, duration: 0.5511 },
     ],
   },
   {
     blendIn: 0.1,
     blendOut: 0.25,
     notifies: [
-      { kind: 'ForbidInterrupt', start: 0.0, duration: 0.3747 },
-      { kind: 'DisableInputs', start: 0.0, duration: 0.3756, inputTypes: ['Move', 'Skills'] },
-      { kind: 'DisableInputs', start: 0.0, duration: 0.3738, inputTypes: ['Attack'] },
       { kind: 'SnapToTarget', time: 0.0225, snapDistance: 1.0, snapThreshold: 3.5, snapTime: 0.1 },
       { kind: 'HitDetection', time: 0.1165, index: 1 },
       { kind: 'HitDetection', time: 0.2518, index: 2 },
-      { kind: 'AllowNextAttackStage', start: 0.2895, duration: 0.5511 },
     ],
   },
   {
@@ -56,11 +48,7 @@ const ATTACK_STAGES: readonly AttackStageMontageDef[] = [
       { startTime: 0.41, endTime: 2.0, playRate: 1.0 },
     ],
     notifies: [
-      { kind: 'ForbidInterrupt', start: 0.0, duration: 0.5055 },
-      { kind: 'DisableInputs', start: 0.0, duration: 0.5024, inputTypes: ['Move', 'Skills'] },
-      { kind: 'DisableInputs', start: 0.0, duration: 0.4977, inputTypes: ['Attack'] },
       { kind: 'SnapToTarget', time: 0.0225, snapDistance: 1.0, snapThreshold: 3.5, snapTime: 0.1 },
-      { kind: 'AllowNextAttackStage', start: 0.1923, duration: 1.0769 },
       { kind: 'HitDetection', time: 0.25, index: 3 },
     ],
   },
@@ -72,12 +60,8 @@ const ATTACK_STAGES: readonly AttackStageMontageDef[] = [
       { startTime: 1.2, endTime: 2.5, playRate: 1.0 },
     ],
     notifies: [
-      { kind: 'ForbidInterrupt', start: 0.0, duration: 0.729 },
-      { kind: 'DisableInputs', start: 0.0, duration: 0.729, inputTypes: ['Move', 'Skills'] },
-      { kind: 'DisableInputs', start: 0.0, duration: 0.7272, inputTypes: ['Attack'] },
       { kind: 'SnapToTarget', time: 0.0579, snapDistance: 1.0, snapThreshold: 3.5, snapTime: 0.1 },
       { kind: 'HitDetection', time: 0.237, index: 4 },
-      { kind: 'AllowNextAttackStage', start: 0.3665, duration: 1.132 },
       { kind: 'HitDetection', time: 0.454, index: 5 },
     ],
   },

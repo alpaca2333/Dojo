@@ -28,7 +28,8 @@ use dojo_render::{
 };
 use dojo_schema::{
     parse_hex_color_srgb, PreviewVfxNotifyDoc, ResolvedEntityDoc, ViewportTargetKind,
-    TELEMETRY_VFX_ACTIVE_INSTANCES, TELEMETRY_VFX_ACTIVE_PARTICLES,
+    TELEMETRY_ACTIVE_CLIP_DURATION, TELEMETRY_ACTIVE_CLIP_TIME, TELEMETRY_VFX_ACTIVE_INSTANCES,
+    TELEMETRY_VFX_ACTIVE_PARTICLES,
 };
 use dojo_vfx_sim::{
     eval_scalar_expr, ParticlePoolSoA, VfxBurstDoc, VfxDocument, VfxInstanceSim, VfxLayerDoc,
@@ -3461,7 +3462,8 @@ pub fn step_vfx_render_system(
 
             let slot_entities: Vec<Entity> = preview_world.pool.iter().map(|s| s.entity).collect();
             for (owner_id, sess) in preview_world.sessions.iter_mut() {
-                let is_active = active_owner.as_deref() == Some(owner_id.as_str());
+                let is_active = active_owner.as_deref() == Some(owner_id.as_str())
+                    && active_viewport.id == *owner_id;
                 if let Some(ref mut entry) = sess.vfx_player {
                     if !is_active {
                         entry.set_visuals_visibility(&mut visual_xforms, &mut commands, false);
@@ -3472,9 +3474,10 @@ pub fn step_vfx_render_system(
                         if step_dt > 0.0 {
                             entry.sim.step(step_dt);
                             sess.time_sec = entry.sim.time;
-                            sess.duration_sec = entry.sim.doc.duration.max(0.1);
                         }
                     }
+                    telemetry.slots[TELEMETRY_ACTIVE_CLIP_TIME] = sess.time_sec;
+                    telemetry.slots[TELEMETRY_ACTIVE_CLIP_DURATION] = sess.duration_sec;
                     // Always sync 3D VfxUberMaterial visuals (force_mat_sync when paused so seek(t) updates immediately)
                     sync_player_visuals(
                         entry,

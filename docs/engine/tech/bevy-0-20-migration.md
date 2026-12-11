@@ -16,6 +16,12 @@ iPad 实机可以创建 WebGPU 设备、实例化 WASM 并加载 Playground，�
 
 修复后的 release 包通过桌面 WebGPU 的 Playground 与两轮 Play/Stop；实际创建的 46 个 shader 模块中检查到 4 个引用 PBR 基色纹理的模块，未再出现该绑定别名。iPad 修复效果须单独回测。
 
+## Safari WebGPU 的适配器元数据兼容性
+
+部分 iPad Safari 能正常创建设备并提交 WebGPU 指令，但不提供 `GPUAdapterInfo.subgroupMinSize` / `subgroupMaxSize`。wgpu 30.0.2 的 WebGPU 绑定把两者直接读为 Rust `u32`；wasm-bindgen 开发构建会对 `undefined` 抛错，Bevy 在初始化渲染器时中断（空场景同样无法到达首帧）。发布构建没有这条类型断言，但也不能依赖隐式数字转换。
+
+`tools/build_wasm.mjs` 在发布暂存产物前只给这两个生成的 getter 加空值回退，使用 wgpu 的 `AdapterInfo::new` 默认范围（4–128）。有实际值时原样传递；不修改浏览器 API 原型，不改变设备特性或限制请求，也不影响原生构建。升级 wgpu 或 wasm-bindgen 时重新核对 getter 和默认值，若上游已能处理缺失字段则移除兼容处理。回归验证应同时覆盖正常 WebGPU、缺少两字段时的开发包首帧，以及 iPad Safari 真机。
+
 ## 验收方法
 
 `cargo tree --locked -p dojo-web --target wasm32-unknown-unknown -i bevy` 与 `cargo tree --locked -p dojo-player -i bevy` 检查两个宿主的实际依赖。`npm run verify:scene` 包含无头原生内核与多轮 PIE 验证，但**不会**编译原生播放器或证明材质可绘制。另需构建 release WASM、构建播放器，在两个宿主加载项目资产，检查模型、LFP 材质、VFX 和适用的编辑态描边。

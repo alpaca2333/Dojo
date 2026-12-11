@@ -1185,6 +1185,101 @@ body,
   padding: 0 6px;
 }
 
+.dojo-stat-unit {
+  position: relative;
+}
+
+.dojo-stat-unit-floating {
+  position: absolute;
+  z-index: 8;
+  top: max(8px, env(safe-area-inset-top, 0px));
+  right: max(8px, env(safe-area-inset-right, 0px));
+}
+
+.dojo-stat-unit-toggle {
+  cursor: pointer;
+  white-space: nowrap;
+  min-height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+}
+
+.dojo-stat-unit-toggle:hover,
+.dojo-stat-unit-toggle[aria-expanded='true'],
+.dojo-stat-unit-floating .dojo-stat-unit-toggle {
+  color: var(--text-primary);
+  background: var(--gray-tabwell);
+}
+
+.dojo-stat-unit-floating .dojo-stat-unit-toggle {
+  min-height: 32px;
+}
+
+.dojo-stat-unit-readout {
+  position: absolute;
+  z-index: 9;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 220px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--gray-tabwell);
+  box-shadow: var(--shadow-float);
+  color: var(--text-primary);
+  font: 11px/1.5 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.dojo-stat-unit-readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 10px;
+  margin: 4px 0 0;
+}
+
+.dojo-stat-unit-readout dt {
+  color: var(--text-secondary);
+}
+
+.dojo-stat-unit-readout dd {
+  margin: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.dojo-render-performance {
+  height: 100%;
+  overflow: auto;
+  contain: strict;
+  color: var(--text-primary);
+  background: var(--gray-panel);
+  font-size: 11px;
+  padding: 8px;
+  box-sizing: border-box;
+}
+.dojo-perf-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.dojo-perf-toolbar > span, .dojo-perf-toolbar > strong { margin-right: auto; }
+.dojo-perf-resolution, .dojo-perf-note { color: var(--text-secondary); margin: 6px 0; line-height: 1.5; }
+.dojo-perf-resolution { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.dojo-perf-table-scroll { overflow-x: auto; }
+.dojo-perf-table { width: 100%; border-collapse: collapse; font: 10px/1.6 var(--font-mono); font-variant-numeric: tabular-nums; }
+.dojo-perf-table th, .dojo-perf-table td { padding: 4px; text-align: right; white-space: nowrap; }
+.dojo-perf-table th:first-child { text-align: left; }
+.dojo-perf-table thead { background: var(--gray-elevated-2); color: var(--text-secondary); }
+.dojo-perf-table tbody tr:nth-child(even) { background: var(--gray-sunken); }
+.dojo-render-features fieldset { margin: 8px 0; padding: 0; border: 0; min-width: 0; }
+.dojo-render-features legend { box-sizing: border-box; width: 100%; padding: 5px 8px; background: var(--gray-elevated-1); font-weight: 600; }
+.dojo-perf-feature { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; padding: 2px 8px; }
+.dojo-perf-feature:nth-child(even) { background: var(--gray-sunken); }
+.dojo-perf-feature:hover { background: var(--gray-elevated-1); }
+.dojo-perf-feature small { display: block; color: var(--text-muted); }
+.dojo-perf-feature input { width: 16px; height: 16px; accent-color: var(--accent, #2f81f7); cursor: pointer; }
+.dojo-perf-feature select { width: 128px; flex-shrink: 0; }
+.dojo-mobile-performance { position: fixed; z-index: 30; touch-action: pan-y; top: max(48px, env(safe-area-inset-top, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); width: min(600px, calc(100vw - 24px)); height: min(700px, calc(100dvh - 120px)); display: flex; flex-direction: column; background: var(--gray-panel); border-radius: 6px; box-shadow: var(--shadow-float); }
+.dojo-mobile-performance > header { display: flex; align-items: center; justify-content: space-between; padding: 8px; }
+.dojo-mobile-performance > .dojo-render-performance { flex: 1; min-height: 0; }
+
 /* Keep interactive diagnostics outside the canvas host's picking, wheel and touch guards. */
 .dojo-viewport-stage {
   position: relative;
@@ -1222,8 +1317,10 @@ body,
   position: absolute;
   inset: 0;
   display: block;
-  width: 100%;
-  height: 100%;
+  /* winit writes inline pixel sizes on surface resize. Layout belongs to the host,
+     independently of the backing-store render resolution. */
+  width: 100% !important;
+  height: 100% !important;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;

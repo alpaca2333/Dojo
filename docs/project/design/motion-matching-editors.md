@@ -113,5 +113,6 @@ assets/
 - **Transition History**：最近若干次 Pose Jump 记录（含跨桶目标库徽标、片段时间与总代价）。
 
 ### 3D 视口调试叠加（`Show ▾` 菜单扩展）
+- `Motion Matching → MM Chooser HUD`：PIE / Playground 的角色选桶叠层默认关闭，调试时手动打开。此开关不改变 Motion Matching 的求值，也不隐藏资产编辑器或 Details 面板。
 - `MM Trajectory`：绘制实时 Query 轨迹（历史红 + 预测青蓝）与命中姿态轨迹（橙黄）及朝向箭头对比；
 - `MM Pose Features`：绘制查询骨骼与命中姿态骨骼的位置球及速度箭头对比。

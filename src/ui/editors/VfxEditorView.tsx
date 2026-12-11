@@ -38,7 +38,6 @@ import {
   IconCube,
   IconEye,
   IconFolder,
-  IconLoop,
   IconPause,
   IconPlay,
   IconPlus,
@@ -264,9 +263,7 @@ const VfxTimelineStrip = memo(function VfxTimelineStrip({
   }, [engine, isActive]);
 
   const duration = Math.max(0.05, doc.duration);
-  const displayTime = playState.loop
-    ? playState.elapsed % duration
-    : Math.min(duration, playState.elapsed);
+  const displayTime = Math.min(duration, playState.elapsed);
 
   return (
     <div
@@ -319,18 +316,6 @@ const VfxTimelineStrip = memo(function VfxTimelineStrip({
           <IconReset size={12} />
         </button>
 
-        <button
-          type="button"
-          className={`dojo-btn compact ${playState.loop ? 'active' : 'subtle'}`}
-          onClick={() => {
-            engine.setVfxPreviewOptions({ loop: !playState.loop });
-            setPlayState(engine.getVfxPreviewState());
-          }}
-          title="Toggle Loop"
-        >
-          <IconLoop size={12} />
-        </button>
-
         <div style={{ width: 170 }}>
           <SegmentedControl
             value={String(playState.speed)}
@@ -346,7 +331,7 @@ const VfxTimelineStrip = memo(function VfxTimelineStrip({
           type="button"
           className={`dojo-btn compact ${showGround ? 'active' : 'subtle'}`}
           onClick={onToggleGround}
-          title="Toggle Ground Stage (Depth Intersection Test)"
+          title="Toggle Ground Stage (Studio Floor / Depth Intersection Test)"
         >
           <IconEye size={11} />
           <span>Ground</span>
@@ -530,13 +515,12 @@ export function VfxEditorView({
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [selection, setSelection] = useState<VfxSelection>({ kind: 'system' });
-  const [showGround, setShowGround] = useState(true);
+  const [showGround, setShowGround] = useState(false);
   const [showSilhouette, setShowSilhouette] = useState(false);
   const [seed, setSeed] = useState(1337);
 
   const docRef = useRef<VfxDocument>(doc);
   docRef.current = doc;
-  const loadedRef = useRef(false);
 
   const textureOptions = useMemo(
     () => [
@@ -577,23 +561,23 @@ export function VfxEditorView({
 
   const syncPreview = useCallback(
     (nextDoc: VfxDocument, preserveTime = true) => {
+      if (engine.getPreviewOwnerId() !== asset.path) return;
       engine.setPreviewVfxDoc(nextDoc, {
         seed,
-        loop: nextDoc.loop,
         showGround,
         showSilhouette,
         preserveTime,
       });
     },
-    [engine, seed, showGround, showSilhouette],
+    [asset.path, engine, seed, showGround, showSilhouette],
   );
 
   const mutateDoc = useCallback(
-    (updater: (prev: VfxDocument) => VfxDocument) => {
+    (updater: (prev: VfxDocument) => VfxDocument, { assetOnly = false } = {}) => {
       setDoc((prev) => {
         const next = updater(cloneVfxDoc(prev));
         docRef.current = next;
-        syncPreview(next, true);
+        if (!assetOnly) syncPreview(next, true);
         return next;
       });
       setDirty(true);
@@ -630,7 +614,6 @@ export function VfxEditorView({
     loadAsset: async (signal) => {
       const loaded = await dojoAssetManager.loadVfxDoc(asset.path);
       if (signal.cancelled) return;
-      loadedRef.current = true;
       docRef.current = loaded;
       setDoc(loaded);
       setDirty(false);
@@ -638,25 +621,10 @@ export function VfxEditorView({
       if (loaded.layers.length > 0) {
         setSelection({ kind: 'layer', layerId: loaded.layers[0].id });
       }
-      engine.setPreviewVfxDoc(loaded, {
-        seed,
-        loop: loaded.loop,
-        showGround,
-        showSilhouette,
-        preserveTime: false,
-      });
-      engine.resetPreviewCamera(3.6, 0.34);
     },
     onActivate: (ctx) => {
-      if (!ctx.resumed && loadedRef.current) {
-        engine.setPreviewVfxDoc(docRef.current, {
-          seed,
-          loop: docRef.current.loop,
-          showGround,
-          showSilhouette,
-          preserveTime: false,
-        });
-      }
+      if (!ctx.resumed) syncPreview(docRef.current, false);
+      if (!ctx.restoredCamera) engine.resetPreviewCamera(3.6, 0.34);
     },
     onSave: handleSave,
     renameDraft: {
@@ -1438,14 +1406,14 @@ export function VfxEditorView({
                 }
               />
             </PropertyRow>
-            <PropertyRow label="Loop">
+            <PropertyRow label="Asset Loop">
               <BoolToggle
                 checked={doc.loop}
                 onChange={(v) =>
                   mutateDoc((prev) => {
                     prev.loop = v;
                     return prev;
-                  })
+                  }, { assetOnly: true })
                 }
               />
             </PropertyRow>

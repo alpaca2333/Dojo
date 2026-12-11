@@ -122,6 +122,7 @@ export interface ScriptPlayActionOptions {
   playRate?: number;
   blendIn?: number;
   blendOut?: number;
+  /** Apply the clip's root-motion delta to the player (default true). False plays in place on the clip's XZ/yaw root-motion axes. */
   useRootMotion?: boolean;
   lockMovement?: boolean;
   targetYawRad?: number | null;
@@ -137,12 +138,26 @@ export interface ScriptCustomMoveOptions {
   useEaseOutCurve?: boolean;
 }
 
+export interface ScriptActionWindows {
+  readonly allowNextAttackStage: boolean;
+  readonly forbidInterrupt: boolean;
+  readonly disableMove: boolean;
+  readonly disableAttack: boolean;
+  readonly disableSkills: boolean;
+  readonly defending: boolean;
+  readonly unselectable: boolean;
+  readonly allowMoveCancel: boolean;
+}
+
 export interface ScriptPlayerActionStatus {
   readonly actionId: number;
+  /** Montage time, before mapping to the source clip's timeline for NotifyStates. */
   readonly time: number;
   readonly duration: number;
   readonly active: boolean;
   readonly finished: boolean;
+  readonly windows?: ScriptActionWindows;
+  readonly moveCancelled?: boolean;
 }
 
 export interface ScriptDynamicSphereOptions {

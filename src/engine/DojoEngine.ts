@@ -531,6 +531,10 @@ function has3dPreviewViewport(mode: WorkspaceMode): boolean {
   );
 }
 
+function vfxPreviewAssetKey(ownerId: string): string {
+  return `vfx_preview:${ownerId}`;
+}
+
 function resolvePreviewAssetKind(mode: WorkspaceMode): string {
   switch (mode) {
     case 'model_editor':
@@ -568,7 +572,7 @@ export class DojoEngine {
     showFootLockDebug: false,
     showMMTrajectory: true,
     showMMPoseFeatures: true,
-    showMMChooserDebug: true,
+    showMMChooserDebug: false,
     showMMSpeedGraph: false,
     showMMBlockTransition: false,
   };
@@ -596,7 +600,7 @@ export class DojoEngine {
   private workspaceMode: WorkspaceMode = 'scene_editor';
   private activeSceneSessionId: string | null = null;
   private activePreviewOwnerId: string | null = null;
-  private activePreviewMode: WorkspaceMode = 'model_editor';
+  private activePreviewMode: WorkspaceMode | null = null;
   private viewportHostEl: HTMLElement | null = null;
   private editorCameraInteracting = false;
 
@@ -657,13 +661,11 @@ export class DojoEngine {
   private previewVfxDoc: VfxDocument | null = null;
   private vfxElapsed = 0;
   private vfxPaused = false;
-  private vfxLoop = true;
   private vfxSpeed = 1.0;
   private vfxSeed = 1337;
-  private vfxShowGround = true;
+  private vfxShowGround = false;
   private vfxShowSilhouette = false;
   private vfxActiveParticles = 0;
-  private vfxActiveInstances = 0;
 
   // Cached 60Hz telemetry values
   private telemetryFps = 0;
@@ -724,6 +726,7 @@ export class DojoEngine {
         if (changedPaths.length === 0) {
           dojoVfxDocCache.invalidate();
           this.modelAssetCache.clear();
+          this.modelLoadInFlight.clear();
           this.motionLoader.invalidateAsset('');
           this.assetBridge.invalidateAsset('');
           return;
@@ -735,10 +738,13 @@ export class DojoEngine {
             dojoVfxDocCache.invalidate(norm);
           } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
             this.modelAssetCache.delete(norm);
+            this.modelLoadInFlight.delete(norm);
           } else if (lower.endsWith('.dmesh.json')) {
             const stem = norm.slice(0, -'.dmesh.json'.length);
-            this.modelAssetCache.delete(`${stem}.glb`);
-            this.modelAssetCache.delete(`${stem}.gltf`);
+            for (const modelPath of [`${stem}.glb`, `${stem}.gltf`]) {
+              this.modelAssetCache.delete(modelPath);
+              this.modelLoadInFlight.delete(modelPath);
+            }
           }
           this.motionLoader.invalidateAsset(norm);
           this.assetBridge.invalidateAsset(norm);
@@ -926,12 +932,14 @@ export class DojoEngine {
         after: EntityTransformDoc,
       ) => void;
     },
-  ): Promise<SceneSession> {
+    signal?: { readonly cancelled: boolean },
+  ): Promise<void> {
     const cloned = cloneSceneDoc(doc);
     // Load & register only the prefabs referenced by this scene (recursively) BEFORE LoadScene,
     // avoiding a redundant full catalog scan and guaranteeing every prefab (e.g. Player_SchoolGirl)
     // is present in Rust's PrefabDocCache on the very first Edit Mode render.
     await this.ensureScenePrefabsRegistered(cloned);
+    if (signal?.cancelled || this.isDisposed) return;
     const { entities, hasPlayer } = buildSessionEntities(cloned);
     const lfpStyle: LFPStyleSettings = {
       ...DEFAULT_LFP_STYLE_SETTINGS,
@@ -962,7 +970,6 @@ export class DojoEngine {
       this.kernel.sendCommand({ type: 'SetLfpStyle', settings: lfpStyle });
     }
     this.rebuildAndNotifySnapshot();
-    return session;
   }
 
   public activateSceneSession(
@@ -1024,6 +1031,7 @@ export class DojoEngine {
     if (!session) return;
     const cloned = cloneSceneDoc(doc);
     await this.ensureScenePrefabsRegistered(cloned);
+    if (this.sceneSessions.get(sessionId) !== session || session.playState !== 'edit') return;
     const { entities, hasPlayer } = buildSessionEntities(cloned);
     session.doc = cloned;
     session.entities = entities;
@@ -1315,16 +1323,18 @@ export class DojoEngine {
 
     if (session.playState === 'playing') return;
     session.playState = 'playing';
-    this.motionLoader.ensurePieMotionSource(extractPieMotionAssetPath(session.doc));
     session.pieElapsedTime = 0;
     this.paused = false;
-    // Ensure referenced prefabs are installed before Rust resolves PIE entity IDs and script bindings.
-    await this.ensureScenePrefabsRegistered(session.doc);
-    this.assetBridge.loadScene(id, session.doc);
     const scriptRunId = this.pieScripts.beginSession(id);
+    // A file change can evict prefab docs after the scene opens. Resolve the motion source
+    // only after refilling that cache, just as we do for the Rust world and script bindings.
+    await this.ensureScenePrefabsRegistered(session.doc);
+    if (this.sceneSessions.get(id) !== session || !this.pieScripts.isCurrentRun(scriptRunId)) return;
+    this.motionLoader.ensurePieMotionSource(extractPieMotionAssetPath(session.doc));
+    this.assetBridge.loadScene(id, session.doc);
     this.kernel.sendCommand({ type: 'EnterPlayMode', sessionId: id, scriptRunId });
     this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'pie', id });
-    this.kernel.sendCommand({ type: 'SetPaused', paused: false });
+    this.kernel.sendCommand({ type: 'SetPaused', paused: this.paused });
     this.kernel.sendCommand({ type: 'SetTimeScale', scale: this.timeScale });
     this.rebuildAndNotifySnapshot();
   }
@@ -1390,7 +1400,8 @@ export class DojoEngine {
     if (usesPreview) {
       this.previewCameraOwnerSet.add(ownerId);
       const assetKind = resolvePreviewAssetKind(workspaceMode);
-      this.kernel.sendCommand({ type: 'SpawnPreview', ownerId, assetKind, assetPath: ownerId });
+      const assetPath = workspaceMode === 'vfx_editor' ? vfxPreviewAssetKey(ownerId) : ownerId;
+      this.kernel.sendCommand({ type: 'SpawnPreview', ownerId, assetKind, assetPath });
       this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'preview', id: ownerId });
       this.kernel.sendCommand({ type: 'SetLfpStyle', settings: this.previewLfpSettings });
       if (workspaceMode === 'anim_editor') {
@@ -1435,7 +1446,7 @@ export class DojoEngine {
       return result;
     }
 
-    const loadPromise = (async (): Promise<DojoCharacterAsset> => {
+    const load = async (): Promise<DojoCharacterAsset> => {
       const buffer = await dojoAssetManager.readFileArrayBuffer(
         normPath,
         onProgress,
@@ -1445,7 +1456,9 @@ export class DojoEngine {
 
       // Share the fetched GLB bytes directly with Bevy's WASM PreloadedAssetReader so
       // SpawnPreview / SetPreviewModel doesn't download the same multi-MB GLB a second time.
-      this.assetBridge.preloadAssetBytes(normPath, new Uint8Array(buffer));
+      if (this.modelLoadInFlight.get(normPath) === loadPromise) {
+        this.assetBridge.preloadAssetBytes(normPath, new Uint8Array(buffer));
+      }
 
       const parsed = parseGlbForImport(buffer);
       const fileName = normPath.split('/').pop() ?? normPath;
@@ -1485,19 +1498,16 @@ export class DojoEngine {
         meshSummaries: parsed.meshSummaries,
         materialNames: parsed.materialNames,
       };
-      this.modelAssetCache.set(normPath, asset);
+      if (this.modelLoadInFlight.get(normPath) === loadPromise) this.modelAssetCache.set(normPath, asset);
       return asset;
-    })();
-
-    if (!existingInFlight) {
-      this.modelLoadInFlight.set(normPath, loadPromise);
-      void loadPromise.finally(() => {
-        if (this.modelLoadInFlight.get(normPath) === loadPromise) {
-          this.modelLoadInFlight.delete(normPath);
-        }
-      });
+    };
+    const loadPromise = load();
+    this.modelLoadInFlight.set(normPath, loadPromise);
+    try {
+      return await loadPromise;
+    } finally {
+      if (this.modelLoadInFlight.get(normPath) === loadPromise) this.modelLoadInFlight.delete(normPath);
     }
-    return loadPromise;
   }
 
   public mountPreviewCharacter(
@@ -1693,7 +1703,7 @@ export class DojoEngine {
       clip: {
         clipPath: clip.assetPath,
         durationSec: clip.duration,
-        looping: clip.loop,
+        looping: true,
         extractRootMotion: clip.hasRootMotion && this.extractRootMotion,
         rootMotionAxes: [xz && !this.animationPreviewInPlace, y && !this.animationPreviewInPlace, yaw],
         hitboxes,
@@ -1709,9 +1719,9 @@ export class DojoEngine {
     const changed = this.animationNotifyDoc !== doc || this.animationNeedsScrubSync;
     const prev = this.animationUiTime;
     if (!changed && time === prev) return;
-    const dt = time >= prev ? time - prev : clip.loop ? clip.duration - prev + time : 0;
+    const dt = time >= prev ? time - prev : clip.duration - prev + time;
     if (!this.paused && !changed && dt > 0) {
-      this.animationNotifyRunner.step(clip, prev, time, 1, dt);
+      this.animationNotifyRunner.step(clip, prev, time, 1, dt, undefined, true);
       const logs = this.animationNotifyRunner.getRecentLogs();
       if (logs[0]?.seq !== this.animationNotifyLogs[0]?.seq) {
         this.animationNotifyLogs = logs.length ? logs : EMPTY_NOTIFY_LOGS;
@@ -1839,9 +1849,6 @@ export class DojoEngine {
     doc: VfxDocument | null,
     options?: {
       seed?: number;
-      loop?: boolean;
-      speed?: number;
-      paused?: boolean;
       showGround?: boolean;
       showSilhouette?: boolean;
       preserveTime?: boolean;
@@ -1849,29 +1856,23 @@ export class DojoEngine {
   ): void {
     this.previewVfxDoc = doc;
     if (typeof options?.seed === 'number') this.vfxSeed = options.seed;
-    if (typeof options?.loop === 'boolean') this.vfxLoop = options.loop;
-    if (typeof options?.speed === 'number') this.vfxSpeed = options.speed;
-    if (typeof options?.paused === 'boolean') this.vfxPaused = options.paused;
     if (typeof options?.showGround === 'boolean') {
       this.vfxShowGround = options.showGround;
     }
     if (typeof options?.showSilhouette === 'boolean') {
       this.vfxShowSilhouette = options.showSilhouette;
     }
-    if (!options?.preserveTime) {
-      this.vfxElapsed = 0;
-    }
+    this.vfxElapsed = options?.preserveTime && doc ? Math.min(this.vfxElapsed, doc.duration) : 0;
 
     const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
     if (doc) {
-      const syncedDoc: VfxDocument = {
-        ...doc,
-        loop: this.vfxLoop,
-        playbackSpeed: this.vfxSpeed,
-      };
-      this.assetBridge.registerVfx(ownerId, JSON.stringify(syncedDoc));
-      this.kernel.sendCommand({ type: 'SpawnPreview', ownerId, assetKind: 'vfx', assetPath: ownerId });
+      // The preview copy always loops. Transport speed is applied by Bevy's preview clock,
+      // not also by the VFX simulator. The original asset stays available to PIE and notifies.
+      const previewDoc: VfxDocument = { ...doc, loop: true, playbackSpeed: 1 };
+      this.assetBridge.registerVfx(vfxPreviewAssetKey(ownerId), JSON.stringify(previewDoc));
+      this.kernel.sendCommand({ type: 'SetPreviewGroundVisible', visible: this.vfxShowGround });
       this.kernel.sendCommand({ type: 'SetPaused', paused: this.vfxPaused });
+      this.kernel.sendCommand({ type: 'SetTimeScale', scale: this.vfxSpeed });
       if (!options?.preserveTime) {
         this.kernel.sendCommand({ type: 'SeekPreview', ownerId, timeSec: 0 });
       }
@@ -1883,30 +1884,19 @@ export class DojoEngine {
   public setVfxPreviewOptions(options: {
     showGround?: boolean;
     showSilhouette?: boolean;
-    loop?: boolean;
     speed?: number;
     seed?: number;
     paused?: boolean;
   }): void {
     if (typeof options.showGround === 'boolean') {
       this.vfxShowGround = options.showGround;
+      this.kernel.sendCommand({
+        type: 'SetPreviewGroundVisible',
+        visible: options.showGround,
+      });
     }
     if (typeof options.showSilhouette === 'boolean') {
       this.vfxShowSilhouette = options.showSilhouette;
-    }
-    if (typeof options.loop === 'boolean') {
-      this.vfxLoop = options.loop;
-      if (this.previewVfxDoc) {
-        const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
-        this.assetBridge.registerVfx(
-          ownerId,
-          JSON.stringify({
-            ...this.previewVfxDoc,
-            loop: this.vfxLoop,
-            playbackSpeed: this.vfxSpeed,
-          }),
-        );
-      }
     }
     if (typeof options.speed === 'number') {
       this.vfxSpeed = options.speed;
@@ -1920,7 +1910,7 @@ export class DojoEngine {
   }
 
   public seekVfxPreview(time: number, pausePlayback = true): void {
-    this.vfxElapsed = Math.max(0, time);
+    this.vfxElapsed = Math.max(0, Math.min(this.previewVfxDoc?.duration ?? 1, time));
     if (pausePlayback) {
       this.vfxPaused = true;
       this.kernel.sendCommand({ type: 'SetPaused', paused: true });
@@ -1936,11 +1926,7 @@ export class DojoEngine {
   }
 
   public stepVfxPreview(dt = 1 / 60): void {
-    this.vfxPaused = true;
-    this.vfxElapsed = Math.max(0, this.vfxElapsed + dt * this.vfxSpeed);
-    const ownerId = this.activePreviewOwnerId ?? 'vfx_editor';
-    this.kernel.sendCommand({ type: 'SetPaused', paused: true });
-    this.kernel.sendCommand({ type: 'SeekPreview', ownerId, timeSec: this.vfxElapsed });
+    this.seekVfxPreview(this.vfxElapsed + dt * this.vfxSpeed);
   }
 
   public setVfxPreviewParam(_name: string, _value: unknown): void {
@@ -1952,7 +1938,6 @@ export class DojoEngine {
     elapsed: number;
     duration: number;
     paused: boolean;
-    loop: boolean;
     speed: number;
     seed: number;
     showGround: boolean;
@@ -1967,24 +1952,18 @@ export class DojoEngine {
       elapsed: this.vfxElapsed,
       duration,
       paused: this.vfxPaused,
-      loop: this.vfxLoop,
       speed: this.vfxSpeed,
       seed: this.vfxSeed,
       showGround: this.vfxShowGround,
       showSilhouette: this.vfxShowSilhouette,
       activeParticles: this.vfxActiveParticles,
-      alive: active && (this.vfxLoop || this.vfxElapsed < duration || this.vfxActiveInstances > 0),
+      alive: active,
     };
   }
 
   // ==================== Playback, Simulation & Controls ====================
 
   public togglePause(): void {
-    const clip = this.activeEditorClip;
-    if (this.workspaceMode === 'anim_editor' && this.paused && clip && !clip.loop &&
-        this.previewPlayTime >= clip.duration - 0.0001) {
-      this.seekEditorClip(0, false);
-    }
     this.paused = !this.paused;
     this.kernel.sendCommand({ type: 'SetPaused', paused: this.paused });
     this.rebuildAndNotifySnapshot();
@@ -2542,7 +2521,6 @@ export class DojoEngine {
         this.telemetryClipTime = t[TelemetrySlot.ActiveClipTime] || 0;
         this.telemetryClipDuration = t[TelemetrySlot.ActiveClipDuration] || 0;
         this.vfxActiveParticles = Math.round(t[TelemetrySlot.VfxActiveParticles] || 0);
-        this.vfxActiveInstances = Math.round(t[TelemetrySlot.VfxActiveInstances] || 0);
         this.telemetryScreenX = t[TelemetrySlot.PlayerScreenX] || 0;
         this.telemetryScreenY = t[TelemetrySlot.PlayerScreenY] || 0;
         this.telemetryScreenVisible = (t[TelemetrySlot.PlayerScreenVisible] || 0) >= 0.5;
@@ -2556,12 +2534,6 @@ export class DojoEngine {
           const clip = this.activeEditorClip;
           if (Math.abs(clip.duration - this.telemetryClipDuration) < 0.002) {
             this.previewPlayTime = Math.min(clip.duration, this.telemetryClipTime);
-            if (!clip.loop && this.previewPlayTime >= clip.duration - 0.0001) {
-              this.previewPlayTime = clip.duration;
-              this.updateAnimationPreviewUi(clip);
-              this.paused = true;
-              this.kernel.sendCommand({ type: 'SetPaused', paused: true });
-            }
           }
         } else {
           const dur = Math.max(1e-4, this.activeEditorClip.duration);
@@ -2571,10 +2543,8 @@ export class DojoEngine {
             : Math.min(dur, nextT);
         }
       }
-      if (this.previewVfxDoc && !this.vfxPaused) {
-        const dur = Math.max(0.05, this.previewVfxDoc.duration);
-        const nextV = this.vfxElapsed + dtSec * this.vfxSpeed;
-        this.vfxElapsed = this.vfxLoop ? nextV % dur : Math.min(dur, nextV);
+      if (this.workspaceMode === 'vfx_editor' && this.previewVfxDoc && !this.vfxPaused) {
+        this.vfxElapsed = Math.min(this.previewVfxDoc.duration, this.telemetryClipTime);
       }
 
       // Only the telemetry-driven UI snapshot is rate-limited. Camera input, rendering,

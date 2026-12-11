@@ -388,6 +388,7 @@ pub enum RuntimeCommand {
     GizmoPointerCancel,
     #[serde(rename_all = "camelCase")]
     SetLfpStyle { settings: LfpStyleSettingsDoc },
+    SetRenderFeatures { features: crate::RenderFeatures },
     #[serde(rename_all = "camelCase")]
     SetDebugFlags { flags: DebugFlagsPatch },
     ResetCamera,
@@ -464,6 +465,9 @@ pub enum RuntimeCommand {
     },
     #[serde(rename_all = "camelCase")]
     ReleasePreview { owner_id: String },
+    /// Studio ground stage (floor + metric grid) visibility for the focused VFX preview session.
+    #[serde(rename_all = "camelCase")]
+    SetPreviewGroundVisible { visible: bool },
     #[serde(rename_all = "camelCase")]
     SeekPreview { owner_id: String, time_sec: f32 },
     #[serde(rename_all = "camelCase")]
@@ -516,19 +520,38 @@ pub struct PieScriptTrigger {
     pub other_entity_id: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieActionWindows {
+    pub allow_next_attack_stage: bool,
+    pub forbid_interrupt: bool,
+    pub disable_move: bool,
+    pub disable_attack: bool,
+    pub disable_skills: bool,
+    pub defending: bool,
+    pub unselectable: bool,
+    pub allow_move_cancel: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PiePlayerActionStatus {
     pub action_id: u32,
+    /// Montage time (not the source clip time used by NotifyStates).
     pub time: f32,
     pub duration: f32,
     pub active: bool,
     pub finished: bool,
+    #[serde(default)]
+    pub windows: PieActionWindows,
+    #[serde(default)]
+    pub move_cancelled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RuntimeEvent {
+    RenderFeaturesChanged { features: crate::RenderFeatures },
     #[serde(rename_all = "camelCase")]
     ClothDiagnostics { request_id: u32, instances: Vec<serde_json::Value> },
     #[serde(rename_all = "camelCase")]

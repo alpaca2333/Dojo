@@ -2,6 +2,12 @@
 
 #[cfg(target_arch = "wasm32")]
 mod diagnostics;
+#[cfg(target_arch = "wasm32")]
+mod pipeline_budget;
+#[cfg(target_arch = "wasm32")]
+mod stat_unit;
+#[cfg(target_arch = "wasm32")]
+mod startup;
 
 #[cfg(target_arch = "wasm32")]
 mod web_app {
@@ -59,6 +65,7 @@ mod web_app {
         shared_gizmo_snapshot: GizmoHitSnapshot,
         pie_physics: Option<Weak<RwLock<PhysicsWorld>>>,
         pending_resize: Option<(f32, f32)>,
+        viewport_css_size: Option<(f32, f32)>,
     }
 
     impl Default for WebBridgeState {
@@ -76,6 +83,7 @@ mod web_app {
                 shared_gizmo_snapshot: GizmoHitSnapshot::default(),
                 pie_physics: None,
                 pending_resize: None,
+                viewport_css_size: None,
             }
         }
     }
@@ -159,13 +167,17 @@ mod web_app {
 
     impl AssetReader for PreloadedWasmAssetReader {
         async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+            let _pending = crate::startup::AssetRead::begin();
             let key = normalize_preloaded_key(&path.to_string_lossy());
             let preloaded = BRIDGE.with(|cell| cell.borrow_mut().preloaded_assets.remove(&key));
             if let Some(bytes) = preloaded {
                 let reader: Box<dyn Reader + 'a> = Box::new(VecReader::new(bytes));
                 return Ok(reader);
             }
-            let inner = self.inner.read(path).await?;
+            let inner = self.inner.read(path).await.map_err(|error| {
+                crate::startup::fail(format!("{}: {error}", path.display()));
+                error
+            })?;
             let reader: Box<dyn Reader + 'a> = Box::new(inner);
             Ok(reader)
         }
@@ -283,7 +295,9 @@ mod web_app {
     pub fn dojo_wasm_resize(width: f32, height: f32) {
         if width.is_finite() && height.is_finite() && width > 1.0 && height > 1.0 {
             BRIDGE.with(|cell| {
-                cell.borrow_mut().pending_resize = Some((width, height));
+                let mut state = cell.borrow_mut();
+                state.pending_resize = Some((width, height));
+                state.viewport_css_size = Some((width, height));
             });
         }
     }
@@ -399,7 +413,11 @@ mod web_app {
             },
         })
         .add_systems(PreUpdate, pump_js_bridge_inbound)
+        .add_systems(PostUpdate, apply_render_scale.before(bevy::camera::CameraUpdateSystems))
         .add_systems(Last, pump_js_bridge_outbound);
+        crate::pipeline_budget::install(&mut app);
+        crate::stat_unit::install(&mut app);
+        crate::startup::install(&mut app);
 
         BRIDGE.with(|cell| {
             cell.borrow_mut().outbound_events.push_back(RuntimeEvent::Ready {
@@ -501,6 +519,25 @@ mod web_app {
                 }
             }
         });
+    }
+
+    fn apply_render_scale(
+        features: Res<dojo_runtime::RenderFeatureSettings>,
+        mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
+        mut resized: MessageWriter<WindowResized>,
+        mut events: MessageWriter<WindowEvent>,
+    ) {
+        let Ok((entity, mut window)) = windows.single_mut() else { return; };
+        let desired = window.resolution.base_scale_factor() * features.0.render_scale;
+        let override_scale = if features.0.render_scale == 1.0 { None } else { Some(desired) };
+        if window.resolution.scale_factor_override() == override_scale { return; }
+        let (width, height) = BRIDGE.with_borrow(|state| state.viewport_css_size)
+            .unwrap_or((window.width(), window.height()));
+        window.resolution.set_scale_factor_override(override_scale);
+        window.resolution.set(width, height);
+        let event = WindowResized { window: entity, width, height };
+        resized.write(event.clone());
+        events.write(event.into());
     }
 
     fn pump_js_bridge_outbound(

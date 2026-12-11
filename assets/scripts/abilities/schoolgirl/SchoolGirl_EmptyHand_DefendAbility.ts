@@ -4,26 +4,7 @@ import {
   type AbilityConfigRow,
   type AbilityInstance,
   type SkillComponent,
-  type SkillNotifySpec,
 } from '../../combat/SkillComponent';
-
-/**
- * Exact UE Montage notifies ported from `SchoolGirl_DefendKick_Montage`:
- * - Segment: [0.05..1.80] @ 1.5x (montage duration 1.167s)
- * - ForbidInterrupt: 0.000 -> 0.4504s
- * - DisableInputs(All, Attack, Move, Skills): 0.000 -> 0.4504s
- * - Defending window: 0.0519 -> 0.3819s (duration 0.33s)
- */
-const DEFEND_NOTIFIES: readonly SkillNotifySpec[] = [
-  { kind: 'ForbidInterrupt', start: 0.0, duration: 0.4504 },
-  {
-    kind: 'DisableInputs',
-    start: 0.0,
-    duration: 0.4504,
-    inputTypes: ['All', 'Attack', 'Move', 'Skills'],
-  },
-  { kind: 'Defending', start: 0.0519, duration: 0.33 },
-];
 
 /**
  * SchoolGirl EmptyHand Defend Ability (RMB).
@@ -56,12 +37,6 @@ export function createSchoolGirlDefendAbility(): AbilityInstance {
         turnSpeedDeg: 3000,
         segments: [{ startTime: 0.05, endTime: 1.8, playRate: 1.5 }],
       });
-
-      const defendDuration = row.params.duration > 0 ? row.params.duration : 0.33;
-      const notifies: SkillNotifySpec[] = DEFEND_NOTIFIES.map((n) =>
-        n.kind === 'Defending' ? { ...n, duration: defendDuration } : n,
-      );
-      comp.scheduleMontageNotifies(notifies, { yawRad: yaw });
     },
 
     onDefended(comp: SkillComponent, attacker: ScriptEntityApi | null) {
