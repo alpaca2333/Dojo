@@ -1,0 +1,8 @@
+{
+  "version": 1, "name": "Cloth dependencies", "kind": "scene",
+  "entities": [{
+    "id": "actor", "name": "Actor", "parentId": null,
+    "transform": {"position": [0,0,0], "rotation": [0,0,0], "scale": [1,1,1]},
+    "components": [{"type": "modelMesh", "enabled": true, "props": {"asset": "actor.gltf"}}]
+  }]
+}

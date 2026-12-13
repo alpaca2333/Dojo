@@ -6,6 +6,7 @@ import { dojoMcpBridgePlugin } from './tools/vite/dojoMcpBridgePlugin';
 import { dojoWasmHmrPlugin } from './tools/vite/dojoWasmHmrPlugin';
 
 export default defineConfig({
+  build: { rollupOptions: { input: { editor: 'index.html', ember: 'ember.html' } } },
   plugins: [react(), dojoAssetsPlugin('assets'), dojoMcpBridgePlugin(), dojoWasmHmrPlugin()],
   resolve: {
     alias: {

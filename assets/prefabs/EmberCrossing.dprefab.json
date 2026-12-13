@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "kind": "prefab",
+  "name": "Ember Crossing",
+  "entities": [{
+    "id": "ferry",
+    "name": "渡者",
+    "parentId": null,
+    "enabled": true,
+    "transform": {"position": [0,0,0], "rotation": [0,0,0], "scale": [1,1,1]},
+    "components": [{
+      "id": "encounter", "type": "script", "enabled": true,
+      "script": "scripts/EmberCrossing.ts",
+      "props": {"vitality": 140, "ink": 4, "spirit": 40}
+    }]
+  }]
+}

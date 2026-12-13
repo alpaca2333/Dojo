@@ -971,6 +971,12 @@ export function App() {
         </div>
 
         <div className="dojo-studio-right">
+          <RichTooltip simpleText="Play Ember Crossing in a new tab (WebGL 2)">
+            <button type="button" className="dojo-viewport-pill-btn"
+              onClick={() => window.open(`${import.meta.env.BASE_URL}ember.html`, '_blank', 'noopener')}>
+              烬渡 · Play
+            </button>
+          </RichTooltip>
           <RichTooltip simpleText="Export Standalone Native Build (Vulkan / Metal / DX12)">
             <button
               type="button"
