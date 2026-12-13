@@ -52,6 +52,7 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 - **编辑器注册表（`src/ui/editors/AssetEditorRegistry.ts`）**：
   - 定义统一组件契约 `AssetEditorProps`（`src/ui/editors/types.ts`，支持带行号/实体 ID 的 `navRequest` 跳转），通过 `registerAssetEditor({ kind, title, badge, component })` 按资产类型分发独立 Docking 编辑器视图。
   - 当前已注册 `scene -> SceneEditorView`、`prefab -> PrefabEditorView`、`script -> ScriptEditorView`、`model -> ModelEditorView`、`animation -> AnimEditorView`、`cloth / physics -> ClothAssetEditorView` 以及全部 Motion Matching / AnimBlueprint 专属编辑器；启动默认打开 `assets/scenes/Playground.dscene.json`。
+  - Materials 统一使用独立的 `.dmat.json`，默认打开预览球、WESL 与 Details。模型只保存本体槽默认值，Prefab / 场景的 Model Mesh 组件可覆盖槽位和指定 Overlay Material；详见 [材质与组件槽位](./surface-materials.md)。
   - 布料与身体碰撞资产使用 `.dcloth.json` / `.dphysics.json` 独立卡片，可从模型编辑器创建并绑定；专属编辑器提供代理权重画布、骨骼球体/胶囊编辑和动作预览。格式、生命周期及操作见 [角色布料](./character-cloth.md)。
 
 ### 影响范围
@@ -69,7 +70,8 @@ Dojo 既要保留轻量直达的 3D 动作沙盒（Playground），又要求**�
 采用 UE5 `Content Drawer` 交互范式，支持两种形态无缝切换：
 - **临时抽屉形态**：通过底部状态栏按钮或 `Cmd/Ctrl + Space` 瞬时滑出，支持拖拽顶边调高，点击外部或 `Esc` 收回。
 - **正式 Dock Panel 形态**：点击抽屉右上角 `Dock in Layout` 即可停靠进当前工作区布局树底部（与 Viewport 垂直平分空间、零遮挡）。
-- **核心能力**：左侧可折叠递归目录树（默认仅展开根 `Content`，导航进入任意子目录时自动展开对应祖先链，并支持点击箭头手动展开/折叠）与资产计数、面包屑与目录前进/后退历史栈、新建目录与新建 Scene / Prefab / Script / Motion Matching 资产、类型分段过滤（`All / Worlds / Scripts / Models / Anims / Motion`）、实时检索、三档缩放滑块（含 `Ctrl + Wheel`）、拖拽/按钮导入外部 `.glb / .gltf / .danim`、支持拖拽 `.glb / .dprefab.json / .ts` 直接落入 3D 视口或 Outliner 实体、双击打开专属编辑界面、重命名与删除。
+- **核心能力**：左侧可折叠递归目录树（默认仅展开根 `Content`，导航进入任意子目录时自动展开对应祖先链，并支持点击箭头手动展开/折叠）与资产计数、面包屑与目录前进/后退历史栈、新建目录与新建 Scene / Prefab / Script / Motion Matching 资产、`Filters` 类型筛选、实时检索、三档缩放滑块（含 `Ctrl + Wheel`）、拖拽/按钮导入外部 `.glb / .gltf / .danim`、支持拖拽 `.glb / .dprefab.json / .ts` 直接落入 3D 视口或 Outliner 实体、双击打开专属编辑界面、重命名与删除。
+- **类型筛选**：抽屉和停靠面板共用工具栏的 `Filters` 下拉框，替代横排分段按钮以节省空间。可连续勾选多个类型，按钮显示已选数量。选中的类型取并集，再与搜索词共同筛选当前目录及其子目录的资产；`Select All` 勾选全部类型并显示递归资产列表，`Clear All` 清除类型条件、不清除搜索词，无搜索词时恢复当前目录的文件夹与资产视图。
 - **从服务器重载**：开发态右键单个资产选择 `Reload from Server`，重新请求该文件，不刷新网页也不打开新页签。未保存的修改须确认丢弃；服务器自动通知只刷新无未保存修改的目标。正在运行的 PIE 场景不重载，请先停止再手动重载。`Refresh` 仍只刷新资产目录。通知方式见[本地资产管线](../tech/local-asset-pipeline.md#资产重载与-agent-写盘)。
 - **重命名与引用**：右键 `Rename` 和 `F2` 均会更新已保存资产中可识别的直接引用，并报告修改了几个文件、几个位置。直接重命名并同步迁移已打开编辑器中的草稿路径与引用，未保存内容保持未保存，禁止代替用户保存或要求先放弃编辑；无关页签继续保活。多个编辑窗口通过草稿 prepare/finish 同步，不按 SSE 连接数一律拒绝。重名、文件已变更、引用无法准确改写或编辑器未就绪时说明原因并中止，而不是静默跳过。详见[校验范围与例外](../tech/asset-reference-index.md)。提交前列出受影响资产并确认写盘范围的交互提案见[重命名预览与确认](./asset-rename-confirmation.md)（待确认，尚未实现）。
 - **内容区快捷键**：点击资产网格或用 `Tab` 将焦点移入网格后，方向键移动选中项，`Home` / `End` 跳到首项 / 末项，`Enter` 打开选中的资产或进入文件夹，`F2` 重命名选中的资产，`Delete` 走现有的删除确认。抽屉和停靠面板共用这套规则。选中状态不等于焦点；搜索框、工具栏和其他面板保留各自的按键行为。键盘移动复用虚拟网格的行高滚动，不要求目标卡片已挂载。

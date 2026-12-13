@@ -7,6 +7,8 @@ import { createServer } from 'vite';
 const originalFetch = globalThis.fetch;
 const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 const originalSecureContext = Object.getOwnPropertyDescriptor(globalThis, 'isSecureContext');
+const originalMatchMedia = Object.getOwnPropertyDescriptor(globalThis, 'matchMedia');
+const originalDpr = Object.getOwnPropertyDescriptor(globalThis, 'devicePixelRatio');
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu: { requestAdapter: async () => ({}) } } });
 Object.defineProperty(globalThis, 'isSecureContext', { configurable: true, value: true });
 const state = { reporter: undefined, startError: undefined };
@@ -32,7 +34,10 @@ const vite = await createServer({
         export function dojo_wasm_version() { return 'test'; }
         export function dojo_wasm_set_error_reporter(cb) { state.reporter = cb; }
         export function dojo_wasm_resize() {}
-        export function dojo_wasm_start() { if (state.startError) throw state.startError; }
+        export function dojo_wasm_start(_selector, _base, maxDeviceScale) {
+          state.maxDeviceScale = maxDeviceScale;
+          if (state.startError) throw state.startError;
+        }
       `;
     },
   }],
@@ -79,6 +84,22 @@ try {
   assert.equal(errors.length, 5);
   assert.ok(errors.every((entry) => entry.category === 'wasm'));
   assert.equal(errors[0].source, 'bevy_render');
+  const loss = 'Caught DeviceLost error: Unknown A valid external Instance reference no longer exists.';
+  state.reporter('bevy_render::error_handler', loss);
+  state.reporter('bevy_render::error_handler', loss);
+  assert.equal(rendererErrors.length, 6);
+  assert.deepEqual(rendererErrors.at(-1), ['bevy_render::error_handler', loss, true]);
+  assert.equal(dojoConsole.getEntries().at(-1).message, loss);
+
+  // Touch-first devices cap pixel allocation at startup; desktops keep native DPR.
+  assert.equal(state.maxDeviceScale, undefined);
+  Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: (query) => {
+    assert.equal(query, '(pointer: coarse)');
+    return { matches: true };
+  } });
+  Object.defineProperty(globalThis, 'devicePixelRatio', { configurable: true, value: 3 });
+  await makeHost().mount(element);
+  assert.equal(state.maxDeviceScale, 1.5);
 
   // Callers without a progress UI still get all loading phases in Console.
   dojoConsole.clear();
@@ -137,5 +158,9 @@ try {
   else delete globalThis.navigator;
   if (originalSecureContext) Object.defineProperty(globalThis, 'isSecureContext', originalSecureContext);
   else delete globalThis.isSecureContext;
+  if (originalMatchMedia) Object.defineProperty(globalThis, 'matchMedia', originalMatchMedia);
+  else delete globalThis.matchMedia;
+  if (originalDpr) Object.defineProperty(globalThis, 'devicePixelRatio', originalDpr);
+  else delete globalThis.devicePixelRatio;
   delete globalThis.__dojoWasmConsoleTest;
 }

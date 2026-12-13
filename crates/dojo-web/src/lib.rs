@@ -19,8 +19,9 @@ mod web_app {
             },
             AssetMetaCheck, AssetPlugin,
         },
+        ecs as bevy_ecs,
         prelude::*,
-        window::{PrimaryWindow, WindowEvent, WindowResized, WindowResolution},
+        window::{PrimaryWindow, WindowEvent, WindowResizeConstraints, WindowResized, WindowResolution},
         winit::{UpdateMode, WinitSettings},
     };
     use dojo_anim::DanimClip;
@@ -175,7 +176,9 @@ mod web_app {
                 return Ok(reader);
             }
             let inner = self.inner.read(path).await.map_err(|error| {
-                crate::startup::fail(format!("{}: {error}", path.display()));
+                if !(matches!(error, AssetReaderError::NotFound(_)) && path.to_string_lossy().ends_with(".dmesh.json")) {
+                    crate::startup::fail(format!("{}: {error}", path.display()));
+                }
                 error
             })?;
             let reader: Box<dyn Reader + 'a> = Box::new(inner);
@@ -199,6 +202,11 @@ mod web_app {
         async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
             self.inner.is_directory(path).await
         }
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_validate_wesl(source: &str) -> String {
+        source.parse::<wesl::syntax::TranslationUnit>().err().map(|e| e.to_string()).unwrap_or_default()
     }
 
     #[wasm_bindgen]
@@ -349,8 +357,15 @@ mod web_app {
         }
     }
 
+    #[derive(Resource)]
+    struct WebDeviceScaleLimit(f32);
+
     #[wasm_bindgen]
-    pub fn dojo_wasm_start(canvas_selector: &str, assets_base_url: &str) {
+    pub fn dojo_wasm_start(
+        canvas_selector: &str,
+        assets_base_url: &str,
+        max_device_scale: Option<f32>,
+    ) {
         crate::diagnostics::install_panic_hook();
 
         let selector = canvas_selector.to_string();
@@ -361,7 +376,19 @@ mod web_app {
             trimmed_root.to_string()
         };
 
+        let max_device_scale = max_device_scale.unwrap_or(f32::INFINITY);
+        let (width, height) = BRIDGE.with_borrow(|state| state.viewport_css_size)
+            .unwrap_or((1.0, 1.0));
+        // Set the real viewport size before winit creates the canvas surface. A parked
+        // canvas starts at 1×1 until React can measure its host.
+        let mut resolution = WindowResolution::default();
+        if max_device_scale.is_finite() {
+            resolution.set_scale_factor_override(Some(max_device_scale));
+        }
+        resolution.set(width, height);
+
         let mut app = App::new();
+        app.insert_resource(WebDeviceScaleLimit(max_device_scale));
         // Register our preloaded-bytes reader BEFORE DefaultPlugins so AssetPlugin uses it as the
         // default source while falling back transparently to HttpWasmAssetReader.
         let reader_root = asset_root.clone();
@@ -388,7 +415,12 @@ mod web_app {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         canvas: Some(selector),
-                        resolution: WindowResolution::new(960, 540),
+                        resolution,
+                        resize_constraints: WindowResizeConstraints {
+                            min_width: 1.0,
+                            min_height: 1.0,
+                            ..default()
+                        },
                         fit_canvas_to_parent: false,
                         prevent_default_event_handling: false,
                         ..default()
@@ -523,13 +555,15 @@ mod web_app {
 
     fn apply_render_scale(
         features: Res<dojo_runtime::RenderFeatureSettings>,
+        scale_limit: Res<WebDeviceScaleLimit>,
         mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
         mut resized: MessageWriter<WindowResized>,
         mut events: MessageWriter<WindowEvent>,
     ) {
         let Ok((entity, mut window)) = windows.single_mut() else { return; };
-        let desired = window.resolution.base_scale_factor() * features.0.render_scale;
-        let override_scale = if features.0.render_scale == 1.0 { None } else { Some(desired) };
+        let base = window.resolution.base_scale_factor();
+        let desired = base.min(scale_limit.0) * features.0.render_scale;
+        let override_scale = (desired != base).then_some(desired);
         if window.resolution.scale_factor_override() == override_scale { return; }
         let (width, height) = BRIDGE.with_borrow(|state| state.viewport_css_size)
             .unwrap_or((window.width(), window.height()));

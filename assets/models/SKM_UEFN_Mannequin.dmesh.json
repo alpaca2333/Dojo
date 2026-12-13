@@ -58,5 +58,8 @@
         1
       ]
     }
-  ]
+  ],
+  "materialSlots": {
+    "M_UEFN_Mannequin": "materials/M_UEFN_Mannequin.dmat.json"
+  }
 }

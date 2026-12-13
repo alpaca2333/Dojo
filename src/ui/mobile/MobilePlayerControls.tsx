@@ -8,14 +8,14 @@ import { MobileTargetLockButton } from './MobileTargetLockButton';
 interface MobilePlayerControlsProps {
   engine: DojoEngine;
   targetLock: boolean;
-  visible?: boolean;
+  visible: boolean;
 }
 
-/** Shared by the standalone touch shell and the editor's PIE viewport. */
+/** Touch HUD for the editor's active PIE viewport. */
 export const MobilePlayerControls = memo(function MobilePlayerControls({
   engine,
   targetLock,
-  visible = true,
+  visible,
 }: MobilePlayerControlsProps) {
   const [gait, setGait] = useState<MotionGait>('run');
 

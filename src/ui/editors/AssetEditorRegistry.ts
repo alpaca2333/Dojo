@@ -15,6 +15,8 @@ import { VfxEditorView } from './VfxEditorView';
 import { DataAssetEditorView } from './DataAssetEditorView';
 import { DataTableEditorView } from './DataTableEditorView';
 
+import { MaterialEditorView } from './MaterialEditorView';
+
 const editorRegistry = new Map<AssetKind, RegisteredAssetEditor>();
 
 export function registerAssetEditor(def: RegisteredAssetEditor): void {
@@ -33,6 +35,9 @@ registerAssetEditor({ kind: 'cloth', title: '布料编辑器', badge: 'CLOTH', c
   snapshotEqual: (a,b) => a.bones === b.bones && a.highlightedBoneName === b.highlightedBoneName });
 registerAssetEditor({ kind: 'physics', title: 'Physics Asset 编辑器', badge: 'PHYS', component: ClothAssetEditorView,
   snapshotEqual: (a,b) => a.bones === b.bones && a.highlightedBoneName === b.highlightedBoneName });
+
+registerAssetEditor({ kind: 'material', title: '材质编辑器', badge: 'MAT', component: MaterialEditorView, snapshotEqual: () => true });
+registerAssetEditor({ kind: 'shader', title: 'WESL 着色器', badge: 'WESL', component: MaterialEditorView, snapshotEqual: () => true });
 
 // Built-in Asset Editors
 registerAssetEditor({

@@ -91,6 +91,13 @@ fn collect_dependency_closure(
             }
             match comp.kind.as_str() {
                 "modelMesh" => {
+                    for path in comp.prop_str("overlayMaterial").into_iter().chain(
+                        comp.props.get("materialOverrides").and_then(|v| v.as_array()).into_iter().flatten()
+                            .filter_map(|slot| slot["material"].as_str())
+                    ).filter(|s| !s.is_empty()) {
+                        anyhow::ensure!(dojo_schema::surface::project_file(path, ".dmat.json"), "Invalid material: {path}");
+                        asset_files.insert(path.to_owned());
+                    }
                     if let Some(m) = comp.prop_str("asset").or_else(|| comp.prop_str("model")) {
                         let cm = normalize_rel_path(m);
                         if !cm.is_empty() && assets_dir.join(&cm).is_file() {
@@ -101,6 +108,7 @@ fn collect_dependency_closure(
                             );
                             if assets_dir.join(&meta).is_file() {
                                 collect_cloth_asset_closure(assets_dir, &cm, &meta, &mut asset_files)?;
+                                collect_surface_materials(assets_dir, &cm, &meta, &mut asset_files)?;
                                 asset_files.insert(meta);
                             }
                         }
@@ -166,27 +174,29 @@ fn collect_dependency_closure(
         }
     }
 
-    // Include all DataAssets (.ddata.json) & DataTables (.dtable.json) and assets they reference
+    // Gameplay can select a material dynamically, without a saved component reference.
     let mut data_queue: Vec<String> = Vec::new();
-    fn collect_dir_data_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    fn collect_runtime_assets(base: &Path, dir: &Path, data: &mut Vec<String>, assets: &mut BTreeSet<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_dir() {
-                collect_dir_data_files(base, &p, out);
-            } else if p.is_file() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                collect_runtime_assets(base, &p, data, assets);
+            } else if kind.is_file() {
                 let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let Ok(rel) = p.strip_prefix(base) else { continue };
                 if name.ends_with(".ddata.json") || name.ends_with(".dtable.json") {
-                    if let Ok(rel) = p.strip_prefix(base) {
-                        out.push(normalize_rel_path(&rel.to_string_lossy()));
-                    }
+                    data.push(normalize_rel_path(&rel.to_string_lossy()));
+                } else if name.ends_with(dojo_schema::surface::MATERIAL_EXTENSION) {
+                    assets.insert(normalize_rel_path(&rel.to_string_lossy()));
                 }
             }
         }
     }
-    collect_dir_data_files(assets_dir, assets_dir, &mut data_queue);
+    collect_runtime_assets(assets_dir, assets_dir, &mut data_queue, &mut asset_files);
     for rel in data_queue {
         if asset_files.insert(rel.clone()) {
             if let Ok(raw) = std::fs::read_to_string(assets_dir.join(&rel)) {
@@ -212,10 +222,31 @@ fn collect_dependency_closure(
         }
     }
 
+    let mut dependencies = BTreeSet::new();
+    for path in asset_files.iter().filter(|p| p.ends_with(".dmat.json")) {
+        anyhow::ensure!(dojo_schema::surface::project_file(path, ".dmat.json"), "Invalid material: {path}");
+        let doc: dojo_schema::surface::SurfaceMaterialDoc = serde_json::from_slice(
+            &std::fs::read(assets_dir.join(path)).with_context(|| format!("Missing material: {path}"))?
+        ).with_context(|| format!("Invalid material: {path}"))?;
+        doc.validate().map_err(anyhow::Error::msg).with_context(|| path.clone())?;
+        for dep in doc.dependencies() {
+            anyhow::ensure!(assets_dir.join(dep).is_file(), "Missing dependency of {path}: {dep}");
+            dependencies.insert(dep.to_owned());
+        }
+    }
+    asset_files.extend(dependencies);
     Ok((asset_files, script_files))
 }
 
-/// Cloth dependencies are required, not silently dropped from a native package.
+fn collect_surface_materials(root: &Path, model: &str, meta: &str, out: &mut BTreeSet<String>) -> Result<()> {
+    let doc: dojo_schema::DojoModelMeta = serde_json::from_slice(&std::fs::read(root.join(meta))?)?;
+    for (slot, path) in doc.material_slots {
+        anyhow::ensure!(dojo_schema::surface::project_file(&path, ".dmat.json"), "Invalid material for {model}: {slot}");
+        out.insert(path);
+    }
+    Ok(())
+}
+
 fn collect_cloth_asset_closure(
     assets_dir: &Path,
     model: &str,

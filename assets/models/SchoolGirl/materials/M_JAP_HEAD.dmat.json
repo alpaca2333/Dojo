@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/M_JAP_HEAD_BaseColor_0de1dae9c2820e29.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    },
+    {
+      "path": "textures/M_JAP_HEAD_MetallicRoughness_4bafea91226ff667.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    }
+  ],
+  "material": {
+    "name": "M_JAP_HEAD",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicRoughnessTexture": {
+        "index": 1
+      },
+      "roughnessFactor": 0.6,
+      "metallicFactor": 0
+    }
+  }
+}

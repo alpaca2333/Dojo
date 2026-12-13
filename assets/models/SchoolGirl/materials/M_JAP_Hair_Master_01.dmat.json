@@ -1,0 +1,41 @@
+{
+  "version": 2,
+  "shader": "models/SchoolGirl/materials/M_JAP_Hair_Master_01.wesl",
+  "textures": [
+    {
+      "path": "textures/M_JAP_Hair_Master_01_BaseColor_d8dd6a1a8b9a5334.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    },
+    {
+      "path": "textures/M_JAP_Hair_Master_01_Normal_5a0951469b3b6cf9.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    }
+  ],
+  "material": {
+    "name": "M_JAP_Hair_Master_01",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicFactor": 0.298039228,
+      "roughnessFactor": 0.380392194
+    },
+    "normalTexture": {
+      "index": 1
+    },
+    "alphaMode": "MASK",
+    "alphaCutoff": 0.333299994,
+    "doubleSided": true,
+    "extensions": {
+      "KHR_materials_specular": {
+        "specularFactor": 0.498039246
+      }
+    }
+  }
+}

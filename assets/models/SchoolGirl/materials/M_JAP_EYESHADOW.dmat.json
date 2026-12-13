@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_JAP_eyeshadow_1a7eae6806f0f851.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    }
+  ],
+  "material": {
+    "name": "M_JAP_EYESHADOW",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicFactor": 0,
+      "roughnessFactor": 0.5
+    },
+    "alphaMode": "BLEND",
+    "extensions": {
+      "KHR_materials_ior": {
+        "ior": 1
+      }
+    }
+  }
+}

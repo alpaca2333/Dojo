@@ -9,9 +9,10 @@ import { startupProgress } from './engine/runtime/StartupProgress';
 import { ContextMenuProvider } from './ui/primitives/ContextMenu';
 import { DialogProvider } from './ui/primitives/Dialog';
 
-installStartupSplash();
+// A saved pipeline report must remain accessible without starting WebGPU again.
+const startEditor = installStartupSplash();
 // Give the static HTML splash a paint opportunity before importing/starting the editor.
-requestAnimationFrame(() => requestAnimationFrame(() => {
+if (startEditor) requestAnimationFrame(() => requestAnimationFrame(() => {
   void import('./App').then(({ App }) => {
     ReactDOM.createRoot(document.getElementById('root')!).render(
       <React.StrictMode>

@@ -3,7 +3,10 @@
 //! VFX render system, and CommandBus consumer.
 
 mod cloth;
+mod mesh_overlay;
 pub mod data_bank;
+mod camera_shake;
+mod health_bar;
 mod pie_debug;
 pub mod player_anim;
 pub mod preview;
@@ -260,6 +263,8 @@ pub struct PieRuntimeState {
     motion_trail: MotionTrail,
     pub script_vm: Option<Mutex<Box<dyn ScriptVm>>>,
     browser_scripts: Option<BrowserPieScripts>,
+    health_bars: HashMap<Entity, health_bar::HealthBar>,
+    camera_shake: Option<camera_shake::CameraShake>,
     pub trigger_events_scratch: Vec<TriggerOverlapEvent>,
     pub space_jump_enabled: bool,
     pub dynamic_entities: Vec<String>,
@@ -341,10 +346,10 @@ impl Plugin for DojoRuntimePlugin {
             .init_resource::<cloth::ClothBindingCache>()
             .init_asset::<cloth::ClothAsset>()
             .init_asset::<cloth::PhysicsBodyAsset>()
-            .init_asset::<cloth::ClothModelMeta>()
+            .init_asset::<cloth::ModelSidecar>()
             .init_asset_loader::<cloth::ClothAssetLoader>()
             .init_asset_loader::<cloth::PhysicsBodyLoader>()
-            .init_asset_loader::<cloth::ClothMetaLoader>()
+            .init_asset_loader::<cloth::ModelSidecarLoader>()
             .init_asset::<preview_animation::PreviewClip>()
             .init_asset_loader::<preview_animation::PreviewClipLoader>()
             .init_resource::<preview::PreviewCameraPoses>()
@@ -368,6 +373,7 @@ impl Plugin for DojoRuntimePlugin {
                     preview_animation::step_skeletal_preview,
                     step_vfx_render_system,
                     track_model_load_status,
+                    mesh_overlay::prepare_mesh_overlays.after(dojo_render::lfp_style::upgrade_standard_materials_to_lfp),
                     sync_editor_gizmo_target,
                     sync_edit_selection_outline,
                     update_telemetry,
@@ -385,6 +391,9 @@ impl Plugin for DojoRuntimePlugin {
                         .after(cloth::step_cloth)
                         .after(VisibilitySystems::CheckVisibility),
                     apply_preview_camera_pose.before(OrbitCameraTransformSync),
+                    camera_shake::apply_pie_camera_shake
+                        .after(OrbitCameraTransformSync)
+                        .before(TransformSystems::Propagate),
                     reconcile_active_viewport_cameras
                         .after(OrbitCameraTransformSync)
                         .before(TransformSystems::Propagate)
@@ -393,6 +402,10 @@ impl Plugin for DojoRuntimePlugin {
                         .after(VisibilitySystems::VisibilityPropagate)
                         .after(CameraUpdateSystems)
                         .before(VisibilitySystems::CheckVisibility),
+                    health_bar::project_health_bars
+                        .after(TransformSystems::Propagate)
+                        .after(CameraUpdateSystems)
+                        .before(bevy::ui::UiSystems::Layout),
                     project_pie_chooser_anchor
                         .after(TransformSystems::Propagate)
                         .after(CameraUpdateSystems),
@@ -905,6 +918,9 @@ fn process_runtime_commands(
                 if let Some(old_pie) = pie_slot.active.take() {
                     commands.entity(old_pie.root_entity).despawn();
                     commands.entity(old_pie.camera_entity).despawn();
+                    for bar in old_pie.health_bars.values() {
+                        commands.entity(bar.root).despawn();
+                    }
                 }
                 assets.vfx_state.clear_pie_vfx();
                 web_input.clear();
@@ -1008,6 +1024,8 @@ fn process_runtime_commands(
                 // Spin up embedded native ScriptVm if bundle & factory are provided
                 let physics = Arc::new(RwLock::new(physics));
                 let mut script_vm = None;
+                let mut camera_shake = None;
+                let mut initial_overlays = Vec::new();
                 if let (Some(ref factory), Some(ref bundle)) = (
                     &assets.config.script_vm_factory,
                     &assets.config.script_bundle_js,
@@ -1029,7 +1047,21 @@ fn process_runtime_commands(
                             && vm.load_bundle(bundle).is_ok()
                             && vm.mount_scripts(&entity_meta, &mounts).is_ok()
                         {
-                            let _ = vm.start_all();
+                            if let Ok(mutations) = vm.start_all() {
+                                for mutation in mutations {
+                                    match mutation {
+                                        ScriptWorldMutation::PlayCameraShake { preset } => {
+                                            if let Some(shake) = camera_shake::CameraShake::new(preset) {
+                                                camera_shake = Some(shake);
+                                            }
+                                        }
+                                        ScriptWorldMutation::SetMeshOverlay { entity_id, selection } => {
+                                            initial_overlays.push((entity_id, selection));
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
                             script_vm = Some(Mutex::new(vm));
                         }
                     }
@@ -1054,6 +1086,11 @@ fn process_runtime_commands(
                     pie_motion_source.as_ref().and(player_entity_id.as_deref()),
                 );
 
+                for (id, selection) in initial_overlays {
+                    if let Some(&entity) = summary.entity_map.get(&id) {
+                        mesh_overlay::set_override(&mut commands, entity, selection);
+                    }
+                }
                 assets
                     .vfx_state
                     .rebuild_world_vfx(true, &resolved.entities, &summary.entity_map);
@@ -1160,6 +1197,8 @@ fn process_runtime_commands(
                     motion_trail: MotionTrail::default(),
                     script_vm,
                     browser_scripts,
+                    health_bars: HashMap::new(),
+                    camera_shake,
                     trigger_events_scratch: Vec::with_capacity(16),
                     space_jump_enabled: true,
                     dynamic_entities: Vec::new(),
@@ -1182,6 +1221,9 @@ fn process_runtime_commands(
                 if let Some(pie) = pie_slot.active.take() {
                     commands.entity(pie.root_entity).despawn();
                     commands.entity(pie.camera_entity).despawn();
+                    for bar in pie.health_bars.values() {
+                        commands.entity(bar.root).despawn();
+                    }
                 }
                 assets.vfx_state.clear_pie_vfx();
                 web_input.clear();
@@ -1368,6 +1410,35 @@ fn process_runtime_commands(
                     anim.set_action_rate(action_id, play_rate);
                 }
             }
+            RuntimeCommand::SetPieHealthBar {
+                run_id,
+                entity_id,
+                fraction,
+                height,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                let Some(&anchor) = pie.entity_map.get(&entity_id) else {
+                    continue;
+                };
+                if !fraction.is_finite() || !height.is_finite() || height <= 0.0 {
+                    continue;
+                }
+                let fraction = fraction.clamp(0.0, 1.0);
+                pie.health_bars
+                    .entry(anchor)
+                    .and_modify(|bar| bar.update(height, fraction))
+                    .or_insert_with(|| {
+                        health_bar::HealthBar::spawn(
+                            &mut commands, pie.camera_entity, anchor, height, fraction,
+                        )
+                    });
+            }
             RuntimeCommand::SetPieSpaceJumpEnabled { run_id, enabled } => {
                 let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
                     pie.browser_scripts
@@ -1416,6 +1487,23 @@ fn process_runtime_commands(
                             vel,
                             remaining: duration,
                         });
+                    }
+                }
+            }
+            RuntimeCommand::SetPieMeshOverlay { run_id, entity_id, selection } => {
+                if let Some(entity) = pie_slot.active.as_ref()
+                    .filter(|pie| pie.browser_scripts.as_ref().is_some_and(|host| host.run_id == run_id))
+                    .and_then(|pie| pie.entity_map.get(&entity_id))
+                {
+                    mesh_overlay::set_override(&mut commands, *entity, selection);
+                }
+            }
+            RuntimeCommand::PlayPieCameraShake { run_id, preset } => {
+                if let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts.as_ref().is_some_and(|host| host.run_id == run_id)
+                }) {
+                    if let Some(shake) = camera_shake::CameraShake::new(preset) {
+                        pie.camera_shake = Some(shake);
                     }
                 }
             }
@@ -2243,7 +2331,7 @@ fn process_runtime_commands(
                 if asset_path.is_empty() || asset_path.ends_with(".glb") || asset_path.ends_with(".gltf") || asset_path.ends_with(".dcloth.json") {
                     assets.cloth_bindings.clear();
                 }
-                if asset_path.ends_with(".dmesh.json") || asset_path.ends_with(".dcloth.json") || asset_path.ends_with(".dphysics.json") {
+                if asset_path.ends_with(".wesl") || asset_path.ends_with(".glb") || asset_path.ends_with(".dmesh.json") || asset_path.ends_with(".dcloth.json") || asset_path.ends_with(".dphysics.json") || asset_path.ends_with(dojo_schema::surface::MATERIAL_EXTENSION) {
                     assets.asset_server.reload(asset_path.clone());
                 }
                 assets.mm_cache.0.invalidate_path(&asset_path);
@@ -2442,7 +2530,7 @@ fn resolve_pie_follow_camera(
 #[derive(bevy::ecs::system::SystemParam)]
 struct PieDynamicsInputs<'w, 's> {
     cloth_models: Query<'w, 's, &'static cloth::ClothModelSource>,
-    cloth_metas: Res<'w, Assets<cloth::ClothModelMeta>>,
+    cloth_metas: Res<'w, Assets<cloth::ModelSidecar>>,
     cloth_assets: Res<'w, Assets<cloth::ClothAsset>>,
     body_physics: Res<'w, Assets<cloth::PhysicsBodyAsset>>,
     wind_zones: Query<
@@ -2469,7 +2557,7 @@ fn step_pie_world(
     mut ev_queue: ResMut<RuntimeEventQueue>,
     mut telemetry: ResMut<TelemetryBuffer>,
     mut vfx_state: ResMut<VfxRenderSystemState>,
-    mut cameras: Query<(&mut DojoOrbitCamera, Option<&Camera>, Option<&GlobalTransform>)>,
+    mut cameras: Query<(&mut DojoOrbitCamera, Option<&Camera>)>,
     mut transforms: Query<&mut Transform, With<DojoEntityMarker>>,
     mut bone_transforms: Query<&mut Transform, Without<DojoEntityMarker>>,
     children_q: Query<&Children>,
@@ -2494,7 +2582,7 @@ fn step_pie_world(
     let web_pressed = web_input.take_pressed_mask();
     let (web_orbit_yaw, web_orbit_pitch, web_zoom) = web_input.take_camera_deltas();
     if web_orbit_yaw != 0.0 || web_orbit_pitch != 0.0 || web_zoom != 0.0 {
-        if let Ok((mut orbit, _, _)) = cameras.get_mut(pie.camera_entity) {
+        if let Ok((mut orbit, _)) = cameras.get_mut(pie.camera_entity) {
             if web_orbit_yaw != 0.0 || web_orbit_pitch != 0.0 {
                 orbit.orbit(web_orbit_yaw, web_orbit_pitch);
             }
@@ -2538,7 +2626,7 @@ fn step_pie_world(
 
     let cam_yaw = cameras
         .get(pie.camera_entity)
-        .map(|(orbit, _, _)| orbit.yaw)
+        .map(|(orbit, _)| orbit.yaw)
         .unwrap_or(std::f32::consts::PI);
 
     let fwd = Vec3::new(-cam_yaw.sin(), 0.0, -cam_yaw.cos());
@@ -2674,6 +2762,16 @@ fn step_pie_world(
                             if let Ok(mut tr) = transforms.get_mut(ent) {
                                 tr.scale = Vec3::new(x, y, z);
                             }
+                        }
+                    }
+                    ScriptWorldMutation::SetMeshOverlay { entity_id, selection } => {
+                        if let Some(&entity) = pie.entity_map.get(&entity_id) {
+                            mesh_overlay::set_override(&mut commands, entity, selection);
+                        }
+                    }
+                    ScriptWorldMutation::PlayCameraShake { preset } => {
+                        if let Some(shake) = camera_shake::CameraShake::new(preset) {
+                            pie.camera_shake = Some(shake);
                         }
                     }
                     ScriptWorldMutation::SetEnabled { entity_id, enabled } => {
@@ -2860,7 +2958,7 @@ fn step_pie_world(
             }
         }
 
-        if let Ok((mut orbit, _, _)) = cameras.get_mut(pie.camera_entity) {
+        if let Ok((mut orbit, _)) = cameras.get_mut(pie.camera_entity) {
             let desired_target = p + PIE_CAMERA_PIVOT_OFFSET;
             orbit.target = orbit.target.lerp(desired_target, 1.0 - (-12.0 * dt).exp());
             orbit.distance = orbit.distance.clamp(orbit.min_distance, orbit.max_distance);
@@ -2938,14 +3036,14 @@ fn step_pie_world(
         let aim_world_pos = cameras
             .get(pie.camera_entity)
             .ok()
-            .and_then(|(_, cam_opt, gtr_opt)| {
+            .and_then(|(orbit, cam_opt)| {
                 let cam = cam_opt?;
-                let gtr = gtr_opt?;
+                let gtr = GlobalTransform::from(orbit.compute_transform());
                 let ndc = Vec2::new(web_input.frame.pointer_x, web_input.frame.pointer_y);
                 if !ndc.x.is_finite() || !ndc.y.is_finite() {
                     return None;
                 }
-                let (_, ray) = viewport_ray_at_ndc(cam, gtr, ndc)?;
+                let (_, ray) = viewport_ray_at_ndc(cam, &gtr, ndc)?;
                 let denom = ray.direction.y;
                 if denom.abs() < 1e-4 {
                     return None;
@@ -2957,7 +3055,7 @@ fn step_pie_world(
                     None
                 }
             });
-        let action_state = pie.player_anim.as_ref().and_then(|a| a.action_status());
+        let action_state = pie.player_anim.as_mut().and_then(|a| a.take_action_status());
         ev_queue.outgoing.push_back(RuntimeEvent::PieScriptStep {
             run_id: host.run_id,
             dt,

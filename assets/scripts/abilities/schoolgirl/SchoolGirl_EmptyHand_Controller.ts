@@ -10,6 +10,17 @@ import { createSchoolGirlDefendAbility } from './SchoolGirl_EmptyHand_DefendAbil
 import { createSchoolGirlDragonKickAbility } from './SchoolGirl_EmptyHand_DragonKickAbility';
 import { createSchoolGirlQiBurstAttackAbility } from './SchoolGirl_EmptyHand_QiBurstAttackAbility';
 
+// First executable command wins; unready buffered commands don't block lower-priority slots.
+const COMBAT_BINDINGS = [
+  ['Space', 'Slot_Dash'],
+  ['KeyR', 'Slot_Ultimate'],
+  ['KeyQ', 'Slot1'],
+  ['KeyE', 'Slot2'],
+  ['KeyF', 'Slot3'],
+  ['MouseRight', 'Slot_Defend'],
+  ['MouseLeft', 'Slot_Attack'],
+] as const;
+
 interface SchoolGirlRuntimeState {
   [key: string]: unknown;
   skillComp: SkillComponent | null;
@@ -112,45 +123,14 @@ export default defineScript({
     skillComp.step(dt);
     blackHoles.step(ctx, dt);
 
-    const tryTrigger = (slot: SkillSlot): boolean => {
-      const ok = skillComp.tryUseSlot(slot);
-      if (ok) {
-        const entry = skillComp.getSlotConfig(slot);
-        if (entry) {
-          emit('onSkillActivated', { slot, rowName: entry.rowName });
-          if (props.logSkillEvents) {
-            log.info(`Activated ${slot} -> ${entry.rowName}`);
-          }
-        }
+    for (const [key, slot] of COMBAT_BINDINGS) {
+      if (!skillComp.tryUseSlot(slot, input.wasKeyPressed(key))) continue;
+      const entry = skillComp.getSlotConfig(slot);
+      if (entry) {
+        emit('onSkillActivated', { slot, rowName: entry.rowName });
+        if (props.logSkillEvents) log.info(`Activated ${slot} -> ${entry.rowName}`);
       }
-      return ok;
-    };
-
-    // Priority order: Dash (Space) > Ultimate (R) > Skills (Q/E/F) > Defend (RMB) > Attack (LMB)
-    if (input.wasKeyPressed('Space')) {
-      tryTrigger('Slot_Dash');
-    }
-    if (input.wasKeyPressed('KeyR')) {
-      tryTrigger('Slot_Ultimate');
-    }
-    if (input.wasKeyPressed('KeyQ')) {
-      tryTrigger('Slot1');
-    }
-    if (input.wasKeyPressed('KeyE')) {
-      tryTrigger('Slot2');
-    }
-    if (input.wasKeyPressed('KeyF')) {
-      // Slot3 reserved for future ability
-      tryTrigger('Slot3');
-    }
-    if (input.wasKeyPressed('MouseRight')) {
-      tryTrigger('Slot_Defend');
-    }
-    if (input.wasKeyPressed('MouseLeft')) {
-      skillComp.stateMachine.noticeAttackInput();
-      tryTrigger('Slot_Attack');
-    } else if (skillComp.stateMachine.hasBufferedAttackInput() && skillComp.isAllowNextAttackStage()) {
-      tryTrigger('Slot_Attack');
+      break;
     }
 
     const curState = skillComp.stateMachine.state;

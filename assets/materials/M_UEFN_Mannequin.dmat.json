@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_UEFN_Mannequin_D_7d1ac4814d8e25dc.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    },
+    {
+      "path": "textures/T_UEFN_Mannequin_N_eed62b07a310f71e.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    }
+  ],
+  "material": {
+    "name": "M_UEFN_Mannequin",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicFactor": 0
+    },
+    "normalTexture": {
+      "index": 1
+    }
+  }
+}

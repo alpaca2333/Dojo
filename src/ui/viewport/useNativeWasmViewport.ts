@@ -11,6 +11,7 @@ import {
   setSharedWasmBootPromise,
 } from '../../engine/runtime/WasmRuntimeKernel';
 import { ViewportInputController } from './ViewportInputController';
+import { startupGpuDiagnostics } from '../../engine/runtime/StartupGpuDiagnostics';
 import { startupProgress } from '../../engine/runtime/StartupProgress';
 
 const WASM_BOOT_MESSAGE_KEY = 'native_wasm_boot';
@@ -103,18 +104,23 @@ export function useNativeWasmViewport(
       engine.removeScreenMessage(WASM_ERROR_MESSAGE_KEY);
       let stage = 'Preparing viewport';
       const errors = new Set<string>();
-      const reportError = (source: string, message: string) => {
-        startupProgress.fail(`[${source}] ${message}`);
-        if (errors.size >= 5) return;
+      let deviceLoss: string | undefined;
+      const reportError = (source: string, message: string, deviceLost?: true) => {
         const entry = `[${source}] ${message}`;
-        if (errors.has(entry)) return;
-        errors.add(entry);
+        startupGpuDiagnostics.record(entry);
+        if (deviceLost) {
+          deviceLoss = entry;
+        } else {
+          if (errors.size >= 5 || errors.has(entry)) return;
+          errors.add(entry);
+        }
         engine.removeScreenMessage(WASM_BOOT_MESSAGE_KEY);
-        engine.addScreenMessage('WASM / WebGPU error', {
+        engine.addScreenMessage(deviceLoss ? 'WebGPU 设备已丢失' : 'WASM / WebGPU error', {
           key: WASM_ERROR_MESSAGE_KEY,
           duration: 0,
           severity: 'error',
-          diagnostic: [...errors].join('\n\n'),
+          diagnostic: (deviceLoss ? [deviceLoss, ...errors] : [...errors]).join('\n\n'),
+          canReload: deviceLoss !== undefined,
         });
       };
       const showProgress = (
@@ -177,7 +183,7 @@ export function useNativeWasmViewport(
             }
           },
         });
-        dismissWasmBootMessageOnFirstTick(engine, () => errors.size > 0);
+        dismissWasmBootMessageOnFirstTick(engine, () => deviceLoss !== undefined || errors.size > 0);
       })().catch((err) => {
         sharedWasmBootPromise = null;
         setSharedWasmBootPromise(null);

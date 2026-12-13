@@ -197,8 +197,9 @@ fn main() {
                 }
             } else if rel.ends_with(".glb")
                 || rel.ends_with(".gltf")
+                || rel.ends_with(".dmat.json") || rel.ends_with(".dmesh.json") || rel.ends_with(".wesl")
                 || rel.ends_with(".png")
-                || rel.ends_with(".jpg")
+                || rel.ends_with(".jpg") || rel.ends_with(".jpeg")
             {
                 if let Ok(bytes) = reader.read_bytes(&rel) {
                     let dst = unpack_dir.join(&rel);
@@ -242,6 +243,11 @@ fn main() {
     });
 
     let mut app = App::new();
+    use bevy::asset::io::{file::FileAssetReader, AssetSourceBuilder, AssetSourceId};
+    let root = effective_assets_dir.clone();
+    app.register_asset_source(AssetSourceId::Default, AssetSourceBuilder::new(move || Box::new(
+        FileAssetReader::new(&root)
+    )));
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {

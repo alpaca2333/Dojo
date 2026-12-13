@@ -1,8 +1,7 @@
 import { memo, useId, useState, useSyncExternalStore } from 'react';
-import { createPortal } from 'react-dom';
 import type { DojoEngine } from '../../engine/DojoEngine';
 import { OPEN_RENDER_PERFORMANCE, renderPerformance } from '../../engine/render/RenderPerformance';
-import { formatTiming, GPU_STATUS, RenderPerformancePanel } from '../panels/RenderPerformancePanel';
+import { formatTiming, GPU_STATUS } from '../panels/RenderPerformancePanel';
 
 function StatUnitReadout({ id }: { id: string }) {
   const stats = useSyncExternalStore(renderPerformance.subscribe, renderPerformance.getSnapshot);
@@ -23,19 +22,16 @@ function StatUnitReadout({ id }: { id: string }) {
   </div>;
 }
 
-export const ViewportStatUnit = memo(function ViewportStatUnit({ engine, active, floating = false }: {
-  engine: DojoEngine; active: boolean; floating?: boolean;
+export const ViewportStatUnit = memo(function ViewportStatUnit({ engine, active }: {
+  engine: DojoEngine; active: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const fps = useSyncExternalStore(engine.subscribeFps, engine.getFps);
-  return <div className={`dojo-stat-unit${floating ? ' dojo-stat-unit-floating' : ''}`}>
+  return <div className="dojo-stat-unit">
     <button type="button" className="dojo-viewport-fps dojo-stat-unit-toggle"
       title="Stat Unit / Rendering Performance" aria-label="Stat Unit" aria-expanded={open && active}
       aria-controls={open && active ? id : undefined} onClick={() => setOpen(value => !value)}>{fps} FPS</button>
-    {open && active && (floating ? createPortal(<div id={id} className="dojo-mobile-performance" role="region" aria-label="Rendering Performance">
-      <header><strong>Rendering Performance</strong><button className="dojo-btn" onClick={() => setOpen(false)}>Close</button></header>
-      <RenderPerformancePanel />
-    </div>, document.body) : <StatUnitReadout id={id} />)}
+    {open && active && <StatUnitReadout id={id} />}
   </div>;
 });

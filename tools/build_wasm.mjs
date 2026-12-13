@@ -11,6 +11,7 @@
  * (`dojo_web_bg.wasm` first, `dojo_web.js` last).
  */
 import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +97,72 @@ function prepareStagedArtifacts(stagingDir) {
   return artifacts;
 }
 
+// Serialize the short publish phase, not compilation. Otherwise one concurrent
+// build could prune another's snapshot between its directory and marker renames.
+export function withWasmPublishLock(pkgDir, publish) {
+  fs.mkdirSync(pkgDir, { recursive: true });
+  const lock = path.join(pkgDir, '.publish-lock');
+  try {
+    fs.mkdirSync(lock);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw new Error(`WASM publication in progress. Retry later, or remove ${lock} if the publisher was interrupted.`);
+  }
+  try {
+    return publish();
+  } finally {
+    fs.rmdirSync(lock);
+  }
+}
+
+// The dev server resolves both URLs from this single commit record. Never serve
+// mutable pkg files under an immutable URL, even during a mid-request rebuild.
+export function publishDevBundle(artifacts, pkgDir) {
+  const names = ['dojo_web.js', 'dojo_web_bg.wasm'];
+  const hash = createHash('sha256');
+  for (const name of names) hash.update(createHash('sha256').update(artifacts.get(name)).digest());
+  const version = hash.digest('hex');
+  const root = path.join(pkgDir, 'versions');
+  const dest = path.join(root, version);
+  const marker = path.join(pkgDir, 'dojo_web.version');
+  const previous = fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : null;
+  fs.mkdirSync(root, { recursive: true });
+  if (!fs.existsSync(dest)) {
+    const stage = fs.mkdtempSync(path.join(root, '.stage-'));
+    try {
+      for (const name of names) {
+        const file = path.join(stage, name);
+        const bytes = artifacts.get(name);
+        fs.writeFileSync(file, bytes);
+        if (!fs.readFileSync(file).equals(bytes)) throw new Error(`Incomplete WASM snapshot: ${name}`);
+      }
+      renameWithRetry(stage, dest);
+    } finally {
+      fs.rmSync(stage, { recursive: true, force: true });
+    }
+  }
+  if (previous === version) return version;
+  const temp = path.join(pkgDir, `.version-${randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(temp, version);
+    if (fs.readFileSync(temp, 'utf8') !== version) throw new Error('Incomplete WASM version marker.');
+    renameWithRetry(temp, marker);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+  // Keep the previous pair for pages which fetched the marker just before commit.
+  try {
+    for (const id of fs.readdirSync(root)) {
+      if (/^[a-f0-9]{64}$/.test(id) && id !== previous && id !== version) {
+        fs.rmSync(path.join(root, id), { recursive: true, force: true });
+      }
+    }
+  } catch (error) {
+    console.warn('Could not prune old WASM snapshots:', error.message);
+  }
+  return version;
+}
+
 function publishStagedArtifacts(artifacts, pkgDir) {
   fs.mkdirSync(pkgDir, { recursive: true });
   const stagedEntries = [...artifacts.keys()];
@@ -130,7 +197,7 @@ function publishStagedArtifacts(artifacts, pkgDir) {
 
   // Clean up any obsolete files or stale temp files from prior runs.
   for (const existing of fs.readdirSync(pkgDir, { withFileTypes: true })) {
-    if (!existing.isFile()) continue;
+    if (!existing.isFile() || existing.name === 'dojo_web.version') continue;
     const isStaleTmp = existing.name.startsWith('.') && existing.name.endsWith('.tmp');
     if (isStaleTmp || (!existing.name.startsWith('.') && !artifacts.has(existing.name))) {
       fs.rmSync(path.join(pkgDir, existing.name), { force: true });
@@ -179,10 +246,13 @@ function main() {
     }
 
     const artifacts = prepareStagedArtifacts(stagingDir);
-    publishStagedArtifacts(artifacts, PKG_DIR);
+    withWasmPublishLock(PKG_DIR, () => {
+      publishStagedArtifacts(artifacts, PKG_DIR);
+      publishDevBundle(artifacts, PKG_DIR);
+    });
   } finally {
     fs.rmSync(stagingDir, { recursive: true, force: true });
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

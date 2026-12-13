@@ -154,6 +154,9 @@ export function ensureBuiltInComponentsRegistered(): void {
     description: 'Loads a .glb/.gltf model asset (static or skinned mesh).',
     props: {
       asset: prop.asset('model', { label: 'Model Asset' }),
+      materialOverrides: prop.array(prop.struct({ slot: prop.string(''), material: prop.asset('material') }), { label: 'Materials' }),
+      overlayMaterial: prop.asset('material', { label: 'Overlay Material', description: 'Draw an additional material on this component only. None disables the second draw.' }),
+      overlayExcludedSlots: prop.array(prop.string(''), { label: 'Excluded Overlay Slots' }),
       castShadow: prop.boolean(true, { label: 'Cast Shadow' }),
       receiveShadow: prop.boolean(true, { label: 'Receive Shadow' }),
       visible: prop.boolean(true, { label: 'Visible' }),

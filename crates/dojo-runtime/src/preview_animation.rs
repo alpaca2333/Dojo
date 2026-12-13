@@ -1128,9 +1128,9 @@ mod tests {
     use crate::{preview::PreviewSessionState, PreviewAssetMode};
     use bevy::world_serialization::WorldSerializationPlugin;
 
-    const WALK: &str = "animations/locomotion/MM_Walk_F_RM.danim";
+    const WALK: &str = "animations/GASP/Walk/M_Neutral_Walk_Loop_F.danim";
     const WALK_BYTES: &[u8] =
-        include_bytes!("../../../assets/animations/locomotion/MM_Walk_F_RM.danim");
+        include_bytes!("../../../assets/animations/GASP/Walk/M_Neutral_Walk_Loop_F.danim");
 
     #[test]
     fn root_motion_is_relative_to_the_start_pose_not_to_world_axes() {
@@ -1254,6 +1254,9 @@ mod tests {
                 duration_sec: dur,
                 slot_index: 0,
                 vfx_player: None,
+                anim_vfx_players: Vec::new(),
+                anim_vfx_prev_time: None,
+                anim_vfx_last_revision: 0,
                 skeletal_preview: Some(preview),
             },
         );
@@ -1333,7 +1336,7 @@ mod tests {
     fn animation_root_trajectory_caches_frames_and_handles_all_modes_without_nan() {
         let walk = DanimClip::decode(WALK_BYTES).unwrap();
         let idle = DanimClip::decode(include_bytes!(
-            "../../../assets/animations/locomotion/MM_Idle.danim"
+            "../../../assets/animations/GASP/Idle/M_Neutral_Stand_Idle_Loop.danim"
         ))
         .unwrap();
         let walk_id = AssetId::<PreviewClip>::invalid();

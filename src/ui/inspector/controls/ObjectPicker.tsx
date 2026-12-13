@@ -21,6 +21,7 @@ export interface ObjectPickerProps {
   options: PickerOption[];
   kind?:
     | 'model'
+    | 'material'
     | 'anim'
     | 'bone'
     | 'socket'

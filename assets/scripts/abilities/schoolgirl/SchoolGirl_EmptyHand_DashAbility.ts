@@ -53,7 +53,7 @@ export function createSchoolGirlDashAbility(): AbilityInstance {
 
       comp.playAction({
         clipPath,
-        playRate: 1.0,
+        playRate: 1.3,
         blendIn: 0.1,
         blendOut: 0.25,
         useRootMotion: false,

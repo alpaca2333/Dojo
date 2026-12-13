@@ -2,7 +2,8 @@ import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import { DojoModelMeta, createDefaultModelMeta } from './ModelMeta';
 import type { ReferencePage, ReferenceQuery } from './AssetReferences';
 import type { AssetRenameParticipant, AssetRenameResult, RenameDocument } from './AssetRename';
-import { parseGlbForImport } from './GlbPureParser';
+import { parseGlbForImport, readGltfContainer } from './GlbPureParser';
+import { detachMaterial } from './MaterialExtraction';
 import type { SelectAnimationImportMesh, SkeletalMeshAsset } from './SkeletalMeshBinding';
 import {
   DanimAsset,
@@ -98,6 +99,9 @@ export type AssetKind =
   | 'anim_blueprint'
   | 'vfx'
   | 'cloth'
+  | 'material'
+  | 'texture'
+  | 'shader'
   | 'physics';
 
 export interface ScriptDiagnostic {
@@ -1868,6 +1872,30 @@ export class DojoAssetManager {
               baseName,
               parsed.skeleton,
             );
+            // Only on first import. A reimport must never overwrite authored materials.
+            if (ext === '.glb') {
+              const { gltf, binChunk } = readGltfContainer(buf);
+              const records = gltf.materials ?? [];
+              const counts = new Map<string, number>();
+              for (const { name } of records) if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+              const written = new Set<string>();
+              for (const record of records) {
+                const name = record.name;
+                if (!name || counts.get(name) !== 1) continue;
+                const dst = `${modelPath.slice(0, -4)}_materials/${encodeURIComponent(name)}.dmat.json`;
+                try {
+                  if (await this.readFileText(dst) !== null) throw Error(`Already exists: ${dst}`);
+                  const { doc, images } = await detachMaterial(gltf, binChunk, record);
+                  for (const [path, bytes] of images) {
+                    if (written.has(path)) continue;
+                    await this.writeFileBytes(path, bytes);
+                    written.add(path);
+                  }
+                  await this.writeFileJson(dst, doc);
+                  defaultMeta.materialSlots = { ...defaultMeta.materialSlots, [name]: dst };
+                } catch (error) { messages.push(`材质 ${name} 保留 GLB 默认值：${String(error)}`); }
+              }
+            }
             await this.writeFileJson(metaPath, defaultMeta);
           }
 
@@ -2123,6 +2151,7 @@ export class DojoAssetManager {
   ): Promise<void> {
     const bytes = new TextEncoder().encode(content);
     await this.writeFileBytes(assetPath, bytes);
+    await scriptRegistry.reloadChanged([assetPath]);
   }
 
   public async createScriptAsset(

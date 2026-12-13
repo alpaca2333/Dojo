@@ -2,6 +2,7 @@ import React, {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -56,8 +57,6 @@ import { useDialog } from './ui/primitives/Dialog';
 import { RichTooltip } from './ui/primitives/RichTooltip';
 import { useAnimationImportMesh } from './ui/browser/useAnimationImportMesh';
 import { mouseNavInterceptor } from './ui/navigation/mouseNavInterceptor';
-import { useMobileViewport } from './ui/mobile/mobileDetection';
-import { MobileViewportShell } from './ui/mobile/MobileViewportShell';
 import { attachDojoMcpBridgeClient } from './engine/mcp/DojoMcpBridgeClient';
 
 const selectSnapshot = (snap: EngineSnapshot) => snap;
@@ -117,6 +116,7 @@ const KeepAliveAssetEditorTab = memo(
     navRequest,
   }: KeepAliveAssetEditorTabProps) {
     const localDockRef = useRef<DojoDockHandle | null>(null);
+    const paneRef = useRef<HTMLDivElement>(null);
     const editorDef = getAssetEditor(tab.kind);
     const EditorComponent = editorDef?.component;
     // Keep frame telemetry below the app shell, and freeze inactive, mounted tabs.
@@ -130,11 +130,22 @@ const KeepAliveAssetEditorTab = memo(
       return () => registerDockRef(tab.path, null);
     }, [tab.path, registerDockRef]);
 
+    useLayoutEffect(() => {
+      const pane = paneRef.current;
+      if (!pane) return;
+      const focused = pane.ownerDocument.activeElement;
+      // Hiding a mounted pane alone does not synchronously release keyboard focus.
+      if (!isActive && focused instanceof HTMLElement && pane.contains(focused)) {
+        focused.blur();
+      }
+      pane.inert = !isActive;
+    }, [isActive]);
+
     if (!EditorComponent) return null;
 
     return (
       <TabActivityContext.Provider value={isActive}>
-        <div className={`dojo-tab-pane ${isActive ? '' : 'hidden'}`}>
+        <div ref={paneRef} className={`dojo-tab-pane ${isActive ? '' : 'hidden'}`}>
           <EditorComponent
             asset={tab}
             catalog={catalog}
@@ -188,7 +199,6 @@ export function App() {
   const dialog = useDialog();
   const [engine, setEngine] = useState<DojoEngine | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const isMobile = useMobileViewport();
 
   const [catalog, setCatalog] = useState<AssetCatalog>({
     folders: [''],
@@ -488,6 +498,11 @@ export function App() {
 
   const handleOpenAsset = useCallback(
     (entry: AssetEntry, target?: AssetOpenTarget) => {
+      if (entry.kind === 'texture') {
+        const path = entry.path.split('/').map(encodeURIComponent).join('/');
+        window.open(`${import.meta.env.BASE_URL}assets/${path}`, '_blank', 'noopener,noreferrer');
+        return;
+      }
       const editorDef = getAssetEditor(entry.kind);
       if (!editorDef) {
         showToast(`No editor registered for ${entry.kind}`, 'error');
@@ -810,22 +825,6 @@ export function App() {
     },
     [drawerHeight],
   );
-
-  // Touch-first phones/tablets keep only the WebGL viewport + on-screen joystick.
-  if (isMobile) {
-    return (
-      <div className="dojo-shell dojo-shell-mobile">
-        {engine ? (
-          <MobileViewportShell engine={engine} />
-        ) : (
-          <div className="dojo-mobile-loading">Loading Dojo…</div>
-        )}
-        {toast && (
-          <div className={`dojo-toast ${toast.tone}`}>{toast.message}</div>
-        )}
-      </div>
-    );
-  }
 
   const activeIsPlaying =
     isWorldTabActive &&

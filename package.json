@@ -21,6 +21,8 @@
     "verify:data": "node tools/verify_data_assets.mjs",
     "verify:scene": "node tools/verify_scene.mjs",
     "verify:cloth": "node tools/verify_cloth.mjs",
+    "verify:materials": "node tools/convert_model_materials.mjs models/SchoolGirl/SK_BP_LFPCharacter_LianQiShi_Merged.glb --verify",
+    "verify:material-ui": "node tools/verify_material_ui.mjs",
     "verify:cloth-ui": "node tools/verify_cloth_ui.mjs",
     "verify:timeline": "node tools/verify_animation_timeline.mjs",
     "verify:render": "node tools/verify_render_performance.mjs",

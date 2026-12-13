@@ -322,6 +322,16 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
       return typeof global.__dojoPhysicsQuery === 'function' ? physicsApi : null;
     },
     data: dataApi,
+    setMeshOverlay(entity, selection) {
+      if (entity?.id && selection) mutations.push({ op: 'SetMeshOverlay', entity_id: entity.id, selection });
+    },
+    playCameraShake(rowName) {
+      const row = dataApi.getTableRow('data/CameraShakes.dtable.json', rowName);
+      if (!row) return;
+      const { durationSec, frequencyHz, horizontalM, verticalM, rollDeg } = row;
+      if (![durationSec, frequencyHz, horizontalM, verticalM, rollDeg].every(Number.isFinite)) return;
+      mutations.push({ op: 'PlayCameraShake', preset: { durationSec, frequencyHz, horizontalM, verticalM, rollDeg } });
+    },
     actions: {
       play() { return 0; },
       stop() {},

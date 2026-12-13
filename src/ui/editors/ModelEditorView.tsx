@@ -1,3 +1,4 @@
+import { ModelMaterialSlots } from './ModelMaterialSlots';
 import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { DockviewApi } from 'dockview-react';
@@ -141,10 +142,12 @@ export function ModelEditorView({
     setSaving(true);
     try {
       const metaPath = await dojoAssetManager.saveModelMeta(asset.path, meta);
-      setDirty(false);
-      onDirtyChange(asset.path, false);
-      await onCatalogRefresh();
+      if (metaRef.current === meta) {
+        setDirty(false);
+        onDirtyChange(asset.path, false);
+      }
       onToast(`Saved ${metaPath}`, 'success');
+      await onCatalogRefresh();
     } catch (err) {
       onToast(
         `Save failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -460,6 +463,13 @@ export function ModelEditorView({
           </PropertyRow>
         </PropertyCategory>
 
+        {asset.ext === '.glb' && <ModelMaterialSlots asset={asset} catalog={catalog} names={snap.materialNames} slots={meta.materialSlots}
+          onOpenAsset={onOpenAsset} onCatalogRefresh={onCatalogRefresh} onToast={onToast}
+          bind={(name, path) => updateMeta(prev => {
+            const materialSlots = { ...prev.materialSlots };
+            if (path) materialSlots[name] = path; else delete materialSlots[name];
+            return { ...prev, materialSlots };
+          })} />}
         <PropertyCategory title="Cloth & Body Collision">
           <PropertyRow label="Cloth Asset" description="Shared proxy simulation for cloth and hair; save the model to attach it in PIE and native builds.">
             <ObjectPicker value={meta.clothAsset ?? ''} options={clothOptions}
@@ -843,7 +853,7 @@ export function ModelEditorView({
     handleDeleteSocket,
     updateMeta,
     updateSelectedSocket,
-    clothOptions, assetsByPath, onOpenAsset, createClothSetup,
+    clothOptions, assetsByPath, onOpenAsset, createClothSetup, asset, catalog, snap.materialNames, onCatalogRefresh, onToast,
   ]);
 
   const panels = useMemo<DockPanelDef[]>(
@@ -941,7 +951,7 @@ export function ModelEditorView({
             saving,
             alwaysEnabled: true,
             onSave: handleSave,
-            tooltip: 'Save .dmesh.json (Cmd/Ctrl + S)',
+            tooltip: 'Save model defaults (Cmd/Ctrl + S)',
           }}
           right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
         />

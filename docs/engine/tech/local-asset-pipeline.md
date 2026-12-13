@@ -53,7 +53,7 @@ curl -fsS -X POST http://localhost:5173/__dojo_assets/reload \
 
 - **背景 / 问题**：用户编写的游戏玩法脚本位于 `assets/scripts/**/*.ts`，保存时如含语法错误或损坏的 `import`，Vite 默认 HMR 与 `vite:esbuild` 转换报错会触发全屏 `vite-error-overlay` 遮挡整个 Dojo 编辑器，而 Dojo 本身已有 CodeMirror 波浪线、`Diagnostics`、`Script Inspector` 与 `Console` 面板承载诊断。
 - **选定方案**：在 `dojoAssetsPlugin`（`enforce: 'pre'`，仅限 dev `serve` 模式）中对 `assets/` 下的 `.ts` 实施三层隔离：
-  1. `handleHotUpdate` 仅 invalidate 模块图节点并返回 `[]`，将热重载交由 Dojo 的 `ScriptRegistry` + SSE 管线；
+  1. `handleHotUpdate` 返回 `[]`，不触发 Vite 页面更新。Dojo 在写入接口返回及外部变更 SSE 广播之前失效脚本模块图，使用 Vite 的 HMR 时间戳更新静态导入 URL；只给脚本入口加时间戳无法绕过间接依赖的浏览器 ESM 缓存。保存方直接刷新注册表，其余编辑器由 SSE 驱动；注册表重新导入已请求的脚本入口，不逐个执行未打开的辅助模块；
   2. `transform` 用 `transformWithEsbuild` 预检语法，出错时降级返回合法 ESM 模块 `throw new SyntaxError(...)`，由 `ScriptRegistry.doLoad` 捕获进 `ScriptRecord.error` 与 Dojo `Console`；
   3. 包装 `server.ws.send` / `server.hot.send` 兜底过滤指向 `assets/` 的 `type: 'error'` overlay 推送，同时完整保留 `src/` 引擎本体代码的 Vite 报错体验与 `vite build` 生产严格构建校验。
 

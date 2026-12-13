@@ -91,6 +91,7 @@
             "invulnerableDuration": 0.15,
             "regenPerSecond": 2,
             "team": "player",
+            "healthBarHeight": 1.95,
             "logEvents": true
           }
         },

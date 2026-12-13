@@ -9,3 +9,4 @@ bevy.workspace = true
 dojo-schema.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
+serde_json.workspace = true

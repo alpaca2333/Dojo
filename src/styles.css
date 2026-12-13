@@ -387,7 +387,11 @@ body,
   white-space: nowrap;
 }
 
-/* ==================== Code Workspace Multi-File Tabs ==================== */
+/* ==================== Code Workspace Editor and File Tabs ==================== */
+
+.dojo-code-editor {
+  --dojo-code-font-size: 11px;
+}
 
 .dojo-code-file-tabs {
   height: 28px;
@@ -411,7 +415,7 @@ body,
   border-radius: 3px 3px 0 0;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--dojo-code-font-size);
   font-family: var(--font-mono);
   cursor: pointer;
   white-space: nowrap;
@@ -807,6 +811,8 @@ body,
 .dojo-popover-menu {
   position: fixed;
   z-index: 9000;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 4px;
   border-radius: 5px;
   background: var(--gray-elevated-1);
@@ -1189,13 +1195,6 @@ body,
   position: relative;
 }
 
-.dojo-stat-unit-floating {
-  position: absolute;
-  z-index: 8;
-  top: max(8px, env(safe-area-inset-top, 0px));
-  right: max(8px, env(safe-area-inset-right, 0px));
-}
-
 .dojo-stat-unit-toggle {
   cursor: pointer;
   white-space: nowrap;
@@ -1206,14 +1205,9 @@ body,
 }
 
 .dojo-stat-unit-toggle:hover,
-.dojo-stat-unit-toggle[aria-expanded='true'],
-.dojo-stat-unit-floating .dojo-stat-unit-toggle {
+.dojo-stat-unit-toggle[aria-expanded='true'] {
   color: var(--text-primary);
   background: var(--gray-tabwell);
-}
-
-.dojo-stat-unit-floating .dojo-stat-unit-toggle {
-  min-height: 32px;
 }
 
 .dojo-stat-unit-readout {
@@ -1276,9 +1270,6 @@ body,
 .dojo-perf-feature small { display: block; color: var(--text-muted); }
 .dojo-perf-feature input { width: 16px; height: 16px; accent-color: var(--accent, #2f81f7); cursor: pointer; }
 .dojo-perf-feature select { width: 128px; flex-shrink: 0; }
-.dojo-mobile-performance { position: fixed; z-index: 30; touch-action: pan-y; top: max(48px, env(safe-area-inset-top, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); width: min(600px, calc(100vw - 24px)); height: min(700px, calc(100dvh - 120px)); display: flex; flex-direction: column; background: var(--gray-panel); border-radius: 6px; box-shadow: var(--shadow-float); }
-.dojo-mobile-performance > header { display: flex; align-items: center; justify-content: space-between; padding: 8px; }
-.dojo-mobile-performance > .dojo-render-performance { flex: 1; min-height: 0; }
 
 /* Keep interactive diagnostics outside the canvas host's picking, wheel and touch guards. */
 .dojo-viewport-stage {
@@ -1656,6 +1647,30 @@ body,
 .dojo-prop-cat-body {
   display: flex;
   flex-direction: column;
+}
+
+.dojo-model-material-slot {
+  padding: 3px 8px;
+}
+
+.dojo-model-material-name {
+  line-height: 18px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dojo-model-material-binding {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dojo-model-material-binding > .dojo-picker-row {
+  flex: 1;
+  min-width: 0;
 }
 
 .dojo-prop-advanced-toggle {

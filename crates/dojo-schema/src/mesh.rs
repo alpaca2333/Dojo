@@ -79,6 +79,8 @@ pub struct DojoModelMeta {
     pub lfp_style_override: Option<LfpStyleSettingsDoc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloth_asset: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub material_slots: std::collections::BTreeMap<String, String>,
 }
 
 fn default_meta_version() -> u32 {

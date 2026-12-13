@@ -81,5 +81,20 @@
       ]
     }
   ],
-  "physicsAsset": "physics/SchoolGirl_Body.dphysics.json"
+  "physicsAsset": "physics/SchoolGirl_Body.dphysics.json",
+  "materialSlots": {
+    "MI_JAP_BODY_07": "models/SchoolGirl/materials/MI_JAP_BODY_07.dmat.json",
+    "MI_JAP_Hair_05_SK_BP_LFPCharacter_LianQiShi_Merged": "models/SchoolGirl/materials/MI_JAP_Hair_05_SK_BP_LFPCharacter_LianQiShi_Merged.dmat.json",
+    "MI_JAP_BODY_05": "models/SchoolGirl/materials/MI_JAP_BODY_05.dmat.json",
+    "M_JAP_Hair_Master_01": "models/SchoolGirl/materials/M_JAP_Hair_Master_01.dmat.json",
+    "M_JAP_Teeth": "models/SchoolGirl/materials/M_JAP_Teeth.dmat.json",
+    "M_JAP_HEAD": "models/SchoolGirl/materials/M_JAP_HEAD.dmat.json",
+    "M_JAP_CORNEA": "models/SchoolGirl/materials/M_JAP_CORNEA.dmat.json",
+    "M_JAP_EYESHADOW": "models/SchoolGirl/materials/M_JAP_EYESHADOW.dmat.json",
+    "MI_JAP_EYES1": "models/SchoolGirl/materials/MI_JAP_EYES1.dmat.json",
+    "MI_JAP_SHIRT_02_01": "models/SchoolGirl/materials/MI_JAP_SHIRT_02_01.dmat.json",
+    "M_JAP_SHOES": "models/SchoolGirl/materials/M_JAP_SHOES.dmat.json",
+    "MI_JAP_SKIRT_04": "models/SchoolGirl/materials/MI_JAP_SKIRT_04.dmat.json",
+    "MI_JAP_LEGS_BLACK": "models/SchoolGirl/materials/MI_JAP_LEGS_BLACK.dmat.json"
+  }
 }

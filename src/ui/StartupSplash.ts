@@ -1,3 +1,5 @@
+import { PipelineProbe, savedPipelineReport } from '../engine/runtime/PipelineProbe';
+import { startupGpuDiagnostics } from '../engine/runtime/StartupGpuDiagnostics';
 import { startupProgress } from '../engine/runtime/StartupProgress';
 import { getSharedWasmKernel } from '../engine/runtime/WasmRuntimeKernel';
 import { ensureSharedWasmAssetBridge } from '../engine/runtime/WasmAssetBridge';
@@ -18,23 +20,76 @@ const TASK_LABELS: Readonly<Record<string, string>> = {
 };
 
 /** Hydrates the HTML splash without waiting for React/editor/Bevy initialization. */
-export function installStartupSplash(): void {
+export function installStartupSplash(): boolean {
   const splash = document.getElementById('dojo-startup');
-  if (!splash) return;
+  if (!splash) return true;
   const root = document.getElementById('root')!;
   const task = document.getElementById('dojo-startup-task')!;
   const detail = document.getElementById('dojo-startup-detail')!;
   const pipelines = document.getElementById('dojo-startup-pipelines')!;
   const progress = document.getElementById('dojo-startup-progress') as HTMLProgressElement;
   const actions = document.getElementById('dojo-startup-actions')!;
+  const report = document.getElementById('dojo-startup-report') as HTMLTextAreaElement;
+  const copy = document.getElementById('dojo-startup-copy')!;
+  const params = new URLSearchParams(location.search);
+  const mode = params.get('debugPipeline');
+  const offline = mode === 'report';
+  const status = document.createElement('div');
+  const probe = mode === '1' ? new PipelineProbe(summary => { status.textContent = summary; },
+    message => startupGpuDiagnostics.record(message), params.get('lfpStage'), params.get('shaderTest')) : undefined;
+  if (probe || offline) {
+    status.textContent = probe?.summary() ?? '上次逐条编译记录';
+    status.style.cssText = 'font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;margin-top:12px';
+    report.before(status);
+    const download = document.createElement('button');
+    download.textContent = '导出管线 JSON';
+    download.onclick = () => {
+      const url = URL.createObjectURL(new Blob([probe?.json() ?? report.value], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'dojo-pipeline.json';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    };
+    actions.prepend(download);
+  }
+  const showReport = () => {
+    report.hidden = copy.hidden = false;
+    report.value = offline ? savedPipelineReport() : startupGpuDiagnostics.report();
+    copy.textContent = '复制诊断';
+  };
+  copy.onclick = async () => {
+    showReport();
+    try {
+      await navigator.clipboard.writeText(report.value);
+      copy.textContent = '已复制';
+    } catch {
+      report.focus();
+      report.select();
+      copy.textContent = '请手动复制';
+    }
+  };
+  if (offline) {
+    task.textContent = '管线诊断（不启动引擎）';
+    progress.hidden = true;
+    actions.hidden = false;
+    document.getElementById('dojo-startup-continue')!.hidden = true;
+    showReport();
+    return false;
+  }
+  startupGpuDiagnostics.start(showReport, probe);
   const readout = new Uint32Array(9);
   let stopped = false;
   root.inert = true;
   const onError = (event: ErrorEvent) => {
-    if (!event.message.includes('Using exceptions for control flow')) startupProgress.fail(event.error ?? event.message);
+    if (!event.message.includes('Using exceptions for control flow')) {
+      startupGpuDiagnostics.record(event.error?.stack || event.message);
+    }
   };
   const onRejection = (event: PromiseRejectionEvent) => {
-    if (!String(event.reason).includes('Using exceptions for control flow')) startupProgress.fail(event.reason);
+    if (!String(event.reason).includes('Using exceptions for control flow')) {
+      startupGpuDiagnostics.record(event.reason?.stack || String(event.reason));
+    }
   };
   const blockEditorKeys = (event: KeyboardEvent) => {
     if (!(event.target instanceof Node) || !splash.contains(event.target)) event.stopImmediatePropagation();
@@ -61,6 +116,8 @@ export function installStartupSplash(): void {
       getSharedWasmKernel()?.finishStartup();
       actions.hidden = false;
       progress.hidden = true;
+      probe?.error(state.error);
+      showReport();
     }
   };
   const unsubscribe = startupProgress.subscribe(render);
@@ -71,10 +128,11 @@ export function installStartupSplash(): void {
     startupProgress.sample({
       queued: readout[0], creating: readout[1], ready: readout[2], failed: readout[3],
       frames: readout[4], gpuCompleted: readout[5], models: readout[6], reads: readout[7], views: readout[8],
-    }, ensureSharedWasmAssetBridge(kernel).getPendingLoadCount(), performance.now());
+    }, ensureSharedWasmAssetBridge(kernel).getPendingLoadCount(), performance.now(), probe?.pending);
   }, 250);
   const warning = window.setTimeout(() => {
     actions.hidden = false;
+    copy.hidden = false;
   }, 60_000);
   function stop() {
     if (stopped) return;
@@ -82,6 +140,7 @@ export function installStartupSplash(): void {
     window.clearInterval(timer);
     window.clearTimeout(warning);
     unsubscribe();
+    startupGpuDiagnostics.stop();
     window.removeEventListener('error', onError);
     window.removeEventListener('unhandledrejection', onRejection);
     window.removeEventListener('keydown', blockEditorKeys, true);
@@ -97,4 +156,5 @@ export function installStartupSplash(): void {
   window.addEventListener('error', onError);
   window.addEventListener('unhandledrejection', onRejection);
   render();
+  return true;
 }

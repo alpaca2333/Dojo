@@ -42,6 +42,7 @@ function mapAssetKindToPickerKind(
   kinds: readonly AssetKind[],
 ):
   | 'model'
+  | 'material'
   | 'anim'
   | 'schema'
   | 'motion_db'
@@ -63,6 +64,7 @@ function mapAssetKindToPickerKind(
       return 'anim';
     case 'pose_schema':
       return 'schema';
+    case 'material':
     case 'motion_db':
     case 'normalization_set':
     case 'motion_chooser':

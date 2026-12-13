@@ -408,6 +408,7 @@ fn spawn_lightning_showcase_pylons(
         },
         extension: LfpStyleExtension {
             uniform: lfp_uniform,
+            ..default()
         },
     });
     let metal_mat = lfp_mats.add(ExtendedMaterial {
@@ -419,6 +420,7 @@ fn spawn_lightning_showcase_pylons(
         },
         extension: LfpStyleExtension {
             uniform: lfp_uniform,
+            ..default()
         },
     });
 
@@ -683,6 +685,7 @@ pub fn spawn_resolved_scene(
                         },
                         extension: LfpStyleExtension {
                             uniform: lfp_uniform,
+                            ..default()
                         },
                     });
 
@@ -748,6 +751,7 @@ pub fn spawn_resolved_scene(
                                 .spawn((
                                     Name::new(format!("ModelMesh:{}", ent_doc.id)),
                                     WorldAssetRoot(scene_handle),
+                                    crate::mesh_overlay::ComponentMaterials::from_component(comp),
                                     ModelMeshMeta {
                                         asset_path: clean.to_string(),
                                         cast_shadow,

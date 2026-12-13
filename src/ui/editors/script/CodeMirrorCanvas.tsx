@@ -24,7 +24,7 @@ import {
   indentOnInput,
   syntaxHighlighting,
 } from '@codemirror/language';
-import { javascript } from '@codemirror/lang-javascript';
+import { javascript, javascriptLanguage } from '@codemirror/lang-javascript';
 import { search, searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import {
   autocompletion,
@@ -38,10 +38,12 @@ import {
   setDiagnostics,
 } from '@codemirror/lint';
 import { tags } from '@lezer/highlight';
+import { weslLanguage } from './weslLanguage';
 import type { ScriptDiagnostic } from '../../../engine/assets/DojoAssetManager';
 
 export interface CodeMirrorCanvasProps {
   fileKey: string;
+  language?: 'typescript' | 'json' | 'wesl' | 'plain';
   value: string;
   readOnly: boolean;
   diagnostics: readonly ScriptDiagnostic[];
@@ -56,14 +58,13 @@ const dojoEditorTheme = EditorView.theme(
       height: '100%',
       backgroundColor: '#101012',
       color: '#ececef',
-      fontFamily:
-        "'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace",
-      fontSize: '12px',
-      lineHeight: '1.58',
+      fontFamily: 'var(--font-mono)',
+      fontSize: 'var(--dojo-code-font-size)',
     },
     '.cm-scroller': {
       overflow: 'auto',
       fontFamily: 'inherit',
+      lineHeight: '18px',
     },
     '.cm-content': {
       caretColor: '#2f81f7',
@@ -175,6 +176,7 @@ function mapDiagnosticsToCm(
 
 export default function CodeMirrorCanvas({
   fileKey,
+  language = 'typescript',
   value,
   readOnly,
   diagnostics,
@@ -213,7 +215,10 @@ export default function CodeMirrorCanvas({
         highlightSelectionMatches(),
         search({ top: true }),
         lintGutter(),
-        javascript({ typescript: true }),
+        language === 'typescript' ? javascript({ typescript: true }) : [],
+        language === 'wesl' ? [weslLanguage, EditorView.lineWrapping] : [],
+        // Highlight JSON as a single object expression. Strict validation belongs to the asset parser.
+        language === 'json' ? [javascriptLanguage.configure({ top: 'SingleExpression' }), EditorView.lineWrapping] : [],
         dojoEditorTheme,
         syntaxHighlighting(dojoHighlightStyle),
         readOnlyCompRef.current.of([

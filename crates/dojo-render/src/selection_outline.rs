@@ -116,6 +116,7 @@ type OutlineMeshes<'w, 's> = Query<
     ),
     (
         With<Mesh3d>,
+        Without<crate::mesh_overlay::OverlayDraw>,
         Or<(
             With<MeshMaterial3d<StandardMaterial>>,
             With<MeshMaterial3d<LfpStyleMaterial>>,

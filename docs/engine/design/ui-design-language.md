@@ -82,6 +82,7 @@
 - **正文字体**：`-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif`
 - **数值/等宽字体**：`'SF Mono', 'JetBrains Mono', Menlo, monospace`，所有数值、坐标、帧号、时长、FPS 强制开启 `font-variant-numeric: tabular-nums`。
 - **字号阶梯**：Tab/主控件 `11.5px`；属性 K-V `11px`；分组标题/角标/刻度 `10px–10.5px`。
+- **Code 工作区**：文件页签与代码正文共用 `11px` 等宽字体；正文使用 `18px` 行高，让较小的字号仍便于逐行阅读。
 - **圆角克制**：Dock 面板与分栏内接 `2px–4px`（紧凑利落），内部控件 `3px–4px`，悬浮窗/浮出菜单 `6px`。
 
 ---

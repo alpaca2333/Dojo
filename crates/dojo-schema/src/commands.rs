@@ -192,6 +192,16 @@ pub struct PieActionSegmentDoc {
     pub play_rate: f32,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraShakePreset {
+    pub duration_sec: f32,
+    pub frequency_hz: f32,
+    pub horizontal_m: f32,
+    pub vertical_m: f32,
+    pub roll_deg: f32,
+}
+
 /// 1:1 Rust mirror of TypeScript `RuntimeCommand` in `src/engine/runtime/RuntimeProtocol.ts`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -275,6 +285,13 @@ pub enum RuntimeCommand {
         play_rate: f32,
     },
     #[serde(rename_all = "camelCase")]
+    SetPieHealthBar {
+        run_id: u32,
+        entity_id: String,
+        fraction: f32,
+        height: f32,
+    },
+    #[serde(rename_all = "camelCase")]
     SetPieSpaceJumpEnabled {
         run_id: u32,
         enabled: bool,
@@ -285,6 +302,17 @@ pub enum RuntimeCommand {
         entity_id: String,
         displacement: Vec3Tuple,
         duration: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPieMeshOverlay {
+        run_id: u32,
+        entity_id: String,
+        selection: crate::overlay::MeshOverlayOverride,
+    },
+    #[serde(rename_all = "camelCase")]
+    PlayPieCameraShake {
+        run_id: u32,
+        preset: CameraShakePreset,
     },
     #[serde(rename_all = "camelCase")]
     SpawnPieVfx {
@@ -544,8 +572,14 @@ pub struct PiePlayerActionStatus {
     pub finished: bool,
     #[serde(default)]
     pub windows: PieActionWindows,
+    /// Hitbox profile indices fired in this step, not persistent action state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hit_detections: Vec<u32>,
     #[serde(default)]
     pub move_cancelled: bool,
+    /// The move-cancelled action can still hand off to the next attack stage.
+    #[serde(default)]
+    pub move_cancel_combo_open: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

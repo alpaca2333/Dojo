@@ -32,7 +32,9 @@ iPad 实机可以创建 WebGPU 设备、实例化 WASM 并加载 Playground，�
 
 生成的 `dojo_web.js`、`dojo_web_bg.wasm` 与类型声明是一套产物。构建先输出到仓库 `.tmp/` 下的暂存目录；完整构建成功后再发布。替换整套产物前应停止 Vite，替换完成再启动，避免请求跨越两个构建版本。单个文件也应先完整写入临时文件，再通过同文件系统的 `rename` 替换，不能直接 `cp` 覆盖正在被服务的文件。`awaitWriteFinish` 只缓和监听事件抖动，不能保证挂载盘上的截断／写入窗口不会被读取。
 
-曾出现磁盘上的 JS 已完整，但 Vite 在覆盖窗口读到空内容，并持续返回只有 source map 的空模块，导致 `mod.default is not a function`。此时应重新发布完整文件并使 Vite 缓存失效（或重启 Vite），再整页刷新浏览器；不要在运行时给缺失的导出加兼容分支。验收必须检查 **Vite 实际返回的模块**，并在新的浏览器页面中执行动态导入及 `default({ module_or_path: Response })` 初始化；只检查磁盘文件或在独立暂存 URL 下验证不够。
+曾出现磁盘上的 JS 已更新，但跨进程写入共享盘未触发 Vite 文件监听：Vite 持续返回旧的 JS 转译结果，而同一路径下的二进制已经更新，导致 WASM 导入函数无法链接。开发中间件现在将 `wasm-pack --target web` 生成的独立 ESM 直接从磁盘提供，跳过 Vite 转译缓存；只对原子发布的 `dojo_web.version` 和未版本化路径禁用缓存。页面按同一联合内容哈希请求 `versions/<hash>/dojo_web.js` 与 `dojo_web_bg.wasm`，两者均为 `immutable`，过期目录返回 404 而非回退到最新文件。自动整页刷新优先使用 Vite 的文件监听，并只对版本文件低频轮询兜底；两路通知合并，版本变化才刷新。不轮询整个工作区。生产打包不变，也不在运行时补造缺失的导入函数。
+
+`node tools/verify_wasm_dev_serving.mjs` 用禁用文件监听的 Vite 复现缓存场景，验证发布前后版本隔离、HTTP 缓存头与 304、旧版清理、JS 与 WASM 联合实例化和整页刷新通知。浏览器验收应在新的页面动态导入 HTTP 返回的模块并调用 `default({ module_or_path: Response })`，不能只检查磁盘文件。
 
 ## 实测记录
 

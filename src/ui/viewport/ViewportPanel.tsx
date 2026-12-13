@@ -34,8 +34,6 @@ export interface ViewportPanelProps {
   isActive?: boolean;
   extraLeftControls?: React.ReactNode;
   extraRightControls?: React.ReactNode;
-  /** Standalone view: the shell owns the controls; keep only the canvas and screen messages. */
-  chromeless?: boolean;
   onCanvasPointerDown?: (
     e: React.PointerEvent<HTMLDivElement>,
     hostEl: HTMLDivElement,
@@ -66,7 +64,6 @@ export function ViewportPanel({
   isActive,
   extraLeftControls,
   extraRightControls,
-  chromeless,
   onCanvasPointerDown,
   onCanvasPointerUp,
   onCanvasTap,
@@ -82,7 +79,7 @@ export function ViewportPanel({
   const isWorldEditor = mode === 'scene_editor' || mode === 'prefab_editor';
   const isPieViewport = effectiveActive && isWorldEditor && snap.playState !== 'edit';
   const touchEnabled =
-    effectiveActive && !chromeless && mode !== 'playground' && !isPieViewport;
+    effectiveActive && mode !== 'playground' && !isPieViewport;
   const touchHandlers = useEditorViewportTouch(engine, touchEnabled, hostRef, isWorldEditor, onCanvasTap);
   useViewportSelectionGuard(hostRef);
   const didUseCameraFlight = useNativeWasmViewport(
@@ -294,7 +291,7 @@ export function ViewportPanel({
       if (hostRef.current) {
         onCanvasPointerDown?.(e, hostRef.current);
       }
-      if (chromeless || mode === 'playground') return;
+      if (mode === 'playground') return;
       if (
         (mode === 'scene_editor' || mode === 'prefab_editor') &&
         snap.playState !== 'edit'
@@ -371,7 +368,6 @@ export function ViewportPanel({
       window.addEventListener('blur', cleanup);
     },
     [
-      chromeless,
       mode,
       snap.playState,
       onCanvasPointerDown,
@@ -386,64 +382,62 @@ export function ViewportPanel({
 
   return (
     <div className="dojo-viewport-panel">
-      {!chromeless && (
-        <div className="dojo-viewport-toolbar">
-          <div className="dojo-viewport-toolbar-group">
-            <PopoverMenu
-              sections={viewModeSections}
-              trigger={({ open, toggle }) => (
-                <button
-                  type="button"
-                  className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
-                  onClick={toggle}
-                >
-                  <IconSun size={13} />
-                  <span>{snap.lfpStyle.enabled ? 'Stylized' : 'PBR'}</span>
-                  <IconChevronDown size={10} />
-                </button>
-              )}
-            />
-
-            <PopoverMenu
-              sections={showFlagSections}
-              closeOnSelect={false}
-              trigger={({ open, toggle }) => (
-                <button
-                  type="button"
-                  className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
-                  onClick={toggle}
-                >
-                  <IconEye size={13} />
-                  <span>Show</span>
-                  <IconChevronDown size={10} />
-                </button>
-              )}
-            />
-            {extraLeftControls}
-          </div>
-
-          <div className="dojo-viewport-toolbar-group">
-            {extraRightControls}
-            <RichTooltip
-              simpleText={
-                mode === 'playground' ? 'Reset Origin' : 'Focus Camera (F)'
-              }
-            >
+      <div className="dojo-viewport-toolbar">
+        <div className="dojo-viewport-toolbar-group">
+          <PopoverMenu
+            sections={viewModeSections}
+            trigger={({ open, toggle }) => (
               <button
                 type="button"
-                className="dojo-icon-btn sm"
-                onClick={handleResetCamera}
+                className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
+                onClick={toggle}
               >
-                <IconCameraReset size={13} />
+                <IconSun size={13} />
+                <span>{snap.lfpStyle.enabled ? 'Stylized' : 'PBR'}</span>
+                <IconChevronDown size={10} />
               </button>
-            </RichTooltip>
-            {effectiveActive && (mode === 'anim_editor' || mode === 'vfx_editor') && (
-              <PointerFrameProbe key={mode} engine={engine}>Pointer Probe</PointerFrameProbe>
             )}
-            <ViewportStatUnit engine={engine} active={effectiveActive} />
-          </div>
+          />
+
+          <PopoverMenu
+            sections={showFlagSections}
+            closeOnSelect={false}
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                className={`dojo-viewport-pill-btn ${open ? 'open' : ''}`}
+                onClick={toggle}
+              >
+                <IconEye size={13} />
+                <span>Show</span>
+                <IconChevronDown size={10} />
+              </button>
+            )}
+          />
+          {extraLeftControls}
         </div>
-      )}
+
+        <div className="dojo-viewport-toolbar-group">
+          {extraRightControls}
+          <RichTooltip
+            simpleText={
+              mode === 'playground' ? 'Reset Origin' : 'Focus Camera (F)'
+            }
+          >
+            <button
+              type="button"
+              className="dojo-icon-btn sm"
+              onClick={handleResetCamera}
+            >
+              <IconCameraReset size={13} />
+            </button>
+          </RichTooltip>
+          {effectiveActive && (mode === 'anim_editor' || mode === 'vfx_editor') && (
+            <PointerFrameProbe key={mode} engine={engine}>Pointer Probe</PointerFrameProbe>
+          )}
+          <ViewportStatUnit engine={engine} active={effectiveActive} />
+        </div>
+      </div>
 
       <div className="dojo-viewport-stage">
         <div
@@ -463,7 +457,7 @@ export function ViewportPanel({
             }
           }}
         >
-          {!chromeless && isPieViewport && (
+          {isPieViewport && (
             <PieTouchControls
               key={snap.activeSceneSessionId}
               engine={engine}
@@ -471,8 +465,7 @@ export function ViewportPanel({
               targetLock={snap.rotationMode === 'strafe'}
             />
           )}
-          {!chromeless &&
-            (isPieViewport || (mode === 'playground' && effectiveActive)) &&
+          {(isPieViewport || (mode === 'playground' && effectiveActive)) &&
             snap.debugFlags.showMMChooserDebug &&
             snap.animMode === 'motion_matching' && (
               <CharacterChooserDebugOverlay
@@ -484,7 +477,6 @@ export function ViewportPanel({
             )}
         </div>
         <ScreenMessageOverlay engine={engine} />
-        {chromeless && <ViewportStatUnit engine={engine} active={effectiveActive} floating />}
       </div>
     </div>
   );

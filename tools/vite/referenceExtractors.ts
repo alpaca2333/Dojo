@@ -16,7 +16,7 @@ export function assetPath(value: unknown): string | undefined {
   return path;
 }
 export const isSource = (p: string) =>
-  /(?:\.(?:dscene|dprefab|dmm|dnorm|dchooser|dabp|dvfx|dmesh|dcloth|dphysics|ddata|dtable)\.json|\.danim|(?<!\.d)\.ts)$/i.test(p);
+  /(?:\.(?:dscene|dprefab|dmm|dnorm|dchooser|dabp|dvfx|dmesh|dmat|dcloth|dphysics|ddata|dtable)\.json|\.danim|(?<!\.d)\.ts)$/i.test(p);
 const esc = (s: string) => s.replaceAll('~', '~0').replaceAll('/', '~1');
 
 // Never decode or copy the binary animation tracks to inspect editor metadata.
@@ -329,6 +329,9 @@ export async function extractReferences(
           }
         }
         const schema = getComponentDef(type)?.props;
+        if (type === 'modelMesh' && Array.isArray(values.materialOverrides)) {
+          for (const [i, slot] of values.materialOverrides.entries()) add(slot?.material, `${prefix}/materialOverrides/${i}/material`, 'material', ctx);
+        }
         for (const [key, v] of Object.entries(values)) {
           if (type === 'script' && key === 'script') continue;
           if (schema?.[key]?.kind === 'asset' || (fields && Object.hasOwn(fields, key)))
@@ -388,6 +391,11 @@ export async function extractReferences(
     }
   } else if (suffix.endsWith('.dmesh.json')) {
     add(doc.clothAsset, '/clothAsset', 'cloth');
+    for (const [name, target] of Object.entries(doc.materialSlots ?? {})) add(target, `/materialSlots/${esc(name)}`, 'material');
+  } else if (suffix.endsWith('.dmat.json')) {
+    for (const [i, texture] of (doc.textures ?? []).entries()) add(texture.path, `/textures/${i}/path`, 'texture');
+    add(doc.vertexShader, '/vertexShader', 'shader');
+    if (doc.shader !== 'builtin:lfp') add(doc.shader, '/shader', 'shader');
   } else if (suffix.endsWith('.dcloth.json') || suffix.endsWith('.dphysics.json')) {
     add(doc.modelPath, '/modelPath', 'model');
     if (suffix.endsWith('.dcloth.json')) add(doc.physicsAsset, '/physicsAsset', 'physics');

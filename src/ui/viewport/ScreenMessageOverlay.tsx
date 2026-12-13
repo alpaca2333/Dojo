@@ -61,7 +61,7 @@ const DIAGNOSTIC_COLLAPSED_MAX_PX = 128;
 /** Hard cap for the expanded log, relative to the window so it never covers the scene. */
 const DIAGNOSTIC_EXPANDED_VIEWPORT_RATIO = 0.62;
 
-function DiagnosticLog({ text }: { text: string }) {
+function DiagnosticLog({ text, canReload }: { text: string; canReload?: boolean }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const [status, setStatus] = useState<'idle' | 'copied' | 'manual'>('idle');
   const [expanded, setExpanded] = useState(false);
@@ -107,6 +107,13 @@ function DiagnosticLog({ text }: { text: string }) {
     />
     <div className="dojo-screen-diagnostic-actions">
       <button type="button" className="dojo-btn compact" onClick={copy}>复制错误信息</button>
+      {canReload && (
+        <button type="button" className="dojo-btn compact" onClick={() => {
+          if (window.confirm('重新加载 Dojo 以恢复 WebGPU？未保存的更改可能丢失。')) {
+            window.location.reload();
+          }
+        }}>重新加载 Dojo</button>
+      )}
       {overflowing && (
         <button
           type="button"
@@ -159,7 +166,7 @@ export const ScreenMessageOverlay = memo(function ScreenMessageOverlay({
                 </span>
               )}
             </div>
-            {msg.diagnostic && <DiagnosticLog key={msg.diagnostic} text={msg.diagnostic} />}
+            {msg.diagnostic && <DiagnosticLog key={msg.diagnostic} text={msg.diagnostic} canReload={msg.canReload} />}
             {hasProgress && (
               <div
                 className="dojo-screen-message-progress-track"

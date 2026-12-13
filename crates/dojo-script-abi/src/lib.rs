@@ -2,7 +2,7 @@
 
 pub mod host_js;
 
-use dojo_schema::{EntityTransformDoc, PhysicsQueryRequest, PhysicsQueryResponse};
+use dojo_schema::{CameraShakePreset, EntityTransformDoc, PhysicsQueryRequest, PhysicsQueryResponse};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use thiserror::Error;
@@ -99,6 +99,8 @@ pub enum ScriptWorldMutation {
         transform: Option<EntityTransformDoc>,
         name: Option<String>,
     },
+    SetMeshOverlay { entity_id: String, selection: dojo_schema::overlay::MeshOverlayOverride },
+    PlayCameraShake { preset: CameraShakePreset },
     SpawnVfx {
         asset_path: String,
         options: serde_json::Value,

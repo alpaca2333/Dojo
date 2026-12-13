@@ -107,6 +107,7 @@ export type WorkspaceMode =
   | 'prefab_editor'
   | 'script_editor'
   | 'model_editor'
+  | 'material_editor'
   | 'anim_editor'
   | 'schema_editor'
   | 'motion_db_editor'
@@ -133,6 +134,7 @@ export interface DojoCharacterAsset {
   meta?: DojoModelMeta;
   meshSummaries?: MeshPartSummary[];
   materialNames?: string[];
+  textureNames?: string[];
 }
 
 export interface SceneSessionEntitySummary {
@@ -539,6 +541,8 @@ function resolvePreviewAssetKind(mode: WorkspaceMode): string {
   switch (mode) {
     case 'model_editor':
       return 'model';
+    case 'material_editor':
+      return 'material';
     case 'anim_editor':
       return 'animation';
     case 'vfx_editor':
@@ -1497,6 +1501,7 @@ export class DojoEngine {
         meta,
         meshSummaries: parsed.meshSummaries,
         materialNames: parsed.materialNames,
+        textureNames: parsed.textureNames,
       };
       if (this.modelLoadInFlight.get(normPath) === loadPromise) this.modelAssetCache.set(normPath, asset);
       return asset;
@@ -1540,6 +1545,12 @@ export class DojoEngine {
 
   public resetPreviewToProceduralMannequin(preserveClip = true): void {
     this.mountPreviewCharacter(createProceduralMannequinAsset(), preserveClip);
+  }
+
+  public validateWesl(source: string): string { return this.kernel.validateWesl(source); }
+
+  public refreshSurfaceAsset(path: string): void {
+    this.assetBridge.invalidateAsset(path);
   }
 
   public applyPreviewModelMeta(meta: DojoModelMeta): void {
@@ -1592,8 +1603,23 @@ export class DojoEngine {
 
   private sendAnimationPreviewSettings(): void {
     const ownerId = this.activePreviewOwnerId;
-    if (this.workspaceMode !== 'anim_editor' || !ownerId) return;
+    if (!ownerId) return;
     const clip = this.activeEditorClip;
+    if (this.workspaceMode === 'model_editor') {
+      const model = this.previewCharacter;
+      if (clip?.assetPath && model?.assetPath) {
+        // Lazily promote the static model preview to the existing skeletal playback path.
+        this.kernel.sendCommand({ type: 'SetPreviewModel', ownerId, modelPath: model.assetPath, rootBone: model.meta?.rootBone ?? 'root' });
+        this.kernel.sendCommand({ type: 'SetAnimationPreview', ownerId, clip: {
+          clipPath: clip.assetPath, durationSec: clip.duration, looping: true,
+          extractRootMotion: false, rootMotionAxes: [false, false, false], hitboxes: [], sockets: [],
+        } });
+      } else {
+        this.kernel.sendCommand({ type: 'SetAnimationPreview', ownerId, clip: null });
+      }
+      return;
+    }
+    if (this.workspaceMode !== 'anim_editor') return;
     if (!clip?.assetPath) {
       this.kernel.sendCommand({ type: 'SetAnimationPreview', ownerId, clip: null });
       return;
@@ -2530,7 +2556,7 @@ export class DojoEngine {
         if (this.workspaceMode === 'motion_db_editor') {
           // The same native clock drives both the skins and the PSDB playhead.
           this.previewPlayTime = Math.min(this.previewMultiDuration, this.telemetryClipTime);
-        } else if (this.workspaceMode === 'anim_editor') {
+        } else if (this.workspaceMode === 'anim_editor' || this.workspaceMode === 'model_editor') {
           const clip = this.activeEditorClip;
           if (Math.abs(clip.duration - this.telemetryClipDuration) < 0.002) {
             this.previewPlayTime = Math.min(clip.duration, this.telemetryClipTime);

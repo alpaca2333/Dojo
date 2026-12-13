@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "name": "M_JAP_CORNEA",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        1,
+        1,
+        1,
+        0.04
+      ],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.05
+    },
+    "alphaMode": "BLEND",
+    "extensions": {
+      "KHR_materials_ior": {
+        "ior": 1
+      }
+    }
+  }
+}

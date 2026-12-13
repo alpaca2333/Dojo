@@ -17,13 +17,10 @@ export class CharacterStateMachine {
   private attackStage = 0;
   private clearStageTimer = 0;
   private readonly clearAttackStageTime: number;
-  private attackInputRemaining = 0;
-  private readonly attackBufferWindow: number;
   private stateElapsed = 0;
 
-  constructor(clearAttackStageTime = 2.0, attackBufferWindow = 0.5) {
+  constructor(clearAttackStageTime = 2.0) {
     this.clearAttackStageTime = clearAttackStageTime;
-    this.attackBufferWindow = attackBufferWindow;
   }
 
   public get state(): CharacterActionState {
@@ -40,18 +37,6 @@ export class CharacterStateMachine {
 
   public get currentAttackStage(): number {
     return this.attackStage;
-  }
-
-  public noticeAttackInput(): void {
-    this.attackInputRemaining = this.attackBufferWindow;
-  }
-
-  public hasBufferedAttackInput(): boolean {
-    return this.attackInputRemaining > 0;
-  }
-
-  public consumeAttackInput(): void {
-    this.attackInputRemaining = 0;
   }
 
   public resetClearStageTimer(): void {
@@ -73,9 +58,8 @@ export class CharacterStateMachine {
     if (this.current === 'IdleMove') return true;
 
     if (this.current === 'Attack') {
-      if (next === 'Dash') {
-        return gate.isAllowInterrupt();
-      }
+      // Dash can cancel any part of a normal attack; other transitions still use their windows.
+      if (next === 'Dash') return true;
       if (next === 'Attack') {
         return gate.isAllowNextAttackStage();
       }
@@ -101,10 +85,7 @@ export class CharacterStateMachine {
     this.current = next;
     this.activeOwnerId = ownerId;
     this.stateElapsed = 0;
-    if (next === 'Attack') {
-      this.consumeAttackInput();
-      this.resetClearStageTimer();
-    }
+    if (next === 'Attack') this.resetClearStageTimer();
   }
 
   public finish(expectedOwnerId?: string): boolean {
@@ -117,13 +98,10 @@ export class CharacterStateMachine {
     return true;
   }
 
-  public step(dt: number): void {
+  public step(dt: number, keepAttackStage = false): void {
     if (dt <= 0) return;
     this.stateElapsed += dt;
-    if (this.attackInputRemaining > 0) {
-      this.attackInputRemaining = Math.max(0, this.attackInputRemaining - dt);
-    }
-    if (this.current !== 'Attack' && this.clearStageTimer > 0) {
+    if (this.current !== 'Attack' && !keepAttackStage && this.clearStageTimer > 0) {
       this.clearStageTimer = Math.max(0, this.clearStageTimer - dt);
       if (this.clearStageTimer === 0) {
         this.attackStage = 0;

@@ -18,6 +18,8 @@ export interface ScreenMessageOptions {
   severity?: ScreenMessageSeverity;
   /** Multiline diagnostic shown verbatim and available for copying. */
   diagnostic?: string;
+  /** Offer a user-confirmed page reload for a terminal runtime failure. */
+  canReload?: boolean;
   /** Optional custom CSS color override (e.g. `#fbbf24`). */
   color?: string;
   /**
@@ -38,6 +40,7 @@ export interface ScreenMessageItem {
   readonly text: string;
   readonly severity: ScreenMessageSeverity;
   readonly diagnostic?: string;
+  readonly canReload?: boolean;
   readonly color?: string;
   readonly detail?: string;
   readonly progress?: ScreenMessageProgress;
@@ -55,6 +58,7 @@ interface MutableScreenMessage {
   text: string;
   severity: ScreenMessageSeverity;
   diagnostic?: string;
+  canReload?: boolean;
   color?: string;
   detail?: string;
   progress?: ScreenMessageProgress;
@@ -86,6 +90,7 @@ export class ScreenMessageManager {
     const severity: ScreenMessageSeverity = options?.severity ?? 'info';
     const key = options?.key;
     const diagnostic = options?.diagnostic;
+    const canReload = options?.canReload;
     const color = options?.color;
     const detail = options?.detail;
     const progress = clampProgress(options?.progress);
@@ -98,6 +103,7 @@ export class ScreenMessageManager {
           existing.text !== text ||
           existing.severity !== severity ||
           existing.diagnostic !== diagnostic ||
+          existing.canReload !== canReload ||
           existing.color !== color ||
           existing.detail !== detail ||
           existing.progress !== progress ||
@@ -105,6 +111,7 @@ export class ScreenMessageManager {
         existing.text = text;
         existing.severity = severity;
         existing.diagnostic = diagnostic;
+        existing.canReload = canReload;
         existing.color = color;
         existing.detail = detail;
         existing.progress = progress;
@@ -123,6 +130,7 @@ export class ScreenMessageManager {
       text,
       severity,
       diagnostic,
+      canReload,
       color,
       detail,
       progress,
@@ -188,6 +196,7 @@ export class ScreenMessageManager {
           text: m.text,
           severity: m.severity,
           diagnostic: m.diagnostic,
+          canReload: m.canReload,
           color: m.color,
           detail: m.detail,
           progress: m.progress,

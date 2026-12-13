@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/MI_JAP_Hair_05_SK_BP_LFPCharacter_LianQiShi_Merged_BaseColor_fca4a563dc0bfd46.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    }
+  ],
+  "material": {
+    "name": "MI_JAP_Hair_05_SK_BP_LFPCharacter_LianQiShi_Merged",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicFactor": 0,
+      "roughnessFactor": 0.68
+    },
+    "alphaMode": "MASK",
+    "alphaCutoff": 0.333299994,
+    "doubleSided": true,
+    "extensions": {
+      "KHR_materials_specular": {
+        "specularFactor": 0.35
+      }
+    }
+  }
+}

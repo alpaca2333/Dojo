@@ -1,0 +1,41 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/MI_JAP_EYES1_BaseColor_29e05c2d5b426f29.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    },
+    {
+      "path": "textures/MI_JAP_EYES1_MetallicRoughness_0700dfe44bafc3d7.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    },
+    {
+      "path": "textures/T_JAP_Eyes_Normal_922ec7d0a6ebd43b.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    }
+  ],
+  "material": {
+    "name": "MI_JAP_EYES1",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicRoughnessTexture": {
+        "index": 1
+      }
+    },
+    "normalTexture": {
+      "index": 2
+    }
+  }
+}

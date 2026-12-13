@@ -169,6 +169,33 @@
       "prefab": "prefabs/Player_SchoolGirl.dprefab.json"
     },
     {
+      "id": "schoolgirl_npc_a",
+      "name": "SchoolGirl NPC A",
+      "parentId": null,
+      "enabled": true,
+      "transform": { "position": [0, 0, 2], "rotation": [0, 180, 0], "scale": [1, 1, 1] },
+      "components": [],
+      "prefab": "prefabs/NPC_SchoolGirl.dprefab.json"
+    },
+    {
+      "id": "schoolgirl_npc_b",
+      "name": "SchoolGirl NPC B",
+      "parentId": null,
+      "enabled": true,
+      "transform": { "position": [1.8, 0, 2.65], "rotation": [0, -145, 0], "scale": [1, 1, 1] },
+      "components": [],
+      "prefab": "prefabs/NPC_SchoolGirl.dprefab.json"
+    },
+    {
+      "id": "schoolgirl_npc_c",
+      "name": "SchoolGirl NPC C",
+      "parentId": null,
+      "enabled": true,
+      "transform": { "position": [-1.8, 0, 2.65], "rotation": [0, 145, 0], "scale": [1, 1, 1] },
+      "components": [],
+      "prefab": "prefabs/NPC_SchoolGirl.dprefab.json"
+    },
+    {
       "id": "slope_ramp",
       "name": "Locomotion Slope",
       "parentId": null,

@@ -1,18 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import type { Plugin, ViteDevServer } from 'vite';
 
 export interface DojoWasmHmrPluginOptions {
-  /** Time (ms) both dojo_web.js and dojo_web_bg.wasm must remain unchanged before triggering full-reload. */
   settleMs?: number;
-  /** Retry interval (ms) while waiting for mid-build WASM outputs to become valid. */
   retryMs?: number;
-  /** Maximum time (ms) to keep waiting for an incomplete build before giving up. */
   maxWaitMs?: number;
 }
 
-const RUNTIME_PKG_FILES = new Set(['dojo_web.js', 'dojo_web_bg.wasm']);
-const WASM_MAGIC = Buffer.from([0x00, 0x61, 0x73, 0x6d]);
+const MARKER = 'dojo_web.version';
+const SHARED_MOUNT_POLL_MS = 1_000;
 
 function normalizePathKey(filePath: string): string {
   const posix = path.resolve(filePath).split(path.sep).join('/');
@@ -24,230 +22,115 @@ function sendFullReload(server: ViteDevServer): void {
   channel.send({ type: 'full-reload', path: '*' });
 }
 
-/**
- * Verifies that `dojo_web.js` and `dojo_web_bg.wasm` both exist, are non-empty, and contain
- * valid headers/exports, returning a stable signature string or `null` if incomplete.
- */
 export function readWasmBundleSignature(pkgDir: string): string | null {
-  const jsPath = path.join(pkgDir, 'dojo_web.js');
-  const wasmPath = path.join(pkgDir, 'dojo_web_bg.wasm');
-
-  const jsStat = fs.statSync(jsPath, { throwIfNoEntry: false });
-  const wasmStat = fs.statSync(wasmPath, { throwIfNoEntry: false });
-  if (!jsStat?.isFile() || jsStat.size === 0 || !wasmStat?.isFile() || wasmStat.size < 8) {
-    return null;
-  }
-
-  let fd: number | null = null;
   try {
-    fd = fs.openSync(wasmPath, 'r');
-    const header = Buffer.alloc(4);
-    const bytesRead = fs.readSync(fd, header, 0, 4, 0);
-    if (bytesRead < 4 || !header.equals(WASM_MAGIC)) {
-      return null;
-    }
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore close failure
-      }
-    }
-  }
-
-  try {
-    const jsText = fs.readFileSync(jsPath, 'utf8');
-    if (!jsText.includes('dojo_wasm_start')) {
-      return null;
-    }
+    const version = fs.readFileSync(path.join(pkgDir, MARKER), 'utf8');
+    return /^[a-f0-9]{64}$/.test(version) ? version : null;
   } catch {
     return null;
   }
-
-  return `${jsStat.size}:${Math.trunc(jsStat.mtimeMs)}:${wasmStat.size}:${Math.trunc(wasmStat.mtimeMs)}`;
 }
 
-/**
- * Prevents Vite partial HMR / React Fast Refresh from ever spinning up a second Bevy/WebGPU
- * `GPUDevice` on the active `<canvas>` when `src/engine/wasm/pkg/**` or the WASM runtime bridge
- * modules change in dev mode.
- *
- * - Blocks HMR propagation for `src/engine/wasm/pkg/**`, invalidates cached module transforms,
- *   waits for both `dojo_web.js` and `dojo_web_bg.wasm` to be valid and settled, then triggers
- *   a single clean `full-reload`.
- * - Forces `full-reload` when `WasmRuntimeKernel.ts` changes.
- * - Serves `src/engine/wasm/pkg/**` with `Cache-Control: no-store` in dev so reloads never mix
- *   a newly rebuilt JS glue module with a browser-cached WASM binary.
- */
+/** Only the atomic version commit may trigger a reload, never a partial wasm-pack write. */
 export function dojoWasmHmrPlugin(options: DojoWasmHmrPluginOptions = {}): Plugin {
   const settleMs = options.settleMs ?? 350;
   const retryMs = options.retryMs ?? 400;
   const maxWaitMs = options.maxWaitMs ?? 90_000;
-
-  let wasmPkgDir = '';
-  let wasmPkgPrefix = '';
-  let fullReloadFiles = new Set<string>();
-
-  let lastReloadedSignature: string | null = null;
-  let observedSignature: string | null = null;
-  let pendingSince: number | null = null;
-  let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+  let pkgDir = '';
+  let pkgPrefix = '';
+  let kernel = '';
   let detachWatcher: (() => void) | null = null;
-
-  const clearPendingTimer = () => {
-    if (reloadTimer !== null) {
-      clearTimeout(reloadTimer);
-      reloadTimer = null;
-    }
-  };
-
-  const isInsideWasmPkg = (filePath: string): boolean => {
-    if (!wasmPkgPrefix) return false;
-    return normalizePathKey(filePath).startsWith(wasmPkgPrefix);
-  };
-
-  const isRuntimePkgFile = (filePath: string): boolean => {
-    if (!isInsideWasmPkg(filePath)) return false;
-    const name = path.basename(filePath);
-    if (name.startsWith('.') || name.endsWith('.tmp')) return false;
-    return RUNTIME_PKG_FILES.has(name);
-  };
-
-  const invalidateWasmPkgModules = (server: ViteDevServer): void => {
-    for (const [fileKey, mods] of server.moduleGraph.fileToModulesMap.entries()) {
-      if (isInsideWasmPkg(fileKey)) {
-        for (const mod of mods) {
-          server.moduleGraph.invalidateModule(mod);
-        }
-      }
-    }
-  };
-
-  const scheduleWasmFullReload = (server: ViteDevServer): void => {
-    if (pendingSince === null) {
-      pendingSince = Date.now();
-    }
-    observedSignature = null;
-    clearPendingTimer();
-
-    const pollAndReload = () => {
-      reloadTimer = null;
-      const sig = readWasmBundleSignature(wasmPkgDir);
-      if (!sig) {
-        if (pendingSince !== null && Date.now() - pendingSince < maxWaitMs) {
-          reloadTimer = setTimeout(pollAndReload, retryMs);
-        } else {
-          pendingSince = null;
-          observedSignature = null;
-        }
-        return;
-      }
-
-      if (sig !== observedSignature) {
-        observedSignature = sig;
-        reloadTimer = setTimeout(pollAndReload, settleMs);
-        return;
-      }
-
-      pendingSince = null;
-      observedSignature = null;
-      if (sig === lastReloadedSignature) {
-        return;
-      }
-
-      lastReloadedSignature = sig;
-      invalidateWasmPkgModules(server);
-      sendFullReload(server);
-    };
-
-    reloadTimer = setTimeout(pollAndReload, settleMs);
-  };
 
   return {
     name: 'dojo-wasm-hmr-guard',
     apply: 'serve',
-
     configResolved(config) {
-      wasmPkgDir = path.resolve(config.root, 'src/engine/wasm/pkg');
-      wasmPkgPrefix = `${normalizePathKey(wasmPkgDir).replace(/\/+$/, '')}/`;
-      fullReloadFiles = new Set([
-        normalizePathKey(path.resolve(config.root, 'src/engine/runtime/WasmRuntimeKernel.ts')),
-      ]);
+      pkgDir = path.resolve(config.root, 'src/engine/wasm/pkg');
+      pkgPrefix = `${normalizePathKey(pkgDir)}/`;
+      kernel = normalizePathKey(path.resolve(config.root, 'src/engine/runtime/WasmRuntimeKernel.ts'));
     },
-
     configureServer(server) {
-      lastReloadedSignature = readWasmBundleSignature(wasmPkgDir);
-
-      // Never let browser HTTP cache mix stale dojo_web_bg.wasm with freshly rebuilt dojo_web.js.
-      const basePrefix = server.config.base.replace(/\/+$/, '');
-      const wasmUrlPrefix = `${basePrefix}/src/engine/wasm/pkg/`;
+      const prefix = `${server.config.base.replace(/\/+$/, '')}/src/engine/wasm/pkg/`;
       server.middlewares.use((req, res, next) => {
-        const rawUrl = req.url ?? '';
-        const pathname = rawUrl.split('?', 1)[0];
-        if (pathname.startsWith(wasmUrlPrefix)) {
-          res.setHeader('Cache-Control', 'no-store');
-          const origSetHeader = res.setHeader.bind(res);
-          res.setHeader = ((name: string, value: number | string | readonly string[]) => {
-            if (name.toLowerCase() === 'cache-control') {
-              return origSetHeader(name, 'no-store');
-            }
-            return origSetHeader(name, value);
-          }) as typeof res.setHeader;
+        const pathname = (req.url ?? '').split('?', 1)[0];
+        if (!pathname.startsWith(prefix)) return next();
+        const relative = pathname.slice(prefix.length);
+        res.setHeader('Cache-Control', 'no-store');
+        if (relative === MARKER) {
+          const version = readWasmBundleSignature(pkgDir);
+          res.setHeader('Content-Type', 'text/plain');
+          if (!version) res.statusCode = 404;
+          res.end(version ?? '');
+          return;
         }
-        next();
+        // wasm-pack --target web glue is standalone ESM. Bypass Vite transforms
+        // for both snapshots and pre-versioning installations on shared mounts.
+        const match = /^(?:versions\/([a-f0-9]{64})\/)?(dojo_web\.js|dojo_web_bg\.wasm)$/.exec(relative);
+        if (!match) return next();
+        const file = path.join(pkgDir, relative);
+        const stat = fs.statSync(file, { throwIfNoEntry: false });
+        if (!stat?.isFile()) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        if (match[1]) {
+          const etag = `"${match[1]}-${match[2]}"`;
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          res.setHeader('ETag', etag);
+          if (req.headers['if-none-match'] === etag) {
+            res.statusCode = 304;
+            res.end();
+            return;
+          }
+        }
+        res.setHeader('Content-Type', relative.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'application/wasm');
+        res.setHeader('Content-Length', stat.size);
+        if (req.method === 'HEAD') res.end();
+        else pipeline(fs.createReadStream(file), res, () => { /* pipeline closes both ends on disconnect */ });
       });
 
-      const onFsEvent = (filePath: string) => {
-        if (!isRuntimePkgFile(filePath)) return;
-        invalidateWasmPkgModules(server);
-        scheduleWasmFullReload(server);
+      const marker = path.join(pkgDir, MARKER);
+      const markerKey = normalizePathKey(marker);
+      let lastVersion = readWasmBundleSignature(pkgDir);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const schedule = () => {
+        clearTimeout(timer);
+        const deadline = Date.now() + maxWaitMs;
+        const check = () => {
+          const version = readWasmBundleSignature(pkgDir);
+          if (!version && Date.now() < deadline) timer = setTimeout(check, retryMs);
+          if (!version || version === lastVersion) return;
+          lastVersion = version;
+          sendFullReload(server);
+        };
+        timer = setTimeout(check, settleMs);
       };
-
-      server.watcher.on('add', onFsEvent);
-      server.watcher.on('change', onFsEvent);
-      server.watcher.on('unlink', onFsEvent);
-
+      const onFsEvent = (file: string) => {
+        if (normalizePathKey(file) === markerKey) schedule();
+      };
+      const events = ['add', 'change', 'unlink'] as const;
+      for (const event of events) server.watcher.on(event, onFsEvent);
+      fs.watchFile(marker, { interval: SHARED_MOUNT_POLL_MS, persistent: false }, schedule);
       const cleanup = () => {
-        clearPendingTimer();
-        server.watcher.off('add', onFsEvent);
-        server.watcher.off('change', onFsEvent);
-        server.watcher.off('unlink', onFsEvent);
+        clearTimeout(timer);
+        fs.unwatchFile(marker, schedule);
+        for (const event of events) server.watcher.off(event, onFsEvent);
       };
       detachWatcher = cleanup;
       server.httpServer?.once('close', cleanup);
     },
-
     closeWatcher() {
       detachWatcher?.();
       detachWatcher = null;
     },
-
     handleHotUpdate(ctx) {
-      if (isInsideWasmPkg(ctx.file)) {
-        for (const mod of ctx.modules) {
-          ctx.server.moduleGraph.invalidateModule(mod);
-        }
-        invalidateWasmPkgModules(ctx.server);
-        if (isRuntimePkgFile(ctx.file)) {
-          scheduleWasmFullReload(ctx.server);
-        }
-        // Never allow partial HMR / React Fast Refresh for WASM build artifacts.
-        return [];
-      }
-
-      if (fullReloadFiles.has(normalizePathKey(ctx.file))) {
-        for (const mod of ctx.modules) {
-          ctx.server.moduleGraph.invalidateModule(mod);
-        }
-        sendFullReload(ctx.server);
-        // Never re-evaluate the WASM host bridge or viewport boot hook in-place.
-        return [];
-      }
-
-      return undefined;
+      const key = normalizePathKey(ctx.file);
+      if (!key.startsWith(pkgPrefix) && key !== kernel) return;
+      for (const mod of ctx.modules) ctx.server.moduleGraph.invalidateModule(mod);
+      if (key === kernel) sendFullReload(ctx.server);
+      // Never start a second Bevy/WebGPU device via partial HMR.
+      return [];
     },
   };
 }

@@ -18,6 +18,13 @@ try {
   await fs.mkdir(path.join(root, 'data'), { recursive: true });
   await put(asset, '{"value":"before"}');
   await put(other, '{}');
+  await fs.mkdir(path.join(root, 'scripts'));
+  const entry = 'scripts/entry.ts';
+  const middle = 'scripts/middle.ts';
+  const helper = 'scripts/helper.ts';
+  await put(entry, "export { value } from './middle';");
+  await put(middle, "export { value } from './helper';");
+  await put(helper, "export const value = 'initial';");
   const bundle = path.join(dir, 'plugin.mjs');
   await build({ entryPoints: ['tools/vite/dojoAssetsPlugin.ts'], outfile: bundle,
     bundle: true, platform: 'node', format: 'esm', packages: 'external' });
@@ -85,7 +92,43 @@ try {
   assert.equal((await notify('data')).status, 404);
   assert.equal((await notify('data/missing.dasset.json')).status, 404);
   assert.equal(changes.filter(event => event.reason === 'reload').length, 1);
-  console.log('PASS: scoped reload SSE, external writes, save origin, HTTP revalidation and invalid paths under a non-root base');
+  const origin = new URL('/test/', base);
+  const readModule = async route => {
+    const res = await fetch(new URL(route, origin));
+    assert.equal(res.status, 200, `Loading module ${route}`);
+    return res.text();
+  };
+  const dependency = (source, rel) => {
+    const url = source.match(/from\s+["']([^"']+)["']/)?.[1];
+    assert.ok(url?.startsWith(`/test/assets/${rel}`), `Expected ${rel} import: ${source}`);
+    return url;
+  };
+  const readGraph = async () => {
+    const middleUrl = dependency(await readModule(`assets/${entry}?t=${Date.now()}`), middle);
+    const helperUrl = dependency(await readModule(middleUrl), helper);
+    return { middleUrl, helperUrl, code: await readModule(helperUrl) };
+  };
+  const initial = await readGraph();
+  assert.match(initial.code, /'initial'|"initial"/);
+
+  const saveHelper = await fetch(`${base}file?path=${encodeURIComponent(helper)}&clientId=editor-a`,
+    { method: 'PUT', body: "export const value = 'browser-save';" });
+  assert.equal(saveHelper.status, 200);
+  // The saving tab doesn't wait for SSE or Vite's watcher before re-importing.
+  const updated = await readGraph();
+  assert.notEqual(updated.middleUrl, initial.middleUrl);
+  assert.notEqual(updated.helperUrl, initial.helperUrl);
+  assert.match(updated.code, /browser-save/);
+  const helperSaved = await wait(event => event.paths.includes(helper));
+  assert.deepEqual(helperSaved.writes, [[helper, 'editor-a']]);
+
+  await put(helper, "export const value = 'external-save';");
+  await wait(event => event.revision > helperSaved.revision && event.paths.includes(helper));
+  const externalModule = await readGraph();
+  assert.notEqual(externalModule.middleUrl, updated.middleUrl);
+  assert.notEqual(externalModule.helperUrl, updated.helperUrl);
+  assert.match(externalModule.code, /external-save/);
+  console.log('PASS: scoped reload SSE, save origin, HTTP revalidation and transitive script reload under a non-root base');
 } finally {
   controller.abort();
   await stream;

@@ -69,6 +69,8 @@ bevy = { version = "0.20.1", default-features = false, features = [
   "bevy_render",
   "bevy_scene",
   "bevy_state",
+  "bevy_ui",
+  "bevy_ui_render",
   "bevy_winit",
   "bevy_gizmos",
   "tonemapping_luts",

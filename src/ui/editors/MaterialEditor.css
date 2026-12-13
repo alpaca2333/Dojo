@@ -1,0 +1,92 @@
+.dojo-material-editor,
+.dojo-material-details,
+.dojo-material-source {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dojo-material-editor .dojo-editor-dock-host { flex-direction: column; }
+.dojo-material-editor pre[role=alert] {
+  margin: 0;
+  padding: 6px 10px;
+  max-height: 6em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 11px/1.5 var(--font-mono);
+  color: var(--status-red);
+  background: var(--gray-panel);
+}
+
+.dojo-material-wesl {
+  height: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dojo-material-wesl > .dojo-toolbar-path {
+  flex: none;
+  padding: 5px 10px;
+  color: var(--text-secondary);
+  background: var(--gray-panel);
+}
+.dojo-material-wesl > .dojo-material-source { flex: 1; }
+.dojo-material-binding-warning {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--gray-panel);
+}
+.dojo-material-binding-warning .dojo-toolbar-path { flex: 1; color: var(--status-yellow); }
+
+.dojo-material-color {
+  width: 100%;
+  display: grid;
+  gap: 3px;
+  padding: 2px 0;
+  container-type: inline-size;
+}
+.dojo-material-swatch {
+  position: relative;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  border-radius: 3px;
+  overflow: hidden;
+  background: repeating-conic-gradient(var(--gray-elevated-3) 0 25%, var(--gray-elevated-1) 0 50%) 0 0 / 10px 10px;
+}
+.dojo-material-swatch span, .dojo-material-swatch input[type=color] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+.dojo-material-swatch input[type=color] { opacity: 0; cursor: pointer; }
+.dojo-material-swatch:focus-within { outline: 1px solid var(--blue-400); }
+.dojo-material-swatch code {
+  position: relative;
+  margin-right: 2px;
+  padding: 0 5px;
+  border-radius: 2px;
+  font: 10px/16px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  background: rgb(16 16 18 / 78%);
+}
+.dojo-material-channels {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+.dojo-material-channels .dojo-spinbox-display,
+.dojo-material-channels .dojo-spinbox-input { justify-content: center; padding: 0 2px; font-size: 10.5px; }
+@container (max-width: 183px) {
+  .dojo-material-channels { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(min(44px, 100%), 1fr)); }
+}

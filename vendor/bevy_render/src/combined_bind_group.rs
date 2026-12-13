@@ -175,7 +175,9 @@ pub fn combine_bindless_descriptors(
 
 /// The [`AsBindGroup::Data`] used for combining two [`AsBindGroup`] implementations
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
-#[repr(C, packed)]
+// This is a CPU-side pipeline key, not a GPU buffer. Natural alignment allows
+// derived Clone/Eq/Hash to borrow non-Copy extension keys (e.g. shader handles).
+#[repr(C)]
 pub struct CombinedBindGroupData<B, E> {
     pub base: B,
     pub extension: E,

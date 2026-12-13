@@ -8,6 +8,8 @@ pub mod debug_draw;
 pub mod fire_magic_flame_mask;
 pub mod gizmo;
 pub mod lfp_style;
+pub mod material_reader;
+pub mod mesh_overlay;
 pub mod lightning_material;
 pub mod picking;
 pub mod primitives;

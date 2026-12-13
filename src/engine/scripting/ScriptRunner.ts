@@ -48,7 +48,10 @@ export interface PureScriptWorldHost {
   readonly vfx?: ScriptVfxApi;
   readonly physics?: ScriptPhysicsApi | null;
   readonly data?: ScriptDataApi;
+  playCameraShake?(rowName: string): void;
   readonly actions?: ScriptPlayerActionApi;
+  readonly setHealthBar?: ScriptWorldApi['setHealthBar'];
+  setMeshOverlay?(entityId: string, selection: import('../assets/MeshOverlay').MeshOverlayOverride): void;
   getEntity(entityId: string | null | undefined): PureScriptEntityRecord | undefined;
   getEntities(): readonly PureScriptEntityRecord[];
   findEntitiesByTag(tag: string): PureScriptEntityRecord[];
@@ -367,6 +370,9 @@ export class ScriptRunner {
       get data() {
         return world.data ?? EMPTY_SCRIPT_DATA_API;
       },
+      playCameraShake: rowName => world.playCameraShake?.(rowName),
+      setHealthBar: world.setHealthBar,
+      setMeshOverlay: (entity, selection) => world.setMeshOverlay?.(entity.id, selection),
       get actions() {
         return world.actions ?? fallbackActionsApi;
       },

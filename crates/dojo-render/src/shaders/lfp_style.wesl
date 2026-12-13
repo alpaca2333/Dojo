@@ -1,7 +1,12 @@
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    forward_io::{VertexOutput, FragmentOutput},
+};
+@if(DOJO_STANDARD_PBR) import bevy_pbr::render::pbr_functions::apply_pbr_lighting;
+@if(!DOJO_STANDARD_PBR) import bevy_pbr::render::{
+    pbr_types::PbrInput,
     mesh_view_bindings::{lights, view, clustered_lights as clusterable_objects},
     mesh_view_types::{
         DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
@@ -11,7 +16,6 @@ import bevy_pbr::render::{
     clustered_forward as clustering,
     pbr_lighting::getDistanceAttenuation,
     shadows::{fetch_directional_shadow, fetch_point_shadow, fetch_spot_shadow},
-    forward_io::{VertexOutput, FragmentOutput},
 };
 
 struct LfpStyleUniform {
@@ -33,8 +37,10 @@ struct LfpStyleUniform {
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> lfp: LfpStyleUniform;
 
+@if(!DOJO_STANDARD_PBR)
 const PI: f32 = 3.14159265359;
 
+@if(!DOJO_STANDARD_PBR)
 fn lfp_safe_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let span = max(edge1 - edge0, 1e-4);
     let t = clamp((x - edge0) / span, 0.0, 1.0);
@@ -42,11 +48,13 @@ fn lfp_safe_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 // Faithful port of UE BRDF.ush: D_GGX( float a2, float NoH )
+@if(!DOJO_STANDARD_PBR)
 fn lfp_d_ggx_ue(a2: f32, noh: f32) -> f32 {
     let d = (noh * a2 - noh) * noh + 1.0;
     return a2 / max(PI * d * d, 1e-6);
 }
 
+@if(!DOJO_STANDARD_PBR)
 fn eval_lfp_direct_light(
     N: vec3<f32>,
     V: vec3<f32>,
@@ -106,13 +114,19 @@ fn fragment(
         return out;
     }
 
-    if (lfp.enabled < 0.5) {
+    @if(DOJO_STANDARD_PBR) {
         let pbr_col = apply_pbr_lighting(pbr_input);
         out.color = vec4<f32>(pbr_col.rgb * lfp.exposure_scale, pbr_col.a);
-        out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-        return out;
     }
+    @if(!DOJO_STANDARD_PBR) {
+        out.color = lfp_lighting(in, pbr_input);
+    }
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    return out;
+}
 
+@if(!DOJO_STANDARD_PBR)
+fn lfp_lighting(in: VertexOutput, pbr_input: PbrInput) -> vec4<f32> {
     let N = normalize(pbr_input.N);
     let V = normalize(pbr_input.V);
     let base_rgb = pbr_input.material.base_color.rgb;
@@ -275,7 +289,5 @@ fn fragment(
     let emissive = pbr_input.material.emissive.rgb;
     let lit = (direct_light + (hemi_irradiance + sky_ibl_diff) * diffuse_color + sky_ibl_spec + subsurface_tint) * lfp.exposure_scale + emissive;
 
-    out.color = vec4<f32>(lit, pbr_input.material.base_color.a);
-    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-    return out;
+    return vec4<f32>(lit, pbr_input.material.base_color.a);
 }

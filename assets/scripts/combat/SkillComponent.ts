@@ -20,10 +20,18 @@ export type SkillSlot =
   | 'Slot3'
   | 'Slot_Ultimate';
 
-export interface HitBoxEntryConfig {
+interface BufferedCombatInput {
+  expiresAt: number;
+  comboOnly: boolean;
+}
+
+export interface HitBoxGeometry {
   shape: 'box' | 'sphere' | 'capsule';
   offset: readonly [number, number, number];
   extent: readonly [number, number, number];
+}
+
+export interface HitBoxEntryConfig extends HitBoxGeometry {
   degreeRange: number;
 }
 
@@ -37,10 +45,12 @@ export interface AbilityConfigRow {
   tags: readonly string[];
   animations: readonly string[];
   hitBoxes: readonly HitBoxEntryConfig[];
+  impactProfiles?: readonly { shapes: readonly (HitBoxGeometry & { shape: 'box' | 'sphere' })[] }[];
   baseDamage: number;
   damageRates: readonly number[];
   damageType: string;
   hitstopDuration: number;
+  hitCameraShake?: string;
   vfx: {
     primaryFx: string;
     secondaryFx: string;
@@ -110,6 +120,7 @@ export interface AbilityInstance {
   onUpdate?(comp: SkillComponent, dt: number): void;
   onCancel?(comp: SkillComponent): void;
   onActionFinished?(comp: SkillComponent, actionId: number): void;
+  onHitDetection?(comp: SkillComponent, profileIndex: number): void;
   onDefended?(comp: SkillComponent, attacker: ScriptEntityApi | null): void;
 }
 
@@ -155,6 +166,7 @@ export class SkillComponent {
   private readonly slotMap = new Map<SkillSlot, string>();
   private readonly abilities = new Map<string, AbilityInstance>();
   private readonly cooldownUntil = new Map<SkillSlot, number>();
+  private readonly bufferedInputs = new Map<SkillSlot, BufferedCombatInput>();
   private readonly timelineEvents: SkillTimelineEvent[] = [];
   private readonly timedVfxHandles: VfxHandle[] = [];
   private continueAttackStage = false;
@@ -163,6 +175,7 @@ export class SkillComponent {
   private tablePath: string;
   private activeAbility: AbilityInstance | null = null;
   private activeActionId = 0;
+  private moveCancelledAttackId = 0;
   private hitstopTimer = 0;
   private hitstopActionId = 0;
   private hitstopBaseRate = 1;
@@ -170,7 +183,7 @@ export class SkillComponent {
 
   constructor(
     tablePath = SkillComponent.DEFAULT_TABLE_PATH,
-    stateMachine = new CharacterStateMachine(2.0, 0.5),
+    stateMachine = new CharacterStateMachine(),
     affixes = new AffixManager(),
   ) {
     this.tablePath = tablePath;
@@ -192,11 +205,13 @@ export class SkillComponent {
   }
 
   public setSlot(slot: SkillSlot, rowName: string, ability: AbilityInstance): void {
+    this.bufferedInputs.delete(slot);
     this.slotMap.set(slot, rowName);
     this.abilities.set(rowName, ability);
   }
 
   public clearSlot(slot: SkillSlot): void {
+    this.bufferedInputs.delete(slot);
     this.slotMap.delete(slot);
   }
 
@@ -225,8 +240,14 @@ export class SkillComponent {
     return status?.active ? status.windows : undefined;
   }
 
+  private canResumeMoveCancelledCombo(): boolean {
+    if (!this.moveCancelledAttackId) return false;
+    const status = this.ctx.world.actions.getStatus();
+    return status?.actionId === this.moveCancelledAttackId && status.moveCancelComboOpen === true;
+  }
+
   public isAllowNextAttackStage(): boolean {
-    return this.actionWindows?.allowNextAttackStage ?? false;
+    return this.actionWindows?.allowNextAttackStage === true || this.canResumeMoveCancelledCombo();
   }
 
   public isUnselectable(): boolean {
@@ -280,40 +301,39 @@ export class SkillComponent {
     return Math.max(0, until - this.elapsed);
   }
 
-  public tryUseSlot(slot: SkillSlot): boolean {
+  /** Try a fresh press or retry one pending command, in the caller's slot priority order. */
+  public tryUseSlot(slot: SkillSlot, pressed = true): boolean {
+    const buffered = this.bufferedInputs.get(slot);
+    if (!pressed && !buffered) return false;
+    this.bufferedInputs.delete(slot);
+    if (!pressed && buffered && buffered.expiresAt <= this.elapsed) return false;
+
+    const isAttack = slot === 'Slot_Attack';
+    const isSkill = slot === 'Slot1' || slot === 'Slot2' || slot === 'Slot3' || slot === 'Slot_Ultimate';
+    const comboOnly = pressed ? isAttack && this.stateMachine.state === 'Attack' : buffered?.comboOnly === true;
+    // A queued follow-up cannot start a new combo after the original montage (or its move-cancel window) ends.
+    if (comboOnly && this.stateMachine.state !== 'Attack' && !this.canResumeMoveCancelledCombo()) return false;
+
     const entry = this.getSlotConfig(slot);
     if (!entry) return false;
     const ability = this.abilities.get(entry.rowName);
-    if (!ability) return false;
-
-    if (slot === 'Slot_Attack' && !this.isInputEnabled('Attack')) {
-      return false;
-    }
-    if ((slot === 'Slot1' || slot === 'Slot2' || slot === 'Slot3' || slot === 'Slot_Ultimate') && !this.isInputEnabled('Skills')) {
-      return false;
-    }
-    if (slot === 'Slot_Defend' && !this.isInputEnabled('Skills') && !this.isInputEnabled('Attack')) {
-      return false;
-    }
-
-    if (this.getCooldownRemaining(slot) > 0) return false;
-    if (!this.canAfford(entry.config)) return false;
+    if (!ability || this.getCooldownRemaining(slot) > 0 || !this.canAfford(entry.config)) return false;
     if (ability.canActivate && !ability.canActivate(this, entry.config)) return false;
 
-    if (ability.isInstant) {
-      if (!this.consumeCost(entry.config)) return false;
-      if (entry.config.cooldownSec > 0) {
-        this.cooldownUntil.set(slot, this.elapsed + entry.config.cooldownSec);
-      }
-      ability.onActivate(this, entry.config);
-      return true;
-    }
-
-    const gate = {
+    const inputAllowed = isAttack ? this.isInputEnabled('Attack')
+      : isSkill ? this.isInputEnabled('Skills')
+      : slot !== 'Slot_Defend' || this.isInputEnabled('Skills') || this.isInputEnabled('Attack');
+    const transitionAllowed = ability.isInstant || this.stateMachine.canTransitionTo(ability.stateKind, {
       isAllowInterrupt: () => this.isAllowInterrupt(),
       isAllowNextAttackStage: () => this.isAllowNextAttackStage(),
-    };
-    if (!this.stateMachine.canTransitionTo(ability.stateKind, gate)) {
+    });
+    if (!inputAllowed || !transitionAllowed) {
+      if (isAttack || isSkill || slot === 'Slot_Dash') {
+        this.bufferedInputs.set(slot, !pressed && buffered ? buffered : {
+          expiresAt: this.elapsed + (isAttack ? 0.5 : 0.2),
+          comboOnly,
+        });
+      }
       return false;
     }
 
@@ -321,9 +341,15 @@ export class SkillComponent {
     if (entry.config.cooldownSec > 0) {
       this.cooldownUntil.set(slot, this.elapsed + entry.config.cooldownSec);
     }
+    this.bufferedInputs.clear();
+    if (ability.isInstant) {
+      ability.onActivate(this, entry.config);
+      return true;
+    }
 
-    // Read the outgoing window before replacing the action ID. Only the combo decision is carried over.
+    // Capture the combo decision before replacing the running or move-cancelled action.
     this.continueAttackStage = ability.stateKind === 'Attack' && this.isAllowNextAttackStage();
+    this.moveCancelledAttackId = 0;
     if (this.activeAbility) {
       this.activeAbility.onCancel?.(this);
       this.timelineEvents.length = 0;
@@ -480,6 +506,12 @@ export class SkillComponent {
     }
   }
 
+  /** Call once after a batch with at least one successful damage application. */
+  public triggerHitFeedback(row: AbilityConfigRow): void {
+    if (row.hitCameraShake) this.ctx.world.playCameraShake(row.hitCameraShake);
+    if (row.hitstopDuration > 0) this.triggerHitstop(row.hitstopDuration, 0.02);
+  }
+
   public triggerHitstop(durationSec = 0.05, slowRate = 0.02): void {
     if (this.activeActionId <= 0 || durationSec <= 0) return;
     this.hitstopActionId = this.activeActionId;
@@ -541,13 +573,14 @@ export class SkillComponent {
   }
 
   public performHitDetection(
-    hitBoxes: readonly HitBoxEntryConfig[],
+    hitBoxes: readonly HitBoxGeometry[],
     options?: { yawOverrideRad?: number; excludeEntityIds?: readonly string[] },
   ): SkillHitResult[] {
     const phys = this.ctx.world.physics;
     if (!phys || hitBoxes.length === 0) return [];
 
-    const pos = this.ctx.entity.transform.position;
+    const transform = this.ctx.entity.transform;
+    const pos = transform.position;
     const quat =
       options?.yawOverrideRad !== undefined
         ? {
@@ -556,9 +589,14 @@ export class SkillComponent {
             z: 0,
             w: Math.cos(options.yawOverrideRad * 0.5),
           }
-        : this.ctx.entity.transform.quaternion;
+        : { ...transform.quaternion };
 
-    const exclude = [this.ctx.entity.id, ...(options?.excludeEntityIds ?? [])];
+    const filter = {
+      excludeEntityIds: [this.ctx.entity.id, ...(options?.excludeEntityIds ?? [])],
+      excludeTags: ['ground'],
+      includeTriggers: false,
+      includeSolid: true,
+    };
     const seen = new Set<string>();
     const results: SkillHitResult[] = [];
 
@@ -574,13 +612,9 @@ export class SkillComponent {
         z: pos.z + worldOffset.z,
       };
 
-      const filter = {
-        excludeEntityIds: exclude,
-        excludeTags: ['ground'],
-        includeTriggers: false,
-        includeSolid: true,
-      };
-
+      const dimensions = box.shape === 'sphere' ? 1 : box.shape === 'capsule' ? 2 : 3;
+      if (box.extent.slice(0, dimensions).some((v) => !Number.isFinite(v) || v <= 0) ||
+          box.offset.some((v) => !Number.isFinite(v))) continue;
       const hits =
         box.shape === 'sphere'
           ? phys.overlapSphere(center, box.extent[0], filter)
@@ -655,7 +689,9 @@ export class SkillComponent {
 
     this.mana = Math.min(this.maxMana, this.mana + this.manaRegenPerSec * dt);
     this.stamina = Math.min(this.maxStamina, this.stamina + this.staminaRegenPerSec * dt);
-    this.stateMachine.step(dt);
+    const keepAttackStage = this.canResumeMoveCancelledCombo();
+    if (!keepAttackStage) this.moveCancelledAttackId = 0;
+    this.stateMachine.step(dt, keepAttackStage);
     this.affixes.step(dt);
 
     if (this.hitstopTimer > 0) {
@@ -679,6 +715,9 @@ export class SkillComponent {
         const ability = this.activeAbility;
         this.finishActiveAbility(ability.rowName);
         ability.onCancel?.(this);
+        if (ability.stateKind === 'Attack' && actionStatus.moveCancelComboOpen) {
+          this.moveCancelledAttackId = actionStatus.actionId;
+        }
         return;
       }
       // Scripted point events use Montage time; missing/stale action samples must not advance them.
@@ -694,6 +733,11 @@ export class SkillComponent {
         }
       }
 
+      if (actionStatus?.hitDetections) {
+        for (const profileIndex of actionStatus.hitDetections) {
+          this.activeAbility.onHitDetection?.(this, profileIndex);
+        }
+      }
       this.activeAbility.onUpdate?.(this, dt);
 
       if (actionStatus && (actionStatus.finished || !actionStatus.active)) {
@@ -713,6 +757,8 @@ export class SkillComponent {
     this.stopTimedVfx();
     this.activeAbility = null;
     this.activeActionId = 0;
+    this.moveCancelledAttackId = 0;
+    this.bufferedInputs.clear();
     this.affixes.dispose();
   }
 }

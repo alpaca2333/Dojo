@@ -85,9 +85,7 @@ export function createSchoolGirlDragonKickAbility(): AbilityInstance {
               }
             }
           }
-          if (anyHit && row.hitstopDuration > 0) {
-            comp.triggerHitstop(row.hitstopDuration, 0.02);
-          }
+          if (anyHit) comp.triggerHitFeedback(row);
         },
       });
     },

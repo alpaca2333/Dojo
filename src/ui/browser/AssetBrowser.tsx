@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from '
 import {
   AssetCatalog,
   AssetEntry,
+  type AssetKind,
   dojoAssetManager,
 } from '../../engine/assets/DojoAssetManager';
 import {
@@ -23,6 +24,7 @@ import {
   IconEdit,
   IconExternal,
   IconFile,
+  IconFilter,
   IconFolder,
   IconPlus,
   IconPrefab,
@@ -36,12 +38,11 @@ import {
   IconUpload,
 } from '../icons/DojoIcons';
 import { assetTypeVisuals } from './assetTypeVisuals';
-import { SegmentedControl } from '../inspector';
 import { mouseNavInterceptor } from '../navigation/mouseNavInterceptor';
 import { useContextMenu } from '../primitives/ContextMenu';
 import { useDialog } from '../primitives/Dialog';
 import { Modal } from '../primitives/Modal';
-import { PopoverMenu } from '../primitives/PopoverMenu';
+import { PopoverMenu, type PopoverMenuSection } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
 import { useAnimationImportMesh } from './useAnimationImportMesh';
 
@@ -133,44 +134,48 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+import { newMaterial } from '../../engine/assets/SurfaceMaterial';
+
 export const DOJO_ASSET_DRAG_MIME = 'application/x-dojo-asset';
 
-type AssetBrowserKindFilter =
-  | 'all'
-  | 'world'
-  | 'script'
-  | 'data'
-  | 'model'
-  | 'animation'
-  | 'motion'
-  | 'vfx';
+const ASSET_FILTERS = [
+  { id: 'world', label: 'Worlds' },
+  { id: 'script', label: 'Scripts' },
+  { id: 'data', label: 'Data' },
+  { id: 'model', label: 'Models' },
+  { id: 'animation', label: 'Anims' },
+  { id: 'motion', label: 'Motion' },
+  { id: 'vfx', label: 'VFX' },
+  { id: 'material', label: 'Materials' },
+  { id: 'texture', label: 'Textures' },
+  { id: 'cloth', label: 'Cloth' },
+  { id: 'physics', label: 'Physics' },
+] as const;
 
-function matchesKindFilter(
-  entry: AssetEntry,
-  kindFilter: AssetBrowserKindFilter,
-): boolean {
-  if (kindFilter === 'all') return true;
-  if (kindFilter === 'world') {
-    return entry.kind === 'scene' || entry.kind === 'prefab';
-  }
-  if (kindFilter === 'data') {
-    return (
-      entry.kind === 'data_schema' ||
-      entry.kind === 'data_asset' ||
-      entry.kind === 'data_table'
-    );
-  }
-  if (kindFilter === 'motion') {
-    return (
-      entry.kind === 'pose_schema' ||
-      entry.kind === 'motion_db' ||
-      entry.kind === 'normalization_set' ||
-      entry.kind === 'motion_chooser' ||
-      entry.kind === 'anim_blueprint'
-    );
-  }
-  return entry.kind === kindFilter;
-}
+type AssetBrowserKindFilter = typeof ASSET_FILTERS[number]['id'];
+
+const FILTER_BY_KIND: Record<AssetKind, AssetBrowserKindFilter> = {
+  scene: 'world',
+  prefab: 'world',
+  script: 'script',
+  data_schema: 'data',
+  data_asset: 'data',
+  data_table: 'data',
+  model: 'model',
+  animation: 'animation',
+  pose_schema: 'motion',
+  motion_db: 'motion',
+  normalization_set: 'motion',
+  motion_chooser: 'motion',
+  anim_blueprint: 'motion',
+  vfx: 'vfx',
+  material: 'material', texture: 'texture', shader: 'material',
+  cloth: 'cloth',
+  physics: 'physics',
+};
+
+const NO_ASSET_FILTERS: ReadonlySet<AssetBrowserKindFilter> = new Set();
+const ALL_ASSET_FILTERS: ReadonlySet<AssetBrowserKindFilter> = new Set(ASSET_FILTERS.map(({ id }) => id));
 
 export const AssetBrowser = memo(function AssetBrowser({
   catalog,
@@ -196,7 +201,29 @@ export const AssetBrowser = memo(function AssetBrowser({
   const canGoBack = navHistory.index > 0;
   const canGoForward = navHistory.index < navHistory.stack.length - 1;
 
-  const [kindFilter, setKindFilter] = useState<AssetBrowserKindFilter>('all');
+  const [kindFilters, setKindFilters] = useState(NO_ASSET_FILTERS);
+  const filterCount = kindFilters.size;
+  const filterSections = useMemo<PopoverMenuSection[]>(() => [
+    {
+      items: ASSET_FILTERS.map(({ id, label }) => ({
+        id,
+        label,
+        checked: kindFilters.has(id),
+        onSelect: () => setKindFilters(prev => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        }),
+      })),
+    },
+    {
+      items: [
+        { id: 'select_all', label: 'Select All', onSelect: () => setKindFilters(ALL_ASSET_FILTERS) },
+        { id: 'clear_all', label: 'Clear All', onSelect: () => setKindFilters(NO_ASSET_FILTERS) },
+      ],
+    },
+  ], [kindFilters]);
   const [query, setQuery] = useState('');
   const [zoom, setZoom] = useState<number>(readInitialZoom);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -295,7 +322,7 @@ export const AssetBrowser = memo(function AssetBrowser({
     const el = gridWrapRef.current;
     if (el) el.scrollTop = 0;
     setScrollTop(0);
-  }, [selectedDir, kindFilter, query]);
+  }, [selectedDir, kindFilters, query]);
 
   const handleGridScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return;
@@ -512,12 +539,12 @@ export const AssetBrowser = memo(function AssetBrowser({
     return rows;
   }, [folderChildrenMap, expandedDirs]);
 
-  // Direct-child folder + asset view when browsing (All + no search);
-  // recursive flattened asset list when a type filter (Models/Anims/Motion) or search query is active.
+  // Browse direct children with no filters or query; otherwise search recursively
+  // for assets matching any chosen type and the text query.
   const gridItems = useMemo<BrowserGridItem[]>(() => {
     const q = query.trim().toLowerCase();
 
-    if (q || kindFilter !== 'all') {
+    if (q || kindFilters.size > 0) {
       const items: BrowserGridItem[] = [];
       for (const entry of catalog.entries) {
         if (selectedDir !== '') {
@@ -528,7 +555,7 @@ export const AssetBrowser = memo(function AssetBrowser({
             continue;
           }
         }
-        if (!matchesKindFilter(entry, kindFilter)) continue;
+        if (kindFilters.size > 0 && !kindFilters.has(FILTER_BY_KIND[entry.kind])) continue;
         if (
           q &&
           !entry.name.toLowerCase().includes(q) &&
@@ -572,7 +599,7 @@ export const AssetBrowser = memo(function AssetBrowser({
     }
 
     return items;
-  }, [catalog.folders, catalog.entries, selectedDir, kindFilter, query, folderCounts]);
+  }, [catalog.folders, catalog.entries, selectedDir, kindFilters, query, folderCounts]);
 
   const indexByKey = useMemo(
     () => new Map(gridItems.map((item, index) => [getGridItemKey(item), index])),
@@ -677,6 +704,20 @@ export const AssetBrowser = memo(function AssetBrowser({
         'error',
       );
     }
+  };
+
+  const handleCreateMaterial = async () => {
+    const raw = await dialog.prompt({ title: 'New Material', label: 'Material Name', defaultValue: 'M_NewMaterial', confirmLabel: 'Create',
+      validate: value => /^[\w\u4e00-\u9fff -]+$/.test(value.trim()) ? null : 'Enter a material name without an extension.' });
+    if (!raw) return;
+    const path = `${selectedDir || 'materials'}/${raw.trim()}.dmat.json`;
+    try {
+      if (await dojoAssetManager.readFileText(path) !== null) throw Error(`Already exists: ${path}`);
+      await dojoAssetManager.writeFileJson(path, newMaterial());
+      await onRefresh();
+      const entry = (await dojoAssetManager.listAssets()).entries.find(e => e.path === path);
+      if (entry) onOpenAsset(entry);
+    } catch (e) { onToast(String(e), 'error'); }
   };
 
   const handleCreateSchema = async (baseDir: string = selectedDir) => {
@@ -1272,6 +1313,10 @@ export const AssetBrowser = memo(function AssetBrowser({
                 title: 'World & Gameplay',
                 items: [
                   {
+                    id: 'new_material', label: 'Material...', icon: <IconSchema size={11} />,
+                    onSelect: () => void handleCreateMaterial(),
+                  },
+                  {
                     id: 'new_scene',
                     label: 'Scene / Level...',
                     icon: <IconScene size={11} />,
@@ -1414,22 +1459,23 @@ export const AssetBrowser = memo(function AssetBrowser({
         </div>
 
         <div className="dojo-browser-right">
-          <div style={{ width: 342 }}>
-            <SegmentedControl
-              value={kindFilter}
-              options={[
-                { value: 'all', label: 'All' },
-                { value: 'world', label: 'Worlds' },
-                { value: 'script', label: 'Scripts' },
-                { value: 'data', label: 'Data' },
-                { value: 'model', label: 'Models' },
-                { value: 'animation', label: 'Anims' },
-                { value: 'motion', label: 'Motion' },
-                { value: 'vfx', label: 'VFX' },
-              ]}
-              onChange={setKindFilter}
-            />
-          </div>
+          <PopoverMenu
+            align="right"
+            closeOnSelect={false}
+            sections={filterSections}
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                className={`dojo-btn compact ${open || filterCount > 0 ? 'active' : ''}`}
+                aria-expanded={open}
+                onClick={toggle}
+              >
+                <IconFilter size={12} />
+                <span>Filters{filterCount > 0 ? ` (${filterCount})` : ''}</span>
+                <IconChevronDown size={9} />
+              </button>
+            )}
+          />
 
           <div
             className="dojo-browser-zoom"
@@ -1653,6 +1699,10 @@ export const AssetBrowser = memo(function AssetBrowser({
                   title: 'World & Gameplay',
                   items: [
                     {
+                      id: 'new_material_ctx', label: 'New Material...', icon: <IconSchema size={11} />,
+                      onSelect: () => void handleCreateMaterial(),
+                    },
+                    {
                       id: 'new_scene_ctx',
                       label: 'New Scene / Level...',
                       icon: <IconScene size={11} />,
@@ -1759,7 +1809,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                 ? 'Scanning...'
                 : query.trim()
                   ? `No matches for "${query.trim()}"`
-                  : kindFilter !== 'all'
+                  : filterCount > 0
                     ? 'No matching assets in this folder'
                     : 'Empty folder'}
             </div>

@@ -1,0 +1,26 @@
+{
+  "format": "dojo-data-table",
+  "version": 1,
+  "rowSchemaId": "Game.CameraShake",
+  "rowSchemaPath": "schemas/GameDataSchemas.ts",
+  "rowOrder": [
+    "AttackHit",
+    "DragonKickHit"
+  ],
+  "rows": {
+    "AttackHit": {
+      "durationSec": 0.18,
+      "frequencyHz": 10,
+      "horizontalM": 0.075,
+      "verticalM": 0.05,
+      "rollDeg": 0.55
+    },
+    "DragonKickHit": {
+      "durationSec": 0.32,
+      "frequencyHz": 11,
+      "horizontalM": 0.19,
+      "verticalM": 0.14,
+      "rollDeg": 1.7
+    }
+  }
+}

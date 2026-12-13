@@ -270,6 +270,9 @@ export default defineScript({
       unit: 's',
       label: 'Auto Respawn Delay (0 = Off)',
     }),
+    healthBarHeight: prop.number(0, {
+      min: 0, max: 20, step: 0.05, unit: 'm', label: 'Health Bar Height (0 = Off)',
+    }),
     logEvents: prop.boolean(false, {
       label: 'Log Damage & Death',
     }),
@@ -295,7 +298,7 @@ export default defineScript({
     totalHealingReceived: 0,
   }),
 
-  onStart({ entity, props, state, emit, log }) {
+  onStart({ entity, props, state, emit, log, world }) {
     const maxHp = Math.max(1, props.maxHealth);
     const startHp =
       props.initialHealth >= 0 ? Math.min(maxHp, Math.max(0, props.initialHealth)) : maxHp;
@@ -341,6 +344,11 @@ export default defineScript({
       return true;
     };
 
+    if (props.healthBarHeight > 0 && world.setHealthBar) {
+      entity.on<HealthSnapshot>('onHealthChanged', ({ ratio }) => {
+        world.setHealthBar?.(entity.id, ratio, props.healthBarHeight);
+      });
+    }
     emit('onHealthChanged', makeSnapshot());
 
     entity.on<Record<string, never>>(COMBAT_QUERY_HEALTH, (req) => {

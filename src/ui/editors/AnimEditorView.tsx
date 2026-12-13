@@ -72,6 +72,7 @@ const NOTIFY_PRESETS = [
   'TriggerLightning',
   'CameraShake',
   'GameplayEvent',
+  'HitDetection',
 ];
 
 const NOTIFY_STATE_PRESETS = [
@@ -756,7 +757,11 @@ export function AnimEditorView({
                   mutateDoc((p) => ({
                     ...p,
                     notifies: p.notifies.map((n) =>
-                      n.id === selectedNotify.id ? { ...n, type: v } : n,
+                      n.id === selectedNotify.id ? {
+                        ...n,
+                        type: v,
+                        payload: v === 'HitDetection' ? { profileIndex: 0 } : n.payload,
+                      } : n,
                     ),
                   }))
                 }

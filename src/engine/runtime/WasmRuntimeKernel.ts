@@ -1,5 +1,6 @@
 import { describeConsoleError, dojoConsole } from '../ConsoleStore';
 import { checkWebGpuSupport, type WebGpuAdapterProvider } from './WebGpuSupport';
+import { startupGpuDiagnostics } from './StartupGpuDiagnostics';
 import { startupProgress } from './StartupProgress';
 import {
   type JsonAssetKind,
@@ -19,6 +20,7 @@ import {
 interface DojoWasmExports {
   default: (options?: { module_or_path: Response }) => Promise<unknown>;
   dojo_wasm_version: () => string;
+  dojo_wasm_validate_wesl?: (source: string) => string;
   dojo_wasm_set_error_reporter?: (report?: (source: string, message: string) => void) => void;
   dojo_wasm_gizmo_hit_test?: (ndcX: number, ndcY: number) => string;
   dojo_wasm_physics_query?: (queryJson: string) => string;
@@ -38,8 +40,9 @@ interface DojoWasmExports {
   dojo_wasm_reset_render_performance?: () => void;
   dojo_wasm_read_startup?: (out: Uint32Array) => void;
   dojo_wasm_startup_error?: () => string;
+  dojo_wasm_set_pipeline_paused?: (paused: boolean) => void;
   dojo_wasm_finish_startup?: () => void;
-  dojo_wasm_start: (canvasSelector: string, assetsBaseUrl: string) => void;
+  dojo_wasm_start: (canvasSelector: string, assetsBaseUrl: string, maxDeviceScale?: number) => void;
 }
 
 interface PendingRequestEntry {
@@ -49,6 +52,7 @@ interface PendingRequestEntry {
 
 const NATIVE_WGPU_CANVAS_ID = 'dojo-native-wgpu-canvas';
 const MAX_PENDING_COMMANDS = 256;
+const TOUCH_VIEWPORT_DPR_LIMIT = 1.5;
 const NATIVE_WASM_GLOBAL_STATE_KEY = Symbol.for('dojo.nativeWasmRuntimeState');
 
 interface BrowserNativeWasmState {
@@ -118,11 +122,51 @@ export function ensureSharedWasmKernel(): WasmRuntimeKernel {
   return sharedWasmKernel;
 }
 
+async function loadWasmBundle() {
+  if (import.meta.env.DEV && !import.meta.env.SSR) {
+    const pkg = new URL(`${import.meta.env.BASE_URL}src/engine/wasm/pkg/`, location.origin);
+    const marker = await fetch(new URL('dojo_web.version', pkg), { cache: 'no-store' });
+    if (!marker.ok) throw new Error('WASM version unavailable. Run npm run build:wasm.');
+    const version = await marker.text();
+    if (!/^[a-f0-9]{64}$/.test(version)) throw new Error('Invalid WASM version.');
+    const dir = new URL(`versions/${version}/`, pkg);
+    const glue = new URL('dojo_web.js', dir).href;
+    const mod = (await import(/* @vite-ignore */ glue)) as DojoWasmExports;
+    return { mod, url: new URL('dojo_web_bg.wasm', dir) };
+  }
+  const mod = (await import('../wasm/pkg/dojo_web.js')) as unknown as DojoWasmExports;
+  return { mod, url: new URL('../wasm/pkg/dojo_web_bg.wasm', import.meta.url) };
+}
+
+// Large dev binaries may exceed the browser's per-entry HTTP disk cache limit.
+// Only snapshot URLs are immutable; never key a cached response by the mutable marker.
+async function fetchWasmBinary(url: URL): Promise<Response> {
+  if (!import.meta.env.DEV || import.meta.env.SSR || !('caches' in globalThis)) return fetch(url);
+  let cache: Cache;
+  try {
+    cache = await caches.open(`dojo-dev-wasm:${import.meta.env.BASE_URL}`);
+    const hit = await cache.match(url);
+    if (hit) return hit;
+  } catch {
+    return fetch(url);
+  }
+  const response = await fetch(url);
+  if (response.status === 200 && response.headers.get('Content-Type') === 'application/wasm') {
+    // Don't delay streaming compilation for a disk write. Storage quota is best-effort.
+    void cache.put(url, response.clone()).then(async () => {
+      for (const request of await cache.keys()) {
+        if (request.url !== url.href) await cache.delete(request);
+      }
+    }).catch(() => {});
+  }
+  return response;
+}
+
 async function fetchWasmWithProgress(
+  url: URL,
   report: (progress: WasmLoadProgress) => void,
 ): Promise<Response> {
-  const url = new URL('../wasm/pkg/dojo_web_bg.wasm', import.meta.url);
-  const response = await fetch(url, import.meta.env?.DEV ? { cache: 'no-store' } : undefined);
+  const response = await fetchWasmBinary(url);
   if (!response.ok) throw new Error(`WASM download failed (HTTP ${response.status})`);
   if (!response.body) return response;
 
@@ -167,7 +211,7 @@ export interface WasmMountOptions {
   /** Runs right after `dojo_wasm_start` and queued commands are flushed. */
   onAfterStart?: (hasQueuedScene: boolean) => void;
   onLoadProgress?: (progress: WasmLoadProgress) => void;
-  onRendererError?: (source: string, message: string) => void;
+  onRendererError?: (source: string, message: string, deviceLost?: true) => void;
 }
 
 /**
@@ -388,9 +432,11 @@ export class WasmRuntimeKernel {
         if (this.disposed || browserState?.reloading) return;
 
         report({ phase: 'download' });
-        const mod = (await import('../wasm/pkg/dojo_web.js')) as unknown as DojoWasmExports;
-        if (!this.wasm) {
-          await mod.default({ module_or_path: await fetchWasmWithProgress(report) });
+        let mod = this.wasm;
+        if (!mod) {
+          const bundle = await loadWasmBundle();
+          mod = bundle.mod;
+          await mod.default({ module_or_path: await fetchWasmWithProgress(bundle.url, report) });
         } else {
           await mod.default();
         }
@@ -403,9 +449,20 @@ export class WasmRuntimeKernel {
         await options.onBeforeStart?.();
         if (this.disposed || browserState?.reloading) return;
 
+        startupGpuDiagnostics.probe?.bind(mod.dojo_wasm_set_pipeline_paused);
         report({ phase: 'renderer' });
         const rendererErrors = new Set<string>();
+        let reportedDeviceLoss = false;
         mod.dojo_wasm_set_error_reporter?.((source, message) => {
+          // Bevy 0.20's terminal device-loss event must get through even when shader or
+          // validation diagnostics have already used the normal error budget.
+          if (source === 'bevy_render::error_handler' && message.startsWith('Caught DeviceLost error:')) {
+            if (reportedDeviceLoss) return;
+            reportedDeviceLoss = true;
+            dojoConsole.error('wasm', source, message);
+            options.onRendererError?.(source, message, true);
+            return;
+          }
           const key = `[${source}] ${message}`;
           if (rendererErrors.size >= 5 || rendererErrors.has(key)) return;
           rendererErrors.add(key);
@@ -444,7 +501,10 @@ export class WasmRuntimeKernel {
           }
           this.started = true;
           try {
-            mod.dojo_wasm_start(`#${NATIVE_WGPU_CANVAS_ID}`, baseUrl);
+            const maxDeviceScale = globalThis.matchMedia?.('(pointer: coarse)').matches
+              ? Math.min(globalThis.devicePixelRatio || 1, TOUCH_VIEWPORT_DPR_LIMIT)
+              : undefined;
+            mod.dojo_wasm_start(`#${NATIVE_WGPU_CANVAS_ID}`, baseUrl, maxDeviceScale);
           } catch (err) {
             // winit on web throws an intentional control-flow exception to hand off to requestAnimationFrame
             const msg = err instanceof Error ? err.message : String(err);
@@ -511,6 +571,10 @@ export class WasmRuntimeKernel {
     const error = this.wasm.dojo_wasm_startup_error?.();
     if (error) startupProgress.fail(error);
     return true;
+  }
+
+  public validateWesl(source: string): string {
+    return this.wasm?.dojo_wasm_validate_wesl?.(source) ?? 'WESL validator is not ready.';
   }
 
   public finishStartup(): void { this.wasm?.dojo_wasm_finish_startup?.(); }

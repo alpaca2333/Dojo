@@ -52,8 +52,9 @@ pub(crate) struct ClothAsset {
 }
 #[derive(Asset, TypePath)]
 pub(crate) struct PhysicsBodyAsset(pub PhysicsAsset);
-#[derive(Asset, TypePath)]
-pub(crate) struct ClothModelMeta {
+#[derive(Asset, TypePath, Default)]
+pub(crate) struct ModelSidecar {
+    pub(crate) materials: HashMap<String, String>,
     #[dependency]
     cloth: Option<Handle<ClothAsset>>,
     #[dependency]
@@ -64,7 +65,7 @@ pub(crate) struct ClothAssetLoader;
 #[derive(Default, TypePath)]
 pub(crate) struct PhysicsBodyLoader;
 #[derive(Default, TypePath)]
-pub(crate) struct ClothMetaLoader;
+pub(crate) struct ModelSidecarLoader;
 impl AssetLoader for ClothAssetLoader {
     type Asset = ClothAsset;
     type Settings = ();
@@ -106,8 +107,8 @@ impl AssetLoader for PhysicsBodyLoader {
         &["dphysics.json"]
     }
 }
-impl AssetLoader for ClothMetaLoader {
-    type Asset = ClothModelMeta;
+impl AssetLoader for ModelSidecarLoader {
+    type Asset = ModelSidecar;
     type Settings = ();
     type Error = io::Error;
     async fn load(
@@ -119,7 +120,13 @@ impl AssetLoader for ClothMetaLoader {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
         let meta: serde_json::Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        Ok(ClothModelMeta {
+        let materials = meta.get("materialSlots").and_then(|value| value.as_object())
+            .into_iter().flatten().filter_map(|(slot, value)| {
+                let path = value.as_str()?;
+                dojo_schema::surface::project_file(path, ".dmat.json").then(|| (slot.clone(), path.to_owned()))
+            }).collect();
+        Ok(ModelSidecar {
+            materials,
             cloth: meta
                 .get("clothAsset")
                 .and_then(|v| v.as_str())
@@ -203,7 +210,7 @@ impl ClothPreviewOverrides {
 
 #[derive(Component)]
 pub(crate) struct ClothModelSource {
-    meta: Handle<ClothModelMeta>,
+    meta: Handle<ModelSidecar>,
     owner: Option<String>,
     pie: bool,
     revision: u64,
@@ -215,7 +222,7 @@ pub(crate) fn find_pie_physics_asset<'a>(
     root: Entity,
     models: &Query<&ClothModelSource>,
     children_q: &Query<&Children>,
-    metas: &Assets<ClothModelMeta>,
+    metas: &Assets<ModelSidecar>,
     cloths: &Assets<ClothAsset>,
     physics: &'a Assets<PhysicsBodyAsset>,
 ) -> Option<&'a PhysicsAsset> {
@@ -323,6 +330,7 @@ pub(crate) struct ClothQueries<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     worlds: Query<'w, 's, &'static DojoWorldRoot>,
     names: Query<'w, 's, &'static Name>,
+    slots: Query<'w, 's, &'static bevy::gltf::GltfMaterialName>,
     globals: Query<'w, 's, &'static GlobalTransform>,
     visibility: Query<'w, 's, &'static InheritedVisibility>,
     originals: Query<
@@ -337,7 +345,7 @@ pub(crate) struct ClothQueries<'w, 's> {
             Option<&'static MeshMaterial3d<LfpStyleMaterial>>,
             Option<&'static MeshMaterial3d<StandardMaterial>>,
         ),
-        Without<ClothInstance>,
+        (Without<ClothInstance>, Without<dojo_render::mesh_overlay::OverlayDraw>),
     >,
     instances: Query<'w, 's, (Entity, &'static GlobalTransform, &'static mut ClothInstance)>,
     bodies: Query<'w, 's, (Entity, &'static BodyPreview)>,
@@ -391,7 +399,7 @@ fn capsule(
 pub(crate) fn prepare_cloth(
     mut commands: Commands,
     server: Res<AssetServer>,
-    metas: Res<Assets<ClothModelMeta>>,
+    metas: Res<Assets<ModelSidecar>>,
     cloths: Res<Assets<ClothAsset>>,
     physics: Res<Assets<PhysicsBodyAsset>>,
     inverse_binds: Res<Assets<SkinnedMeshInverseBindposes>>,
@@ -693,6 +701,9 @@ pub(crate) fn prepare_cloth(
             }
             if let Some(mat) = standard {
                 output.insert(mat.clone());
+            }
+            if let Ok(slot) = q.slots.get(entity) {
+                output.insert(bevy::gltf::GltfMaterialName(slot.0.clone()));
             }
             let output = output.id();
             if let Ok(parent) = q.parents.get(entity) {

@@ -100,6 +100,8 @@ function resolveCategoryTitle(type: string): string {
   if (isVfxSpawnType(type)) return 'VFX Spawn';
   if (isVfxTrailType(type)) return 'VFX Trail';
   switch (type) {
+    case 'HitDetection':
+      return 'Hit Detection';
     case 'HitboxWindow':
       return 'Hitbox Volume';
     case 'PlaySound':
@@ -365,6 +367,15 @@ export function AnimNotifyPayloadInspector({
         </PropertyRow>,
       );
     }
+  } else if (kind === 'notify' && notifyType === 'HitDetection') {
+    handledKeys.add('profileIndex');
+    primaryRows.push(
+      <PropertyRow key="profileIndex" label="Profile Index" fieldPath={`${fieldPrefix}.profileIndex`}
+        description="Zero-based index in the ability row’s HitDetection Profiles and Combo Damage Rates.">
+        <SpinBox value={asNumber(payload.profileIndex, 0)} min={0} step={1} precision={0}
+          onChange={(v) => patchPayload({ profileIndex: Math.round(v) })} />
+      </PropertyRow>,
+    );
   } else if (notifyType === 'HitboxWindow') {
     const hitboxSocket = asString(payload.socket ?? payload.bone);
     const hitboxRadius = asNumber(payload.radius, 0.22);

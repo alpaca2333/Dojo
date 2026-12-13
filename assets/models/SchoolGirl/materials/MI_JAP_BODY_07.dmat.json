@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "shader": "models/SchoolGirl/materials/MI_JAP_BODY_07.wesl",
+  "textures": [
+    {
+      "path": "textures/MI_JAP_BODY_07_BaseColor_127f91a849ba4691.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    },
+    {
+      "path": "textures/T_JAP_BODY_NORMAL_e3dd2efe1c6be05c.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    }
+  ],
+  "material": {
+    "name": "MI_JAP_BODY_07",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicFactor": 0,
+      "roughnessFactor": 0.600000024
+    },
+    "normalTexture": {
+      "index": 1
+    }
+  }
+}

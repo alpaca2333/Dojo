@@ -116,7 +116,7 @@ DojoEngine (shared WebGLRenderer + LFPStylePipeline)
 
 ### 选定方案
 1. **Shell 级 Keep-Alive 页签宿主机（`src/App.tsx`）**：
-   - `Playground` 与所有已打开的资产编辑器页签保持挂载（非激活页签通过 `.dojo-tab-pane.hidden` 隐藏，仅在用户关闭页签时卸载）；
+   - `Playground` 与所有已打开的资产编辑器页签保持挂载（非激活页签通过 `.dojo-tab-pane.hidden` 隐藏，仅在用户关闭页签时卸载）；切页时宿主同步释放旧页签内的焦点，并将非激活面板设为 `inert`，防止隐藏的代码编辑器或表单继续接收键盘输入，不影响内存草稿和撤销历史；
    - `App` 只订阅状态栏需要的 PIE 会话 ID，不转发完整引擎快照。`KeepAliveAssetEditorTab` 仅为激活页签订阅快照，非激活页签保留最后一份快照；编辑器可注册 `snapshotEqual`，让根组件只响应自己读取的字段，播放进度等高频数据显示由叶子订阅。
    - 通过 `TabActivityContext`（`useTabActivity()`）向子树广播激活态：`ViewportPanel` 据此自动完成单 WebGL `<canvas>` 的挂载/卸载切换；`DojoDockWorkspace` 据此避免隐藏期 0×0 布局覆盖 `localStorage`，并在重新可见时触发一次 `api.layout()` 同步窗口尺寸。
 2. **预览场景归属权与相机记忆（`DojoEngine` + `AssetPreviewScene`）**：

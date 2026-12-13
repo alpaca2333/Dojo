@@ -81,6 +81,21 @@ export const PlayerBalanceConfigSchema = defineDataSchema({
   },
 });
 
+export const CameraShakeSchema = defineDataSchema({
+  id: 'Game.CameraShake',
+  label: 'Camera Shake',
+  category: 'Gameplay',
+  description: 'Decaying camera shake presets, played by row name.',
+  usage: 'table',
+  fields: {
+    durationSec: prop.number(0.18, { label: 'Duration', unit: 's', min: 0.01, max: 5, step: 0.01 }),
+    frequencyHz: prop.number(14, { label: 'Frequency', unit: 'Hz', min: 1, max: 30, step: 1 }),
+    horizontalM: prop.number(0.09, { label: 'Horizontal', unit: 'm', min: 0, max: 0.5, step: 0.005 }),
+    verticalM: prop.number(0.06, { label: 'Vertical', unit: 'm', min: 0, max: 0.5, step: 0.005 }),
+    rollDeg: prop.number(0.65, { label: 'Roll', unit: '°', min: 0, max: 10, step: 0.05 }),
+  },
+});
+
 export const AbilityConfigSchema = defineDataSchema({
   id: 'Game.AbilityConfig',
   label: 'Ability Config',
@@ -118,6 +133,13 @@ export const AbilityConfigSchema = defineDataSchema({
       ),
       { label: 'HitBoxes', default: [] },
     ),
+    impactProfiles: prop.array(prop.struct({
+      shapes: prop.array(prop.struct({
+        shape: prop.enum('box', ['box', 'sphere'] as const, { label: 'Shape' }),
+        offset: prop.vec3([0, 0.9, 0.6], { label: 'Local Offset (m)' }),
+        extent: prop.vec3([0.5, 0.5, 0.8], { label: 'Box Half Extents / Sphere Radius (X), m' }),
+      }, { label: 'Shape' }), { label: 'Shapes', default: [] }),
+    }, { label: 'Impact Profile' }), { label: 'HitDetection Profiles', default: [] }),
     baseDamage: prop.number(15, { label: 'Base Damage', min: 0, max: 9999, step: 1 }),
     damageRates: prop.array(prop.number(1.0, { label: 'Rate', min: 0, max: 20, step: 0.1 }), {
       label: 'Combo Damage Rates',
@@ -125,6 +147,7 @@ export const AbilityConfigSchema = defineDataSchema({
     }),
     damageType: prop.string('physical', { label: 'Damage Type' }),
     hitstopDuration: prop.number(0.05, { label: 'Hitstop (s)', min: 0, max: 1, step: 0.01, unit: 's' }),
+    hitCameraShake: prop.string('', { label: 'Hit Camera Shake Row', description: 'Row name in CameraShakes; empty disables shake.' }),
     vfx: prop.struct(
       {
         primaryFx: prop.asset('vfx', { label: 'Primary VFX', default: '' }),

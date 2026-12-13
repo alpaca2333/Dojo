@@ -65,7 +65,7 @@ impl LfpEnvironmentLighting {
     }
 }
 
-#[derive(Clone, Copy, Debug, ShaderType)]
+#[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub struct LfpStyleUniform {
     pub enabled: f32,
     pub custom_data0: f32,
@@ -117,20 +117,63 @@ impl From<&LfpStyleSettingsDoc> for LfpStyleUniform {
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
+#[bind_group_data(FragmentKey)]
 pub struct LfpStyleExtension {
+    pub shader: Option<Handle<Shader>>,
+    pub vertex_shader: Option<Handle<Shader>>,
     #[uniform(100)]
     pub uniform: LfpStyleUniform,
+    #[uniform(101)]
+    pub parameters: crate::mesh_overlay::MaterialUniform,
+    #[texture(102)]
+    #[sampler(103)]
+    pub mask: Option<Handle<Image>>,
 }
 
 impl Default for LfpStyleExtension {
     fn default() -> Self {
         Self {
             uniform: LfpStyleUniform::from(&LfpStyleSettingsDoc::default()),
+            shader: None,
+            vertex_shader: None,
+            parameters: default(),
+            mask: None,
         }
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct FragmentKey {
+    shader: Option<Handle<Shader>>,
+    vertex_shader: Option<Handle<Shader>>,
+    standard_pbr: bool,
+}
+
+impl From<&LfpStyleExtension> for FragmentKey {
+    fn from(extension: &LfpStyleExtension) -> Self {
+        Self {
+            shader: extension.shader.clone(),
+            vertex_shader: extension.vertex_shader.clone(),
+            // Use the effective mode, including the render-feature override.
+            standard_pbr: extension.uniform.enabled < 0.5,
+        }
+    }
+}
 impl MaterialExtension for LfpStyleExtension {
+    fn specialize(_: &bevy::pbr::MaterialExtensionPipeline, descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor, _: &bevy::mesh::MeshVertexBufferLayoutRef, key: bevy::pbr::MaterialExtensionKey<Self>) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        if let Some(fragment) = &mut descriptor.fragment {
+            // Keep Bevy's original depth, shadow and prepass programs.
+            if fragment.shader.path().is_some_and(|p| p.path().ends_with("lfp_style.wesl")) {
+                let data = key.bind_group_data;
+                if let Some(shader) = data.shader { fragment.shader = shader; }
+                if let Some(shader) = data.vertex_shader { descriptor.vertex.shader = shader; }
+                if data.standard_pbr {
+                    fragment.shader_defs.push("DOJO_STANDARD_PBR".into());
+                }
+            }
+        }
+        Ok(())
+    }
     fn fragment_shader() -> ShaderRef {
         "embedded://dojo_render/shaders/lfp_style.wesl".into()
     }
@@ -188,6 +231,7 @@ impl Plugin for LfpStylePlugin {
         );
         app.init_resource::<LfpStyleGlobalSettings>()
             .add_plugins(MaterialPlugin::<LfpStyleMaterial>::default())
+            .init_asset_loader::<crate::material_reader::MaterialLoader>()
             .add_systems(
                 Update,
                 (sync_lfp_style_uniforms, upgrade_standard_materials_to_lfp),
@@ -199,6 +243,7 @@ fn sync_lfp_style_uniforms(
     mut global: ResMut<LfpStyleGlobalSettings>,
     mut mats: ResMut<Assets<LfpStyleMaterial>>,
     features: Res<crate::render_features::RenderFeatureSettings>,
+    mut events: MessageReader<AssetEvent<LfpStyleMaterial>>,
 ) {
     if global.render_features.stylized != features.0.stylized
         || global.render_features.environment_lighting != features.0.environment_lighting {
@@ -206,8 +251,18 @@ fn sync_lfp_style_uniforms(
         global.dirty = true;
     }
     if !global.dirty {
+        let mut uniform = None;
+        for event in events.read() {
+            if let AssetEvent::LoadedWithDependencies { id } = event {
+                let value = *uniform.get_or_insert_with(|| global.build_uniform());
+                if mats.get(*id).is_some_and(|mat| mat.extension.uniform != value) {
+                    if let Some(mut mat) = mats.get_mut(*id) { mat.extension.uniform = value; }
+                }
+            }
+        }
         return;
     }
+    events.clear();
     global.dirty = false;
     let uniform = global.build_uniform();
     for (_, mat) in mats.iter_mut() {
@@ -215,8 +270,9 @@ fn sync_lfp_style_uniforms(
     }
 }
 
-fn upgrade_standard_materials_to_lfp(
+pub fn upgrade_standard_materials_to_lfp(
     mut commands: Commands,
+    server: Res<AssetServer>,
     global: Res<LfpStyleGlobalSettings>,
     std_mats: Res<Assets<StandardMaterial>>,
     mut lfp_mats: ResMut<Assets<LfpStyleMaterial>>,
@@ -226,7 +282,7 @@ fn upgrade_standard_materials_to_lfp(
         (
             Entity,
             &MeshMaterial3d<StandardMaterial>,
-            Option<&Name>,
+            Option<&bevy::gltf::GltfMaterialExtras>,
             Option<&bevy::render::mesh::skinning::SkinnedMesh>,
         ),
         (
@@ -236,8 +292,14 @@ fn upgrade_standard_materials_to_lfp(
     >,
 ) {
     for event in material_events.read() {
-        if let AssetEvent::Removed { id } | AssetEvent::Modified { id } = event {
-            upgraded.remove(id);
+        match event {
+            AssetEvent::Removed { id } => { upgraded.remove(id); }
+            AssetEvent::Modified { id } => {
+                if let (Some(handle), Some(source)) = (upgraded.get(id), std_mats.get(*id)) {
+                    if let Some(mut target) = lfp_mats.get_mut(handle) { target.base = source.clone(); }
+                }
+            }
+            _ => {}
         }
     }
     if query.is_empty() {
@@ -246,9 +308,12 @@ fn upgrade_standard_materials_to_lfp(
     let uniform = global.build_uniform();
     let mut upgraded_count = 0usize;
     let mut skinned_count = 0usize;
-    for (entity, handle, _name, skinned) in &query {
+    for (entity, handle, extras, skinned) in &query {
         if let Some(std_mat) = std_mats.get(&handle.0) {
-            if std_mat.unlit {
+            let shader_path = extras.and_then(|extras| serde_json::from_str::<serde_json::Value>(&extras.value).ok())
+                .and_then(|doc| doc["dojoFragmentShader"].as_str().filter(|s| dojo_schema::surface::project_file(s, ".wesl")).map(str::to_owned));
+            if std_mat.unlit && shader_path.is_none() {
+                commands.entity(entity).insert(KeepStandardMaterial);
                 continue;
             }
             // Scene instances share the source material. Preserve that sharing after upgrading
@@ -258,10 +323,15 @@ fn upgrade_standard_materials_to_lfp(
                 .or_insert_with(|| {
                     lfp_mats.add(ExtendedMaterial {
                         base: std_mat.clone(),
-                        extension: LfpStyleExtension { uniform },
+                        extension: LfpStyleExtension { uniform, shader: shader_path.as_ref().map(|s| server.load(s.clone())), ..default() },
                     })
                 })
                 .clone();
+            let current_shader = lfp_mats.get(&lfp_handle).and_then(|m| m.extension.shader.as_ref())
+                .and_then(|h| h.path()).map(|p| p.path());
+            if current_shader != shader_path.as_deref().map(std::path::Path::new) {
+                if let Some(mut material) = lfp_mats.get_mut(&lfp_handle) { material.extension.shader = shader_path.map(|s| server.load(s)); }
+            }
             commands
                 .entity(entity)
                 .remove::<MeshMaterial3d<StandardMaterial>>()

@@ -316,14 +316,20 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     fs.readFileSync(path.join(ASSETS_DIR, 'data/SchoolGirlAbilities.dtable.json'), 'utf8'),
   );
 
+  const shakesTable = JSON.parse(fs.readFileSync(path.join(ASSETS_DIR, 'data/CameraShakes.dtable.json'), 'utf8'));
   const sentCommands = [];
+  const shakeCommands = () => sentCommands.filter(c => c.type === 'PlayPieCameraShake');
+  const impactQueries = [];
   const makeHost = () => {
     const host = new BrowserPieScripts(schoolGirlEntities, () => {}, {
       runId: 99,
       sendCommand: (cmd) => sentCommands.push(cmd),
       queryPhysics: (req) => {
         if (req.op === 'overlap') {
-          const dummy = host.byId.get('dummy_1');
+          const dummy = host.byId.get('schoolgirl_npc_a');
+          if (req.filter?.excludeTags?.includes('ground') && !(req.shape.kind === 'sphere' && req.shape.radius > 1)) {
+            impactQueries.push(req); // Skip the larger QiBurst splash, not part of the melee profiles.
+          }
           const exclude = new Set(req.filter?.excludeEntityIds ?? []);
           if (dummy && dummy.enabled && !exclude.has(dummy.id)) {
             return {
@@ -341,14 +347,21 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
       },
     });
     host.dataStore.setTable('data/SchoolGirlAbilities.dtable.json', abilitiesTable);
+    host.dataStore.setTable('data/CameraShakes.dtable.json', shakesTable);
     return host;
   };
 
   const host = makeHost();
   await host.start();
   const playerRec = host.byId.get('player_spawn');
-  const dummyRec = host.byId.get('dummy_1');
-  assert.ok(playerRec && dummyRec, 'SchoolGirl_Locomotion must contain player_spawn and dummy_1');
+  const dummyRec = host.byId.get('schoolgirl_npc_a');
+  assert.ok(playerRec && dummyRec, 'SchoolGirl_Locomotion must contain player and SchoolGirl NPC');
+  for (const suffix of ['a', 'b', 'c']) {
+    const npc = host.byId.get(`schoolgirl_npc_${suffix}`);
+    assert.ok(npc?.tags.includes('enemy') && npc.components.some((c) => c.type === 'collider'));
+    assert.equal(queryHealth(host.runner.wrapEntity(npc)).current, 120);
+    assert.ok(sentCommands.some((c) => c.type === 'SetPieHealthBar' && c.entityId === npc.id && c.fraction === 1));
+  }
   const playerApi = host.runner.wrapEntity(playerRec);
   const dummyApi = host.runner.wrapEntity(dummyRec);
 
@@ -357,16 +370,27 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
 
   let t = 0;
   let activeAction = null;
+  let cancelledComboTime = 0;
   let sampleWindows = () => ({});
+  let impactPoints = [];
   const tick = (dt = 1 / 60, dynPos = null, playbackDt = dt) => {
     t += dt;
+    if (activeAction) activeAction.hitDetections = [];
     if (activeAction?.active) {
-      activeAction.time += playbackDt;
+      const prev = activeAction.time;
+      activeAction.time = Math.min(prev + playbackDt, activeAction.duration);
+      activeAction.hitDetections = impactPoints.filter((p) => prev < p.time && p.time <= activeAction.time)
+        .map((p) => p.profileIndex);
       if (activeAction.time >= activeAction.duration) {
         activeAction.active = false;
         activeAction.finished = true;
       }
       activeAction.windows = activeAction.active ? sampleWindows(activeAction.time) : {};
+    } else if (activeAction?.moveCancelComboOpen) {
+      cancelledComboTime += playbackDt;
+      const windows = sampleWindows(cancelledComboTime);
+      activeAction.moveCancelComboOpen = cancelledComboTime < activeAction.duration &&
+        windows.allowNextAttackStage === true && !windows.disableAttack;
     }
     const dynamicEntities = dynPos
       ? [{
@@ -385,10 +409,11 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
       keysPressedMask: 0,
       player: {
         entityId: 'player_spawn',
-        transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        transform: { position: [-1, 0, 2], rotation: [0, 90, 0], scale: [1, 1, 1] },
       },
       triggers: [],
-      aimWorldPos: [dummyRec.position[0], 0, dummyRec.position[2]],
+      // Aim is deliberately NOT aligned with the actual +X facing.
+      aimWorldPos: [dummyRec.position[0], 0, dummyRec.position[2] + 1],
       cameraYaw: Math.PI,
       actionState: activeAction ? { ...activeAction } : null,
       dynamicEntities,
@@ -400,6 +425,18 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     if (last) {
       activeAction = { actionId: last.actionId, time: 0, duration: dur, active: true, finished: false };
       const { doc } = readDanim(last.clipPath);
+      impactPoints = doc.notifies.filter((n) => n.type === 'HitDetection').flatMap((n) => {
+        if (!last.segments?.length) return [{ time: n.time, ...n.payload }];
+        let elapsed = 0;
+        for (const seg of last.segments) {
+          const end = Math.min(seg.endTime, doc.duration);
+          if (n.time >= seg.startTime && n.time <= end) {
+            return [{ time: elapsed + (n.time - seg.startTime) / seg.playRate, ...n.payload }];
+          }
+          elapsed += (end - seg.startTime) / seg.playRate;
+        }
+        return [];
+      });
       // Fake the kernel step's windows from the authored source-clip intervals (not TS ability timings).
       sampleWindows = (time) => {
         let clipTime = time;
@@ -426,6 +463,15 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     }
   };
 
+  const cancelIntoMovement = () => {
+    assert.equal(activeAction.windows.allowMoveCancel, true);
+    cancelledComboTime = activeAction.time;
+    Object.assign(activeAction, {
+      moveCancelled: true, active: false, finished: true, windows: {},
+      moveCancelComboOpen: activeAction.windows.allowNextAttackStage === true && !activeAction.windows.disableAttack,
+    });
+  };
+
   // Space -> Dash must disable default Space jump and play Dash
   assert.ok(
     sentCommands.some((c) => c.type === 'SetPieSpaceJumpEnabled' && c.enabled === false),
@@ -440,7 +486,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   // Advancing world time alone (e.g. hitstop) must not close an animation window.
   for (let i = 0; i < 30; i++) tick(1 / 60, null, 0);
   assert.equal(queryHealth(playerApi).isInvulnerable, true, 'Dash iframe must follow clip time');
-  tick(0.15);
+  while (activeAction.active && sampleWindows(activeAction.time).unselectable) tick();
   assert.equal(queryHealth(playerApi).isInvulnerable, false, 'Dash iframe ends at the authored clip boundary');
   for (let i = 0; i < 60; i++) tick(1 / 60);
 
@@ -455,7 +501,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     'QiBurstAttack must attach HandFX to hand_l and hand_r',
   );
 
-  // MouseLeft -> Full 4-stage Attack combo (Attack_01 -> Attack_02 -> Attack_03 -> Attack_04_03 -> Attack_01)
+  // MouseLeft -> Full 4-stage Attack combo, including a short movement at the end of stage 2.
   const hpBeforeAttack = queryHealth(dummyApi).current;
   const attackClips = [];
   for (let stage = 0; stage < 4; stage++) {
@@ -468,7 +514,13 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     const lastPlay = plays[plays.length - 1];
     attackClips.push(lastPlay.clipPath);
     trackLatestAction(stage === 2 ? 1.889 : stage === 3 ? 2.183 : 1.0);
+    const hpBeforeStage = queryHealth(dummyApi).current;
+    const queriesBefore = impactQueries.length;
+    const shakesBefore = shakeCommands().length;
     if (stage === 0) {
+      for (let i = 0; i < 10; i++) tick(1 / 60, null, 0);
+      assert.equal(queryHealth(dummyApi).current, hpBeforeStage, 'Frozen playback must not fire a notify');
+      assert.equal(shakeCommands().length, shakesBefore);
       // Early LMB is buffered; it cannot start the next clip until both gates pass.
       for (let i = 0; i < 16; i++) tick();
       host.setKey('MouseLeft', true);
@@ -478,9 +530,21 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
       for (let i = 0; i < 4; i++) tick();
       assert.equal(activated.filter((n) => n === 'EmptyHand_Attack').length, 2);
     } else {
-      const waitFrames = stage === 2 ? 32 : 28;
+      const waitFrames = stage === 2 ? 32 : stage === 1 ? 30 : 28;
       for (let i = 0; i < waitFrames; i++) tick();
+      if (stage === 1) {
+        cancelIntoMovement();
+        for (let i = 0; i < 6; i++) tick();
+        assert.equal(activeAction.moveCancelComboOpen, true, 'Attack 2 must still be chainable after a short move');
+      }
     }
+    assert.ok(queryHealth(dummyApi).current < hpBeforeStage, `Stage ${stage + 1} must damage the NPC`);
+    const hits = impactPoints.filter(p => p.time <= activeAction.time).length;
+    assert.deepEqual(shakeCommands().slice(shakesBefore), Array.from({ length: hits }, () => ({
+      type: 'PlayPieCameraShake', runId: 99, preset: shakesTable.rows.AttackHit,
+    })), `Stage ${stage + 1}: one AttackHit preset per impact, not per shape`);
+    assert.equal(impactQueries.length - queriesBefore, 2 + Number(stage === 3) - Number(stage === 2),
+      'One overlap per configured shape, only on the notify frame');
   }
   assert.deepEqual(
     attackClips,
@@ -494,7 +558,13 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   );
   assert.equal(activated.filter((n) => n === 'EmptyHand_Attack').length, 4);
   const hpAfterAttack = queryHealth(dummyApi).current;
-  assert.ok(hpAfterAttack < hpBeforeAttack, 'Attack + QiBurst must damage dummy_1');
+  assert.equal(hpBeforeAttack - hpAfterAttack, 92, 'Each profile damages its target once, even if two shapes hit');
+  assert.ok(sentCommands.some((c) => c.type === 'SetPieHealthBar' && c.entityId === dummyRec.id && c.fraction === hpAfterAttack / 120),
+    'Damage must publish the NPC’s new bar fill');
+  assert.deepEqual(impactQueries.slice(0, 2).map((q) => q.shape.kind), ['box', 'sphere']);
+  assert.ok(Math.abs(impactQueries[0].position.x - (-1 + 0.7)) < 1e-6);
+  assert.ok(Math.abs(impactQueries[0].position.z - 2) < 1e-6);
+  assert.ok(Math.abs(impactQueries[0].rotation.y - Math.SQRT1_2) < 1e-6);
   assert.ok(
     sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_QiBurst_Explode.dvfx.json'),
     'Attack hit with QiBurst active must spawn VFX_QiBurst_Explode',
@@ -520,9 +590,9 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     'SchoolGirl_Attack_03.danim must carry SpawnVFX notify for VFX_SchoolGirl_EmptyHand_03',
   );
   assert.ok(
-    atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_04.dvfx.json') &&
+    atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_03.dvfx.json') &&
       atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_01.dvfx.json'),
-    'SchoolGirl_Attack_04_03.danim must carry SpawnVFX notifies for EmptyHand_04 and EmptyHand_01',
+    'SchoolGirl_Attack_04_03.danim must carry SpawnVFX notifies for EmptyHand_03 and EmptyHand_01',
   );
   const defendDanim = readDanim('animations/SchoolGirl/SchoolGirl_DefendKick.danim');
   assert.ok(
@@ -559,6 +629,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     'SchoolGirl_Skill_DragonKick.danim must carry TrailVFX notifyState attached to foot_l with -90 Y rotation',
   );
   const hpBeforeKick = queryHealth(dummyApi).current;
+  const shakesBeforeKick = shakeCommands().length;
   host.setKey('KeyQ', true);
   tick(1 / 60);
   host.setKey('KeyQ', false);
@@ -572,9 +643,12 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     'DragonKick must trigger 5.0m CustomMove',
   );
   assert.ok(queryHealth(dummyApi).current < hpBeforeKick, 'DragonKick must deal fire damage');
+  assert.deepEqual(shakeCommands().slice(shakesBeforeKick), [{
+    type: 'PlayPieCameraShake', runId: 99, preset: shakesTable.rows.DragonKickHit,
+  }], 'Dragon Kick sweep must not shake again for a previously hit target');
   assert.equal(activeAction.windows.allowMoveCancel, true, 'DragonKick recovery must allow locomotion before clip end');
   // Deliver the kernel move-cancel status while the outgoing visual pose is still blending.
-  Object.assign(activeAction, { moveCancelled: true, active: false, finished: true, windows: {} });
+  cancelIntoMovement();
   tick();
 
   // MouseRight -> Defend (blocks incoming enemy attack during Defending window & spawns Defend_Spark)
@@ -627,6 +701,96 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     sentCommands.some((c) => c.type === 'DestroyPieDynamicEntity'),
     'BlackHole must destroy its dynamic sphere after detonation',
   );
+
+  // The move-cancel handoff expires with the original combo window, not the 2s stage timer.
+  const pressAttack = () => {
+    host.setKey('MouseLeft', true);
+    tick();
+    host.setKey('MouseLeft', false);
+    return sentCommands.findLast((c) => c.type === 'PlayPiePlayerAction').clipPath;
+  };
+  assert.equal(pressAttack(), attackClips[0]);
+  trackLatestAction();
+  for (let i = 0; i < 36; i++) tick();
+  cancelIntoMovement();
+  for (let i = 0; i < 16; i++) tick();
+  assert.equal(activeAction.moveCancelComboOpen, false);
+  assert.equal(pressAttack(), attackClips[0], 'Attack after the original window must start at stage 1');
+
+  trackLatestAction();
+  for (let i = 0; i < 36; i++) tick();
+  cancelIntoMovement();
+  assert.equal(pressAttack(), attackClips[1], 'Attack on the move-cancel frame must still chain');
+
+  const tap = (key) => {
+    host.setKey(key, true);
+    tick();
+    host.setKey(key, false);
+  };
+  trackLatestAction();
+  sampleWindows = () => ({ disableSkills: true, forbidInterrupt: true });
+  let activationCount = activated.length;
+  tap('KeyQ');
+  for (let i = 0; i < 13; i++) tick();
+  sampleWindows = () => ({ allowNextAttackStage: true });
+  tick();
+  assert.equal(activated.length, activationCount, 'Expired skill input must not play when the window opens');
+
+  sampleWindows = () => ({ disableSkills: true, forbidInterrupt: true });
+  tap('KeyQ');
+  tap('KeyQ');
+  tap('KeyE');
+  tap('MouseLeft');
+  assert.equal(activated.length, activationCount, 'Closed windows must defer skills and attack');
+  sampleWindows = () => ({ allowNextAttackStage: true });
+  tick();
+  assert.deepEqual(activated.slice(activationCount), ['EmptyHand_DragonKick'], 'The highest-priority pending skill wins');
+  for (let i = 0; i < 14; i++) tick();
+  assert.equal(activated.length, activationCount + 1, 'A successful skill consumes its input and clears other pending commands');
+
+  trackLatestAction(0.1);
+  for (let i = 0; i < 8; i++) tick();
+  assert.equal(pressAttack(), attackClips[0]);
+  trackLatestAction(0.1);
+  sampleWindows = () => ({});
+  activationCount = activated.length;
+  tap('MouseLeft');
+  for (let i = 0; i < 8; i++) tick();
+  assert.equal(activated.length, activationCount, 'A buffered follow-up cannot restart an expired combo');
+
+  tap('KeyE');
+  assert.equal(activated.at(-1), 'EmptyHand_QiBurstAttack');
+  const qiBurstCooldown = abilitiesTable.rows.EmptyHand_QiBurstAttack.cooldownSec;
+  tick(qiBurstCooldown - 0.1);
+  activationCount = activated.length;
+  tap('KeyE');
+  for (let i = 0; i < 7; i++) tick();
+  assert.equal(activated.length, activationCount, 'Pressing on cooldown must not auto-cast when the cooldown ends');
+
+  assert.equal(pressAttack(), attackClips[0]);
+  trackLatestAction();
+  activationCount = activated.length;
+  const queriesBeforeCancel = impactQueries.length;
+  sampleWindows = () => ({ forbidInterrupt: true, unselectable: true, disableMove: true, disableSkills: true, disableAttack: true });
+  tap('MouseLeft');
+  assert.equal(activated.length, activationCount, 'Follow-up attack still waits for its window');
+  tap('Space');
+  assert.deepEqual(activated.slice(activationCount), ['EmptyHand_Dash'], 'Dash immediately interrupts locked attack startup');
+  // Simulate a remaining sample from the outgoing attack crossing its hit frame after Dash has started.
+  for (let i = 0; i < 15; i++) tick();
+  assert.equal(impactQueries.length, queriesBeforeCancel, 'The outgoing attack must not hit after being interrupted');
+  trackLatestAction(0.5778);
+  for (let i = 0; i < 40; i++) tick();
+  assert.equal(activated.length, activationCount + 1, 'Dash clears the buffered follow-up attack');
+  // A full attack notify with no overlapping targets must not play a shake.
+  dummyRec.enabled = false;
+  const shakesBeforeMiss = shakeCommands().length;
+  const queriesBeforeMiss = impactQueries.length;
+  pressAttack();
+  trackLatestAction(1);
+  for (let i = 0; i < 40; i++) tick();
+  assert.ok(impactQueries.length > queriesBeforeMiss, 'Miss test must reach the impact query');
+  assert.equal(shakeCommands().length, shakesBeforeMiss);
   host.dispose();
   console.log('PASS: SchoolGirl EmptyHand 6 abilities (Attack/Defend/Dash/DragonKick/QiBurst/BlackHole) verified.');
 }

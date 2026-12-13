@@ -33,6 +33,7 @@ export interface DojoModelMeta {
   ik: ModelIKConfig;
   sockets: ModelSocketDef[];
   lfpStyleOverride?: Partial<LFPStyleSettings>;
+  materialSlots?: Record<string, string>;
   clothAsset?: string;
 }
 
@@ -114,6 +115,7 @@ export function normalizeModelMeta(
 ): DojoModelMeta {
   const defaults = createDefaultModelMeta(fallbackName, skeleton);
   return {
+    ...raw, // Editing a slot must not drop unrelated sidecar fields.
     version: raw.version ?? 1,
     name: raw.name ?? defaults.name,
     rootBone: raw.rootBone ?? defaults.rootBone,
@@ -136,6 +138,7 @@ export function normalizeModelMeta(
     },
     sockets: Array.isArray(raw.sockets) ? raw.sockets : defaults.sockets,
     lfpStyleOverride: raw.lfpStyleOverride,
+    materialSlots: raw.materialSlots,
     clothAsset: raw.clothAsset,
   };
 }

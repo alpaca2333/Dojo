@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
+import { MeshComponentMaterials } from './MeshComponentMaterials';
 import type { AssetCatalog, AssetEntry } from '../../../engine/assets/DojoAssetManager';
 import type { SceneCommand } from '../../../engine/commands/CommandBus';
 import { getComponentDef } from '../../../engine/scene/ComponentRegistry';
@@ -30,6 +31,7 @@ interface WorldComponentDetailsProps {
 }
 
 const EMPTY_PROPS = {};
+const NO_OVERRIDES = new Set<string>();
 
 export function WorldComponentDetails({
   item, entityId, localComponent, prefabEntry, isPlaying, catalog, catalogByPath,
@@ -44,6 +46,12 @@ export function WorldComponentDetails({
   const scriptEntry = isScript && scriptPath ? catalogByPath.get(scriptPath) : undefined;
   const schema = isScript ? record?.definition?.props : getComponentDef(component.type)?.props;
   const props = component.props ?? EMPTY_PROPS;
+  const isMesh = component.type === 'modelMesh';
+  const visibleSchema = useMemo(() => {
+    if (!isMesh || !schema) return schema;
+    const { materialOverrides, overlayExcludedSlots, ...visible } = schema;
+    return visible;
+  }, [schema, isMesh]);
 
   useEffect(() => {
     if (isScript && scriptPath && !record) void scriptRegistry.load(scriptPath, false);
@@ -132,9 +140,9 @@ export function WorldComponentDetails({
         </PropertyRow>
       )}
       {record?.error && <div className="dojo-field-error">Load error: {record.error}</div>}
-      {schema ? (
+      {visibleSchema ? (
         <SchemaPropertyRenderer
-          schema={schema}
+          schema={visibleSchema}
           values={props}
           catalog={catalog}
           catalogByPath={catalogByPath}
@@ -152,6 +160,9 @@ export function WorldComponentDetails({
       ) : Object.keys(props).length > 0 && (
         <pre className="dojo-world-component-properties">{JSON.stringify(props, null, 2)}</pre>
       )}
+      {isMesh && <MeshComponentMaterials values={props} catalog={catalog} byPath={catalogByPath} open={onOpenAsset}
+        readOnly={isPlaying || (inherited && !prefabTarget)} setProp={setProp} overrides={overriddenKeys ?? NO_OVERRIDES}
+        revert={propKey => { if (!isPlaying && prefabTarget) executeCommand({ type: 'prefab.revertComponentProp', ...prefabTarget, propKey }); }} />}
     </PropertyCategory>
   );
 }

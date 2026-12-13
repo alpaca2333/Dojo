@@ -61,7 +61,9 @@ export function SpinBox({
   const enterEdit = useCallback(() => {
     if (disabled) return;
     lastCommittedRef.current = value;
-    setDraft(Number.isFinite(value) ? value.toFixed(derivedPrecision) : '');
+    // Display precision must not change imported values on click followed by blur.
+    const display = Number.isFinite(value) ? value.toFixed(derivedPrecision) : '';
+    setDraft(display && Number(display) !== value ? String(value) : display);
     setEditing(true);
   }, [disabled, value, derivedPrecision]);
 

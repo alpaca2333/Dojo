@@ -140,6 +140,12 @@ Dojo 同时承载两种不可妥协的运行形态：
 
 启动失败不能只提示去 DevTools：iPad 上默认没有控制台。视口的常驻错误卡显示出错阶段、原始错误及可用的 JS 堆栈；Rust panic 和 Bevy 渲染器／着色器的 error 级日志直接回调给宿主，不依赖 ECS 首帧，也不拦截页面的 `console` 或修改 WebGPU 原型。一次启动最多保留前五条不同错误，避免后续逐帧错误覆盖根因。按钮一键复制整段日志；剪贴板权限受限时选中文本供手动复制。错误不会被正常帧遥测清除，重新尝试启动时重置。
 
+### 手机首帧分配与 WebGPU 设备丢失
+
+浏览器宿主在创建 winit 窗口前传入视口的 CSS 尺寸，不再先按 960×540 的逻辑尺寸分配渲染目标。主指针为 `coarse` 的触屏浏览器以最高 1.5 的设备像素比启动，渲染分辨率滑块在此基础上继续缩放。此策略降低高 DPR 手机的颜色、深度及后处理目标开销；不改变 CSS 尺寸、桌面 DPR 或原生播放器。
+
+`DeviceLost` 说明现有设备不可用了，不代表能够仅凭日志判断初始原因。终止诊断独立于普通错误的五条上限，只上报一次。首帧前使用启动页已有的重载按钮；进入编辑器后，视口提供带未保存改动提示的重载操作。不自动刷新，也不在同一页面启动第二个 Bevy 实例。
+
 ### 7.3 WASM 启动日志分类
 
 - **背景 / 问题**：屏幕启动提示消失后无法回看加载过程，WASM 挂载日志原先混在 Engine 分类，渲染器早期错误只在错误卡和 DevTools 中可见。
@@ -162,7 +168,7 @@ Dojo 同时承载两种不可妥协的运行形态：
 - **背景 / 问题**：Bevy/winit WebGPU 运行时在浏览器中是单页生命周期单例，绑定单一 `<canvas id="dojo-native-wgpu-canvas">` 与单个 `GPUDevice`。开发态后台重编 WASM 时：`wasm-pack` 直接覆写 `src/engine/wasm/pkg/` 且 `wasm-opt` 阶段耗时数十秒；同时 `dojo_web.js` 的变更会沿 `WasmRuntimeKernel.ts` 向上冒泡至 React Fast Refresh 边界（`ViewportPanel.tsx` / `App.tsx`），导致 Vite 在同一 JS Realm 内热重估桥接模块并在同一 `<canvas>` 上启动第二个 Bevy/WebGPU `GPUDevice`，引发 `[TextureView] is associated with [Device], and cannot be used with [Device]` 校验崩溃。
 - **选定方案**：
   1. **暂存构建与原子发布**：`npm run build:wasm` / `build:wasm:release` 通过 `tools/build_wasm.mjs` 先在 `.tmp/wasm-staging/` 完成 `wasm-pack` 与 `wasm-opt`，验证 JS 启动入口和 WASM 模块实际导出的 `dojo_wasm_start`。从同一批校验过的字节准备并复读校验整套同目录临时文件，再 `rename` 替换 `src/engine/wasm/pkg/`（`.wasm` 先于 `.js`）；避免在共享盘上截断重写生成的 JS 或在复制后续文件时留下半套产物。共享盘上的 `wasm-opt` 可能输出只有魔数和版本号的合法空模块，不能仅凭魔数或退出码验收。
-  2. **Vite HMR 全页刷新边界与无缓存**：`tools/vite/dojoWasmHmrPlugin.ts` 拦截 `src/engine/wasm/pkg/**` 与 `WasmRuntimeKernel.ts` 的 `handleHotUpdate`（返回 `[]` 阻断局部 HMR）；等待 `.js` 与 `.wasm` 均校验通过且防抖稳定后统一清理模块图缓存并发送单次 `full-reload`，同时对开发态 `src/engine/wasm/pkg/` 请求强制 `Cache-Control: no-store`（前端 `fetch` 在 `DEV` 下亦传 `cache: 'no-store'`）；`vite.config.ts` 忽略 `.tmp/` 与 `target/`。纯 React UI 组件以及资产/动作加载器、输入控制器等模块均不再触发整页重载。
+  2. **Vite HMR 全页刷新边界与版本缓存**：开发态以最终 JS 与 WASM 各自的 SHA-256 摘要按顺序拼接后再取 SHA-256，作为共用版本目录名。两份文件写完并复读校验后才原子替换 `dojo_web.version`；保留上一版，避免发布期间已读旧版本号的页面拿到混合产物。`tools/vite/dojoWasmHmrPlugin.ts` 阻断 `src/engine/wasm/pkg/**` 与 `WasmRuntimeKernel.ts` 的局部 HMR，只在版本号变化或宿主修改时触发整页刷新。页面启动只读一次不缓存的版本号，版本目录内的 JS 与 WASM 可长期缓存。大文件可能超出 HTTP 单项缓存上限，开发态另用 Cache Storage 按版本 URL 缓存 WASM，成功写入后清理旧条目，存储不可用则退回普通请求。首次 `npm run dev` 兼容旧产物，后续必须通过项目构建脚本发布；`vite.config.ts` 忽略 `.tmp/` 与 `target/`。纯 React UI 组件以及资产/动作加载器、输入控制器等模块均不再触发整页重载。
   3. **浏览器运行时双启兜底**：`WasmRuntimeKernel.ts` 将宿主/启动态登记到 `globalThis[Symbol.for('dojo.nativeWasmRuntimeState')]` 并增加 `import.meta.hot` `accept`/`dispose` 边界；任何上游依赖冒泡或异常二次挂载都会拒绝再次调用 `dojo_wasm_start`，改为触发单次整页刷新。
 - **取舍与原因**：优先在编译发布、Vite 服务与运行时三层彻底隔离，而非尝试在 Bevy/winit WASM 内部实现未受上游支持的进程内重启；UI 面板热更新体验不受影响。
 - **影响范围**：`tools/build_wasm.mjs`、`tools/vite/dojoWasmHmrPlugin.ts`、`vite.config.ts`、`package.json`、`src/engine/runtime/WasmRuntimeKernel.ts`。

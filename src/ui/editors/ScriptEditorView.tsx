@@ -354,8 +354,6 @@ export function ScriptEditorView({
         });
         if (isDataSchemaPath(path)) {
           await dataSchemaRegistry.loadModule(path, true);
-        } else {
-          await scriptRegistry.load(path, true);
         }
         void runDiagnostics(path, current);
         void refreshUsages(path);
@@ -833,6 +831,7 @@ export function ScriptEditorView({
   const renderCodePanel = useCallback(() => {
     return (
       <div
+        className="dojo-code-editor"
         style={{
           display: 'flex',
           flexDirection: 'column',

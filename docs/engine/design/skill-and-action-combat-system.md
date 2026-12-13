@@ -16,11 +16,11 @@
 
 - **角色状态机（`assets/scripts/combat/CharacterStateMachine.ts`）**：
   - 采用纯 TypeScript 轻量层次状态机（`IdleMove` / `Attack` / `Dash` / `Defend` / `Skill`），不照搬 UE LogicDriver 节点图与网络预测壳层（Dojo 当前聚焦单机/本地 PIE 与双端同步脚本内核）。
-  - 统一管理 0.5s 普攻输入缓冲（`attackBufferWindow`）、2.0s 连段过期清零计时（`clearAttackStageTime`）、以及状态打断门禁（如 `Attack` 后摇可被 `Dash` 取消，但 `ForbidInterrupt` 期间禁止打断）。
+  - 统一管理 0.5s 普攻输入缓冲（`attackBufferWindow`）、2.0s 连段过期清零计时（`clearAttackStageTime`）、以及状态打断门禁（`Dash` 可取消 `Attack` 的任意阶段，不受普攻的 `ForbidInterrupt`、`Unselectable` 或输入窗口限制；仍遵守冲刺自身的消耗和冷却。其他动作打断规则不变）。
 - **技能组件与词条体系（`assets/scripts/combat/SkillComponent.ts`、`AffixSystem.ts`）**：
   - 吸收 LFP `LFPSkillComponent` 的核心骨架，剥离 UE GAS 与 Replication 复杂度：
     - **槽位解耦（`SkillSlot -> DataTable Row`）**：通过 `Game.AbilityConfig`（`assets/schemas/GameDataSchemas.ts` + `assets/data/SchoolGirlAbilities.dtable.json`）集中配置技能消耗、冷却、`.danim` 路径、HitBox 几何参数、伤害倍率、顿帧时长与 `.dvfx.json` 特效路径。
-    - **时间轴事件与物理判定**：命中、吸附位移和投掷物生成等点事件由 `scheduleTimelineEvent` 按 Montage 播放位置触发。持续的输入、取消与防御窗口由 `.danim` NotifyState 配置，不在技能脚本里另起计时器。
+    - **时间轴事件与物理判定**：普攻命中由 `.danim` 上的 `HitDetection` 点通知触发；吸附位移、投掷物生成和旧技能的命中等仍可用 `scheduleTimelineEvent`。持续的输入、取消与防御窗口由 `.danim` NotifyState 配置，不在技能脚本里另起计时器。
     - **词条钩子（`AffixManager`）**：通过 `onApplyAttack` / `onDefended` 解耦 buff 与技能，支持可堆叠词条（如 `QiBurstStrikeAffix`：左右手挂持效，命中消耗 1 层并引发 2m 真气爆炸）。
 - **按键映射与瞄准模式**：
   - `MouseLeft` -> Attack、`MouseRight` -> Defend、`Space` -> Dash、`KeyQ` -> Skill 1（DragonKick）、`KeyE` -> Skill 2（QiBurstAttack）、`KeyF` -> Skill 3（预留空槽）、`KeyR` -> Ultimate（BlackHole）。
@@ -38,15 +38,37 @@
 | --- | --- |
 | `AllowNextAttackStage` | 允许使用缓冲的攻击输入进入下一段。仍需攻击输入未被 `DisableInputs` 屏蔽，并通过 TS 状态机门禁。它不修改 crossfade 的 `blendIn`。 |
 | `AllowMoveCancel` | 区间内按住方向即可取消当前动作、清除动作位移并开始移动，姿势按动作的 `blendOut` 回到 Locomotion；没有方向输入就继续播放。`ForbidInterrupt`、`Unselectable` 或 `DisableInputs` 的 `Move` / `All` 优先阻止移动取消。未配置时，保持原动作锁定行为。 |
-| `ForbidInterrupt` | 关闭普通打断门禁；不会替代专门的普攻接段门禁。 |
+| `ForbidInterrupt` | 关闭普通打断门禁；不限制 `Attack → Dash`，也不会替代专门的普攻接段门禁。 |
 | `DisableInputs` | `inputTypes` 选择 `Move`、`Attack`、`Skills` 或 `All`。 |
 | `Defending` / `Unselectable` | 只在当前动作的该区间内免伤；仅 `Defending` 可触发格挡反馈。 |
 
-输入缓冲时长和连段计数的重置仍是状态机策略，不是单个动作的窗口。窗口是源片段上的 `[Start, Start + Duration)`；Rust 先映射 Montage 的分段、起播偏移及播放倍率，再按源片段时间和 `Min Weight` 采样。需要首帧生效的锁定窗口使用 `Min Weight = 0`。系统不采样仅用于混合姿势的 outgoing 动作，命中停顿不会使窗口提前结束。在同一模拟步，内核先消费有效移动取消，再向 TS 发布动作状态；窗口不会随淡出姿势继续生效。
+输入缓冲时长和连段计数的重置是脚本侧策略，不是单个动作的窗口。窗口是源片段上的 `[Start, Start + Duration)`；Rust 先映射 Montage 的分段、起播偏移及播放倍率，再按源片段时间和 `Min Weight` 采样。需要首帧生效的锁定窗口使用 `Min Weight = 0`。系统不采样仅用于混合姿势的 outgoing 动作，命中停顿不会使窗口提前结束。在同一模拟步，内核先消费有效移动取消，再向 TS 发布动作状态；动作位移、点事件和普通窗口立即结束，不随淡出姿势继续生效。
+
+若移动取消时 `AllowNextAttackStage` 已开启且攻击输入未被屏蔽，内核保留独立的连段时钟，按原 Montage 的时间映射和播放速率继续采样（以取消时权重判断 `Min Weight`，不受淡出权重影响）。窗口关闭、攻击输入再次被屏蔽或 Montage 到达终点即失效，不会重新开启。TS 只用匹配的普攻动作 ID 来续接：同帧或移动中按下攻击都可接下一段，超出原窗口就从第一段开始。这样无需延长原窗口，也不会让已取消动作的格挡、无敌或命中事件恢复。
+
+### 命中震屏
+
+震屏预设集中在 `assets/data/CameraShakes.dtable.json`。脚本调用 `world.playCameraShake('AttackHit')` 只传行名；每行可调持续时间（秒）、频率（Hz）、相机局部横/纵向振幅（米）和滚转角（度）。空值、不存在的行和非法参数不播放。`SchoolGirlAbilities.dtable.json` 的 `hitCameraShake` 引用预设：普攻用 `AttackHit`（短促），龙腾踢用 `DragonKickHit`（更强、更长）。一次判定至少成功应用一次伤害才播放，多个形状或多个受击者不叠加；龙腾踢的后续扫掠对同一受击者不重复触发。普攻仍由各段动画的 `HitDetection` 通知决定命中帧，不把震屏绑到挥击 VFX 或技能启动。
+
+浏览器脚本和原生脚本均从同一张表取参数，Rust 在单次 Play 会话内播放衰减后的局部偏移。新的有效请求替换当前震动，不累计振幅；按真实帧时间衰减、暂停冻结、Stop 清空。相机在变换传播前叠加效果，输入、跟随和瞄准仍使用未震动的轨道相机。该路径不自动触发历史动画编辑器里的 `CameraShake` Notify。
 
 SchoolGirl 的普攻四段、格挡、冲刺、DragonKick、BlackHole 已迁移到 `assets/animations/SchoolGirl/`。普攻、格挡和两个有动画的主动技能可在后摇移动取消；冲刺默认不配置该窗口，以保留曲线位移。`QiBurstAttack` 是瞬发词条，无动作窗口。格挡时长现在只改 `SchoolGirl_DefendKick.danim` 上的 `Defending`，不读 DataTable 的 `params.duration`。
 
 ---
+
+### 2.1 战斗指令缓存
+
+按键可能早于动画开放出招窗口。`SkillComponent` 在当前 PIE 实例内按技能槽记录被动作窗口挡住的指令：普攻保留 0.5 秒，普通技能、大招和闪避保留 0.2 秒，使用模拟时间。同槽再次按下刷新，松开不取消。未配置、冷却中、资源不足或未通过技能自身检查的指令会丢弃；重试时也重新检查。缓存不延长动画窗口，已进入普攻时按下的连段指令只能接续当前连段，不能在连段结束后自动重开第一段。
+
+SchoolGirl 控制器按闪避 → 大招 → Q/E/F → 格挡 → 普攻的顺序尝试，跳过不能执行的槽位。每步最多激活一条，成功后清空其他待执行指令，避免旧输入在新动作后补发。闪避缓存不绕过原有打断规则，方向取实际执行时的移动输入（无输入时取角色朝向）。格挡仍只响应当步按下，不进入缓存。
+
+### 2.2 单次攻击检测与练习 NPC
+
+持续判定窗口不适合离散打击：普攻改用 Animation Editor 的 **HitDetection** 点通知。每个通知的 `profileIndex` 从 0 开始，对应当前技能行的 `impactProfiles` 和 `damageRates`。SchoolGirl 四段普攻分别配置 1、2、1、2 个通知；同一帧内跨过多个通知时按播放顺序结算。原有技能的 `hitBoxes` 和动画 `HitboxWindow` 定义不需要迁移。
+
+一个 Profile 可组合多个盒体和球体。`offset` 是角色本地米制坐标（`+Z` 朝前）；`extent` 对盒体是半尺寸，对球体只取 X 作为半径。内核以 Montage 分段及速率计算点的首次跨越，仅在该模拟步随 `actionState.hitDetections` 发送；静止、淡出的旧动作和移动取消不会重发。脚本按匹配的动作 ID 消费，用该步角色的位置及实际旋转变换几何体，不重新根据鼠标瞄准取朝向。每个形状做一次 Rapier overlap，同一通知的多个形状命中同一实体只扣一次血；后续通知可以再次命中，由 `Health` 处理免伤和阵营规则。
+
+默认 `Playground` 和 `SchoolGirl_Locomotion` 各有三个被动的 `NPC_SchoolGirl` 练习目标。`Health.healthBarHeight` 大于 0 时，浏览器 PIE 通过 `SetPieHealthBar` 将初始血量和后续变动比率交给 Bevy UI，不增加 React 状态或逐帧脚本查询。Bevy 将头顶锚点投影至当前 PIE 相机，离屏时隐藏，停止或重新 Play 时清理。Native QuickJS 目前未桥接玩家动作或此 UI 发布接口。
 
 ## 3. Rust/WASM 与 `dojo/script` 桥接扩展
 
@@ -56,7 +78,7 @@ SchoolGirl 的普攻四段、格挡、冲刺、DragonKick、BlackHole 已迁移�
 | --- | --- | --- |
 | **动作覆盖、Montage Slot 融合、分段蒙太奇与曲线位移** | `PlayPiePlayerAction`（含 `segments`/`maxDuration`）/ `StopPiePlayerAction` / `SetPiePlayerActionRate` / `StartPiePlayerCustomMove` / `SetPieSpaceJumpEnabled` | `PlayerMotionMatchingRuntime` 在 `Locomotion` 之上维护类似 UE `FullBody` Montage Slot 的两级融合：`Locomotion <-> Slot`（按 `blendIn`/`blendOut` 做 Hermite 三次平滑）与 `Outgoing Montage -> Incoming Montage`（连击/闪避打断时同步推进旧 Montage 并在 `Incoming.blendIn` 内平滑交叉淡入），按 `C02_Dash_Attack_Distance` 曲线驱动位移，动作期放开 FootLock/GroundIK 并保留布料动力学 |
 | **ARPG 光标瞄准** | `PieScriptStep.aimWorldPos` / `cameraYaw` | `step_pie_world` 每帧用 PIE 相机与 NDC 指针射线求交角色水平面；`WasmRuntimeKernel.setInput` 合并指针与键盘状态避免互相覆盖 |
-| **动作窗口状态** | `PieScriptStep.actionState.windows` / `moveCancelled` | `PlayerMotionMatchingRuntime` 使用当前动作采样；`SkillComponent` 只读取与当前 action ID 匹配的窗口。移动取消时清理动作位移、轨道 VFX 和脚本的未触发点事件，姿势仍可淡出。 |
+| **动作窗口状态** | `PieScriptStep.actionState.windows` / `moveCancelled` / `moveCancelComboOpen` | `PlayerMotionMatchingRuntime` 按当前动作采样普通窗口；移动取消时清理动作位移、轨道 VFX 和未触发的脚本点事件，只通过 `moveCancelComboOpen` 发布剩余的连段资格。`SkillComponent` 按 action ID 匹配消费。 |
 | **脚本与动画 NotifyState 3D VFX** | `SpawnPieVfx` / `UpdatePieVfx` / `StopPieVfx` 及 `.danim` `TrailVFX` NotifyState（`AnimNotifyRunner` -> `AnimVfxCommand`） | `VfxRenderSystemState.pie_script_vfx`；支持脚本生成与 `.danim` 动画轨道上的 `TrailVFX`（如 `SchoolGirl_Skill_DragonKick.danim` 挂接 `foot_l`），跟随父实体旋转并在 `ExitPlayMode` 自动清空 despawn |
 | **动态物理球与受击位移** | `SpawnPieDynamicSphere` / `DestroyPieDynamicEntity` / `ApplyPieEntityImpulse` | 在 `PieRuntimeState` 与 Rapier `PhysicsWorld` 创建仅与静态世界碰撞（`GROUP_3 -> GROUP_1`）的动态球并每帧同步位姿给脚本（供 `BlackHoleActor` 吸附、伤害与爆炸） |
 

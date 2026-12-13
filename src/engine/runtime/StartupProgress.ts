@@ -78,14 +78,14 @@ export class StartupProgress {
   finish = (): void => { this.publish({ active: false }); };
 
   /** Counts refer to discovered pipelines, never a fixed total or time percentage. */
-  sample(status: StartupRenderStatus, pendingPrefetch: number, now: number): void {
+  sample(status: StartupRenderStatus, pendingPrefetch: number, now: number, probePending = false): void {
     if (!this.snapshot.active) return;
     this.publish({ pipelines: status });
     if (this.snapshot.error) return;
     if (status.failed) { this.fail(`${status.failed} 个渲染管线创建失败，请检查 Console。`); return; }
     const total = status.queued + status.creating + status.ready + status.failed;
     const signature = `${total}:${status.ready}:${status.models}:${status.reads}:${pendingPrefetch}`;
-    const eligible = this.prepared && this.loaded && this.activated && !this.motionBusy &&
+    const eligible = !probePending && this.prepared && this.loaded && this.activated && !this.motionBusy &&
       status.models === 0 && status.reads === 0 && pendingPrefetch === 0 &&
       total > 0 && status.queued === 0 && status.creating === 0 && status.views > 0;
     if (!eligible || signature !== this.signature) {
@@ -97,7 +97,7 @@ export class StartupProgress {
     if (!this.prepared || !this.loaded || !this.activated || this.motionBusy) return;
     if (status.models || status.reads || pendingPrefetch) {
       this.stage('正在加载场景资源…', `模型 ${status.models} · 资源读取 ${status.reads + pendingPrefetch}`);
-    } else if (status.queued || status.creating || !total) {
+    } else if (probePending || status.queued || status.creating || !total) {
       this.stage('正在准备着色器与渲染管线…');
     } else {
       this.stage('正在等待场景首帧就绪…');

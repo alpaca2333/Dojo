@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { transformWithEsbuild, type Plugin } from 'vite';
+import { transformWithEsbuild, type ModuleNode, type Plugin } from 'vite';
 import ts from 'typescript';
 import { renameAsset } from './renameAsset';
 import { RenameParticipants } from './renameParticipants';
@@ -31,6 +31,9 @@ export interface ScannedAssetEntry {
     | 'anim_blueprint'
     | 'vfx'
     | 'cloth'
+    | 'material'
+    | 'texture'
+    | 'shader'
     | 'physics';
   size: number;
   mtimeMs: number;
@@ -217,6 +220,12 @@ function scanAssetsDirectory(rootDir: string): AssetListResponse {
         } else if (lower.endsWith('.dabp.json')) {
           kind = 'anim_blueprint';
           ext = '.dabp.json';
+        } else if (/\.(png|jpe?g)$/.test(lower) && !lower.includes('.thumb.')) {
+          kind = 'texture'; ext = path.extname(lower);
+        } else if (lower.endsWith('.dmat.json')) {
+          kind = 'material'; ext = '.dmat.json';
+        } else if (lower.endsWith('.wesl')) {
+          kind = 'shader'; ext = '.wesl';
         } else if (lower.endsWith('.dcloth.json')) {
           kind = 'cloth';
           ext = '.dcloth.json';
@@ -529,9 +538,6 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
 
     handleHotUpdate(ctx) {
       if (!isGameplayScriptFile(ctx.file)) return;
-      for (const mod of ctx.modules) {
-        ctx.server.moduleGraph.invalidateModule(mod);
-      }
       // Gameplay scripts hot-reload through Dojo's ScriptRegistry + SSE pipeline,
       // not Vite's full-page HMR / error overlay.
       return [];
@@ -606,6 +612,22 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
         cachedListPayload = null;
       };
 
+      let scriptTimestamp = 0;
+      const invalidateScriptModules = (files: Iterable<string>) => {
+        const timestamp = scriptTimestamp = Math.max(Date.now(), scriptTimestamp + 1);
+        const invalidated = new Set<ModuleNode>();
+        const versioned = new Set<ModuleNode>();
+        for (const file of files) {
+          if (!isGameplayScriptFile(file)) continue;
+          for (const mod of server.moduleGraph.getModulesByFile(toPosix(file)) ?? []) {
+            // Discard in-flight transforms and also version dependency URLs for the
+            // browser's ESM cache. Vite tracks those timestamps separately.
+            server.moduleGraph.invalidateModule(mod, invalidated, timestamp);
+            server.moduleGraph.invalidateModule(mod, versioned, timestamp, true);
+          }
+        }
+      };
+
       const publishChange = (paths: string[], reason: 'fs' | 'reload', writes: Array<[string, string]> = []) => {
         revision += 1;
         if (sseClients.size === 0) return;
@@ -625,13 +647,18 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
         invalidateListCache();
         const paths = [...pendingPaths];
         pendingPaths.clear();
-        const writes = new Map(pendingWrites);
+        const writes = new Map<string, string>();
+        for (const [rel, write] of pendingWrites) {
+          if (write.stamp !== undefined && fileStamp(rel) === write.stamp) writes.set(rel, write.clientId);
+        }
         pendingWrites.clear();
+        // A browser PUT already invalidated that exact version, but a rename didn't.
+        invalidateScriptModules(paths.filter(rel => !writes.get(rel)).map(rel => path.join(rootDir, rel)));
         for (let i = 0; i < paths.length || i === 0; i += 64) {
           const batch = paths.slice(i, i + 64);
           publishChange(batch, 'fs', batch.flatMap((rel): Array<[string, string]> => {
-            const write = writes.get(rel);
-            return write?.stamp !== undefined && fileStamp(rel) === write.stamp ? [[rel, write.clientId]] : [];
+            const writer = writes.get(rel);
+            return writer !== undefined ? [[rel, writer]] : [];
           }));
         }
       };
@@ -824,13 +851,9 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             }
             if (renaming) { sendJson(res, 409, { error: 'Asset rename in progress; retry reload' }); return; }
             invalidateListCache();
-            for (const [rel, abs] of files) {
+            invalidateScriptModules(files.values());
+            for (const rel of files.keys()) {
               references.change(rel);
-              if (rel.toLowerCase().endsWith('.ts')) {
-                for (const mod of server.moduleGraph.getModulesByFile(toPosix(abs)) ?? []) {
-                  server.moduleGraph.invalidateModule(mod);
-                }
-              }
               // The explicit notification supersedes any pending filesystem notice for this file.
               pendingPaths.delete(rel);
               pendingWrites.delete(rel);
@@ -887,6 +910,7 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
               if (renaming || epoch !== mutationEpoch) { sendJson(res, 409, { error: 'Asset rename in progress; retry save' }); return; }
               fs.mkdirSync(path.dirname(abs), { recursive: true });
               fs.writeFileSync(abs, body);
+              invalidateScriptModules([abs]);
               const clientId = parsed.searchParams.get('clientId') || undefined;
               scheduleBroadcast(toPosix(path.relative(rootDir, abs)), clientId);
               sendJson(res, 200, {

@@ -1,6 +1,5 @@
 import { defineScript, type ScriptActionSegment } from 'dojo/script';
 import {
-  getYawFromVector,
   type AbilityConfigRow,
   type AbilityInstance,
   type SkillComponent,
@@ -27,7 +26,6 @@ const ATTACK_STAGES: readonly AttackStageMontageDef[] = [
     blendOut: 0.25,
     notifies: [
       { kind: 'SnapToTarget', time: 0.0, snapDistance: 1.0, snapThreshold: 3.5, snapTime: 0.1 },
-      { kind: 'HitDetection', time: 0.2049, index: 0 },
     ],
   },
   {
@@ -35,8 +33,6 @@ const ATTACK_STAGES: readonly AttackStageMontageDef[] = [
     blendOut: 0.25,
     notifies: [
       { kind: 'SnapToTarget', time: 0.0225, snapDistance: 1.0, snapThreshold: 3.5, snapTime: 0.1 },
-      { kind: 'HitDetection', time: 0.1165, index: 1 },
-      { kind: 'HitDetection', time: 0.2518, index: 2 },
     ],
   },
   {
@@ -49,7 +45,6 @@ const ATTACK_STAGES: readonly AttackStageMontageDef[] = [
     ],
     notifies: [
       { kind: 'SnapToTarget', time: 0.0225, snapDistance: 1.0, snapThreshold: 3.5, snapTime: 0.1 },
-      { kind: 'HitDetection', time: 0.25, index: 3 },
     ],
   },
   {
@@ -61,8 +56,6 @@ const ATTACK_STAGES: readonly AttackStageMontageDef[] = [
     ],
     notifies: [
       { kind: 'SnapToTarget', time: 0.0579, snapDistance: 1.0, snapThreshold: 3.5, snapTime: 0.1 },
-      { kind: 'HitDetection', time: 0.237, index: 4 },
-      { kind: 'HitDetection', time: 0.454, index: 5 },
     ],
   },
 ];
@@ -100,46 +93,32 @@ export function createSchoolGirlAttackAbility(): AbilityInstance {
         segments: def.segments,
       });
 
-      comp.scheduleMontageNotifies(def.notifies, {
-        yawRad: yaw,
-        onHitDetection: (rateIndex: number) => {
-          const rate = row.damageRates[rateIndex] ?? 1.0;
-          const damage = row.baseDamage * rate;
-          const aim = comp.context.entity.transform.position;
-          const target = comp.getAimTargetLocation();
-          const dx = target.x - aim.x;
-          const dz = target.z - aim.z;
-          const curForwardYaw = dx * dx + dz * dz > 1e-4 ? getYawFromVector(dx, dz) : yaw;
+      comp.scheduleMontageNotifies(def.notifies);
+    },
 
-          const hits = comp.performHitDetection(row.hitBoxes, { yawOverrideRad: curForwardYaw });
-          let anyApplied = false;
-          for (const hit of hits) {
-            const applied = comp.performAttackDamage(
-              hit.target,
-              hit.impactPoint,
-              hit.impactNormal,
-              damage,
-              row.damageType || 'physical',
-              this.rowName,
-            );
-            if (applied) {
-              anyApplied = true;
-              if (row.vfx.primaryFx) {
-                comp.context.world.vfx.spawn(row.vfx.primaryFx, {
-                  position: hit.impactPoint,
-                  loop: false,
-                  autoDestroy: true,
-                  scale: 1.0,
-                  seed: Math.floor(comp.elapsed * 1000) & 0xffff,
-                });
-              }
-            }
-          }
-          if (anyApplied && row.hitstopDuration > 0) {
-            comp.triggerHitstop(row.hitstopDuration, 0.02);
-          }
-        },
-      });
+    onHitDetection(comp, profileIndex) {
+      const row = comp.getAbilityConfig(this.rowName);
+      const profile = row?.impactProfiles?.[profileIndex];
+      if (!row || !profile) return;
+      const damage = row.baseDamage * (row.damageRates[profileIndex] ?? 1);
+      let anyApplied = false;
+      for (const hit of comp.performHitDetection(profile.shapes)) {
+        if (!comp.performAttackDamage(
+          hit.target, hit.impactPoint, hit.impactNormal, damage,
+          row.damageType || 'physical', this.rowName,
+        )) continue;
+        anyApplied = true;
+        if (row.vfx.primaryFx) {
+          comp.context.world.vfx.spawn(row.vfx.primaryFx, {
+            position: hit.impactPoint,
+            loop: false,
+            autoDestroy: true,
+            scale: 1,
+            seed: Math.floor(comp.elapsed * 1000) & 0xffff,
+          });
+        }
+      }
+      if (anyApplied) comp.triggerHitFeedback(row);
     },
 
     onActionFinished(comp: SkillComponent) {

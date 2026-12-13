@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "kind": "prefab",
+  "name": "NPC_SchoolGirl",
+  "entities": [
+    {
+      "id": "npc_root",
+      "name": "SchoolGirl Training NPC",
+      "parentId": null,
+      "enabled": true,
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "tags": ["enemy"],
+      "components": [
+        {
+          "type": "modelMesh",
+          "enabled": true,
+          "props": { "asset": "models/SchoolGirl/SK_BP_LFPCharacter_LianQiShi_Merged.glb" }
+        },
+        { "type": "rigidBody", "enabled": true, "props": { "bodyType": "kinematic" } },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": { "shape": "capsule", "radius": 0.32, "height": 1.16, "offset": [0, 0.9, 0] }
+        },
+        {
+          "type": "script",
+          "id": "npc_health",
+          "enabled": true,
+          "script": "scripts/Health.ts",
+          "props": {
+            "maxHealth": 120,
+            "team": "enemy",
+            "invulnerableDuration": 0.05,
+            "healthBarHeight": 1.95,
+            "respawnDelay": 3
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -492,6 +492,23 @@ export class BrowserPieScripts {
       physics: this.physicsApi,
       data: this.dataStore.api,
       actions: actionsApi,
+      playCameraShake: rowName => {
+        if (host.disposed) return;
+        const row = host.dataStore.api.getTableRow('data/CameraShakes.dtable.json', rowName);
+        if (!row) return;
+        const { durationSec, frequencyHz, horizontalM, verticalM, rollDeg } = row;
+        if (typeof durationSec !== 'number' || typeof frequencyHz !== 'number' ||
+            typeof horizontalM !== 'number' || typeof verticalM !== 'number' || typeof rollDeg !== 'number' ||
+            ![durationSec, frequencyHz, horizontalM, verticalM, rollDeg].every(Number.isFinite)) return;
+        host.sendCommand?.({ type: 'PlayPieCameraShake', runId: host.runId,
+          preset: { durationSec, frequencyHz, horizontalM, verticalM, rollDeg } });
+      },
+      setMeshOverlay: (entityId, selection) => {
+        if (!host.disposed) host.sendCommand?.({ type: 'SetPieMeshOverlay', runId: host.runId, entityId, selection });
+      },
+      setHealthBar: (entityId, fraction, height) => {
+        host.sendCommand?.({ type: 'SetPieHealthBar', runId: host.runId, entityId, fraction, height });
+      },
       getEntity: (id) => id == null ? undefined : this.byId.get(id),
       getEntities: () => this.entities,
       findEntitiesByTag: (tag) => this.byTag.get(tag) ?? [],

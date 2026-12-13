@@ -275,8 +275,14 @@ export type RuntimeCommand =
     }
   | { type: 'StopPiePlayerAction'; runId: number; actionId?: number | null; blendOut?: number }
   | { type: 'SetPiePlayerActionRate'; runId: number; actionId: number; playRate: number }
+  | { type: 'SetPieHealthBar'; runId: number; entityId: string; fraction: number; height: number }
   | { type: 'SetPieSpaceJumpEnabled'; runId: number; enabled: boolean }
   | { type: 'ApplyPieEntityImpulse'; runId: number; entityId: string; displacement: Vec3Tuple; duration: number }
+  | {
+      type: 'PlayPieCameraShake';
+      runId: number;
+      preset: { durationSec: number; frequencyHz: number; horizontalM: number; verticalM: number; rollDeg: number };
+    }
   | {
       type: 'SpawnPieVfx';
       runId: number;
@@ -348,6 +354,7 @@ export type RuntimeCommand =
   | { type: 'SetPreviewGroundVisible'; visible: boolean }
   | { type: 'SeekPreview'; ownerId: string; timeSec: number }
   | { type: 'GetClothDiagnostics'; requestId: number }
+  | { type: 'SetPieMeshOverlay'; runId: number; entityId: string; selection: import('../assets/MeshOverlay').MeshOverlayOverride }
   | { type: 'ConfigureClothPreview'; ownerId: string; cloth: import('../assets/ClothAsset').ClothDocument | null; physics: import('../assets/ClothAsset').PhysicsAsset | null; showProxy: boolean; showColliders: boolean; simulate: boolean; reset?: boolean }
   | { type: 'SetPreviewModel'; ownerId: string; modelPath: string | null; rootBone: string }
   | { type: 'SetAnimationPreview'; ownerId: string; clip: AnimationPreviewClipDoc | null }

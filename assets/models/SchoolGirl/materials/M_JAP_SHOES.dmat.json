@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_JAP_SHOES_BaseColor_fd5332fd8c6710e6.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    },
+    {
+      "path": "textures/T_JAP_SHOES_Normal_08912ec9ef22b8a1.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    }
+  ],
+  "material": {
+    "name": "M_JAP_SHOES",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicFactor": 0,
+      "roughnessFactor": 0.5
+    },
+    "normalTexture": {
+      "index": 1
+    },
+    "doubleSided": true
+  }
+}

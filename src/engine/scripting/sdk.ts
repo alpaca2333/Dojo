@@ -157,7 +157,11 @@ export interface ScriptPlayerActionStatus {
   readonly active: boolean;
   readonly finished: boolean;
   readonly windows?: ScriptActionWindows;
+  /** HitDetection profile indices crossed by this action during this step. */
+  readonly hitDetections?: readonly number[];
   readonly moveCancelled?: boolean;
+  /** The move-cancelled action can still hand off to the next attack stage. */
+  readonly moveCancelComboOpen?: boolean;
 }
 
 export interface ScriptDynamicSphereOptions {
@@ -338,6 +342,12 @@ export interface ScriptWorldApi {
   readonly physics: ScriptPhysicsApi | null;
   readonly data: ScriptDataApi;
   readonly actions: ScriptPlayerActionApi;
+  /** Set, suppress, or restore the model's overlay on this entity for the current play session. */
+  setMeshOverlay(entity: ScriptEntityApi, selection: import('../assets/MeshOverlay').MeshOverlayOverride): void;
+  /** Play a preset from data/CameraShakes.dtable.json. Unknown row names are ignored. */
+  playCameraShake(rowName: string): void;
+  /** Publish an opt-in viewport health bar, anchored height metres above the entity origin. */
+  setHealthBar?(entityId: string, fraction: number, height: number): void;
   getEntity(entityId: string | null | undefined): ScriptEntityApi | undefined;
   getEntities(): readonly ScriptEntityApi[];
   findEntitiesByTag(tag: string): ScriptEntityApi[];

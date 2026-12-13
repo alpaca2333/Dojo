@@ -283,6 +283,7 @@ mod camera_tests {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewAssetMode {
+    Material,
     Model,
     Animation,
     Vfx,
@@ -297,7 +298,9 @@ impl PreviewAssetMode {
     pub fn classify(asset_kind: &str, asset_path: &str) -> Self {
         let lower_path = asset_path.to_ascii_lowercase();
         let lower_kind = asset_kind.to_ascii_lowercase();
-        if lower_path.ends_with(".glb") || lower_path.ends_with(".gltf") || lower_kind == "model" {
+        if lower_kind == "material" || lower_path.ends_with(".dmat.json") {
+            Self::Material
+        } else if lower_path.ends_with(".glb") || lower_path.ends_with(".gltf") || lower_kind == "model" {
             Self::Model
         } else if lower_path.ends_with(".dvfx.json") || lower_kind == "vfx" {
             Self::Vfx
@@ -417,6 +420,7 @@ fn spawn_stylized_mannequin(
         },
         extension: LfpStyleExtension {
             uniform: lfp_uniform,
+            ..default()
         },
     });
     let accent_mat = lfp_mats.add(ExtendedMaterial {
@@ -428,6 +432,7 @@ fn spawn_stylized_mannequin(
         },
         extension: LfpStyleExtension {
             uniform: lfp_uniform,
+            ..default()
         },
     });
 
@@ -557,6 +562,7 @@ impl AssetPreviewWorld {
             },
             extension: LfpStyleExtension {
                 uniform: lfp_uniform,
+                ..default()
             },
         });
         let floor_ent = commands
@@ -754,6 +760,18 @@ impl AssetPreviewWorld {
         let mut duration_sec = 1.0_f32;
 
         match mode {
+            PreviewAssetMode::Material => {
+                // Each tab owns just one ball, never a GLB or a second overlay draw.
+                commands.spawn((
+                    Name::new("Material Preview Sphere"),
+                    Mesh3d(meshes.add(Sphere::new(0.77).mesh().uv(96, 64))),
+                    MeshMaterial3d::<LfpStyleMaterial>(asset_server.load(asset_path.clone())),
+                    Transform::from_xyz(0.0, 0.96, 0.0),
+                    Visibility::Inherited,
+                    ChildOf(slot_ent),
+                    RenderLayers::layer(LAYER_PREVIEW_WORLD),
+                ));
+            }
             PreviewAssetMode::Model => {
                 let clean = ModelAssetCache::normalize_key(&asset_path);
                 let scene_handle = model_cache.load_scene(asset_server, &clean);
@@ -956,7 +974,7 @@ impl AssetPreviewWorld {
         };
         if !matches!(
             sess.mode,
-            PreviewAssetMode::MotionDb | PreviewAssetMode::Animation
+            PreviewAssetMode::MotionDb | PreviewAssetMode::Animation | PreviewAssetMode::Model
         ) || sess
             .skeletal_preview
             .as_ref()
@@ -997,7 +1015,7 @@ impl AssetPreviewWorld {
         let Some(sess) = self
             .sessions
             .get_mut(owner_id)
-            .filter(|s| s.mode == PreviewAssetMode::Animation)
+            .filter(|s| matches!(s.mode, PreviewAssetMode::Animation | PreviewAssetMode::Model))
         else {
             return;
         };

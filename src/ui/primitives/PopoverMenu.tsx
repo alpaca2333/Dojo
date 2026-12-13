@@ -20,7 +20,7 @@ export interface PopoverMenuSection {
 }
 
 export interface PopoverMenuProps {
-  trigger: (opts: { open: boolean; toggle: () => void }) => React.ReactElement;
+  trigger: (opts: { open: boolean; toggle: (event?: React.MouseEvent) => void }) => React.ReactElement;
   sections: PopoverMenuSection[];
   align?: 'left' | 'right';
   closeOnSelect?: boolean;
@@ -41,6 +41,8 @@ export function PopoverMenu({
   });
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const keyboardOpenRef = useRef(false);
+  const triggerRef = useRef<HTMLElement | null>(null);
 
   const computePos = useCallback(() => {
     const anchor = anchorRef.current;
@@ -63,13 +65,18 @@ export function PopoverMenu({
     setPos({ left, top });
   }, [align, minWidth]);
 
-  const toggle = useCallback(() => {
+  const toggle = useCallback((event?: React.MouseEvent) => {
+    keyboardOpenRef.current = event?.detail === 0;
+    triggerRef.current = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     setOpen((prev) => !prev);
   }, []);
 
   useEffect(() => {
     if (!open) return;
     computePos();
+    if (keyboardOpenRef.current) {
+      menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+    }
     const raf = requestAnimationFrame(computePos);
 
     const onDown = (e: MouseEvent) => {
@@ -85,6 +92,7 @@ export function PopoverMenu({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        if (menuRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
         setOpen(false);
       }
     };
@@ -121,11 +129,15 @@ export function PopoverMenu({
                     key={item.id}
                     type="button"
                     disabled={item.disabled}
+                    aria-pressed={item.checked}
                     className={`dojo-popover-item ${item.active ? 'active' : ''} ${item.danger ? 'danger' : ''}`}
                     onClick={() => {
                       if (item.disabled) return;
                       item.onSelect();
-                      if (closeOnSelect) setOpen(false);
+                      if (closeOnSelect) {
+                        if (menuRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+                        setOpen(false);
+                      }
                     }}
                   >
                     <span className="dojo-popover-check">

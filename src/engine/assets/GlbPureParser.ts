@@ -115,6 +115,7 @@ interface GltfMesh {
 }
 
 interface GltfMaterial {
+  [field: string]: unknown;
   name?: string;
 }
 
@@ -126,6 +127,8 @@ interface GltfRoot {
   skins?: GltfSkin[];
   meshes?: GltfMesh[];
   materials?: GltfMaterial[];
+  textures?: { name?: string; source?: number }[];
+  images?: { name?: string; uri?: string }[];
   animations?: GltfAnimation[];
 }
 
@@ -141,6 +144,7 @@ export interface ParsedGlbImportData {
   animations: ThreeAnimationClipLike[];
   meshSummaries: ParsedGlbMeshSummary[];
   materialNames: string[];
+  textureNames: string[];
 }
 
 function decodeBase64DataUri(uri: string): Uint8Array | null {
@@ -419,7 +423,7 @@ function buildSkeletonFromGltfSkin(
  * to detect skinned meshes, extract the primary skeleton for `.dmesh.json` meta,
  * and decode animation clips for `.danim` baking.
  */
-export function parseGlbForImport(buffer: ArrayBuffer): ParsedGlbImportData {
+export function readGltfContainer(buffer: ArrayBuffer) {
   const bytes = new Uint8Array(buffer);
   let gltf: GltfRoot;
   let binChunk: Uint8Array | null = null;
@@ -463,6 +467,11 @@ export function parseGlbForImport(buffer: ArrayBuffer): ParsedGlbImportData {
     gltf = JSON.parse(jsonText) as GltfRoot;
   }
 
+  return { gltf, binChunk };
+}
+
+export function parseGlbForImport(buffer: ArrayBuffer): ParsedGlbImportData {
+  const { gltf, binChunk } = readGltfContainer(buffer);
   const buffers: Array<Uint8Array | null> = (gltf.buffers ?? []).map(
     (b, idx) => {
       if (!b.uri && idx === 0 && binChunk) {
@@ -589,5 +598,7 @@ export function parseGlbForImport(buffer: ArrayBuffer): ParsedGlbImportData {
     }
   }
 
-  return { hasSkinnedMesh, skeleton, animations, meshSummaries, materialNames };
+  const textureNames = (gltf.textures ?? []).map((texture, i) =>
+    texture.name || (texture.source != null && gltf.images?.[texture.source]?.name) || `Texture ${i}`);
+  return { hasSkinnedMesh, skeleton, animations, meshSummaries, materialNames, textureNames };
 }

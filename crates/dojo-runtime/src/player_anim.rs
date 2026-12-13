@@ -1416,6 +1416,33 @@ struct PiePlayerActionState {
     outgoing: Option<PiePlayerOutgoingBlend>,
 }
 
+/// Keeps only the combo clock alive while locomotion owns the character.
+struct MoveCancelCombo {
+    action_id: u32,
+    clip: Arc<DanimClip>,
+    segments: Vec<PieActionSegmentDoc>,
+    time: f32,
+    duration: f32,
+    play_rate: f32,
+    cancel_weight: f32,
+}
+
+impl MoveCancelCombo {
+    fn advance(&mut self, dt: f32) -> bool {
+        self.time += dt * self.play_rate;
+        if self.time >= self.duration - 1e-4 {
+            return false;
+        }
+        let (_, clip_time) =
+            map_montage_time_to_clip(&self.segments, self.time, self.clip.duration().max(0.01));
+        can_chain_attack(sample_action_windows(
+            &self.clip.doc.notify_states,
+            clip_time,
+            self.cancel_weight,
+        ))
+    }
+}
+
 struct PieCustomMoveState {
     distance: f32,
     duration: f32,
@@ -1483,6 +1510,56 @@ fn compute_montage_duration(
     }
 }
 
+/// Map a source-clip point to its first occurrence in the montage. A single
+/// step can cross multiple segments (including cuts) without losing markers.
+fn hit_detection_points(
+    clip: &DanimClip,
+    segments: &[PieActionSegmentDoc],
+    clip_dur: f32,
+    prev: f32,
+    curr: f32,
+) -> Vec<u32> {
+    if curr <= prev {
+        return Vec::new();
+    }
+    let mut fired = Vec::new();
+    for notify in &clip.doc.notifies {
+        if notify.kind != "HitDetection" {
+            continue;
+        }
+        let Some(index) = notify
+            .payload
+            .get("profileIndex")
+            .and_then(|v| v.as_u64())
+            .and_then(|i| u32::try_from(i).ok())
+        else {
+            continue;
+        };
+        let t = notify.time;
+        let montage_time = if segments.is_empty() {
+            (t >= 0.0 && t <= clip_dur).then_some(t)
+        } else {
+            let mut elapsed = 0.0;
+            segments.iter().find_map(|seg| {
+                let start = seg.start_time.clamp(0.0, clip_dur);
+                let end = seg.end_time.clamp(start, clip_dur);
+                let rate = seg.play_rate.max(0.01);
+                let point = (end > start && t >= start && t <= end)
+                    .then_some(elapsed + (t - start) / rate);
+                elapsed += (end - start) / rate;
+                point
+            })
+        };
+        if let Some(t) = montage_time {
+            if (t > prev || (prev == 0.0 && t == 0.0)) && t <= curr {
+                fired.push((t, index));
+            }
+        }
+    }
+    fired.sort_by(|a, b| a.0.total_cmp(&b.0));
+    fired.into_iter().map(|(_, index)| index).collect()
+}
+
 fn sample_action_windows(
     states: &[dojo_anim::danim::DanimNotifyState],
     clip_time: f32,
@@ -1526,6 +1603,10 @@ fn sample_action_windows(
     windows
 }
 
+fn can_chain_attack(windows: PieActionWindows) -> bool {
+    windows.allow_next_attack_stage && !windows.disable_attack
+}
+
 fn can_move_cancel(windows: PieActionWindows, has_move_input: bool) -> bool {
     has_move_input
         && windows.allow_move_cancel
@@ -1556,6 +1637,7 @@ pub struct PlayerMotionMatchingRuntime {
     bound_commit_seq: u64,
 
     action_override: Option<PiePlayerActionState>,
+    move_cancel_combo: Option<MoveCancelCombo>,
     custom_move: Option<PieCustomMoveState>,
     last_action_status: Option<PiePlayerActionStatus>,
     action_bindings: HashMap<String, Arc<CompiledBinding>>,
@@ -1637,6 +1719,7 @@ impl PlayerMotionMatchingRuntime {
             state_machine_cfg: None,
             bound_commit_seq: 0,
             action_override: None,
+            move_cancel_combo: None,
             custom_move: None,
             last_action_status: None,
             action_bindings: HashMap::new(),
@@ -1722,6 +1805,7 @@ impl PlayerMotionMatchingRuntime {
         if self.current_pose.bone_count() == bone_count {
             base_pose.copy_from(&self.current_pose);
         }
+        self.move_cancel_combo = None;
         self.custom_move = None;
         self.action_override = Some(PiePlayerActionState {
             action_id,
@@ -1931,6 +2015,16 @@ impl PlayerMotionMatchingRuntime {
     }
 
     pub fn stop_action(&mut self, action_id: Option<u32>, blend_out: f32) {
+        if self
+            .move_cancel_combo
+            .as_ref()
+            .is_some_and(|combo| action_id.is_none_or(|id| id == combo.action_id))
+        {
+            self.move_cancel_combo = None;
+            if let Some(status) = &mut self.last_action_status {
+                status.move_cancel_combo_open = false;
+            }
+        }
         let Some(ref mut ov) = self.action_override else {
             return;
         };
@@ -1957,6 +2051,11 @@ impl PlayerMotionMatchingRuntime {
     }
 
     pub fn set_action_rate(&mut self, action_id: u32, play_rate: f32) {
+        if let Some(combo) = &mut self.move_cancel_combo {
+            if combo.action_id == action_id {
+                combo.play_rate = play_rate.max(0.0);
+            }
+        }
         if let Some(ref mut ov) = self.action_override {
             if ov.action_id == action_id {
                 ov.play_rate = play_rate.max(0.0);
@@ -1964,8 +2063,13 @@ impl PlayerMotionMatchingRuntime {
         }
     }
 
-    pub fn action_status(&self) -> Option<PiePlayerActionStatus> {
-        self.last_action_status.clone()
+    pub fn take_action_status(&mut self) -> Option<PiePlayerActionStatus> {
+        let status = self.last_action_status.as_mut()?;
+        let points = std::mem::take(&mut status.hit_detections);
+        Some(PiePlayerActionStatus {
+            hit_detections: points,
+            ..status.clone()
+        })
     }
 
     pub fn bone_world_position(
@@ -2273,6 +2377,13 @@ impl PlayerMotionMatchingRuntime {
             let mut clear_action = false;
             let mut cancelled_this_step = false;
             let mut notify_sample: Option<(String, f32, f32)> = None;
+            if self
+                .move_cancel_combo
+                .as_mut()
+                .is_some_and(|combo| !combo.advance(dt))
+            {
+                self.move_cancel_combo = None;
+            }
 
             if let Some(ref mut ov) = self.action_override {
                 if let Some((ref skel, _)) = self.captured_skeleton {
@@ -2286,6 +2397,7 @@ impl PlayerMotionMatchingRuntime {
                             .or_insert_with(|| Arc::new(skel.compile_binding(clip)))
                             .clone();
 
+                        let was_finished = ov.finished;
                         ov.prev_time = ov.time;
                         if !ov.move_cancelled {
                             ov.time = (ov.time + dt * ov.play_rate).min(ov.duration);
@@ -2341,6 +2453,17 @@ impl PlayerMotionMatchingRuntime {
                                 smooth_slot_weight,
                             );
                             if can_move_cancel(windows, has_move_input) {
+                                if can_chain_attack(windows) {
+                                    self.move_cancel_combo = Some(MoveCancelCombo {
+                                        action_id: ov.action_id,
+                                        clip: Arc::clone(clip),
+                                        segments: ov.segments.clone(),
+                                        time: ov.time,
+                                        duration: ov.duration,
+                                        play_rate: ov.play_rate,
+                                        cancel_weight: smooth_slot_weight,
+                                    });
+                                }
                                 ov.move_cancelled = true;
                                 ov.finished = true;
                                 ov.stopping = true;
@@ -2463,10 +2586,21 @@ impl PlayerMotionMatchingRuntime {
                             active: !ov.finished,
                             finished: ov.finished,
                             windows,
+                            hit_detections: if was_finished || ov.move_cancelled {
+                                Vec::new()
+                            } else {
+                                hit_detection_points(
+                                    clip, &ov.segments, clip_dur, ov.prev_time, ov.time,
+                                )
+                            },
                             move_cancelled: ov.move_cancelled,
+                            move_cancel_combo_open: false,
                         });
                     }
                 }
+            }
+            if let Some(status) = &mut self.last_action_status {
+                status.move_cancel_combo_open = self.move_cancel_combo.is_some();
             }
 
             let speed_2d = cc.velocity.x.hypot(cc.velocity.z);
@@ -3342,6 +3476,22 @@ mod action_window_tests {
     use super::*;
 
     #[test]
+    fn attack_hit_points_fire_once_across_retimed_segments_and_skips() {
+        let clip = DanimClip::decode(include_bytes!(
+            "../../../assets/animations/SchoolGirl/SchoolGirl_Attack_04_03.danim"
+        )).unwrap();
+        let segments = [
+            PieActionSegmentDoc { start_time: 0.14, end_time: 0.45, play_rate: 1.2 },
+            PieActionSegmentDoc { start_time: 0.60, end_time: 1.20, play_rate: 1.5 },
+        ];
+        let sample = |prev, curr| hit_detection_points(&clip, &segments, clip.duration(), prev, curr);
+        assert!(sample(0.0, 0.18).is_empty());
+        assert_eq!(sample(0.18, 0.34), vec![4, 5], "one step can cross both points and a cut");
+        assert!(sample(0.34, 0.34).is_empty());
+        assert!(sample(0.34, 0.60).is_empty());
+    }
+
+    #[test]
     fn dragon_kick_only_cancels_into_locomotion_during_recovery_with_move_input() {
         let clip = DanimClip::decode(include_bytes!(
             "../../../assets/animations/SchoolGirl/SchoolGirl_Skill_DragonKick.danim"
@@ -3392,6 +3542,24 @@ mod action_window_tests {
         assert!(recovery.allow_next_attack_stage && !recovery.disable_attack);
         assert!(can_move_cancel(recovery, true));
         assert!(!sample(1.30).allow_next_attack_stage);
+
+        let mut combo = MoveCancelCombo {
+            action_id: 1,
+            time: 0.70,
+            duration: compute_montage_duration(&segments, clip.duration(), None),
+            clip: Arc::new(clip),
+            segments: segments.to_vec(),
+            play_rate: 0.5,
+            cancel_weight: 1.0,
+        };
+        assert!(
+            combo.advance(0.9),
+            "the retimed combo window outlives the visual fade"
+        );
+        assert!(
+            !combo.advance(0.3),
+            "the original source-clip window still expires"
+        );
     }
 }
 

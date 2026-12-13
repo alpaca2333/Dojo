@@ -23,6 +23,9 @@ export const assetTypeVisuals = {
   motion_chooser: visual(IconCompass, 'ue-chooser', 'CHOOSER', 'Motion Chooser', '.dchooser.json'),
   anim_blueprint: visual(IconBlueprint, 'ue-abp', 'ABP', 'Anim Blueprint', '.dabp.json'),
   vfx: visual(IconSparkles, 'ue-vfx', 'VFX', 'VFX System', '.dvfx.json'),
+  material: visual(IconSchema, 'ue-schema', 'MAT', 'Material', '.dmat.json'),
+  texture: visual(IconFile, 'ue-schema', 'TEX', 'Texture', '.png'),
+  shader: visual(IconSchema, 'ue-schema', 'WESL', 'Fragment Shader', '.wesl'),
   cloth: visual(IconSchema, 'ue-schema', 'CLOTH', 'Character Cloth', '.dcloth.json'),
   physics: visual(IconActivity, 'ue-norm', 'PHYS', 'Physics Asset', '.dphysics.json'),
 } satisfies Record<AssetKind, ReturnType<typeof visual>>;

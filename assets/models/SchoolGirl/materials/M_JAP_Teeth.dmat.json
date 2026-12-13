@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_JAP_Teeth_BASECOLOR_e143810625706ca0.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    },
+    {
+      "path": "textures/T_JAP_TEETH_NORMAL_94ba7d8eacc2a078.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    },
+    {
+      "path": "textures/M_JAP_Teeth_Occlusion_691cdd890b5fc9da.png",
+      "sampler": {
+        "minFilter": 9987,
+        "magFilter": 9729
+      }
+    }
+  ],
+  "material": {
+    "name": "M_JAP_Teeth",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicFactor": 0,
+      "roughnessFactor": 0.203921586
+    },
+    "normalTexture": {
+      "index": 1
+    },
+    "occlusionTexture": {
+      "index": 2
+    }
+  }
+}

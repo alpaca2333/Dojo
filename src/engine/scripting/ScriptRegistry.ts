@@ -85,6 +85,8 @@ class DojoScriptRegistry {
   private readonly inFlight = new Map<string, Promise<LoadedScriptRecord>>();
   private readonly listeners = new Set<() => void>();
   private revision = 0;
+  private changedInDev = false;
+  private importTimestamp = 0;
 
   public listKnownPaths(): string[] {
     const set = new Set<string>();
@@ -123,13 +125,27 @@ class DojoScriptRegistry {
   ): Promise<LoadedScriptRecord> {
     const norm = normalizeScriptPath(scriptPath);
     if (!forceReload) {
-      const existing = this.records.get(norm);
-      if (existing && existing.definition) return existing;
       const pending = this.inFlight.get(norm);
       if (pending) return pending;
+      const existing = this.records.get(norm);
+      if (existing?.definition) return existing;
     }
 
-    const task = this.doLoad(norm, forceReload);
+    const task: Promise<LoadedScriptRecord> = this.importScript(norm, forceReload).then(({ rec, code, requestUrl, stack }) => {
+      const latest = this.inFlight.get(norm);
+      if (latest !== task) return latest ?? this.records.get(norm) ?? rec;
+      this.records.set(norm, rec);
+      if (code) {
+        dojoConsole.error('script-load', 'ScriptRegistry',
+          `Failed to ${forceReload ? 'reload' : 'load'} "${norm}": ${rec.error}`, {
+            code, scriptPath: norm, requestUrl, stack,
+          },
+        );
+      }
+      this.revision++;
+      this.notify();
+      return rec;
+    });
     this.inFlight.set(norm, task);
     try {
       return await task;
@@ -148,11 +164,16 @@ class DojoScriptRegistry {
   }
 
   public async reloadChanged(changedPaths: readonly string[]): Promise<void> {
-    const tsPaths = changedPaths
-      .map(normalizeScriptPath)
-      .filter((p) => p.toLowerCase().endsWith('.ts') && p.startsWith('scripts/'));
-    if (tsPaths.length === 0) return;
-    await Promise.allSettled(tsPaths.map((p) => this.load(p, true)));
+    if (!import.meta.env.DEV || !changedPaths.some(raw => {
+      const path = normalizeScriptPath(raw);
+      const lower = path.toLowerCase();
+      return path.startsWith('scripts/') && lower.endsWith('.ts') && !lower.endsWith('.d.ts');
+    })) return;
+    this.changedInDev = true;
+    // A changed file may be an imported helper, not a mounted script. Re-import
+    // requested entries without trying to interpret unopened helpers as defineScript.
+    const requested = new Set([...this.records.keys(), ...this.inFlight.keys()]);
+    await Promise.allSettled([...requested].map(path => this.load(path, true)));
   }
 
   public remove(scriptPath: string): void {
@@ -174,16 +195,14 @@ class DojoScriptRegistry {
     return out;
   }
 
-  private async doLoad(
-    norm: string,
-    forceReload: boolean,
-  ): Promise<LoadedScriptRecord> {
+  private async importScript(norm: string, forceReload: boolean) {
     const prevVersion = this.records.get(norm)?.version ?? 0;
     const globLoader = staticScriptGlobs[toGlobKey(norm)];
     const isDev = import.meta.env.DEV;
-    const useGlob = Boolean(globLoader) && !(isDev && forceReload);
+    const useGlob = Boolean(globLoader) && !(isDev && (forceReload || this.changedInDev));
     const assetUrl = `${import.meta.env.BASE_URL}assets/${norm}`;
-    const url = !useGlob && isDev ? `${assetUrl}?t=${Date.now()}` : assetUrl;
+    if (!useGlob && isDev) this.importTimestamp = Math.max(Date.now(), this.importTimestamp + 1);
+    const url = !useGlob && isDev ? `${assetUrl}?t=${this.importTimestamp}` : assetUrl;
     // A production glob is compiled to a chunk; its actual URL isn't known here.
     const requestUrl = useGlob && !isDev ? undefined : url;
 
@@ -211,17 +230,7 @@ class DojoScriptRegistry {
       version: prevVersion + 1,
       updatedAt: Date.now(),
     };
-    this.records.set(norm, rec);
-    if (code) {
-      dojoConsole.error('script-load', 'ScriptRegistry',
-        `Failed to ${forceReload ? 'reload' : 'load'} "${norm}": ${error}`, {
-          code, scriptPath: norm, requestUrl, stack,
-        },
-      );
-    }
-    this.revision++;
-    this.notify();
-    return rec;
+    return { rec, code, requestUrl, stack };
   }
 
   private notify(): void {
