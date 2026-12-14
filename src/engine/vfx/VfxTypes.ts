@@ -115,6 +115,14 @@ export interface VfxIntersectionDoc {
   sharpness?: number;
 }
 
+export interface VfxRefractionDoc {
+  enabled?: boolean;
+  strength?: number;
+  chromaticAberration?: number;
+  mode?: 'shockwave' | 'gravity';
+  distortionTex?: string;
+}
+
 export interface VfxCenterErodeDoc {
   /** Radial UV scale of the subtracted center cutout (maps to UE ScaleUVsByCenter). */
   scale?: VfxScalarExpr;
@@ -168,6 +176,11 @@ export interface VfxMaterialDoc {
   distortionTiling?: [number, number];
   distortionScroll?: [number, number];
   distortionStrength?: VfxScalarExpr;
+
+  refraction?: boolean | number | VfxRefractionDoc;
+  refractionStrength?: number;
+  chromaticAberration?: number;
+  refractionMode?: 'shockwave' | 'gravity';
 
   flipbook?: VfxFlipbookDoc;
   dissolve?: VfxDissolveDoc;

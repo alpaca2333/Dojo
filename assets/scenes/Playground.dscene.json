@@ -8,6 +8,7 @@
       "name": "Sun Key Light",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           12,
@@ -46,6 +47,7 @@
       "name": "Hemisphere Fill Light",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           0,
@@ -82,6 +84,7 @@
       "name": "Metric Grid Floor",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           0,
@@ -149,6 +152,7 @@
       "name": "Locomotion Gym",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           0,
@@ -173,6 +177,7 @@
       "name": "Stair Step 01",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           4.5,
@@ -231,6 +236,7 @@
       "name": "Stair Step 02",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           4.5,
@@ -289,6 +295,7 @@
       "name": "Stair Step 03",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           4.5,
@@ -347,6 +354,7 @@
       "name": "Stair Step 04",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           4.5,
@@ -405,6 +413,7 @@
       "name": "Stair Step 05",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           4.5,
@@ -463,6 +472,7 @@
       "name": "Stair Step 06",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           4.5,
@@ -521,6 +531,7 @@
       "name": "Stair Step 07",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           4.5,
@@ -579,6 +590,7 @@
       "name": "Stair Step 08",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           4.5,
@@ -637,6 +649,7 @@
       "name": "Elevated Deck",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           1.4038,
@@ -695,6 +708,7 @@
       "name": "18 deg Slope",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           -1.6,
@@ -753,6 +767,7 @@
       "name": "28 deg Wedge",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           -5.5,
@@ -811,6 +826,7 @@
       "name": "Wedge Platform",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           -5.5,
@@ -869,6 +885,7 @@
       "name": "IK Step Stone 01",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           2,
@@ -927,6 +944,7 @@
       "name": "IK Step Stone 02",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           2.7,
@@ -985,6 +1003,7 @@
       "name": "IK Slanted Stone 03",
       "parentId": "gym_obstacles",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           1.8,
@@ -1043,6 +1062,7 @@
       "name": "Combat Target Dummy",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           0,
@@ -1123,6 +1143,7 @@
       "name": "Rotating Beacon",
       "parentId": null,
       "enabled": true,
+      "mobility": "movable",
       "transform": {
         "position": [
           -4.5,
@@ -1177,6 +1198,7 @@
       "name": "VFX_Qi_AAAAA",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           3.1534,
@@ -1217,6 +1239,7 @@
       "name": "VFX_Qi_AAAAA",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           6.9,
@@ -1257,6 +1280,7 @@
       "name": "VFX_DragonKick_Trail",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           4.7424,
@@ -1322,7 +1346,23 @@
       "name": "SchoolGirl NPC A",
       "parentId": null,
       "enabled": true,
-      "transform": { "position": [-1.07, 0, -0.4], "rotation": [0, 180, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          -1.07,
+          0,
+          -0.4
+        ],
+        "rotation": [
+          0,
+          180,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [],
       "prefab": "prefabs/NPC_SchoolGirl.dprefab.json"
     },
@@ -1331,7 +1371,23 @@
       "name": "SchoolGirl NPC B",
       "parentId": null,
       "enabled": true,
-      "transform": { "position": [0.73, 0, 0.25], "rotation": [0, -145, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          0.73,
+          0,
+          0.25
+        ],
+        "rotation": [
+          0,
+          -145,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [],
       "prefab": "prefabs/NPC_SchoolGirl.dprefab.json"
     },
@@ -1340,7 +1396,23 @@
       "name": "SchoolGirl NPC C",
       "parentId": null,
       "enabled": true,
-      "transform": { "position": [-2.87, 0, 0.25], "rotation": [0, 145, 0], "scale": [1, 1, 1] },
+      "transform": {
+        "position": [
+          -2.87,
+          0,
+          0.25
+        ],
+        "rotation": [
+          0,
+          145,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "components": [],
       "prefab": "prefabs/NPC_SchoolGirl.dprefab.json"
     },

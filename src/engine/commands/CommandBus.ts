@@ -16,6 +16,7 @@ import {
   ComponentDoc,
   createDefaultTransform,
   EntityDoc,
+  EntityMobility,
   EntityTransformDoc,
   generateUniqueEntityId,
   getPrefabComponentKey,
@@ -65,6 +66,7 @@ export type SceneCommand =
     }
   | { type: 'scene.renameEntity'; entityId: string; name: string }
   | { type: 'scene.setEntityEnabled'; entityId: string; enabled: boolean }
+  | { type: 'scene.setEntityMobility'; entityId: string; mobility: EntityMobility }
   | { type: 'scene.setEntityTags'; entityId: string; tags: string[] }
   | {
       type: 'scene.setTransform';
@@ -189,6 +191,7 @@ function buildTemplateEntity(
       name: baseName,
       parentId: cmd.parentId ?? null,
       enabled: true,
+      mobility: 'static',
       transform: baseTransform,
       prefab: cmd.prefab,
       components: [],
@@ -208,6 +211,7 @@ function buildTemplateEntity(
       name: baseName,
       parentId: cmd.parentId ?? null,
       enabled: true,
+      mobility: 'static',
       transform: baseTransform,
       components: [
         {
@@ -234,6 +238,7 @@ function buildTemplateEntity(
       name: baseName,
       parentId: cmd.parentId ?? null,
       enabled: true,
+      mobility: 'static',
       transform: baseTransform,
       components: [
         {
@@ -425,11 +430,16 @@ function buildTemplateEntity(
       ? cmd.entity.id
       : generateUniqueEntityId(entities, name);
 
+  const mobility: EntityMobility =
+    cmd.entity?.mobility ??
+    (template === 'sphere' || template === 'camera' ? 'movable' : 'static');
+
   return {
     id,
     name,
     parentId: cmd.entity?.parentId ?? cmd.parentId ?? null,
     enabled: cmd.entity?.enabled ?? true,
+    mobility,
     tags: cmd.entity?.tags ? [...cmd.entity.tags] : undefined,
     transform: cmd.entity?.transform
       ? structuredClone(cmd.entity.transform)
@@ -562,6 +572,54 @@ export function applySceneCommand(
       return { ok: true, doc, selectedEntityId: target.id };
     }
 
+    case 'scene.setEntityMobility': {
+      const target = doc.entities.find((e) => e.id === cmd.entityId);
+      if (!target) {
+        return { ok: false, doc: currentDoc, error: `Entity "${cmd.entityId}" not found` };
+      }
+      if (cmd.mobility !== 'static' && cmd.mobility !== 'movable') {
+        return {
+          ok: false,
+          doc: currentDoc,
+          error: `Invalid mobility "${String(cmd.mobility)}"`,
+        };
+      }
+      if (cmd.mobility === 'static') {
+        const resolvedRoot =
+          target.prefab && prefabLookup
+            ? resolveScenePrefabs({ ...doc, entities: [target] }, prefabLookup).entities[0]
+            : undefined;
+        const hasCc =
+          target.components.some(
+            (c) => c.enabled !== false && c.type === 'characterController',
+          ) ||
+          Boolean(
+            resolvedRoot?.components.some(
+              (c) => c.enabled !== false && c.type === 'characterController',
+            ),
+          );
+        if (hasCc) {
+          return {
+            ok: false,
+            doc: currentDoc,
+            error: 'Cannot set static mobility on entity with CharacterController',
+          };
+        }
+      }
+      target.mobility = cmd.mobility;
+      if (cmd.mobility === 'static') {
+        for (const comp of target.components) {
+          if (
+            comp.type === 'rigidBody' &&
+            (comp.props?.bodyType === 'dynamic' || comp.props?.bodyType === 'kinematic')
+          ) {
+            comp.props = { ...(comp.props ?? {}), bodyType: 'fixed' };
+          }
+        }
+      }
+      return { ok: true, doc, selectedEntityId: target.id };
+    }
+
     case 'scene.setEntityTags': {
       const target = doc.entities.find((e) => e.id === cmd.entityId);
       if (!target) {
@@ -624,6 +682,13 @@ export function applySceneCommand(
       }
       if (cmd.componentType === 'script') comp.script = cmd.script ?? '';
       target.components.push(comp);
+      if (
+        cmd.componentType === 'characterController' ||
+        (cmd.componentType === 'rigidBody' &&
+          (comp.props?.bodyType === 'dynamic' || comp.props?.bodyType === 'kinematic'))
+      ) {
+        target.mobility = 'movable';
+      }
       return { ok: true, doc, selectedEntityId: target.id };
     }
 
@@ -649,6 +714,14 @@ export function applySceneCommand(
         return { ok: false, doc: currentDoc, error: 'Component not found' };
       }
       comp.enabled = cmd.enabled;
+      if (
+        cmd.enabled &&
+        (comp.type === 'characterController' ||
+          (comp.type === 'rigidBody' &&
+            (comp.props?.bodyType === 'dynamic' || comp.props?.bodyType === 'kinematic')))
+      ) {
+        target.mobility = 'movable';
+      }
       return { ok: true, doc, selectedEntityId: target.id };
     }
 
@@ -663,6 +736,14 @@ export function applySceneCommand(
       } else {
         comp.props ??= {};
         comp.props[cmd.propKey] = structuredClone(cmd.value);
+        if (
+          comp.type === 'rigidBody' &&
+          comp.enabled !== false &&
+          cmd.propKey === 'bodyType' &&
+          (cmd.value === 'dynamic' || cmd.value === 'kinematic')
+        ) {
+          target.mobility = 'movable';
+        }
       }
       return { ok: true, doc, selectedEntityId: target.id };
     }
@@ -755,6 +836,7 @@ export function applySceneCommand(
         name: e.name,
         parentId: e.parentId,
         enabled: e.enabled,
+        ...(e.mobility ? { mobility: e.mobility } : {}),
         tags: e.tags ? [...e.tags] : undefined,
         transform: structuredClone(e.transform),
         components: structuredClone(e.components),

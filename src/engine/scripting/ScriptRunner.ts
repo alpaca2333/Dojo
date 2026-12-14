@@ -2,7 +2,7 @@ import { AnimQuat } from '../anim/AnimMath';
 import { dojoConsole } from '../ConsoleStore';
 import { EMPTY_SCRIPT_DATA_API } from '../data/ScriptDataStore';
 import { buildDefaultProps, PropSchemaMap } from '../scene/PropSchema';
-import type { ComponentDoc, EntityTransformDoc } from '../scene/SceneTypes';
+import type { ComponentDoc, EntityMobility, EntityTransformDoc } from '../scene/SceneTypes';
 import { SignalBus, type SignalListener } from './SignalBus';
 import {
   ScriptContext,
@@ -32,13 +32,14 @@ export interface PureScriptEntityRecord {
   name: string;
   readonly parentId: string | null;
   enabled: boolean;
+  readonly mobility: EntityMobility;
   readonly tags: readonly string[];
   readonly components: readonly ComponentDoc[];
   position: [number, number, number];
   rotationDeg: [number, number, number];
   scale: [number, number, number];
   readonly signals: SignalBus;
-  onTransformMutated?: () => void;
+  onTransformMutated?: (field: 'position' | 'rotation' | 'scale') => void;
   onEnabledMutated?: () => void;
 }
 
@@ -121,6 +122,59 @@ function eulerDegToQuat(deg: readonly [number, number, number]): ScriptQuat {
   return { x: q.x, y: q.y, z: q.z, w: q.w };
 }
 
+function mulQuat(a: ScriptQuat, b: ScriptQuat): ScriptQuat {
+  const x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y;
+  const y = a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x;
+  const z = a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w;
+  const w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z;
+  const len = Math.hypot(x, y, z, w) || 1;
+  return { x: x / len, y: y / len, z: z / len, w: w / len };
+}
+
+function rotateVecByQuat(q: ScriptQuat, v: ScriptVec3): ScriptVec3 {
+  const tx = 2 * (q.y * v.z - q.z * v.y);
+  const ty = 2 * (q.z * v.x - q.x * v.z);
+  const tz = 2 * (q.x * v.y - q.y * v.x);
+  return {
+    x: v.x + q.w * tx + (q.y * tz - q.z * ty),
+    y: v.y + q.w * ty + (q.z * tx - q.x * tz),
+    z: v.z + q.w * tz + (q.x * ty - q.y * tx),
+  };
+}
+
+function computeWorldPose(
+  entity: PureScriptEntityRecord,
+  resolveEntity?: (entityId: string | null | undefined) => PureScriptEntityRecord | undefined,
+): { pos: ScriptVec3; quat: ScriptQuat } {
+  let pos: ScriptVec3 = {
+    x: entity.position[0],
+    y: entity.position[1],
+    z: entity.position[2],
+  };
+  let quat = eulerDegToQuat(entity.rotationDeg);
+  if (!resolveEntity) return { pos, quat };
+  let cur: PureScriptEntityRecord | undefined = entity;
+  for (let depth = 0; depth < 32 && cur?.parentId; depth += 1) {
+    const parent = resolveEntity(cur.parentId);
+    if (!parent) break;
+    const pq = eulerDegToQuat(parent.rotationDeg);
+    const scaled: ScriptVec3 = {
+      x: pos.x * parent.scale[0],
+      y: pos.y * parent.scale[1],
+      z: pos.z * parent.scale[2],
+    };
+    const rotated = rotateVecByQuat(pq, scaled);
+    pos = {
+      x: parent.position[0] + rotated.x,
+      y: parent.position[1] + rotated.y,
+      z: parent.position[2] + rotated.z,
+    };
+    quat = mulQuat(pq, quat);
+    cur = parent;
+  }
+  return { pos, quat };
+}
+
 function createNoopVfxHandle(id: number, assetPath: string): VfxHandle {
   return {
     id,
@@ -139,8 +193,26 @@ function createNoopVfxHandle(id: number, assetPath: string): VfxHandle {
  * Creates a backend-agnostic sealed `ScriptEntityApi` view over a pure-TS entity snapshot.
  * Zero Three.js dependencies.
  */
-function createSealedEntityApi(entity: PureScriptEntityRecord): ScriptEntityApi {
-  const notifyMutated = () => entity.onTransformMutated?.();
+function createSealedEntityApi(
+  entity: PureScriptEntityRecord,
+  resolveEntity?: (entityId: string | null | undefined) => PureScriptEntityRecord | undefined,
+): ScriptEntityApi {
+  let warnedStatic = false;
+  const checkMovable = (opName: string): boolean => {
+    if (entity.mobility === 'movable') return true;
+    if (!warnedStatic) {
+      warnedStatic = true;
+      dojoConsole.warn(
+        'script-runtime',
+        'ScriptRunner',
+        `Ignored ${opName} on static entity "${entity.id}". Set entity mobility to Movable to move it in Play Mode.`,
+        { entityId: entity.id },
+      );
+    }
+    return false;
+  };
+  const notifyMutated = (field: 'position' | 'rotation' | 'scale') =>
+    entity.onTransformMutated?.(field);
 
   const posView: ScriptVec3 = {
     get x() {
@@ -186,52 +258,54 @@ function createSealedEntityApi(entity: PureScriptEntityRecord): ScriptEntityApi 
     quaternion: quatView,
     scale: scaleView,
     setPosition(x: number, y: number, z: number) {
+      if (!checkMovable('setPosition')) return;
       if (x === entity.position[0] && y === entity.position[1] && z === entity.position[2]) return;
       entity.position[0] = x;
       entity.position[1] = y;
       entity.position[2] = z;
-      notifyMutated();
+      notifyMutated('position');
     },
     setPositionY(y: number) {
+      if (!checkMovable('setPositionY')) return;
       if (y === entity.position[1]) return;
       entity.position[1] = y;
-      notifyMutated();
+      notifyMutated('position');
     },
     translate(dx: number, dy: number, dz: number) {
+      if (!checkMovable('translate')) return;
       if (dx === 0 && dy === 0 && dz === 0) return;
       entity.position[0] += dx;
       entity.position[1] += dy;
       entity.position[2] += dz;
-      notifyMutated();
+      notifyMutated('position');
     },
     setRotationDeg(x: number, y: number, z: number) {
+      if (!checkMovable('setRotationDeg')) return;
       if (x === entity.rotationDeg[0] && y === entity.rotationDeg[1] && z === entity.rotationDeg[2]) return;
       entity.rotationDeg[0] = x;
       entity.rotationDeg[1] = y;
       entity.rotationDeg[2] = z;
-      notifyMutated();
+      notifyMutated('rotation');
     },
     rotateY(rad: number) {
+      if (!checkMovable('rotateY')) return;
       if (rad === 0) return;
       entity.rotationDeg[1] += rad * RAD2DEG;
-      notifyMutated();
+      notifyMutated('rotation');
     },
     setScale(x: number, y: number, z: number) {
+      if (!checkMovable('setScale')) return;
       if (x === entity.scale[0] && y === entity.scale[1] && z === entity.scale[2]) return;
       entity.scale[0] = x;
       entity.scale[1] = y;
       entity.scale[2] = z;
-      notifyMutated();
+      notifyMutated('scale');
     },
     getWorldPosition(): ScriptVec3 {
-      return {
-        x: entity.position[0],
-        y: entity.position[1],
-        z: entity.position[2],
-      };
+      return computeWorldPose(entity, resolveEntity).pos;
     },
     getWorldQuaternion(): ScriptQuat {
-      return eulerDegToQuat(entity.rotationDeg);
+      return computeWorldPose(entity, resolveEntity).quat;
     },
     toDoc(): EntityTransformDoc {
       return {
@@ -257,6 +331,9 @@ function createSealedEntityApi(entity: PureScriptEntityRecord): ScriptEntityApi 
     },
     get enabled() {
       return entity.enabled;
+    },
+    get mobility() {
+      return entity.mobility;
     },
     get tags() {
       return entity.tags;
@@ -298,6 +375,7 @@ function createSealedEntityApi(entity: PureScriptEntityRecord): ScriptEntityApi 
  */
 export class ScriptRunner {
   private readonly inputApi: ScriptInputAPI;
+  private readonly worldHost: PureScriptWorldHost;
   private readonly worldApi: ScriptWorldApi;
   private readonly entityApiCache = new WeakMap<PureScriptEntityRecord, ScriptEntityApi>();
   private readonly instances: ScriptInstance[] = [];
@@ -308,6 +386,7 @@ export class ScriptRunner {
   private nextFallbackActionId = 1;
 
   constructor(world: PureScriptWorldHost, inputApi: ScriptInputAPI) {
+    this.worldHost = world;
     this.inputApi = {
       isKeyDown: (code) => inputApi.isKeyDown(code),
       wasKeyPressed: (code) => inputApi.wasKeyPressed(code),
@@ -321,7 +400,7 @@ export class ScriptRunner {
   public wrapEntity(entity: PureScriptEntityRecord): ScriptEntityApi {
     let api = this.entityApiCache.get(entity);
     if (!api) {
-      api = createSealedEntityApi(entity);
+      api = createSealedEntityApi(entity, (id) => this.worldHost.getEntity(id));
       this.entityApiCache.set(entity, api);
     }
     return api;

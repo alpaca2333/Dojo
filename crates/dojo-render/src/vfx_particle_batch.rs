@@ -107,7 +107,13 @@ impl<'a> BillboardBatchWriter<'a> {
         }
     }
 
-    pub fn write(&mut self, i: usize, transform: Transform, uniform: &VfxUberUniform) {
+    pub fn write(
+        &mut self,
+        i: usize,
+        transform: Transform,
+        uniform: &VfxUberUniform,
+        dissolve_seed: f32,
+    ) {
         let right = (transform.rotation * Vec3::X) * transform.scale.x;
         let up = (transform.rotation * Vec3::Y) * transform.scale.y;
         let normal = (transform.rotation * Vec3::Z).to_array();
@@ -121,7 +127,7 @@ impl<'a> BillboardBatchWriter<'a> {
             uniform.uv_flip_custom.z,
             uniform.uv_flip_custom.w,
             uniform.distortion_refraction.x,
-            0.0,
+            dissolve_seed,
         ];
         for (vertex, (x, y)) in CORNERS.into_iter().enumerate() {
             let j = 4 * i + vertex;
@@ -293,7 +299,13 @@ impl<'a> MeshBatchWriter<'a> {
         }
     }
 
-    pub fn write(&mut self, i: usize, transform: Transform, uniform: &VfxUberUniform) {
+    pub fn write(
+        &mut self,
+        i: usize,
+        transform: Transform,
+        uniform: &VfxUberUniform,
+        dissolve_seed: f32,
+    ) {
         let v_per = self.template.positions.len();
         let base = i * v_per;
         let flip_u = uniform.uv_flip_custom.x < -0.5;
@@ -309,7 +321,7 @@ impl<'a> MeshBatchWriter<'a> {
             uniform.uv_flip_custom.z,
             uniform.uv_flip_custom.w,
             uniform.distortion_refraction.x,
-            0.0,
+            dissolve_seed,
         ];
         for v in 0..v_per {
             let j = base + v;
@@ -348,13 +360,14 @@ mod tests {
         u.uv_flip_custom = Vec4::new(-1.0, 1.0, 0.125, 0.0);
         u.stylized2.x = 0.75;
         let mut writer = BillboardBatchWriter::new(&mut mesh, 2);
-        writer.write(0, Transform::from_xyz(1.0, 0.0, 0.0), &u);
-        writer.write(1, Transform::from_xyz(3.0, 0.0, 0.0), &u);
+        writer.write(0, Transform::from_xyz(1.0, 0.0, 0.0), &u, 0.42);
+        writer.write(1, Transform::from_xyz(3.0, 0.0, 0.0), &u, 0.84);
         assert_eq!(writer.positions[0], [0.5, -0.5, 0.0]);
         assert_eq!(writer.uvs[0], [1.0, 1.0]);
         assert_eq!(writer.colors[0], u.base_color.to_array());
         assert_eq!(writer.styles[0][3], 0.75);
         assert_eq!(writer.custom_uvs[0][0], 0.125);
+        assert_eq!(writer.custom_uvs[0][3], 0.42);
         assert_eq!(writer.bounds().center.x, 2.0);
 
         BillboardBatchWriter::new(&mut mesh, 1);

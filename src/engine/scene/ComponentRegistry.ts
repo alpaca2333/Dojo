@@ -564,9 +564,12 @@ export function ensureBuiltInComponentsRegistered(): void {
         [
           { value: 'dojo_showcase', label: 'Dojo Pylon Showcase' },
           { value: 'emitter_only', label: 'Emitter Only' },
+          { value: 'sharp_bolt', label: 'Sharp Bolt' },
         ],
         { label: 'Preset' },
       ),
+      start: prop.vec3([-1.8, 2.1, 0], { label: 'Sharp Bolt · Start', step: 0.05, unit: 'm' }),
+      end: prop.vec3([1.8, 0.45, 0], { label: 'Sharp Bolt · End', step: 0.05, unit: 'm' }),
     },
   });
 

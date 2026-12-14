@@ -1,77 +1,1210 @@
 {
   "version": 1,
   "name": "VFX_BlackHole",
-  "description": "Swirling violet-black Qi gravity vortex with inward pulling motes, spinning crescent rings, and dark core.",
-  "duration": 1.5,
+  "description": "Anime gravitational singularity with pitch-black Fresnel event horizon, dual counter-rotating swirling accretion discs, screen-space gravitational lensing, 3D Keplerian inward streaks, dark void embers, and rhythmic inhale shock rings.",
+  "duration": 2,
   "loop": true,
-  "playbackSpeed": 1.0,
+  "playbackSpeed": 1,
   "steppedFps": 0,
   "params": {
-    "accentColor": { "type": "color", "default": "#7a1aff", "label": "BlackHole Color" },
-    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 6.0, "step": 0.05, "label": "Scale" },
-    "intensity": { "type": "number", "default": 1.2, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+    "accentColor": {
+      "type": "color",
+      "default": "#7a1aff",
+      "label": "BlackHole Color"
+    },
+    "scale": {
+      "type": "number",
+      "default": 1,
+      "min": 0.2,
+      "max": 6,
+      "step": 0.05,
+      "label": "Scale"
+    },
+    "intensity": {
+      "type": "number",
+      "default": 1.2,
+      "min": 0,
+      "max": 4,
+      "step": 0.05,
+      "label": "Intensity"
+    }
   },
   "layers": [
+    {
+      "id": "event_horizon_core",
+      "name": "Event Horizon Core",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
+      "mesh": "builtin://mesh/icosphere",
+      "transform": {
+        "rotationDeg": {
+          "curve": [
+            [
+              0,
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            [
+              1,
+              [
+                0,
+                360,
+                0
+              ]
+            ]
+          ]
+        },
+        "scale": {
+          "curve": [
+            [
+              0,
+              0.37
+            ],
+            [
+              0.18,
+              0.41
+            ],
+            [
+              0.38,
+              0.35
+            ],
+            [
+              0.58,
+              0.4
+            ],
+            [
+              0.8,
+              0.36
+            ],
+            [
+              1,
+              0.37
+            ]
+          ],
+          "interp": "smooth"
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "premultiplied",
+        "doubleSided": false,
+        "depthWrite": false,
+        "mainTex": "builtin://noise/voronoi",
+        "distortionTex": "builtin://noise/perlin",
+        "uvTiling": [
+          2.4,
+          2.4
+        ],
+        "uvScroll": [
+          0.35,
+          -0.45
+        ],
+        "distortionTiling": [
+          2.2,
+          2.2
+        ],
+        "distortionScroll": [
+          -0.5,
+          0.7
+        ],
+        "distortionStrength": 0.08,
+        "opacity": 0.72,
+        "colorRamp": {
+          "outer": "#010003",
+          "mid": "#03000a",
+          "core": "#0b001c",
+          "hdrBoost": 1
+        },
+        "fresnel": {
+          "power": 2.6,
+          "intensity": 4.2,
+          "color": "#cf7aff",
+          "invert": false
+        }
+      }
+    },
+    {
+      "id": "photon_halo_corona",
+      "name": "Photon Halo Corona",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 4,
+      "space": "local",
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
+      "spawn": {
+        "bursts": [
+          {
+            "time": 0,
+            "count": 1
+          }
+        ],
+        "rate": 1
+      },
+      "init": [
+        {
+          "type": "shapePoint",
+          "offset": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "type": "lifetime",
+          "value": 1.15
+        },
+        {
+          "type": "size",
+          "value": 1.55
+        },
+        {
+          "type": "color",
+          "value": "#ffffff",
+          "hdr": 1
+        }
+      ],
+      "update": [
+        {
+          "type": "sizeOverLife",
+          "curve": [
+            [
+              0,
+              0.92
+            ],
+            [
+              0.5,
+              1.08
+            ],
+            [
+              1,
+              0.92
+            ]
+          ]
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [
+              0,
+              "#ffffff",
+              0,
+              0.7
+            ],
+            [
+              0.25,
+              "#ffffff",
+              0.72,
+              1.12
+            ],
+            [
+              0.75,
+              "#ffffff",
+              0.65,
+              1.05
+            ],
+            [
+              1,
+              "#ffffff",
+              0,
+              0.4
+            ]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/ring",
+          "distortionTex": "builtin://noise/perlin",
+          "distortionTiling": [
+            2,
+            2
+          ],
+          "distortionScroll": [
+            0.7,
+            -0.6
+          ],
+          "distortionStrength": 0.045,
+          "colorRamp": {
+            "outer": "#220066",
+            "mid": "$param.accentColor",
+            "core": "#dfaeff",
+            "hdrBoost": 2
+          },
+          "cameraOffset": -0.25
+        }
+      }
+    },
+    {
+      "id": "gravitational_lensing",
+      "name": "Gravitational Lensing",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 2,
+      "space": "local",
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
+      "spawn": {
+        "bursts": [
+          {
+            "time": 0,
+            "count": 1
+          }
+        ],
+        "rate": 0
+      },
+      "init": [
+        {
+          "type": "shapePoint",
+          "offset": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "type": "lifetime",
+          "value": 2.18
+        },
+        {
+          "type": "size",
+          "value": 3.6
+        },
+        {
+          "type": "rotation",
+          "angleDeg": {
+            "range": [
+              0,
+              360
+            ]
+          },
+          "angularVelDeg": {
+            "range": [
+              -32,
+              32
+            ]
+          }
+        },
+        {
+          "type": "color",
+          "value": "#ffffff",
+          "hdr": 1
+        }
+      ],
+      "update": [
+        {
+          "type": "sizeOverLife",
+          "curve": [
+            [
+              0,
+              0.94
+            ],
+            [
+              0.5,
+              1.04
+            ],
+            [
+              1,
+              0.94
+            ]
+          ]
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [
+              0,
+              "#8c38ff",
+              0,
+              0.9
+            ],
+            [
+              0.05,
+              "#a85cff",
+              1,
+              1
+            ],
+            [
+              0.92,
+              "#8c38ff",
+              1,
+              1
+            ],
+            [
+              1,
+              "#6614d6",
+              0,
+              0.6
+            ]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "alpha",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/radialHard",
+          "distortionTex": "builtin://noise/perlin",
+          "distortionStrength": 0,
+          "distortionTiling": [
+            2.6,
+            2.6
+          ],
+          "distortionScroll": [
+            1.6,
+            -2.1
+          ],
+          "refraction": {
+            "enabled": true,
+            "strength": 0.095,
+            "chromaticAberration": 0.14,
+            "mode": "gravity"
+          },
+          "opacity": 1
+        }
+      }
+    },
+    {
+      "id": "accretion_disc_primary",
+      "name": "Primary Accretion Disc",
+      "kind": "mesh",
+      "enabled": false,
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
+      "mesh": "builtin://mesh/vortexDisc",
+      "transform": {
+        "rotationDeg": {
+          "curve": [
+            [
+              0,
+              [
+                16,
+                0,
+                -14
+              ]
+            ],
+            [
+              1,
+              [
+                16,
+                360,
+                -14
+              ]
+            ]
+          ]
+        },
+        "scale": {
+          "curve": [
+            [
+              0,
+              1.05
+            ],
+            [
+              0.5,
+              1.14
+            ],
+            [
+              1,
+              1.05
+            ]
+          ],
+          "interp": "smooth"
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "premultiplied",
+        "doubleSided": true,
+        "depthWrite": false,
+        "mainTex": "builtin://mask/vortexSwirl",
+        "uvTiling": [
+          2,
+          1
+        ],
+        "uvScroll": [
+          0.9,
+          0
+        ],
+        "dissolveTex": "builtin://noise/fbm",
+        "dissolveTiling": [
+          2.4,
+          2
+        ],
+        "dissolveScroll": [
+          0.5,
+          1.35
+        ],
+        "distortionTex": "builtin://noise/perlin",
+        "distortionTiling": [
+          3,
+          2
+        ],
+        "distortionScroll": [
+          -0.4,
+          1.1
+        ],
+        "distortionStrength": 0.065,
+        "dissolve": {
+          "progress": 0.16,
+          "sharpness": 0.88,
+          "edgeWidth": 0.1,
+          "edgeColor": "#e6b8ff",
+          "edgeHdr": 2.2
+        },
+        "colorRamp": {
+          "outer": "#09001c",
+          "mid": "$param.accentColor",
+          "core": "#e4b8ff",
+          "hdrBoost": 2.15
+        }
+      }
+    },
+    {
+      "id": "accretion_disc_counter",
+      "name": "Counter Accretion Disc",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
+      "mesh": "builtin://mesh/vortexDisc",
+      "transform": {
+        "rotationDeg": {
+          "curve": [
+            [
+              0,
+              [
+                -58,
+                0,
+                26
+              ]
+            ],
+            [
+              1,
+              [
+                -58,
+                -360,
+                26
+              ]
+            ]
+          ]
+        },
+        "scale": 0.78
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "depthWrite": false,
+        "mainTex": "builtin://mask/vortexSwirl",
+        "uvTiling": [
+          2,
+          1
+        ],
+        "uvScroll": [
+          -1.15,
+          0
+        ],
+        "distortionTex": "builtin://noise/perlin",
+        "distortionTiling": [
+          2.4,
+          1.8
+        ],
+        "distortionScroll": [
+          0.5,
+          1.2
+        ],
+        "distortionStrength": 0.05,
+        "colorRamp": {
+          "outer": "#140066",
+          "mid": "#5c2aff",
+          "core": "#c8ebff",
+          "hdrBoost": 2
+        },
+        "opacity": 0.52
+      }
+    },
     {
       "id": "vortex_crescents",
       "name": "Vortex Crescents",
       "kind": "particles",
       "enabled": true,
-      "maxParticles": 10,
+      "maxParticles": 16,
       "space": "local",
-      "timing": { "delay": 0.0, "duration": 1.5 },
-      "spawn": { "rate": 6 },
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
+      "spawn": {
+        "rate": 12
+      },
       "init": [
-        { "type": "shapePoint", "offset": [0, 0, 0] },
-        { "type": "lifetime", "value": 1.2 },
-        { "type": "size", "value": { "range": [0.9, 1.45] } },
-        { "type": "orientation3D", "mode": "randomSphere" }
+        {
+          "type": "shapePoint",
+          "offset": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "type": "lifetime",
+          "value": {
+            "range": [
+              0.18,
+              0.38
+            ]
+          }
+        },
+        {
+          "type": "size",
+          "value": {
+            "range": [
+              1.35,
+              2.2
+            ]
+          }
+        },
+        {
+          "type": "orientation3D",
+          "mode": "randomSphere"
+        },
+        {
+          "type": "customData2",
+          "x": {
+            "range": [
+              0,
+              1
+            ]
+          },
+          "y": {
+            "range": [
+              0,
+              1
+            ]
+          },
+          "z": 0,
+          "w": 0
+        },
+        {
+          "type": "color",
+          "value": "#ffffff",
+          "hdr": 1
+        }
       ],
       "update": [
-        { "type": "sizeOverLife", "curve": [[0.0, 1.15], [0.5, 0.75], [1.0, 0.25]] },
-        { "type": "rotationOverLife", "axis": [0, 1, 0], "angularVelDeg": 420 }
+        {
+          "type": "sizeOverLife",
+          "curve": [
+            [
+              0,
+              1.6
+            ],
+            [
+              0.25,
+              1.38
+            ],
+            [
+              0.6,
+              0.84
+            ],
+            [
+              0.85,
+              0.42
+            ],
+            [
+              1,
+              0.16
+            ]
+          ]
+        },
+        {
+          "type": "rotationOverLife",
+          "axis": [
+            0,
+            1,
+            0
+          ],
+          "angularVelDeg": {
+            "curve": [
+              [
+                0,
+                432
+              ],
+              [
+                0.45,
+                792
+              ],
+              [
+                0.85,
+                1404
+              ],
+              [
+                1,
+                1764
+              ]
+            ]
+          }
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [
+              0,
+              "#6826ff",
+              0,
+              0.75
+            ],
+            [
+              0.18,
+              "#9438ff",
+              0.78,
+              1.45
+            ],
+            [
+              0.65,
+              "#d89eff",
+              0.92,
+              2.25
+            ],
+            [
+              0.9,
+              "#f5e3ff",
+              0.72,
+              2.65
+            ],
+            [
+              1,
+              "#1c0047",
+              0,
+              0.4
+            ]
+          ]
+        },
+        {
+          "type": "customDataOverLife",
+          "slot": "custom1.x",
+          "curve": [
+            [
+              0,
+              0.65
+            ],
+            [
+              0.18,
+              0.14
+            ],
+            [
+              0.72,
+              0.24
+            ],
+            [
+              1,
+              0.96
+            ]
+          ]
+        }
       ],
       "render": {
         "mode": "mesh",
         "mesh": "builtin://mesh/windCrescent",
         "material": {
           "preset": "anime_uber",
-          "blend": "additive",
+          "blend": "premultiplied",
           "doubleSided": true,
           "depthWrite": false,
           "mainTex": "builtin://mask/windRibbon",
-          "colorRamp": { "outer": "#1f004d", "mid": "$param.accentColor", "core": "#e8c8ff", "hdrBoost": 2.4 }
+          "dissolveTex": "builtin://noise/voronoi",
+          "dissolveTiling": [
+            0.65,
+            0.9
+          ],
+          "dissolveScroll": [
+            0.81,
+            0
+          ],
+          "dissolve": {
+            "progress": 0,
+            "useCustomData1X": true,
+            "sharpness": 0.9,
+            "edgeWidth": 0.08,
+            "edgeColor": "#f0d4ff",
+            "edgeHdr": 2
+          },
+          "stylizedOpacity": {
+            "steps": 8,
+            "contrast": 2.2,
+            "softness": 0.08
+          }
         }
       }
     },
     {
-      "id": "inward_motes",
-      "name": "Gravity Pull Motes",
+      "id": "inward_energy_streaks",
+      "name": "Inward Energy Streaks",
       "kind": "particles",
       "enabled": true,
-      "maxParticles": 96,
+      "maxParticles": 180,
       "space": "local",
-      "timing": { "delay": 0.0, "duration": 1.5 },
-      "spawn": { "rate": 52 },
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
+      "spawn": {
+        "rate": 172
+      },
       "init": [
-        { "type": "shapeSphere", "radius": 3.4, "surfaceOnly": true },
-        { "type": "velocityRadial", "speed": { "range": [-4.2, -2.0] }, "upwardBias": 0.0 },
-        { "type": "lifetime", "value": { "range": [0.55, 1.0] } },
-        { "type": "size", "value": { "range": [0.06, 0.16] } }
+        {
+          "type": "shapeSphere",
+          "radius": {
+            "range": [
+              2.2,
+              4.6
+            ]
+          },
+          "surfaceOnly": true
+        },
+        {
+          "type": "velocityRadial",
+          "speed": {
+            "range": [
+              -5.76,
+              -2.88
+            ]
+          },
+          "upwardBias": 0
+        },
+        {
+          "type": "lifetime",
+          "value": {
+            "range": [
+              0.36,
+              0.69
+            ]
+          }
+        },
+        {
+          "type": "size",
+          "value": {
+            "range": [
+              0.05,
+              0.11
+            ]
+          }
+        },
+        {
+          "type": "color",
+          "value": "#ffffff",
+          "hdr": 1
+        }
       ],
       "update": [
-        { "type": "vortex", "strength": 5.5, "pull": 3.8 },
-        { "type": "sizeOverLife", "curve": [[0.0, 0.0], [0.2, 1.0], [0.85, 0.8], [1.0, 0.0]] }
+        {
+          "type": "vortex",
+          "strength": 18,
+          "pull": 18.8,
+          "axis": [
+            0,
+            1,
+            0
+          ],
+          "pull3d": true,
+          "radiusFalloff": 2.2,
+          "killRadius": 0.42
+        },
+        {
+          "type": "curlNoise",
+          "strength": 5.8,
+          "frequency": 1.2,
+          "scrollSpeed": 1.62
+        },
+        {
+          "type": "drag",
+          "coefficient": 1.53
+        },
+        {
+          "type": "sizeOverLife",
+          "curve": [
+            [
+              0,
+              0
+            ],
+            [
+              0.14,
+              1
+            ],
+            [
+              0.75,
+              0.85
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [
+              0,
+              "#4a1aff",
+              0,
+              1.2
+            ],
+            [
+              0.2,
+              "#a64dff",
+              0.9,
+              2.1
+            ],
+            [
+              0.75,
+              "#e6c7ff",
+              1,
+              3
+            ],
+            [
+              0.95,
+              "#ffffff",
+              0.85,
+              3.6
+            ],
+            [
+              1,
+              "#ffffff",
+              0,
+              1
+            ]
+          ]
+        }
       ],
       "render": {
         "mode": "stretchedBillboard",
-        "velocityScale": 0.055,
-        "lengthScale": 1.4,
+        "velocityScale": 0.058,
+        "lengthScale": 2.8,
         "material": {
           "preset": "anime_uber",
           "blend": "additive",
-          "mainTex": "builtin://mask/sparkDiamond",
-          "colorRamp": { "outer": "#290066", "mid": "$param.accentColor", "core": "#ffffff", "hdrBoost": 2.8 }
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/sparkDiamond"
+        }
+      }
+    },
+    {
+      "id": "dark_void_debris",
+      "name": "Dark Void Debris",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 72,
+      "space": "local",
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
+      "spawn": {
+        "rate": 58
+      },
+      "init": [
+        {
+          "type": "shapeSphere",
+          "radius": {
+            "range": [
+              1.6,
+              3.8
+            ]
+          },
+          "surfaceOnly": true
+        },
+        {
+          "type": "velocityRadial",
+          "speed": {
+            "range": [
+              -4.32,
+              -2.16
+            ]
+          },
+          "upwardBias": 0
+        },
+        {
+          "type": "rotation",
+          "angleDeg": {
+            "range": [
+              0,
+              360
+            ]
+          },
+          "angularVelDeg": {
+            "range": [
+              -432,
+              432
+            ]
+          }
+        },
+        {
+          "type": "lifetime",
+          "value": {
+            "range": [
+              0.31,
+              0.58
+            ]
+          }
+        },
+        {
+          "type": "size",
+          "value": {
+            "range": [
+              0.12,
+              0.28
+            ]
+          }
+        },
+        {
+          "type": "customData2",
+          "x": {
+            "range": [
+              0,
+              1
+            ]
+          },
+          "y": 0,
+          "z": 0,
+          "w": 0
+        },
+        {
+          "type": "color",
+          "value": "#ffffff",
+          "hdr": 1
+        }
+      ],
+      "update": [
+        {
+          "type": "vortex",
+          "strength": 13.2,
+          "pull": 14.3,
+          "axis": [
+            0,
+            1,
+            0
+          ],
+          "pull3d": true,
+          "radiusFalloff": 1.8,
+          "killRadius": 0.42
+        },
+        {
+          "type": "curlNoise",
+          "strength": 4.85,
+          "frequency": 1.4,
+          "scrollSpeed": 1.44
+        },
+        {
+          "type": "drag",
+          "coefficient": 1.44
+        },
+        {
+          "type": "sizeOverLife",
+          "curve": [
+            [
+              0,
+              0.2
+            ],
+            [
+              0.2,
+              1
+            ],
+            [
+              0.8,
+              0.65
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [
+              0,
+              "#ffffff",
+              0,
+              1
+            ],
+            [
+              0.18,
+              "#ffffff",
+              0.9,
+              1.1
+            ],
+            [
+              0.8,
+              "#ffffff",
+              0.8,
+              1
+            ],
+            [
+              1,
+              "#ffffff",
+              0,
+              0.5
+            ]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/smokeBlob",
+          "dissolveTex": "builtin://noise/voronoi",
+          "colorRamp": {
+            "outer": "#050010",
+            "mid": "#28005e",
+            "core": "#c875ff",
+            "hdrBoost": 2.2
+          }
+        }
+      }
+    },
+    {
+      "id": "gravity_inhale_pulse",
+      "name": "Gravity Inhale Pulse",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 6,
+      "space": "local",
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
+      "spawn": {
+        "rate": 3.6
+      },
+      "init": [
+        {
+          "type": "shapePoint",
+          "offset": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "type": "lifetime",
+          "value": 0.27
+        },
+        {
+          "type": "size",
+          "value": 3.4
+        },
+        {
+          "type": "color",
+          "value": "#ffffff",
+          "hdr": 1
+        }
+      ],
+      "update": [
+        {
+          "type": "sizeOverLife",
+          "curve": [
+            [
+              0,
+              1.12
+            ],
+            [
+              0.35,
+              0.82
+            ],
+            [
+              0.75,
+              0.34
+            ],
+            [
+              1,
+              0.08
+            ]
+          ]
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [
+              0,
+              "#4a1aff",
+              0,
+              0.8
+            ],
+            [
+              0.25,
+              "#8a38ff",
+              0.3,
+              1.2
+            ],
+            [
+              0.78,
+              "#d4a6ff",
+              0.38,
+              1.5
+            ],
+            [
+              0.92,
+              "#ebd6ff",
+              0.28,
+              1.6
+            ],
+            [
+              1,
+              "#7a1aff",
+              0,
+              0.4
+            ]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/ring",
+          "distortionTex": "builtin://noise/perlin",
+          "distortionTiling": [
+            2.2,
+            2.2
+          ],
+          "distortionScroll": [
+            1.08,
+            -0.9
+          ],
+          "distortionStrength": 0.015
         }
       }
     },
@@ -80,11 +1213,38 @@
       "name": "BlackHole Aura Light",
       "kind": "light",
       "enabled": true,
-      "timing": { "delay": 0.0, "duration": 1.5 },
+      "timing": {
+        "delay": 0,
+        "duration": 2
+      },
       "color": "$param.accentColor",
-      "intensity": 3.6,
-      "distance": 10.0,
-      "decay": 1.5
+      "intensity": {
+        "curve": [
+          [
+            0,
+            4.2
+          ],
+          [
+            0.25,
+            5.8
+          ],
+          [
+            0.5,
+            4.2
+          ],
+          [
+            0.75,
+            5.8
+          ],
+          [
+            1,
+            4.2
+          ]
+        ],
+        "interp": "smooth"
+      },
+      "distance": 12,
+      "decay": 1.4
     }
   ]
 }

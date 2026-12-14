@@ -900,6 +900,324 @@ async function verifyPrefabPropOverrides(vite, applySceneCommand, SceneCommandHi
   console.log('PASS: Prefab instance and child property overrides round-trip, stay isolated, and revert individually.');
 }
 
+async function verifyEntityMobilityAndScriptSync(vite) {
+  const {
+    createDefaultTransform,
+    resolveEntityMobilities,
+    validateSceneDocStructure,
+  } = await vite.ssrLoadModule('/src/engine/scene/SceneTypes.ts');
+  const { resolveScenePrefabs } = await vite.ssrLoadModule('/src/engine/scene/PrefabResolver.ts');
+  const { applySceneCommand, SceneCommandHistory } = await vite.ssrLoadModule('/src/engine/commands/CommandBus.ts');
+  const { BrowserPieScripts } = await vite.ssrLoadModule('/src/engine/runtime/BrowserPieScripts.ts');
+  const { SignalBus } = await vite.ssrLoadModule('/src/engine/scripting/SignalBus.ts');
+  const { BlackHoleActorManager } = await vite.ssrLoadModule('/assets/scripts/abilities/schoolgirl/BlackHoleActor.ts');
+
+  const mkEnt = (id, parentId = null, components = [], extra = {}) => ({
+    id,
+    name: id,
+    parentId,
+    enabled: true,
+    transform: createDefaultTransform(),
+    components,
+    ...extra,
+  });
+
+  // 1. resolveEntityMobilities: defaults, inferred components, parent propagation, prefab overrides
+  const mobPrefab = {
+    version: 1,
+    kind: 'prefab',
+    name: 'MobPrefab',
+    entities: [
+      mkEnt('root', null, [], { mobility: 'static' }),
+      mkEnt('moving_part', 'root', [], { mobility: 'movable' }),
+      mkEnt('sub_child', 'moving_part', [], { mobility: 'static' }),
+    ],
+  };
+  const testDoc = {
+    version: 1,
+    kind: 'scene',
+    name: 'MobScene',
+    entities: [
+      mkEnt('def_static'),
+      mkEnt('inf_dyn', null, [{ type: 'rigidBody', enabled: true, props: { bodyType: 'dynamic' } }]),
+      mkEnt('inf_kin', null, [{ type: 'rigidBody', enabled: true, props: { bodyType: 'kinematic' } }]),
+      mkEnt('cc_ent', null, [{ type: 'characterController', enabled: true, props: {} }], { mobility: 'static' }),
+      mkEnt('mov_parent', null, [], { mobility: 'movable' }),
+      mkEnt('stat_child', 'mov_parent', [], { mobility: 'static' }),
+      { ...mkEnt('pref_inh'), prefab: 'prefabs/Mob.dprefab.json' },
+      { ...mkEnt('pref_ovr', null, [], { mobility: 'movable' }), prefab: 'prefabs/Mob.dprefab.json' },
+    ],
+  };
+  const resolvedMob = resolveScenePrefabs(testDoc, (p) => (p === 'prefabs/Mob.dprefab.json' ? mobPrefab : null));
+  const mobMap = resolveEntityMobilities(resolvedMob.entities);
+  assert.equal(mobMap.get('def_static'), 'static');
+  assert.equal(mobMap.get('inf_dyn'), 'movable');
+  assert.equal(mobMap.get('inf_kin'), 'movable');
+  assert.equal(mobMap.get('cc_ent'), 'movable');
+  assert.equal(mobMap.get('mov_parent'), 'movable');
+  assert.equal(mobMap.get('stat_child'), 'movable');
+  assert.equal(mobMap.get('pref_inh'), 'static');
+  assert.equal(mobMap.get('pref_inh/moving_part'), 'movable');
+  assert.equal(mobMap.get('pref_inh/sub_child'), 'movable');
+  assert.equal(mobMap.get('pref_ovr'), 'movable');
+
+  // 2. validateSceneDocStructure mobility warnings & errors
+  const badDoc = {
+    version: 1,
+    kind: 'scene',
+    name: 'ValidationTest',
+    entities: [
+      mkEnt('bad_val', null, [], { mobility: 'flying' }),
+      mkEnt('bad_cc', null, [{ type: 'characterController', enabled: true, props: {} }], { mobility: 'static' }),
+      mkEnt('bad_rb', null, [{ type: 'rigidBody', enabled: true, props: { bodyType: 'dynamic' } }], { mobility: 'static' }),
+      mkEnt('p_mov', null, [], { mobility: 'movable' }),
+      mkEnt('c_stat', 'p_mov', [], { mobility: 'static' }),
+    ],
+  };
+  const codes = new Set(validateSceneDocStructure(badDoc).map((i) => `${i.severity}:${i.code}`));
+  assert.ok(codes.has('error:INVALID_MOBILITY'));
+  assert.ok(codes.has('warning:STATIC_CHARACTER_CONTROLLER_CONFLICT'));
+  assert.ok(codes.has('warning:STATIC_DYNAMIC_RIGIDBODY_CONFLICT'));
+  assert.ok(codes.has('warning:STATIC_CHILD_OF_MOVABLE_PARENT'));
+
+  // 3. CommandBus mobility commands, rigidBody downgrade/auto-promote, CC rejection, Undo/Redo
+  const cmdHistory = new SceneCommandHistory();
+  let cmdDoc = {
+    version: 1,
+    kind: 'scene',
+    name: 'MobCmd',
+    entities: [
+      mkEnt('box', null, [
+        { type: 'rigidBody', enabled: true, props: { bodyType: 'fixed' } },
+      ], { mobility: 'static' }),
+      mkEnt('hero', null, [
+        { type: 'characterController', enabled: true, props: {} },
+      ], { mobility: 'movable' }),
+    ],
+  };
+  const rejectCc = applySceneCommand(cmdDoc, {
+    type: 'scene.setEntityMobility',
+    entityId: 'hero',
+    mobility: 'static',
+  });
+  assert.equal(rejectCc.ok, false, 'Static mobility must be rejected on CharacterController');
+
+  const promoteByRb = applySceneCommand(cmdDoc, {
+    type: 'entity.setComponentProp',
+    entityId: 'box',
+    componentIndex: 0,
+    propKey: 'bodyType',
+    value: 'dynamic',
+  });
+  assert.equal(promoteByRb.ok, true);
+  assert.equal(promoteByRb.doc.entities[0].mobility, 'movable', 'Setting dynamic rigidBody auto-promotes mobility');
+  cmdHistory.record(cmdDoc, promoteByRb.doc, 'promote');
+  cmdDoc = promoteByRb.doc;
+
+  const downgradeStatic = applySceneCommand(cmdDoc, {
+    type: 'scene.setEntityMobility',
+    entityId: 'box',
+    mobility: 'static',
+  });
+  assert.equal(downgradeStatic.ok, true);
+  assert.equal(downgradeStatic.doc.entities[0].mobility, 'static');
+  assert.equal(downgradeStatic.doc.entities[0].components[0].props.bodyType, 'fixed', 'Setting static downgrades dynamic rigidBody to fixed');
+  cmdHistory.record(cmdDoc, downgradeStatic.doc, 'downgrade');
+  cmdDoc = downgradeStatic.doc;
+
+  const undoDown = cmdHistory.undo();
+  assert.ok(undoDown);
+  assert.equal(undoDown.entities[0].mobility, 'movable');
+  assert.equal(undoDown.entities[0].components[0].props.bodyType, 'dynamic');
+
+  // 4. BrowserPieScripts / ScriptRunner static guard, mask === 4, and hierarchy getWorldPosition
+  const flushedBatches = [];
+  const host = new BrowserPieScripts(
+    [
+      mkEnt('static_wall', null, [], {
+        mobility: 'static',
+        transform: { position: [2, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      }),
+      mkEnt('mov_parent', null, [], {
+        mobility: 'movable',
+        transform: { position: [1, 0, 2], rotation: [0, 90, 0], scale: [2, 1, 1] },
+      }),
+      mkEnt('mov_child', 'mov_parent', [], {
+        mobility: 'static',
+        transform: { position: [3, 1, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      }),
+    ],
+    (changes) => flushedBatches.push(changes),
+    { runId: 55 },
+  );
+  await host.start();
+
+  const staticApi = host.runner.wrapEntity(host.byId.get('static_wall'));
+  const movParentApi = host.runner.wrapEntity(host.byId.get('mov_parent'));
+  const movChildApi = host.runner.wrapEntity(host.byId.get('mov_child'));
+  assert.equal(staticApi.mobility, 'static');
+  assert.equal(movParentApi.mobility, 'movable');
+  assert.equal(movChildApi.mobility, 'movable', 'Static child under movable parent resolves to movable');
+
+  staticApi.transform.setPosition(9, 9, 9);
+  staticApi.transform.translate(1, 0, 0);
+  staticApi.transform.rotateY(0.5);
+  staticApi.transform.setScale(3, 3, 3);
+  assert.equal(staticApi.transform.position.x, 2, 'Static entity must ignore script position mutations');
+
+  const childWorld = movChildApi.transform.getWorldPosition();
+  assert.ok(Math.abs(childWorld.x - 1) < 1e-4, `expected world x=1, got ${childWorld.x}`);
+  assert.ok(Math.abs(childWorld.y - 1) < 1e-4, `expected world y=1, got ${childWorld.y}`);
+  assert.ok(Math.abs(childWorld.z - -4) < 1e-4, `expected world z=-4, got ${childWorld.z}`);
+
+  movChildApi.transform.setScale(2, 2, 2);
+  host.step({
+    type: 'PieScriptStep',
+    runId: 55,
+    dt: 1 / 60,
+    elapsedTime: 1 / 60,
+    moveAxisX: 0,
+    moveAxisY: 0,
+    keysDownMask: 0,
+    keysPressedMask: 0,
+    player: null,
+    triggers: [],
+  });
+  assert.equal(flushedBatches.length, 1);
+  assert.deepEqual(
+    flushedBatches[0].map((c) => ({ id: c.entityId, mask: c.mask })),
+    [{ id: 'mov_child', mask: 4 }],
+    'Only movable setScale emits mask=4; static entity emits nothing',
+  );
+
+  // 5. BlackHoleActorManager passes includeStatic: false, guards target.mobility, uses getWorldPosition()
+  const bh = new BlackHoleActorManager();
+  const capturedFilters = [];
+  const capturedImpulses = [];
+  const fakeBhEntity = {
+    id: '__black_hole_test',
+    name: 'BH',
+    parentId: null,
+    enabled: true,
+    mobility: 'movable',
+    tags: ['projectile'],
+    transform: {
+      position: { x: 0, y: 1, z: 0 },
+      quaternion: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 1, y: 1, z: 1 },
+      setPosition() {}, setPositionY() {}, translate() {}, setRotationDeg() {}, rotateY() {}, setScale() {},
+      getWorldPosition: () => ({ x: 0, y: 1, z: 0 }),
+      getWorldQuaternion: () => ({ x: 0, y: 0, z: 0, w: 1 }),
+      toDoc: () => createDefaultTransform(),
+    },
+    components: [],
+    getComponent: () => undefined,
+    getComponents: () => [],
+    hasTag: (t) => t === 'projectile',
+    setEnabled() {},
+    on: () => () => {},
+    off() {},
+    emit() {},
+  };
+  const fakeCtx = {
+    entity: fakeBhEntity,
+    dt: 1 / 60,
+    world: {
+      elapsedTime: 0,
+      signals: new SignalBus(),
+      vfx: {
+        activeCount: 0,
+        spawn() {
+          return {
+            id: 1, assetPath: '', isAlive: true,
+            setParam() {}, setIntensity() {}, setScale() {}, setPosition() {}, stop() {}, dispose() {},
+          };
+        },
+        getByEntity: () => [],
+        stopAllOnEntity() {},
+      },
+      data: {
+        getAsset() { throw new Error('unused'); },
+        getTable() { throw new Error('unused'); },
+        findAssetByName() { return null; },
+        findTableByName() { return null; },
+      },
+      physics: {
+        raycast: () => null,
+        raycastAll: () => [],
+        shapeCast: () => null,
+        shapeCastAll: () => [],
+        overlapSphere(_c, _r, filter) {
+          capturedFilters.push(filter);
+          return [
+            { entityId: 'static_wall', distance: 0.5, point: { x: 2, y: 0, z: 0 }, normal: { x: -1, y: 0, z: 0 }, isTrigger: false },
+            { entityId: 'mov_child', distance: 1.0, point: { x: 1, y: 1, z: -4 }, normal: { x: 0, y: 0, z: 1 }, isTrigger: false },
+          ];
+        },
+        overlapBox: () => [],
+        overlapCapsule: () => [],
+      },
+      actions: {
+        playPlayerAction: () => 0,
+        stopPlayerAction() {},
+        setPlayerActionRate() {},
+        customMovePlayer() {},
+        getPlayerActionState: () => null,
+        setHealthBar() {},
+        setSpaceJumpEnabled() {},
+        applyEntityImpulse(entityId, displacement, duration) {
+          capturedImpulses.push({ entityId, displacement, duration });
+        },
+        setMeshOverlay() {},
+        playCameraShake() {},
+        spawnDynamicSphere: () => fakeBhEntity,
+        destroyDynamicEntity() {},
+      },
+      getEntity(id) {
+        if (id === 'static_wall') return staticApi;
+        if (id === 'mov_child') return movChildApi;
+        if (id === '__black_hole_test') return fakeBhEntity;
+        return undefined;
+      },
+      getEntities: () => [staticApi, movChildApi, fakeBhEntity],
+      findEntitiesByTag: () => [],
+    },
+    input: {
+      isKeyDown: () => false,
+      wasKeyPressed: () => false,
+      getMoveAxis: () => ({ x: 0, y: 0 }),
+      getAimWorldPosition: () => null,
+      getCameraYaw: () => Math.PI,
+    },
+    props: {},
+    log: () => {},
+  };
+  bh.spawn(fakeCtx, {
+    casterId: 'player',
+    startPos: { x: 0, y: 1, z: 0 },
+    launchVelocity: { x: 0, y: 0, z: 0 },
+    duration: 1.0,
+    pullRadius: 6.0,
+    pullSpeed: 5.0,
+    pullInterval: 0.1,
+    damageInterval: 0.5,
+    tickDamage: 0,
+    explodeDamage: 0,
+    blackHoleFx: 'vfx/VFX_BlackHole.dvfx.json',
+    explodeFx: 'vfx/VFX_Qi_Explosion.dvfx.json',
+  });
+  bh.step(fakeCtx, 0.12);
+  assert.ok(capturedFilters.length >= 1 && capturedFilters[0]?.includeStatic === false, 'BlackHole pull overlap must exclude static colliders');
+  assert.ok(capturedImpulses.some((i) => i.entityId === 'mov_child'), 'BlackHole must pull movable target');
+  assert.equal(capturedImpulses.some((i) => i.entityId === 'static_wall'), false, 'BlackHole must NEVER pull static target');
+  // Since mov_child world pose is (1, 1, -4) and BH center is (0, 1, 0), pull displacement must be towards (-1, 0, +4)
+  const imp = capturedImpulses.find((i) => i.entityId === 'mov_child');
+  assert.ok(imp.displacement.x < 0 && imp.displacement.z > 0, `expected pull toward BH origin from world (1,1,-4), got ${JSON.stringify(imp.displacement)}`);
+
+  host.dispose();
+  console.log('PASS: Entity mobility, validation, CommandBus, ScriptRunner static guard, and BlackHole filter verified.');
+}
+
 function runNativeDojoCliVerify() {
   console.log('--- 4. Native Single-Kernel Verification (dojo-cli verify) ---');
   const binName = process.platform === 'win32' ? 'dojo-cli.exe' : 'dojo-cli';
@@ -1295,6 +1613,7 @@ async function main() {
     assert.deepEqual(redone2, cur, 'Redo twice must restore exact edited document');
     console.log('PASS: CommandBus + Undo/Redo exact round-trip verified.');
     await verifyPrefabPropOverrides(vite, applySceneCommand, SceneCommandHistory, resolveScenePrefabs);
+    await verifyEntityMobilityAndScriptSync(vite);
   } finally {
     await vite.close();
   }

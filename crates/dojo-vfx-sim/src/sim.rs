@@ -717,7 +717,16 @@ impl VfxInstanceSim {
                     )
                 };
                 let mut curl_cfg: Option<(f32, f32, f32)> = None;
-                let mut vortex_cfg: Option<(f32, f32)> = None;
+                #[derive(Clone, Copy)]
+                struct VortexCfg {
+                    strength: f32,
+                    pull: f32,
+                    axis: Vec3,
+                    pull_3d: bool,
+                    radius_falloff: f32,
+                    kill_radius: f32,
+                }
+                let mut vortex_cfg: Option<VortexCfg> = None;
                 let mut vel_scale_mod: Option<&Value> = None;
 
                 for module in &layer_doc.update {
@@ -762,15 +771,51 @@ impl VfxInstanceSim {
                             curl_cfg = Some((strength, freq, scroll));
                         }
                         "vortex" => {
-                            let strength = module
-                                .get("strength")
+                            let strength = eval_scalar_expr(
+                                module.get("strength"),
+                                norm_t,
+                                &self.params,
+                                &mut self.rng,
+                                2.0,
+                            );
+                            let pull = eval_scalar_expr(
+                                module.get("pull"),
+                                norm_t,
+                                &self.params,
+                                &mut self.rng,
+                                0.5,
+                            );
+                            let mut axis = eval_vec3_expr(
+                                module.get("axis"),
+                                norm_t,
+                                &self.params,
+                                &mut self.rng,
+                                Vec3::Y,
+                            )
+                            .normalize_or_zero();
+                            if axis.length_squared() < 1e-4 {
+                                axis = Vec3::Y;
+                            }
+                            let pull_3d = module
+                                .get("pull3d")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let radius_falloff = module
+                                .get("radiusFalloff")
                                 .and_then(|v| v.as_f64())
-                                .unwrap_or(2.0) as f32;
-                            let pull = module
-                                .get("pull")
+                                .unwrap_or(0.0) as f32;
+                            let kill_radius = module
+                                .get("killRadius")
                                 .and_then(|v| v.as_f64())
-                                .unwrap_or(0.5) as f32;
-                            vortex_cfg = Some((strength, pull));
+                                .unwrap_or(0.0) as f32;
+                            vortex_cfg = Some(VortexCfg {
+                                strength,
+                                pull,
+                                axis,
+                                pull_3d,
+                                radius_falloff,
+                                kill_radius,
+                            });
                         }
                         _ => {}
                     }
@@ -831,14 +876,38 @@ impl VfxInstanceSim {
                             vz += curl.z * cs;
                         }
 
-                        if let Some((strength, pull)) = vortex_cfg {
-                            let rx = pool.pos_x[i] - emitter_world_origin.x;
-                            let rz = pool.pos_z[i] - emitter_world_origin.z;
-                            let r_len = (rx * rx + rz * rz).sqrt().max(0.05);
-                            let tx = -rz / r_len;
-                            let tz = rx / r_len;
-                            vx += (tx * strength - (rx / r_len) * pull) * eff_dt;
-                            vz += (tz * strength - (rz / r_len) * pull) * eff_dt;
+                        if let Some(cfg) = vortex_cfg {
+                            let rel = Vec3::new(
+                                pool.pos_x[i] - emitter_world_origin.x,
+                                pool.pos_y[i] - emitter_world_origin.y,
+                                pool.pos_z[i] - emitter_world_origin.z,
+                            );
+                            if cfg.kill_radius > 0.0
+                                && pool.age[i] > 0.05
+                                && rel.length_squared() < cfg.kill_radius * cfg.kill_radius
+                            {
+                                pool.swap_remove(i);
+                                continue;
+                            }
+                            let r_perp = rel - cfg.axis * rel.dot(cfg.axis);
+                            let r_perp_len = r_perp.length().max(0.05);
+                            let tangent = r_perp.cross(cfg.axis) / r_perp_len;
+                            let (dist, pull_dir) = if cfg.pull_3d {
+                                let d = rel.length().max(0.05);
+                                (d, -rel / d)
+                            } else {
+                                (r_perp_len, -r_perp / r_perp_len)
+                            };
+                            let accel_scale = if cfg.radius_falloff > 0.0 {
+                                (1.0 + cfg.radius_falloff / (dist + 0.35)).min(6.0)
+                            } else {
+                                1.0
+                            };
+                            let acc =
+                                (tangent * cfg.strength + pull_dir * cfg.pull) * accel_scale * eff_dt;
+                            vx += acc.x;
+                            vy += acc.y;
+                            vz += acc.z;
                         }
 
                         if damp != 1.0 {
@@ -1177,7 +1246,8 @@ impl VfxInstanceSim {
                 }
                 "orientation3D" => {
                     has_orientation3d = true;
-                    if module.get("mode").and_then(|v| v.as_str()) == Some("randomSphere") {
+                    let mode = module.get("mode").and_then(|v| v.as_str());
+                    if mode == Some("randomSphere") {
                         // Shoemake uniform random unit quaternion
                         let u1 = rng.range(0.0, 1.0);
                         let u2 = rng.range(0.0, std::f32::consts::TAU);
@@ -1189,6 +1259,21 @@ impl VfxInstanceSim {
                             s1 * u2.cos(),
                             s2 * u3.sin(),
                             s2 * u3.cos(),
+                        )
+                        .normalize();
+                    } else if mode == Some("euler") {
+                        let deg = eval_vec3_expr(
+                            module.get("eulerDeg"),
+                            0.0,
+                            params,
+                            rng,
+                            Vec3::ZERO,
+                        );
+                        orientation = Quat::from_euler(
+                            EulerRot::XYZ,
+                            deg.x.to_radians(),
+                            deg.y.to_radians(),
+                            deg.z.to_radians(),
                         )
                         .normalize();
                     }

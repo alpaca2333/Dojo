@@ -21,9 +21,12 @@ fn vertex(
     @location(5) custom_uv: vec4<f32>,
 ) -> BillboardOutput {
     var out: BillboardOutput;
-    out.world_position = mesh_functions::get_world_from_local(instance) * vec4<f32>(position, 1.0);
+    let world_from_local = mesh_functions::get_world_from_local(instance);
+    out.world_position = world_from_local * vec4<f32>(position, 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
-    out.world_normal = normal;
+    let wn = (world_from_local * vec4<f32>(normal, 0.0)).xyz;
+    let wn_len = length(wn);
+    out.world_normal = select(vec3<f32>(0.0, 1.0, 0.0), wn / max(wn_len, 1e-6), wn_len > 1e-6);
     out.uv = uv;
     out.color = color;
     out.style = style;

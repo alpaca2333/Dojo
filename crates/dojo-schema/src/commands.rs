@@ -376,6 +376,8 @@ pub enum RuntimeCommand {
         #[serde(default = "default_one")]
         gravity_scale: f32,
         #[serde(default)]
+        lock_rotations: bool,
+        #[serde(default)]
         color: Option<String>,
         #[serde(default)]
         visible: bool,
@@ -531,6 +533,8 @@ pub struct PickCandidate {
 pub struct PieScriptTransform {
     pub entity_id: String,
     pub transform: EntityTransformDoc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

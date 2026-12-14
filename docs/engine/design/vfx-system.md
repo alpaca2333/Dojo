@@ -140,8 +140,8 @@ Layer 3: TypeScript 过程化层 (defineVfxLayer)     ── 覆盖算法几何�
 ```
 
 - **内置程序化基础库（Zero-Asset Authoring）**：在内存按需懒生成并缓存常用贴图与网格，以 `builtin://` URI 引用：
-  - 贴图：`builtin://mask/radialHard`、`radialSoft`、`ring`、`slashStreak`、`sparkDiamond`、`star4`、`smokeBlob`；`builtin://noise/perlin`、`fbm`、`voronoi`、`cellular`。
-  - 网格：`builtin://mesh/slashArc`、`coneOpen`、`cylinderOpen`、`ringFlat`、`hemisphere`、`icosphere`、`crossedPlanes`。
+  - 贴图：`builtin://mask/radialHard`、`radialSoft`、`ring`、`slashStreak`、`windRibbon`、`vortexSwirl`、`radialBurstRays`、`impactBurst`、`sparkDiamond`、`star4`、`smokeBlob`；`builtin://noise/perlin`、`fbm`、`voronoi`、`cellular`。
+  - 网格：`builtin://mesh/slashArc`、`windCrescent`、`vortexDisc`、`coneOpen`、`cylinderOpen`、`ringFlat`、`hemisphere`、`icosphere`、`crossedPlanes`。
 
 ### 取舍与原因
 - 禁止用嵌套表达式 AST 表达曲线/数学，统一限定为 `ValueExpr` 有限变体，既能被 JSON Schema 完整描述、Details UI 直接渲染编辑，又能确保编译器在加载期预烘焙成定长 LUT / TypedArray，热路径零动态解析开销。
@@ -239,6 +239,35 @@ Dojo 主体采用 `LFPStyleMaterial` 赛璐璐硬阴影着色与 `LFPStylePipeli
 - **方案**：在 `crates/dojo-runtime/src/vfx_bridge.rs` 中，加法混合、无折射的普通 billboard 每层使用一个材质和动态网格；`crates/dojo-render/src/vfx_particle_batch.rs` 复用顶点/索引容量，在顶点属性中传递逐粒子的 HDR 色、透明度、溶解、遮罩和 UV 参数。网格以发射器为原点，每帧写入当前活跃四边形和包围盒；粒子模拟、世界空间拖尾、资产格式和数量上限不变。
 - **取舍与范围**：同一批内的加法混合不要求逐粒子排序；与其他透明对象的排序使用发射器位置作为代表。非加法、折射及其他粒子渲染模式保留原有路径。该优化用于场景、PIE 和资产预览共享的 VFX 渲染，不降低粒子数或分辨率。
 - **验证**：Chromium 离屏 WebGPU 中移动龙腾踢发射器，约 130 颗活跃粒子的火焰和火星由逐粒子调用降为两次批次绘制。该验证测绘制调用，不代表实机 FPS。
+
+#### 4.5 3D 漩涡场、合批差异溶解与屏幕折射标定
+
+- **背景 / 问题**：
+  1. 原有 `vortex` 仅作用于 XZ 平面且吸力恒定，3D 球面吸入粒子在接近奇点时既无法向中心汇聚、又因没有核心消融半径而穿透中心反向飞出导致 `stretchedBillboard` 翻转；
+  2. `orientation3D` 未实现 `euler` 分支，合批路径未将每粒子 `custom2.x` 溶解随机种子传入 `d_uv`，导致同批网格碎片同步溶解；
+  3. 屏幕折射在 `radial_len` `0.38..0.50` 提前衰减，削弱了 `builtin://mask/ring`（峰值位于 `0.41`）的引力透镜与冲击波扭曲；`vfx_billboard.wesl` 未变换本地法线影响合批网格的 Fresnel 边缘光；`SpawnPieDynamicSphere` 无法锁定旋转导致挂在投射物上的局部特效随球体滚翻。
+- **选定方案**：
+  1. **3D 漩涡场与核吸收**：在 `crates/dojo-vfx-sim/src/sim.rs` 与 `VfxModuleRegistry.ts` 为 `vortex` 增加 `axis`、`pull3d`、`radiusFalloff`（近核开普勒加速）与 `killRadius`（入核立即消费回收），并补全 `orientation3D` 的 `euler`（`eulerDeg`）模式。
+  2. **合批差异溶解、法线、边缘包络与重力透镜折射**：通过 `PARTICLE_UV.w` 将 `custom2.x` 传入 `vfx_uber.wesl` 的 `d_uv`；`vfx_billboard.wesl` 使用 `world_from_local` 旋转法线；在 `vfx_builtins.rs` / `VfxBuiltinUris.ts` 新增环形吸积盘网格 `builtin://mesh/vortexDisc`、无缝 U 向螺旋遮罩 `builtin://mask/vortexSwirl` 与锐利冲击芒线 `builtin://mask/radialBurstRays`，并在 `radialBurstRays` 与 `impactBurst` 边界收口 `edge_env` 确保边缘像素透明度严格归零；将标准 `vfx_uber.wesl` 折射衰减起始阈值由 `0.38` 放宽至 `0.44`，当材质启用折射且未显式指定 `distortionStrength` 时不再自动叠加 `VFX_FLAG_DISTORTION` 以防畸变裁剪外轮廓；同时新增 `refraction.mode: "gravity"`（`VFX_FLAG_REFRACTION_GRAVITY` bit 6 = `64.0`），通过双倍频反向滚动湍流、爱因斯坦环径向收缩/时空拖曳切向扭曲与抖动黑洞中心阴影，配合 `VFX_BlackHole` 中覆满奇点中心的 `builtin://mask/radialHard` 折射层呈现无重影的不稳定中心引力透镜效果。
+  3. **物理实体防滚翻**：为 `SpawnPieDynamicSphere`（Schema、Runtime、SDK 与 `BrowserPieScripts`）增加可选 `lockRotations`（默认 `false`），供黑洞引力球等局部坐标特效锁定朝向。
+- **取舍与原因**：全部能力下沉至通用粒子模拟、Uber 着色器、内置资产与脚本原语，而非为单个技能编写硬编码实体逻辑；默认参数保持向后兼容，既有 `.dvfx.json` 与物理投射物行为不变。
+- **影响范围**：`crates/dojo-vfx-sim/src/{sim,lib}.rs`、`crates/dojo-render/src/{lib,vfx_material,vfx_builtins,vfx_particle_batch,shaders/vfx_uber.wesl,shaders/vfx_billboard.wesl}`、`crates/dojo-runtime/src/{vfx_bridge,lib}.rs`、`crates/dojo-schema/src/commands.rs`、`src/engine/{vfx/VfxTypes,vfx/VfxModuleRegistry,vfx/VfxBuiltinUris,scripting/sdk,runtime/RuntimeProtocol,runtime/BrowserPieScripts}.ts`。
+
+#### 4.6 慢动作（TimeScale）、暂停与统一虚拟着色器时钟
+
+- **背景 / 问题**：
+  1. `step_vfx_render_system` 在 `ViewportTargetKind::Pie` 分支原本直接读取墙钟 `dt = time.delta_secs().min(1.0 / 20.0)` 步进全部 4 路 PIE 特效池（`AnimNotifyVfxBridge`、`pie_players`、`pie_script_vfx`、`pie_lightnings`），完全忽略 `pie.time_scale`、`pie.paused` 与 `!browser_scripts.ready`，导致技能触发慢动作（如 `triggerSlowMotion`）或编辑器调整 `timeScale` / 暂停时，特效仍按 1.0x 墙钟速度推进；
+  2. `vfx_uber.wesl`（经 `params0.x = -1.0` 哨兵）、`lightning_arc.wesl`、`lightning_flare.wesl` 及网格叠层 `Energy.wesl` 均读取 Bevy 内置 `globals.time`（来自虚拟时钟 `Time<Virtual>`），但此前引擎从未将活跃视口的倍速/暂停同步给 `Time<Virtual>`，使 UV 滚动、溶解滚动、屏幕折射、黑洞引力闪烁及电弧脉冲在慢动作/暂停期间继续按 1.0x 墙钟运行；
+  3. `parse_layer_material` 计算 `uses_shader_time` 时遗漏 `VFX_FLAG_REFRACTION_GRAVITY`，且 `params0.x = -1.0` 哨兵无法携带相位偏移或兼容逐资产 `playbackSpeed != 1.0`；此外原生 `ScriptVm` 的 `actions.setTimeScale` 为空桩实现。
+- **选定方案**：
+  1. **虚拟时钟同步 + 墙钟隔离防双重缩放**：在 `crates/dojo-runtime/src/lib.rs` 新增 `sync_simulation_clock`（基于 `compute_active_sim_clock`），每帧将当前活跃视口（`PIE` / `Preview` / `Edit`）的 `paused`（含 PIE 浏览器脚本未就绪）与 `time_scale` 同步到 Bevy `Time<Virtual>`，使所有读取 `globals.time` 的着色器天然随慢动作缩放、随暂停冻结；同时将 `step_pie_world`、`step_cloth`、`step_skeletal_preview`、`step_editor_camera_movement` 与 `update_telemetry` 统一切换为 `Res<Time<Real>>`，杜绝与 `Time<Virtual>` 发生双重倍速或相机/FPS 遥测失真。
+  2. **四路 PIE 特效模拟统一缩放与冻结**：`step_vfx_render_system` 分离墙钟 `raw_dt`（`Time<Real>`）与缩放 `pie_dt`（`pie.paused || !browser_scripts.ready` 时为 `0.0`，否则 `(raw_dt * pie.time_scale).min(1.0 / 20.0)`），统一驱动 `AnimNotifyVfxBridge`、`pie_players`、`pie_script_vfx` 与 `pie_lightnings`（`dt == 0.0` 时跳过 `sim.step` 与一次性脚本特效自动销毁；`LightningArcVisual` 按 `sim_dt` 推进火花、按 `raw_dt` 保持慢动作下 60Hz 几何节奏并在暂停时跳过冗余重建）。
+  3. **`VFX_FLAG_USE_SHADER_CLOCK` 相位锁存与零跳变**：在 `vfx_material.rs` / `vfx_uber.wesl` 新增位标记 `VFX_FLAG_USE_SHADER_CLOCK = 128.0`，并在 `vfx_bridge.rs` 引入 `VfxShaderClockLatch`（同步补齐 `VFX_FLAG_REFRACTION_GRAVITY` 至 `uses_shader_time`）。当层以 `playbackSpeed == 1.0` 连续播放时（含 1.0x、慢动作与暂停），仅在首帧或时间回绕（循环/`globals.time` 1 小时回绕）时锁存一次常数 `params0.x = local_time - globals_time`，着色器求值 `max(globals.time + params0.x, 0.0)`；当 `playbackSpeed != 1.0` 或处于预览暂停/拖拽 Seek（`force_exact_time`）时回退显式 `local_time` 并以 60Hz 节流写入，恢复播放后重新无缝锁存，无 UV 跳变。
+  4. **原生脚本 `setTimeScale` 对齐**：为 `dojo-script-abi` 增加 `ScriptWorldMutation::SetTimeScale { scale }` 并在 `host_js.rs` 与 `crates/dojo-runtime/src/lib.rs` 处理。
+- **取舍与原因**：
+  - 将慢动作与暂停同步至 Bevy 唯一标准虚拟时钟 `Time<Virtual>`，并显式区分内部 `Time<Real>` 消费者，而非改为逐帧向每个材质写入显式 `local_time`：保留了 §2.9 所确立的稳态与慢动作下 **0 次 `Assets::get_mut()` / 0 次 WebGPU `BindGroup` 重建**（见 `docs/engine/tech/ui-performance-and-rendering-guidelines.md` §2.9），并同时让外部自定义 `.wesl` 着色器（如 `Energy.wesl`）无需特判即可兼容慢动作。
+  - 对非 1.0 资产级 `playbackSpeed` 与预览拖帧保留显式 `local_time` 通道（含 `60Hz` 节流）：避免为少数变速特效在 Shader 侧额外传参膨胀 `VfxUberUniform` 布局，实现聚焦渲染与运行时边界，不影响任何 `.dvfx.json` 资产格式。
+- **影响范围**：`crates/dojo-render/src/{lib,vfx_material,shaders/vfx_uber.wesl}`、`crates/dojo-runtime/src/{lib,vfx_bridge,cloth,preview_animation}.rs`、`crates/dojo-script-abi/src/{lib,host_js}.rs`。
 
 ### 取舍与原因
 - 动作/风格化游戏同屏活跃粒子通常在 500~5,000 量级，SoA CPU 更新耗时 `< 0.5ms`，换取了**精确 Seek、Headless 测试、Ribbon 顶点生成、Rapier 物理碰撞、SubEmitter 与 TS 过程化层无缝协作**等远超纯 GPU 粒子的工程收益。
@@ -344,6 +373,12 @@ Dojo 主体采用 `LFPStyleMaterial` 赛璐璐硬阴影着色与 `LFPStylePipeli
 - `tools/generate_engine_manifest.mjs`、`tools/verify_scene.mjs`、`tools/dojo-mcp-server.mjs`、`tools/vite/dojoMcpBridgePlugin.ts`
 
 ---
+
+### 场景组件：Sharp Bolt 双端闪电
+
+`assets/prefabs/SharpBolt.dprefab.json` 使用 `lightningVfx.preset = sharp_bolt`。原有展示预设的固定电极和螺旋副束不适合定向放电，因此新增独立预设，不改变 `dojo_showcase` 和 `emitter_only` 的配置语义。`start`、`end` 为实体局部空间的 XYZ 米制坐标，跟随实体及父级变换；两端重合或强度为零时不绘制。此入口为场景组件，不是 `.dvfx.json` 的程序化图层。
+
+主干固定两端，使用 32 段折线与 3 条渐尖分叉，共用一个面向镜头的带状网格。每秒 12 次离散放电，每三次更新主轮廓，中间仅改变细齿和明暗，不做形状插值。材质以负 `coreSharpness` 区分硬边截面，GPU 时钟驱动沿线电流；保持阶段不上传网格，不生成端点光斑、粒子或点光源。
 
 ## 7. 分阶段实施路线图
 

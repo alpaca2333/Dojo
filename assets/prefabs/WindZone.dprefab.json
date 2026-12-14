@@ -8,6 +8,7 @@
       "name": "Wind Zone",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "tags": [
         "wind"
       ],

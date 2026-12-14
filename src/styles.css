@@ -1940,8 +1940,17 @@ body,
   padding: 0 4px;
 }
 
-.dojo-segmented-opt:hover {
+.dojo-segmented.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dojo-segmented-opt:hover:not(:disabled) {
   color: var(--text-primary);
+}
+
+.dojo-segmented-opt:disabled {
+  cursor: not-allowed;
 }
 
 .dojo-segmented-opt.active {

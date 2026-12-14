@@ -2,7 +2,7 @@ import { decodeDanim } from '../anim/DanimFormat';
 import { dojoAssetManager } from '../assets/DojoAssetManager';
 import { dojoConsole } from '../ConsoleStore';
 import { ScriptDataStore } from '../data/ScriptDataStore';
-import type { EntityDoc } from '../scene/SceneTypes';
+import { resolveEntityMobilities, type EntityDoc } from '../scene/SceneTypes';
 import type {
   ScriptDynamicSphereOptions,
   ScriptOverlapHit,
@@ -55,6 +55,8 @@ function normalizeFilter(filter?: ScriptPhysicsQueryFilter): PhysicsQueryFilterD
     excludeTags: filter.excludeTags ? [...filter.excludeTags] : undefined,
     includeTriggers: filter.includeTriggers,
     includeSolid: filter.includeSolid,
+    includeStatic: filter.includeStatic !== false,
+    includeMovable: filter.includeMovable !== false,
     maxHits: filter.maxHits,
   };
 }
@@ -207,7 +209,7 @@ export class BrowserPieScripts {
   private readonly entities: PureScriptEntityRecord[] = [];
   private readonly byId = new Map<string, PureScriptEntityRecord>();
   private readonly byTag = new Map<string, PureScriptEntityRecord[]>();
-  private readonly dirty = new Set<PureScriptEntityRecord>();
+  private readonly dirtyMasks = new Map<PureScriptEntityRecord, number>();
   private readonly dirtyEnabled = new Set<PureScriptEntityRecord>();
   private readonly dataStore = new ScriptDataStore();
   private readonly keysDown = new Set<string>();
@@ -246,19 +248,28 @@ export class BrowserPieScripts {
     this.registerVfxJson = options?.registerVfxJson;
     this.assetsBaseUrl = (options?.assetsBaseUrl ?? 'assets').replace(/\/+$/, '');
     this.physicsApi = options?.queryPhysics ? buildBrowserPhysicsApi(options.queryPhysics) : null;
+    const markDirty = (
+      entity: PureScriptEntityRecord,
+      field: 'position' | 'rotation' | 'scale',
+    ) => {
+      const bit = field === 'position' ? 1 : field === 'rotation' ? 2 : 4;
+      this.dirtyMasks.set(entity, (this.dirtyMasks.get(entity) ?? 0) | bit);
+    };
+    const mobilities = resolveEntityMobilities(docs);
     for (const doc of docs) {
       const entity: PureScriptEntityRecord = {
         id: doc.id,
         name: doc.name,
         parentId: doc.parentId,
         enabled: doc.enabled !== false,
+        mobility: mobilities.get(doc.id) ?? 'static',
         tags: doc.tags ?? [],
         components: doc.components,
         position: [...doc.transform.position],
         rotationDeg: [...doc.transform.rotation],
         scale: [...doc.transform.scale],
         signals: new SignalBus(),
-        onTransformMutated: () => this.dirty.add(entity),
+        onTransformMutated: (field) => markDirty(entity, field),
         onEnabledMutated: () => this.dirtyEnabled.add(entity),
       };
       this.entities.push(entity);
@@ -427,12 +438,18 @@ export class BrowserPieScripts {
           name: opts.name ?? id,
           parentId: null,
           enabled: true,
+          mobility: 'movable',
           tags: opts.tags ? [...opts.tags] : ['projectile'],
           components: [],
           position: [...pos],
           rotationDeg: [0, 0, 0],
           scale: [1, 1, 1],
           signals: new SignalBus(),
+          onTransformMutated: (field) => {
+            const bit = field === 'position' ? 1 : field === 'rotation' ? 2 : 4;
+            host.dirtyMasks.set(record, (host.dirtyMasks.get(record) ?? 0) | bit);
+          },
+          onEnabledMutated: () => host.dirtyEnabled.add(record),
         };
         host.entities.push(record);
         host.byId.set(id, record);
@@ -451,6 +468,7 @@ export class BrowserPieScripts {
           angularDamping: opts.angularDamping ?? 8,
           linearDamping: opts.linearDamping ?? 0,
           gravityScale: opts.gravityScale ?? 1,
+          lockRotations: opts.lockRotations ?? false,
           color: opts.color,
           visible: opts.visible ?? false,
         });
@@ -693,19 +711,26 @@ export class BrowserPieScripts {
     this.entities.length = 0;
     this.byId.clear();
     this.byTag.clear();
-    this.dirty.clear();
+    this.dirtyMasks.clear();
     this.dirtyEnabled.clear();
     this.dataStore.clear();
     this.clearKeys();
   }
 
   private flushTransforms(): void {
-    if (this.dirty.size) {
-      this.writeTransforms(Array.from(this.dirty, (e) => ({
-        entityId: e.id,
-        transform: { position: e.position, rotation: e.rotationDeg, scale: e.scale },
-      })));
-      this.dirty.clear();
+    if (this.dirtyMasks.size) {
+      this.writeTransforms(
+        Array.from(this.dirtyMasks.entries(), ([e, mask]) => ({
+          entityId: e.id,
+          transform: {
+            position: [...e.position],
+            rotation: [...e.rotationDeg],
+            scale: [...e.scale],
+          },
+          mask,
+        })),
+      );
+      this.dirtyMasks.clear();
     }
     if (this.dirtyEnabled.size) {
       this.writeEnabled?.(Array.from(this.dirtyEnabled, (e) => ({

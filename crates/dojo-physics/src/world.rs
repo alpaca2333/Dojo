@@ -1,10 +1,10 @@
 use dojo_schema::{
-    ComponentDoc, PhysicsQueryFilter, PhysicsQueryHit, PhysicsQueryRequest, PhysicsQueryResponse,
-    PhysicsQueryShape, ResolvedEntityDoc, ScriptVec3Doc,
+    resolve_entity_mobilities, ComponentDoc, EntityMobility, PhysicsQueryFilter, PhysicsQueryHit,
+    PhysicsQueryRequest, PhysicsQueryResponse, PhysicsQueryShape, ResolvedEntityDoc, ScriptVec3Doc,
 };
 use glam::{Quat, Vec3};
 use rapier3d::{
-    control::{CharacterCollision, KinematicCharacterController},
+    control::{CharacterCollision, CharacterLength, KinematicCharacterController},
     parry::query::{ShapeCastOptions, ShapeCastStatus},
     prelude::*,
 };
@@ -28,9 +28,11 @@ pub enum ColliderShapeKind {
 #[derive(Debug, Clone)]
 pub struct EntityPhysicsParams {
     pub entity_id: String,
+    pub mobility: EntityMobility,
     pub body_type: BodyKind,
     pub position: Vec3,
     pub quaternion: Quat,
+    pub scale: Vec3,
     pub shape: ColliderShapeKind,
     pub size: [f32; 3],
     pub radius: f32,
@@ -51,9 +53,11 @@ impl Default for EntityPhysicsParams {
     fn default() -> Self {
         Self {
             entity_id: String::new(),
+            mobility: EntityMobility::Static,
             body_type: BodyKind::Fixed,
             position: Vec3::ZERO,
             quaternion: Quat::IDENTITY,
+            scale: Vec3::ONE,
             shape: ColliderShapeKind::Box,
             size: [1.0, 1.0, 1.0],
             radius: 0.5,
@@ -75,11 +79,17 @@ impl Default for EntityPhysicsParams {
 #[derive(Debug, Clone)]
 pub struct EntityPhysicsHandle {
     pub entity_id: String,
-    pub body_handle: RigidBodyHandle,
+    pub mobility: EntityMobility,
+    pub body_handle: Option<RigidBodyHandle>,
     pub collider_handle: ColliderHandle,
     pub body_type: BodyKind,
     pub is_trigger: bool,
+    pub shape: ColliderShapeKind,
+    pub raw_size: [f32; 3],
+    pub raw_radius: f32,
+    pub raw_height: f32,
     pub offset: [f32; 3],
+    pub applied_scale: Vec3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,107 +183,169 @@ impl PhysicsWorld {
         self.entity_tags.insert(entity_id, tags);
     }
 
+    fn sanitize_abs_scale(scale: Vec3) -> Vec3 {
+        Vec3::new(
+            if scale.x.is_finite() {
+                scale.x.abs().max(1e-4)
+            } else {
+                1.0
+            },
+            if scale.y.is_finite() {
+                scale.y.abs().max(1e-4)
+            } else {
+                1.0
+            },
+            if scale.z.is_finite() {
+                scale.z.abs().max(1e-4)
+            } else {
+                1.0
+            },
+        )
+    }
+
+    fn build_shared_shape(
+        shape: ColliderShapeKind,
+        raw_size: [f32; 3],
+        raw_radius: f32,
+        raw_height: f32,
+        abs_scale: Vec3,
+    ) -> SharedShape {
+        let radius = (raw_radius * abs_scale.x.max(abs_scale.z)).max(0.02);
+        let height = (raw_height * abs_scale.y).max(0.04);
+        match shape {
+            ColliderShapeKind::Sphere => SharedShape::ball(radius),
+            ColliderShapeKind::Capsule => {
+                SharedShape::capsule_y((height * 0.5).max(0.01), radius)
+            }
+            ColliderShapeKind::Cylinder => {
+                SharedShape::cylinder((height * 0.5).max(0.01), radius)
+            }
+            ColliderShapeKind::Box => SharedShape::cuboid(
+                (raw_size[0] * abs_scale.x * 0.5).max(0.01),
+                (raw_size[1] * abs_scale.y * 0.5).max(0.01),
+                (raw_size[2] * abs_scale.z * 0.5).max(0.01),
+            ),
+        }
+    }
+
     pub fn set_entity_enabled(&mut self, entity_id: &str, enabled: bool) {
-        if let Some(h) = self.entity_handles.get(entity_id) {
-            if let Some(rb) = self.rigid_body_set.get_mut(h.body_handle) {
-                rb.set_enabled(enabled);
+        if let Some(h) = self.entity_handles.get(entity_id).cloned() {
+            if let Some(bh) = h.body_handle {
+                if let Some(rb) = self.rigid_body_set.get_mut(bh) {
+                    rb.set_enabled(enabled);
+                }
             }
             if let Some(col) = self.collider_set.get_mut(h.collider_handle) {
                 col.set_enabled(enabled);
             }
-            self.flush_query_pipeline();
+            self.flush_query_pipeline_incremental(&[h.collider_handle], &[]);
         }
     }
 
     pub fn create_entity_physics(&mut self, params: EntityPhysicsParams) -> EntityPhysicsHandle {
         self.remove_entity_physics(&params.entity_id);
 
-        let mut body_builder = match params.body_type {
-            BodyKind::Dynamic => RigidBodyBuilder::dynamic(),
-            BodyKind::Kinematic => RigidBodyBuilder::kinematic_position_based(),
-            BodyKind::Fixed => RigidBodyBuilder::fixed(),
+        let effective_mobility = if params.body_type != BodyKind::Fixed {
+            EntityMobility::Movable
+        } else {
+            params.mobility
+        };
+        let abs_scale = Self::sanitize_abs_scale(params.scale);
+        let scaled_offset = Vec3::from_array(params.offset) * abs_scale;
+        let q = if params.quaternion.is_finite() && params.quaternion.length_squared() > 1e-8 {
+            params.quaternion.normalize()
+        } else {
+            Quat::IDENTITY
         };
 
-        let world_offset = params.quaternion * Vec3::from_array(params.offset);
-        let world_pos = params.position + world_offset;
-        let q = params.quaternion.normalize();
-        let iso = Isometry::from_parts(
-            Translation::new(world_pos.x, world_pos.y, world_pos.z),
-            rapier3d::na::UnitQuaternion::from_quaternion(rapier3d::na::Quaternion::new(q.w, q.x, q.y, q.z)),
+        let shared_shape = Self::build_shared_shape(
+            params.shape,
+            params.size,
+            params.radius,
+            params.height,
+            abs_scale,
         );
-        body_builder = body_builder.position(iso);
-
-        if params.body_type == BodyKind::Dynamic {
-            if let Some(ld) = params.linear_damping {
-                body_builder = body_builder.linear_damping(ld);
-            }
-            if let Some(ad) = params.angular_damping {
-                body_builder = body_builder.angular_damping(ad);
-            }
-            if let Some(gs) = params.gravity_scale {
-                body_builder = body_builder.gravity_scale(gs);
-            }
-            if params.lock_rotations {
-                body_builder = body_builder.lock_rotations();
-            }
-        }
-
-        let body_handle = self.rigid_body_set.insert(body_builder.build());
-
-        let radius = params.radius.max(0.02);
-        let height = params.height.max(0.04);
-        let mut col_builder = match params.shape {
-            ColliderShapeKind::Sphere => ColliderBuilder::ball(radius),
-            ColliderShapeKind::Capsule => {
-                ColliderBuilder::capsule_y((height * 0.5).max(0.01), radius)
-            }
-            ColliderShapeKind::Cylinder => {
-                ColliderBuilder::cylinder((height * 0.5).max(0.01), radius)
-            }
-            ColliderShapeKind::Box => ColliderBuilder::cuboid(
-                (params.size[0] * 0.5).max(0.01),
-                (params.size[1] * 0.5).max(0.01),
-                (params.size[2] * 0.5).max(0.01),
-            ),
-        };
-
-        col_builder = col_builder
+        let mut col_builder = ColliderBuilder::new(shared_shape)
             .friction(params.friction)
-            .restitution(params.restitution)
-            .active_events(ActiveEvents::COLLISION_EVENTS);
+            .restitution(params.restitution);
 
-        if params.body_type == BodyKind::Dynamic {
-            if let Some(m) = params.mass {
-                col_builder = col_builder.mass(m.max(0.01));
-            }
-        }
         if params.is_trigger {
-            col_builder = col_builder.sensor(true);
+            col_builder = col_builder
+                .sensor(true)
+                .active_events(ActiveEvents::COLLISION_EVENTS)
+                .active_collision_types(
+                    ActiveCollisionTypes::default()
+                        | ActiveCollisionTypes::KINEMATIC_FIXED
+                        | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+                );
         }
         let groups = if params.world_only_collision {
             InteractionGroups::new(Group::GROUP_3, Group::GROUP_1)
         } else if params.body_type == BodyKind::Fixed {
-            InteractionGroups::new(Group::GROUP_1, Group::ALL)
+            InteractionGroups::new(Group::GROUP_1, Group::GROUP_2 | Group::GROUP_3)
         } else {
             InteractionGroups::new(Group::GROUP_2, Group::ALL)
         };
         col_builder = col_builder.collision_groups(groups);
 
-        let collider_handle = self.collider_set.insert_with_parent(
-            col_builder.build(),
-            body_handle,
-            &mut self.rigid_body_set,
-        );
+        let (body_handle, collider_handle) = if params.body_type == BodyKind::Fixed {
+            let world_pos = params.position + q * scaled_offset;
+            let col = col_builder
+                .position(Self::make_isometry(world_pos, q))
+                .build();
+            let ch = self.collider_set.insert(col);
+            (None, ch)
+        } else {
+            let mut body_builder = match params.body_type {
+                BodyKind::Dynamic => RigidBodyBuilder::dynamic(),
+                BodyKind::Kinematic => RigidBodyBuilder::kinematic_position_based(),
+                BodyKind::Fixed => unreachable!(),
+            };
+            body_builder = body_builder.position(Self::make_isometry(params.position, q));
+
+            if params.body_type == BodyKind::Dynamic {
+                if let Some(ld) = params.linear_damping {
+                    body_builder = body_builder.linear_damping(ld);
+                }
+                if let Some(ad) = params.angular_damping {
+                    body_builder = body_builder.angular_damping(ad);
+                }
+                if let Some(gs) = params.gravity_scale {
+                    body_builder = body_builder.gravity_scale(gs);
+                }
+                if params.lock_rotations {
+                    body_builder = body_builder.lock_rotations();
+                }
+                if let Some(m) = params.mass {
+                    col_builder = col_builder.mass(m.max(0.01));
+                }
+            }
+
+            let bh = self.rigid_body_set.insert(body_builder.build());
+            let col = col_builder
+                .translation(vector![scaled_offset.x, scaled_offset.y, scaled_offset.z])
+                .build();
+            let ch = self
+                .collider_set
+                .insert_with_parent(col, bh, &mut self.rigid_body_set);
+            (Some(bh), ch)
+        };
 
         self.register_collider_entity(collider_handle, params.entity_id.clone(), params.is_trigger);
 
         let handle = EntityPhysicsHandle {
             entity_id: params.entity_id.clone(),
+            mobility: effective_mobility,
             body_handle,
             collider_handle,
             body_type: params.body_type,
             is_trigger: params.is_trigger,
+            shape: params.shape,
+            raw_size: params.size,
+            raw_radius: params.radius,
+            raw_height: params.height,
             offset: params.offset,
+            applied_scale: abs_scale,
         };
         self.entity_handles.insert(params.entity_id, handle.clone());
         handle
@@ -283,14 +355,23 @@ impl PhysicsWorld {
         if let Some(existing) = self.entity_handles.remove(entity_id) {
             self.collider_to_entity.remove(&existing.collider_handle);
             self.sensor_handles.remove(&existing.collider_handle);
-            self.rigid_body_set.remove(
-                existing.body_handle,
-                &mut self.island_manager,
-                &mut self.collider_set,
-                &mut self.impulse_joint_set,
-                &mut self.multibody_joint_set,
-                true,
-            );
+            if let Some(bh) = existing.body_handle {
+                self.rigid_body_set.remove(
+                    bh,
+                    &mut self.island_manager,
+                    &mut self.collider_set,
+                    &mut self.impulse_joint_set,
+                    &mut self.multibody_joint_set,
+                    true,
+                );
+            } else {
+                self.collider_set.remove(
+                    existing.collider_handle,
+                    &mut self.island_manager,
+                    &mut self.rigid_body_set,
+                    false,
+                );
+            }
         }
     }
 
@@ -300,39 +381,251 @@ impl PhysicsWorld {
 
     pub fn set_linear_velocity(&mut self, entity_id: &str, vel: Vec3) {
         if let Some(h) = self.entity_handles.get(entity_id) {
-            if let Some(rb) = self.rigid_body_set.get_mut(h.body_handle) {
-                rb.set_linvel(vector![vel.x, vel.y, vel.z], true);
+            if let Some(bh) = h.body_handle {
+                if let Some(rb) = self.rigid_body_set.get_mut(bh) {
+                    rb.set_linvel(vector![vel.x, vel.y, vel.z], true);
+                }
             }
         }
     }
 
+    pub fn apply_dynamic_velocity(
+        &mut self,
+        entity_id: &str,
+        vel: Vec3,
+        preserve_y_if_zero: bool,
+    ) -> bool {
+        let Some(h) = self.entity_handles.get(entity_id) else {
+            return false;
+        };
+        if h.body_type != BodyKind::Dynamic {
+            return false;
+        }
+        let Some(bh) = h.body_handle else {
+            return false;
+        };
+        let Some(rb) = self.rigid_body_set.get_mut(bh) else {
+            return false;
+        };
+        let vy = if preserve_y_if_zero && vel.y.abs() < 1e-5 {
+            rb.linvel().y
+        } else {
+            vel.y
+        };
+        rb.set_linvel(vector![vel.x, vy, vel.z], true);
+        rb.wake_up(true);
+        true
+    }
+
+    pub fn collect_dynamic_entity_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .entity_handles
+            .values()
+            .filter(|h| h.body_type == BodyKind::Dynamic)
+            .map(|h| h.entity_id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     pub fn get_entity_transform(&self, entity_id: &str) -> Option<(Vec3, Quat)> {
         let h = self.entity_handles.get(entity_id)?;
-        let rb = self.rigid_body_set.get(h.body_handle)?;
-        let iso = rb.position();
+        if let Some(bh) = h.body_handle {
+            let rb = self.rigid_body_set.get(bh)?;
+            let iso = rb.position();
+            let t = iso.translation.vector;
+            let r = iso.rotation;
+            let rot = Quat::from_xyzw(r.i, r.j, r.k, r.w).normalize();
+            Some((Vec3::new(t.x, t.y, t.z), rot))
+        } else {
+            let col = self.collider_set.get(h.collider_handle)?;
+            let iso = col.position();
+            let t = iso.translation.vector;
+            let r = iso.rotation;
+            let rot = Quat::from_xyzw(r.i, r.j, r.k, r.w).normalize();
+            let scaled_offset = Vec3::from_array(h.offset) * h.applied_scale;
+            Some((Vec3::new(t.x, t.y, t.z) - rot * scaled_offset, rot))
+        }
+    }
+
+    pub fn get_collider_world_transform(&self, entity_id: &str) -> Option<(Vec3, Quat)> {
+        let h = self.entity_handles.get(entity_id)?;
+        let col = self.collider_set.get(h.collider_handle)?;
+        let iso = col.position();
         let t = iso.translation.vector;
         let r = iso.rotation;
         let rot = Quat::from_xyzw(r.i, r.j, r.k, r.w).normalize();
-        let world_offset = rot * Vec3::from_array(h.offset);
-        Some((Vec3::new(t.x, t.y, t.z) - world_offset, rot))
+        Some((Vec3::new(t.x, t.y, t.z), rot))
     }
 
     pub fn flush_query_pipeline(&mut self) {
         self.query_pipeline.update(&self.collider_set);
     }
 
-    pub fn set_kinematic_target(&mut self, entity_id: &str, pos: Vec3, rot: Quat) {
-        if let Some(h) = self.entity_handles.get(entity_id).cloned() {
-            let world_offset = rot * Vec3::from_array(h.offset);
-            let p = pos + world_offset;
-            let q = rot.normalize();
-            if let Some(rb) = self.rigid_body_set.get_mut(h.body_handle) {
-                rb.set_next_kinematic_position(Isometry::from_parts(
-                    Translation::new(p.x, p.y, p.z),
-                    rapier3d::na::UnitQuaternion::from_quaternion(rapier3d::na::Quaternion::new(q.w, q.x, q.y, q.z)),
-                ));
+    pub fn flush_query_pipeline_incremental(
+        &mut self,
+        modified: &[ColliderHandle],
+        removed: &[ColliderHandle],
+    ) {
+        self.query_pipeline
+            .update_incremental(&self.collider_set, modified, removed, true);
+    }
+
+    pub fn sync_movable_transform(
+        &mut self,
+        entity_id: &str,
+        world_pos: Vec3,
+        world_rot: Quat,
+        world_scale: Vec3,
+        immediate: bool,
+    ) -> bool {
+        let Some(h) = self.entity_handles.get(entity_id).cloned() else {
+            return false;
+        };
+        if h.mobility == EntityMobility::Static || h.body_type == BodyKind::Fixed {
+            return false;
+        }
+        let Some(bh) = h.body_handle else {
+            return false;
+        };
+
+        let abs_scale = Self::sanitize_abs_scale(world_scale);
+        let scale_changed = (abs_scale - h.applied_scale).length_squared() > 1e-8;
+        let scaled_offset = Vec3::from_array(h.offset) * abs_scale;
+        if scale_changed {
+            let new_shape = Self::build_shared_shape(
+                h.shape,
+                h.raw_size,
+                h.raw_radius,
+                h.raw_height,
+                abs_scale,
+            );
+            if let Some(col) = self.collider_set.get_mut(h.collider_handle) {
+                col.set_shape(new_shape);
+                col.set_translation_wrt_parent(vector![
+                    scaled_offset.x,
+                    scaled_offset.y,
+                    scaled_offset.z
+                ]);
+            }
+            if let Some(entry) = self.entity_handles.get_mut(entity_id) {
+                entry.applied_scale = abs_scale;
             }
         }
+
+        let iso = Self::make_isometry(world_pos, world_rot);
+        let col_world_pos = world_pos + Self::make_quat(world_rot) * scaled_offset;
+        let col_world_iso = Self::make_isometry(col_world_pos, world_rot);
+        match h.body_type {
+            BodyKind::Kinematic => {
+                if immediate {
+                    if let Some(rb) = self.rigid_body_set.get_mut(bh) {
+                        rb.set_position(iso, true);
+                    }
+                    if let Some(col) = self.collider_set.get_mut(h.collider_handle) {
+                        col.set_position(col_world_iso);
+                    }
+                    self.flush_query_pipeline_incremental(&[h.collider_handle], &[]);
+                } else {
+                    if let Some(rb) = self.rigid_body_set.get_mut(bh) {
+                        rb.set_next_kinematic_position(iso);
+                    }
+                    if scale_changed {
+                        self.flush_query_pipeline_incremental(&[h.collider_handle], &[]);
+                    }
+                }
+            }
+            BodyKind::Dynamic => {
+                let pose_differs = self.rigid_body_set.get(bh).is_some_and(|rb| {
+                    let cur = rb.position();
+                    let ct = Vec3::new(
+                        cur.translation.vector.x,
+                        cur.translation.vector.y,
+                        cur.translation.vector.z,
+                    );
+                    let cr = Quat::from_xyzw(
+                        cur.rotation.i,
+                        cur.rotation.j,
+                        cur.rotation.k,
+                        cur.rotation.w,
+                    )
+                    .normalize();
+                    let target_r = Self::make_quat(world_rot);
+                    ct.distance_squared(world_pos) > 1e-8 || cr.dot(target_r).abs() < 1.0 - 1e-5
+                });
+                if pose_differs {
+                    if let Some(rb) = self.rigid_body_set.get_mut(bh) {
+                        rb.set_position(iso, true);
+                        rb.set_linvel(vector![0.0, 0.0, 0.0], true);
+                    }
+                    if let Some(col) = self.collider_set.get_mut(h.collider_handle) {
+                        col.set_position(col_world_iso);
+                    }
+                    self.flush_query_pipeline_incremental(&[h.collider_handle], &[]);
+                } else if scale_changed {
+                    self.flush_query_pipeline_incremental(&[h.collider_handle], &[]);
+                }
+            }
+            BodyKind::Fixed => return false,
+        }
+        true
+    }
+
+    pub fn set_kinematic_target(&mut self, entity_id: &str, pos: Vec3, rot: Quat) {
+        let Some(scale) = self
+            .entity_handles
+            .get(entity_id)
+            .map(|h| h.applied_scale)
+        else {
+            return;
+        };
+        self.sync_movable_transform(entity_id, pos, rot, scale, false);
+    }
+
+    pub fn compute_kinematic_slide_displacement(
+        &self,
+        entity_id: &str,
+        desired_delta: Vec3,
+        dt: f32,
+    ) -> Vec3 {
+        if dt <= 0.0 || !desired_delta.is_finite() || desired_delta.length_squared() < 1e-12 {
+            return Vec3::ZERO;
+        }
+        let Some(h) = self.entity_handles.get(entity_id) else {
+            return desired_delta;
+        };
+        if h.is_trigger || h.body_type != BodyKind::Kinematic {
+            return desired_delta;
+        }
+        let Some(col) = self.collider_set.get(h.collider_handle) else {
+            return desired_delta;
+        };
+        let mut kcc = KinematicCharacterController::default();
+        kcc.offset = CharacterLength::Absolute(0.01);
+        kcc.up = Vector::y_axis();
+        kcc.max_slope_climb_angle = std::f32::consts::FRAC_PI_4;
+        kcc.min_slope_slide_angle = 50.0_f32.to_radians();
+        kcc.normal_nudge_factor = 1e-4;
+        kcc.autostep = None;
+        kcc.snap_to_ground = None;
+        kcc.slide = true;
+
+        let filter = QueryFilter::default()
+            .groups(col.collision_groups())
+            .exclude_sensors()
+            .exclude_collider(h.collider_handle);
+        let eff = kcc.move_shape(
+            dt,
+            &self.rigid_body_set,
+            &self.collider_set,
+            &self.query_pipeline,
+            col.shape(),
+            col.position(),
+            vector![desired_delta.x, desired_delta.y, desired_delta.z],
+            filter,
+            |_| {},
+        );
+        Vec3::new(eff.translation.x, eff.translation.y, eff.translation.z)
     }
 
     pub fn step(&mut self, dt: f32, out_trigger_events: Option<&mut Vec<TriggerOverlapEvent>>) {
@@ -495,12 +788,13 @@ impl PhysicsWorld {
     }
 
     /// Populates physics bodies & colliders directly from resolved Dojo scene entities
-    /// (computing world transforms across parent-child chains).
+    /// (computing world transforms across parent-child chains and resolved Static/Movable mobility).
     pub fn build_from_resolved_scene(&mut self, resolved: &[ResolvedEntityDoc]) {
         let mut by_id: HashMap<&str, &ResolvedEntityDoc> = HashMap::with_capacity(resolved.len());
         for r in resolved {
             by_id.insert(r.entity.id.as_str(), r);
         }
+        let mobilities = resolve_entity_mobilities(resolved);
 
         fn world_tr(
             id: &str,
@@ -530,12 +824,35 @@ impl PhysicsWorld {
             }
         }
 
+        fn effective_enabled(
+            id: &str,
+            by_id: &HashMap<&str, &ResolvedEntityDoc>,
+            depth: usize,
+        ) -> bool {
+            let Some(doc) = by_id.get(id) else {
+                return false;
+            };
+            if !doc.entity.enabled {
+                return false;
+            }
+            if depth < 32 {
+                if let Some(ref pid) = doc.entity.parent_id {
+                    return effective_enabled(pid, by_id, depth + 1);
+                }
+            }
+            true
+        }
+
         for r in resolved {
             if !r.entity.tags.is_empty() {
                 self.entity_tags
                     .insert(r.entity.id.clone(), r.entity.tags.clone());
             }
-            if !r.entity.enabled {
+            if !effective_enabled(&r.entity.id, &by_id, 0) {
+                continue;
+            }
+            // CharacterController manages its own capsule body & collider.
+            if r.entity.has_enabled_character_controller() {
                 continue;
             }
             let Some(col_comp) = r
@@ -552,10 +869,17 @@ impl PhysicsWorld {
                 .iter()
                 .find(|c| c.kind == "rigidBody" && c.enabled);
 
-            let body_type = match rb_comp.and_then(|c| c.prop_str("bodyType")) {
-                Some("dynamic") => BodyKind::Dynamic,
-                Some("kinematic") => BodyKind::Kinematic,
-                _ => BodyKind::Fixed,
+            let mobility = mobilities
+                .get(&r.entity.id)
+                .copied()
+                .unwrap_or(EntityMobility::Static);
+
+            let body_type = match mobility {
+                EntityMobility::Static => BodyKind::Fixed,
+                EntityMobility::Movable => match rb_comp.and_then(|c| c.prop_str("bodyType")) {
+                    Some("dynamic") => BodyKind::Dynamic,
+                    _ => BodyKind::Kinematic,
+                },
             };
 
             let shape = match col_comp.prop_str("shape").unwrap_or("box") {
@@ -566,24 +890,18 @@ impl PhysicsWorld {
             };
 
             let (wpos, wrot, wscale) = world_tr(&r.entity.id, &by_id, 0);
-            let raw_size = col_comp.prop_vec3("size", [1.0, 1.0, 1.0]);
-            let size = [
-                raw_size[0] * wscale.x.abs(),
-                raw_size[1] * wscale.y.abs(),
-                raw_size[2] * wscale.z.abs(),
-            ];
-            let radius = col_comp.prop_f32("radius", 0.5) * wscale.x.abs().max(wscale.z.abs());
-            let height = col_comp.prop_f32("height", 1.0) * wscale.y.abs();
 
             let params = EntityPhysicsParams {
                 entity_id: r.entity.id.clone(),
+                mobility,
                 body_type,
                 position: wpos,
                 quaternion: wrot,
+                scale: wscale,
                 shape,
-                size,
-                radius,
-                height,
+                size: col_comp.prop_vec3("size", [1.0, 1.0, 1.0]),
+                radius: col_comp.prop_f32("radius", 0.5),
+                height: col_comp.prop_f32("height", 1.0),
                 offset: col_comp.prop_vec3("offset", [0.0, 0.0, 0.0]),
                 friction: col_comp.prop_f32("friction", 0.8),
                 restitution: col_comp.prop_f32("restitution", 0.0),
@@ -613,6 +931,28 @@ impl PhysicsWorld {
         }
 
         self.flush_query_pipeline();
+    }
+
+    fn build_query_filter_flags(filter: &PhysicsQueryFilter) -> QueryFilterFlags {
+        let mut flags = QueryFilterFlags::empty();
+        if !filter.include_static {
+            flags |= QueryFilterFlags::EXCLUDE_FIXED;
+        }
+        if !filter.include_movable {
+            flags |= QueryFilterFlags::ONLY_FIXED;
+        }
+        if !filter.include_triggers {
+            flags |= QueryFilterFlags::EXCLUDE_SENSORS;
+        }
+        if !filter.include_solid {
+            flags |= QueryFilterFlags::EXCLUDE_SOLIDS;
+        }
+        flags
+    }
+
+    fn query_filter_is_empty(filter: &PhysicsQueryFilter) -> bool {
+        (!filter.include_solid && !filter.include_triggers)
+            || (!filter.include_static && !filter.include_movable)
     }
 
     fn matches_query_filter(
@@ -725,12 +1065,16 @@ impl PhysicsWorld {
         }
     }
 
-    fn make_isometry(pos: Vec3, rot: Quat) -> Isometry<f32> {
-        let q = if rot.is_finite() && rot.length_squared() > 1e-8 {
+    fn make_quat(rot: Quat) -> Quat {
+        if rot.is_finite() && rot.length_squared() > 1e-8 {
             rot.normalize()
         } else {
             Quat::IDENTITY
-        };
+        }
+    }
+
+    fn make_isometry(pos: Vec3, rot: Quat) -> Isometry<f32> {
+        let q = Self::make_quat(rot);
         Isometry::from_parts(
             Translation::new(pos.x, pos.y, pos.z),
             rapier3d::na::UnitQuaternion::from_quaternion(rapier3d::na::Quaternion::new(
@@ -754,7 +1098,7 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &PhysicsQueryFilter,
     ) -> Option<PhysicsQueryHit> {
-        if (!filter.include_solid && !filter.include_triggers)
+        if Self::query_filter_is_empty(filter)
             || !origin.is_finite()
             || !dir.is_finite()
             || !max_distance.is_finite()
@@ -770,8 +1114,9 @@ impl PhysicsWorld {
             point![origin.x, origin.y, origin.z],
             vector![dir_unit.x, dir_unit.y, dir_unit.z],
         );
+        let flags = Self::build_query_filter_flags(filter);
         let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
-        let qfilter = QueryFilter::default().predicate(&pred);
+        let qfilter = QueryFilter::from(flags).predicate(&pred);
         let (handle, inter) = self.query_pipeline.cast_ray_and_get_normal(
             &self.rigid_body_set,
             &self.collider_set,
@@ -806,7 +1151,7 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &PhysicsQueryFilter,
     ) -> Vec<PhysicsQueryHit> {
-        if (!filter.include_solid && !filter.include_triggers)
+        if Self::query_filter_is_empty(filter)
             || !origin.is_finite()
             || !dir.is_finite()
             || !max_distance.is_finite()
@@ -822,8 +1167,9 @@ impl PhysicsWorld {
             point![origin.x, origin.y, origin.z],
             vector![dir_unit.x, dir_unit.y, dir_unit.z],
         );
+        let flags = Self::build_query_filter_flags(filter);
         let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
-        let qfilter = QueryFilter::default().predicate(&pred);
+        let qfilter = QueryFilter::from(flags).predicate(&pred);
         let mut hits = Vec::new();
         self.query_pipeline.intersections_with_ray(
             &self.rigid_body_set,
@@ -907,7 +1253,7 @@ impl PhysicsWorld {
         rot: Quat,
         filter: &PhysicsQueryFilter,
     ) -> Option<PhysicsQueryHit> {
-        if (!filter.include_solid && !filter.include_triggers)
+        if Self::query_filter_is_empty(filter)
             || !origin.is_finite()
             || !dir.is_finite()
             || !max_distance.is_finite()
@@ -927,8 +1273,9 @@ impl PhysicsWorld {
             stop_at_penetration: true,
             compute_impact_geometry_on_penetration: true,
         };
+        let flags = Self::build_query_filter_flags(filter);
         let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
-        let qfilter = QueryFilter::default().predicate(&pred);
+        let qfilter = QueryFilter::from(flags).predicate(&pred);
         let (handle, hit) = self.query_pipeline.cast_shape(
             &self.rigid_body_set,
             &self.collider_set,
@@ -950,7 +1297,7 @@ impl PhysicsWorld {
         rot: Quat,
         filter: &PhysicsQueryFilter,
     ) -> Vec<PhysicsQueryHit> {
-        if (!filter.include_solid && !filter.include_triggers)
+        if Self::query_filter_is_empty(filter)
             || !origin.is_finite()
             || !dir.is_finite()
             || !max_distance.is_finite()
@@ -973,6 +1320,7 @@ impl PhysicsWorld {
             compute_impact_geometry_on_penetration: true,
         };
         let limit = filter.max_hits.clamp(1, 256);
+        let flags = Self::build_query_filter_flags(filter);
         let mut excluded = HashSet::new();
         let mut hits = Vec::new();
 
@@ -980,7 +1328,7 @@ impl PhysicsWorld {
             let pred = |h: ColliderHandle, col: &Collider| {
                 self.matches_query_filter(h, col, filter, Some(&excluded))
             };
-            let qfilter = QueryFilter::default().predicate(&pred);
+            let qfilter = QueryFilter::from(flags).predicate(&pred);
             let Some((handle, hit)) = self.query_pipeline.cast_shape(
                 &self.rigid_body_set,
                 &self.collider_set,
@@ -1011,15 +1359,16 @@ impl PhysicsWorld {
         rot: Quat,
         filter: &PhysicsQueryFilter,
     ) -> Vec<PhysicsQueryHit> {
-        if (!filter.include_solid && !filter.include_triggers) || !pos.is_finite() {
+        if Self::query_filter_is_empty(filter) || !pos.is_finite() {
             return Vec::new();
         }
         let Some(shared) = Self::build_rapier_shape(shape) else {
             return Vec::new();
         };
         let iso = Self::make_isometry(pos, rot);
+        let flags = Self::build_query_filter_flags(filter);
         let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
-        let qfilter = QueryFilter::default().predicate(&pred);
+        let qfilter = QueryFilter::from(flags).predicate(&pred);
         let center_pt = point![pos.x, pos.y, pos.z];
         let limit = filter.max_hits.clamp(1, 256);
         let mut hits = Vec::new();

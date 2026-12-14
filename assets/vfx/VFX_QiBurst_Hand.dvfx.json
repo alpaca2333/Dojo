@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "VFX_QiBurst_Hand",
-  "description": "Persistent hand Qi aura buff attached to left/right hand bones while QiBurstStrike stacks remain.",
+  "description": "Pulse fist: a violet palm flame, staggered pressure vents and a short world-space wake.",
   "duration": 1.2,
   "loop": true,
   "playbackSpeed": 1.0,
@@ -13,23 +13,28 @@
   },
   "layers": [
     {
-      "id": "hand_glow_motes",
-      "name": "Hand Qi Glow",
+      "id": "palm_fire",
+      "name": "Palm Fire",
       "kind": "particles",
       "enabled": true,
-      "maxParticles": 28,
+      "maxParticles": 4,
       "space": "local",
-      "timing": { "delay": 0.0, "duration": 1.2 },
-      "spawn": { "rate": 24 },
+      "timing": { "delay": 0, "duration": 1.2 },
+      "spawn": {
+        "rate": 12,
+        "bursts": [
+          { "time": 0, "count": 1 }
+        ]
+      },
       "init": [
-        { "type": "shapeSphere", "radius": 0.1 },
-        { "type": "velocityDirectional", "direction": [0, 1, 0], "speed": { "range": [0.35, 0.9] }, "spreadDeg": 45 },
-        { "type": "lifetime", "value": { "range": [0.25, 0.5] } },
-        { "type": "size", "value": { "range": [0.08, 0.18] } }
+        { "type": "shapePoint", "offset": [0, 0, 0] },
+        { "type": "lifetime", "value": 0.22 },
+        { "type": "size", "value": 0.48 },
+        { "type": "color", "value": "#ffffff", "hdr": 1 }
       ],
       "update": [
-        { "type": "vortex", "strength": 4.5, "pull": 1.2 },
-        { "type": "sizeOverLife", "curve": [[0.0, 0.2], [0.25, 1.0], [1.0, 0.0]] }
+        { "type": "sizeOverLife", "curve": [ [0, 0.52], [0.3, 1], [1, 0.65] ] },
+        { "type": "colorOverLife", "gradient": [ [0, "#ffffff", 0.24, 1], [0.35, "#ffffff", 0.68, 1], [1, "#ffffff", 0, 1] ] }
       ],
       "render": {
         "mode": "billboard",
@@ -37,36 +42,303 @@
           "preset": "anime_uber",
           "blend": "additive",
           "mainTex": "builtin://mask/radialSoft",
-          "colorRamp": { "outer": "#4a00b8", "mid": "$param.accentColor", "core": "#f4e8ff", "hdrBoost": 2.4 }
+          "cameraOffset": 0.065,
+          "colorRamp": { "outer": "#3f0eae", "mid": "$param.accentColor", "core": "#c1fbff", "hdrBoost": 1.55 }
         }
       }
     },
     {
-      "id": "hand_sparks",
-      "name": "Hand Qi Sparks",
+      "id": "coiling_silk",
+      "name": "Coiling Silk",
       "kind": "particles",
       "enabled": true,
-      "maxParticles": 20,
+      "maxParticles": 6,
       "space": "local",
-      "timing": { "delay": 0.0, "duration": 1.2 },
-      "spawn": { "rate": 16 },
+      "timing": { "delay": 0, "duration": 1.2 },
+      "spawn": {
+        "rate": 11,
+        "bursts": [
+          { "time": 0, "count": 2 }
+        ]
+      },
       "init": [
-        { "type": "shapeSphere", "radius": 0.09 },
-        { "type": "velocityRadial", "speed": { "range": [0.4, 1.1] }, "upwardBias": 0.4 },
-        { "type": "lifetime", "value": { "range": [0.2, 0.4] } },
-        { "type": "size", "value": { "range": [0.03, 0.06] } }
+        { "type": "shapePoint", "offset": [0, 0, 0] },
+        {
+          "type": "lifetime",
+          "value": { "range": [0.22, 0.34] }
+        },
+        {
+          "type": "size",
+          "value": { "range": [0.115, 0.185] }
+        },
+        { "type": "orientation3D", "mode": "randomSphere" },
+        { "type": "customData1", "x": 0, "y": 0, "z": 0, "w": 1 },
+        {
+          "type": "customData2",
+          "x": { "range": [0, 1] },
+          "y": { "range": [0, 1] },
+          "z": 0,
+          "w": 0
+        },
+        { "type": "color", "value": "#ffffff", "hdr": 1 }
       ],
       "update": [
-        { "type": "sizeOverLife", "curve": [[0.0, 0.0], [0.2, 1.0], [1.0, 0.0]] }
+        { "type": "sizeOverLife", "curve": [ [0, 0.48], [0.27, 1], [0.68, 1.19], [1, 1.44] ] },
+        {
+          "type": "rotationOverLife",
+          "axis": [0, 1, 0],
+          "angularVelDeg": { "curve": [ [0, 1020], [0.24, 652.8000000000001], [1, 142.8] ] }
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#c1fbff", 0.25, 1],
+            [0.14, "#ffffff", 0.94, 2.2],
+            [0.42, "#dfbaff", 0.88, 1.7],
+            [0.8, "#9141ff", 0.51, 1.2],
+            [1, "#3f0eae", 0, 0.5]
+          ]
+        },
+        { "type": "customDataOverLife", "slot": "custom1.x", "curve": [ [0, 0], [0.43, 0.15], [0.76, 0.53], [1, 1.08] ] }
+      ],
+      "render": {
+        "mode": "mesh",
+        "mesh": "builtin://mesh/windCrescent",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/windRibbon",
+          "dissolveTex": "builtin://noise/voronoi",
+          "dissolveTiling": [0.72, 1.2],
+          "dissolveScroll": [0.8, 0.25],
+          "dissolve": { "progress": 0, "useCustomData1X": true, "sharpness": 0.94, "edgeWidth": 0.045, "edgeColor": "#5a0bff", "edgeHdr": 0.85 },
+          "stylizedOpacity": { "steps": 8, "contrast": 2.3, "softness": 0.06 },
+          "colorRamp": { "outer": "#18004f", "mid": "#6220ff", "core": "#c68aff", "hdrBoost": 1.18 }
+        }
+      }
+    },
+    {
+      "id": "pulse_needles",
+      "name": "Pulse Needles",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 2,
+      "space": "local",
+      "timing": { "delay": 0, "duration": 1.2 },
+      "spawn": {
+        "bursts": [
+          { "time": 0, "count": 1 },
+          { "time": 0.31, "count": 1 },
+          { "time": 0.77, "count": 1 }
+        ]
+      },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0, 0] },
+        {
+          "type": "rotation",
+          "angleDeg": { "range": [0, 360] },
+          "angularVelDeg": 65
+        },
+        { "type": "lifetime", "value": 0.145 },
+        {
+          "type": "size",
+          "value": { "range": [0.64, 0.9] }
+        },
+        { "type": "color", "value": "#ffffff", "hdr": 1 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [ [0, 0.24], [0.23, 1], [1, 1.13] ] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 1, 3],
+            [0.22, "#c1fbff", 0.97, 2.2],
+            [0.58, "#5895ff", 0.8, 1.5],
+            [1, "#9141ff", 0, 0.5]
+          ]
+        }
       ],
       "render": {
         "mode": "billboard",
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/radialBurstRays", "cameraOffset": 0.09 }
+      }
+    },
+    {
+      "id": "venting_edges",
+      "name": "Venting Edges",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 5,
+      "space": "local",
+      "timing": { "delay": 0, "duration": 1.2 },
+      "spawn": {
+        "bursts": [
+          { "time": 0, "count": 3 },
+          { "time": 0.31, "count": 2 },
+          { "time": 0.77, "count": 4 }
+        ]
+      },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0, 0] },
+        {
+          "type": "lifetime",
+          "value": { "range": [0.19, 0.3] }
+        },
+        {
+          "type": "size",
+          "value": { "range": [0.24, 0.36] }
+        },
+        { "type": "orientation3D", "mode": "randomSphere" },
+        { "type": "customData1", "x": 0, "y": 0, "z": 0, "w": 1 },
+        {
+          "type": "customData2",
+          "x": { "range": [0, 1] },
+          "y": { "range": [0, 1] },
+          "z": 0,
+          "w": 0
+        },
+        { "type": "color", "value": "#ffffff", "hdr": 1 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [ [0, 0.26], [0.23, 0.72], [0.57, 0.94], [1, 1.2] ] },
+        {
+          "type": "rotationOverLife",
+          "axis": [0, 1, 0],
+          "angularVelDeg": { "curve": [ [0, -720], [0.24, -460.8], [1, -100.80000000000001] ] }
+        },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 1, 3],
+            [0.22, "#c1fbff", 0.97, 2.2],
+            [0.58, "#5895ff", 0.8, 1.5],
+            [1, "#9141ff", 0, 0.5]
+          ]
+        },
+        { "type": "customDataOverLife", "slot": "custom1.x", "curve": [ [0, 0], [0.43, 0.15], [0.76, 0.53], [1, 1.08] ] }
+      ],
+      "render": {
+        "mode": "mesh",
+        "mesh": "builtin://mesh/windCrescent",
         "material": {
           "preset": "anime_uber",
-          "blend": "additive",
-          "mainTex": "builtin://mask/star4",
-          "colorRamp": { "outer": "#6d1aff", "mid": "$param.accentColor", "core": "#ffffff", "hdrBoost": 2.8 }
+          "blend": "premultiplied",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/windRibbon",
+          "dissolveTex": "builtin://noise/voronoi",
+          "dissolveTiling": [0.72, 1.2],
+          "dissolveScroll": [0.8, 0.25],
+          "dissolve": { "progress": 0, "useCustomData1X": true, "sharpness": 0.94, "edgeWidth": 0.045, "edgeColor": "#186aff", "edgeHdr": 0.85 },
+          "stylizedOpacity": { "steps": 8, "contrast": 2.3, "softness": 0.06 },
+          "colorRamp": { "outer": "#18004f", "mid": "#105df9", "core": "#67ecff", "hdrBoost": 1.18 }
         }
+      }
+    },
+    {
+      "id": "ion_spray",
+      "name": "Ion Spray",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 16,
+      "space": "world",
+      "timing": { "delay": 0, "duration": 1.2 },
+      "spawn": {
+        "bursts": [
+          { "time": 0, "count": 7 },
+          { "time": 0.31, "count": 5 },
+          { "time": 0.77, "count": 10 }
+        ]
+      },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.07, "surfaceOnly": true },
+        {
+          "type": "velocityRadial",
+          "speed": { "range": [1.6, 3.85] },
+          "upwardBias": 0.28
+        },
+        {
+          "type": "lifetime",
+          "value": { "range": [0.16, 0.34] }
+        },
+        {
+          "type": "size",
+          "value": { "range": [0.028, 0.057] }
+        },
+        { "type": "color", "value": "#ffffff", "hdr": 1 }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 5 },
+        { "type": "curlNoise", "strength": 3, "frequency": 3.4, "scrollSpeed": 2 },
+        { "type": "sizeOverLife", "curve": [ [0, 0.4], [0.12, 1], [0.68, 0.66], [1, 0] ] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 1, 3],
+            [0.22, "#c1fbff", 0.97, 2.2],
+            [0.58, "#5895ff", 0.8, 1.5],
+            [1, "#9141ff", 0, 0.5]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "velocityScale": 0.1,
+        "lengthScale": 1.55,
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/sparkDiamond", "cameraOffset": 0 }
+      }
+    },
+    {
+      "id": "knuckle_wake",
+      "name": "Knuckle Wake",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 42,
+      "space": "world",
+      "timing": { "delay": 0, "duration": 1.2 },
+      "spawn": { "rate": 21, "spacing": 0.044 },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.065 },
+        {
+          "type": "velocityDirectional",
+          "direction": [0, 1, 0],
+          "speed": { "range": [0.6, 1.5] },
+          "spreadDeg": 32
+        },
+        {
+          "type": "rotation",
+          "angleDeg": { "range": [0, 360] },
+          "angularVelDeg": 65
+        },
+        {
+          "type": "lifetime",
+          "value": { "range": [0.105, 0.175] }
+        },
+        {
+          "type": "size",
+          "value": { "range": [0.125, 0.22] }
+        },
+        { "type": "color", "value": "#ffffff", "hdr": 1 }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 2 },
+        { "type": "curlNoise", "strength": 4, "frequency": 3.4, "scrollSpeed": 2 },
+        { "type": "sizeOverLife", "curve": [ [0, 1], [0.38, 0.87], [1, 0] ] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#c1fbff", 0.7, 1.6],
+            [0.32, "#5895ff", 0.61, 1.25],
+            [0.7, "#9141ff", 0.4, 1],
+            [1, "#3f0eae", 0, 0.5]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/fireBlob", "cameraOffset": 0 }
       }
     }
   ]

@@ -8,6 +8,7 @@
       "name": "Sliding Gate",
       "parentId": null,
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           0,
@@ -35,6 +36,7 @@
       "name": "Door Panel",
       "parentId": "gate_root",
       "enabled": true,
+      "mobility": "movable",
       "transform": {
         "position": [
           0,
@@ -112,6 +114,7 @@
       "name": "Door Trigger Zone",
       "parentId": "gate_root",
       "enabled": true,
+      "mobility": "static",
       "transform": {
         "position": [
           0,

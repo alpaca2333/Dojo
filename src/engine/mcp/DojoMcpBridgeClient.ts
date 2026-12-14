@@ -80,6 +80,7 @@ export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
               name: e.name,
               parentId: e.parentId,
               enabled: e.enabled,
+              mobility: e.mobility,
               tags: e.tags,
               sourcePrefabPath: e.sourcePrefabPath ?? null,
               worldPose: {
@@ -104,11 +105,15 @@ export function attachDojoMcpBridgeClient(engine: DojoEngine): () => void {
           if (!entity) {
             throw new Error(`Entity "${entityId}" not found in active scene session`);
           }
+          const doc = dojoCommandHub.getActiveTarget()?.getDoc() ?? session?.doc ?? null;
+          const authoredEntity = doc?.entities.find((e) => e.id === entityId);
           result = {
             id: entity.id,
             name: entity.name,
             parentId: entity.parentId,
             enabled: entity.enabled,
+            mobility: entity.mobility,
+            authoredMobility: authoredEntity?.mobility ?? null,
             tags: entity.tags,
             localTransform: entity.transform,
             worldPose: {

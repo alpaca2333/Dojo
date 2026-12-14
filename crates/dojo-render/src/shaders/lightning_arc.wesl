@@ -100,6 +100,23 @@ fn fragment(in: LightningVertexOutput) -> @location(0) vec4<f32> {
     let u_intensity = arc.core_color.w;
     let hdr_scale = arc.outer_color.w;
 
+    // Negative sharpness selects a straight-edged discharge. Keep the centerline
+    // on the authored polyline; only the current travels between strikes.
+    let aa = clamp(fwidth(cross_coord) * 0.5, 0.006, 0.5);
+    if (sharpness < 0.0) {
+        let d = abs(cross_coord);
+        let front = abs(t - (fract(u_time * u_flow_speed * 2.0) * 1.5 - 0.25));
+        let surge = max(0.0, 1.0 - front * 5.0);
+        let radius = 0.104 + surge * 0.044;
+        let core = 1.0 - smoothstep(radius - aa, radius + aa, d);
+        let edge = max(0.0, 1.0 - d * 3.6);
+        let falloff = max(0.0, 1.0 - d);
+        let rgb = arc.core_color.rgb * (core * 2.9) + arc.mid_color.rgb * (edge * 1.45)
+            + arc.outer_color.rgb * (falloff * falloff * 0.42);
+        let fog = exp(-u_fog_density * u_fog_density * in.cam_dist * in.cam_dist);
+        return vec4<f32>(rgb * (intensity_weight * u_intensity * hdr_scale * fog * (0.84 + surge)), 1.0);
+    }
+
     // High-frequency lateral plasma shimmer flowing along the strand
     let flow = t * 15.0 - u_time * (6.2 * u_flow_speed) + seed * 19.7;
     let micro_wave =

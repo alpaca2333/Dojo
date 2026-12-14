@@ -23,6 +23,7 @@
     - **时间轴事件与物理判定**：普攻命中由 `.danim` 上的 `HitDetection` 点通知触发；吸附位移、投掷物生成和旧技能的命中等仍可用 `scheduleTimelineEvent`。持续的输入、取消与防御窗口由 `.danim` NotifyState 配置，不在技能脚本里另起计时器。
     - **词条钩子（`AffixManager`）**：通过 `onApplyAttack` / `onDefended` 解耦 buff 与技能，支持可堆叠词条（如 `QiBurstStrikeAffix`：左右手挂持效，命中消耗 1 层并引发 2m 真气爆炸）。
 - **按键映射与瞄准模式**：
+  - **聚气击视觉节奏**：区别于黑洞的持续内吸，E 用径向扩散的紫色气浪和青白尖芒。双手在 1.2 秒循环内按强、弱、重三拍泄气；贴手层绑定骨骼，短残焰按移动距离在世界空间补点，避免挥拳时整团特效跟着平移。命中爆炸不旋转：闪光、放射碎芒和压力波同时起爆，约 80 ms 内波前推进至最大半径的四分之三，205 ms 内发光波峰消散，折射余波继续缓慢外扩至 320 ms，420 ms 内收尾。环形折射与稍滞后的放射纹从命中点向外放大，噪声不横向滚动，避免出现旋涡感。视觉沿用词条的挂点、命中位置与范围缩放，不另设伤害判定。
   - `MouseLeft` -> Attack、`MouseRight` -> Defend、`Space` -> Dash、`KeyQ` -> Skill 1（DragonKick）、`KeyE` -> Skill 2（QiBurstAttack）、`KeyF` -> Skill 3（预留空槽）、`KeyR` -> Ultimate（BlackHole）。
   - 采用 **ARPG 光标水平面瞄准**：PIE 模式下鼠标指针投影至角色脚底水平面作为技能朝向与黑洞抛射落点；PIE 相机旋转改为中键拖动或 `Alt + 拖动`。
 

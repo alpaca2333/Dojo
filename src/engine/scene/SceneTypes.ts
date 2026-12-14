@@ -5,6 +5,8 @@ import {
 
 export type SceneKind = 'scene' | 'prefab';
 
+export type EntityMobility = 'static' | 'movable';
+
 export type Vec3Tuple = [number, number, number];
 
 export interface EntityTransformDoc {
@@ -29,6 +31,7 @@ export interface ComponentDoc {
 export interface EntityOverridePatch {
   name?: string;
   enabled?: boolean;
+  mobility?: EntityMobility;
   tags?: string[];
   transform?: Partial<EntityTransformDoc>;
   /**
@@ -51,6 +54,7 @@ export interface EntityDoc {
   name: string;
   parentId: string | null;
   enabled?: boolean;
+  mobility?: EntityMobility;
   tags?: string[];
   transform: EntityTransformDoc;
   /** Optional relative prefab asset path under assets/, e.g. `prefabs/SlidingDoor.dprefab.json`. */
@@ -58,6 +62,67 @@ export interface EntityDoc {
   /** Sparse overrides applied on top of the referenced prefab. */
   overrides?: PrefabOverridesDoc;
   components: ComponentDoc[];
+}
+
+export interface EntityMobilityInput {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly mobility?: EntityMobility;
+  readonly components: readonly ComponentDoc[];
+}
+
+export function inferEntityBaseMobility(
+  entity: Pick<EntityMobilityInput, 'mobility' | 'components'>,
+): EntityMobility {
+  if (
+    entity.components.some(
+      (c) => c.enabled !== false && c.type === 'characterController',
+    )
+  ) {
+    return 'movable';
+  }
+  if (entity.mobility === 'static' || entity.mobility === 'movable') {
+    return entity.mobility;
+  }
+  if (
+    entity.components.some(
+      (c) =>
+        c.enabled !== false &&
+        c.type === 'rigidBody' &&
+        (c.props?.bodyType === 'dynamic' || c.props?.bodyType === 'kinematic'),
+    )
+  ) {
+    return 'movable';
+  }
+  return 'static';
+}
+
+export function resolveEntityMobilities(
+  entities: readonly EntityMobilityInput[],
+): Map<string, EntityMobility> {
+  const byId = new Map<string, EntityMobilityInput>();
+  for (const e of entities) byId.set(e.id, e);
+  const resolved = new Map<string, EntityMobility>();
+
+  const evalEntity = (id: string, depth: number): EntityMobility => {
+    const cached = resolved.get(id);
+    if (cached) return cached;
+    const entity = byId.get(id);
+    if (!entity) return 'static';
+    let mob = inferEntityBaseMobility(entity);
+    if (mob !== 'movable' && depth < 32 && entity.parentId) {
+      if (evalEntity(entity.parentId, depth + 1) === 'movable') {
+        mob = 'movable';
+      }
+    }
+    resolved.set(id, mob);
+    return mob;
+  };
+
+  for (const e of entities) {
+    evalEntity(e.id, 0);
+  }
+  return resolved;
 }
 
 export type SkyPreset = 'daylight' | 'studio' | 'dusk' | 'night';
@@ -127,6 +192,7 @@ export function createEmptySceneDoc(name = 'NewScene'): SceneDocument {
         name: 'Directional Light',
         parentId: null,
         enabled: true,
+        mobility: 'static',
         transform: {
           position: [12, 22, 10],
           rotation: [-52, 34, 0],
@@ -151,6 +217,7 @@ export function createEmptySceneDoc(name = 'NewScene'): SceneDocument {
         name: 'Ground Floor',
         parentId: null,
         enabled: true,
+        mobility: 'static',
         tags: ['ground'],
         transform: {
           position: [0, -0.25, 0],
@@ -418,6 +485,10 @@ export function normalizeSceneDoc(
       components,
     };
 
+    if (eObj.mobility === 'static' || eObj.mobility === 'movable') {
+      entity.mobility = eObj.mobility;
+    }
+
     if (Array.isArray(eObj.tags)) {
       entity.tags = eObj.tags
         .map((t) => String(t).trim())
@@ -516,6 +587,57 @@ export function validateSceneDocStructure(
       }
       visited.add(cur);
       cur = parentMap.get(cur) ?? null;
+    }
+  }
+
+  // Validate mobility values & semantic conflicts
+  const mobilities = resolveEntityMobilities(doc.entities);
+  for (const e of doc.entities) {
+    if (
+      e.mobility !== undefined &&
+      e.mobility !== 'static' &&
+      e.mobility !== 'movable'
+    ) {
+      issues.push({
+        severity: 'error',
+        code: 'INVALID_MOBILITY',
+        message: `Entity "${e.id}" has invalid mobility "${String(e.mobility)}"`,
+        entityId: e.id,
+      });
+      continue;
+    }
+    if (e.mobility === 'static') {
+      if (e.components.some((c) => c.enabled !== false && c.type === 'characterController')) {
+        issues.push({
+          severity: 'warning',
+          code: 'STATIC_CHARACTER_CONTROLLER_CONFLICT',
+          message: `Entity "${e.id}" is authored static but has an enabled characterController; effective mobility is movable.`,
+          entityId: e.id,
+        });
+      }
+      if (
+        e.components.some(
+          (c) =>
+            c.enabled !== false &&
+            c.type === 'rigidBody' &&
+            (c.props?.bodyType === 'dynamic' || c.props?.bodyType === 'kinematic'),
+        )
+      ) {
+        issues.push({
+          severity: 'warning',
+          code: 'STATIC_DYNAMIC_RIGIDBODY_CONFLICT',
+          message: `Entity "${e.id}" is authored static with a non-fixed rigidBody; physics body will stay fixed in Play Mode.`,
+          entityId: e.id,
+        });
+      }
+      if (e.parentId && mobilities.get(e.parentId) === 'movable') {
+        issues.push({
+          severity: 'warning',
+          code: 'STATIC_CHILD_OF_MOVABLE_PARENT',
+          message: `Entity "${e.id}" is authored static under movable parent "${e.parentId}"; effective mobility is promoted to movable.`,
+          entityId: e.id,
+        });
+      }
     }
   }
 

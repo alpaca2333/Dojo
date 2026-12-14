@@ -50,7 +50,7 @@ mod tests {
                 sim_b.seek(0.05);
                 sim_b.seek(0.18);
 
-                if p.file_name().and_then(|s| s.to_str()) == Some("VFX_Qi_AAAAA.dvfx.json") {
+                if p.file_name().and_then(|s| s.to_str()) == Some("VFX_Qi_Explosion.dvfx.json") {
                     qi_particles_at_peak = sim_a.total_alive_particles();
                 }
 
@@ -70,10 +70,10 @@ mod tests {
             }
         }
         assert!(count >= 6, "Expected all 6 .dvfx.json assets, found {count}");
-        // VFX_Qi_AAAAA bursts: 1 halo + 1 starburst + 8 wind crescents + 15 energy specks = 25 alive at t=0.18s!
+        // VFX_Qi_Explosion bursts active particles at t=0.18s
         assert!(
             qi_particles_at_peak >= 20,
-            "Expected VFX_Qi_AAAAA to spawn >= 20 alive particles at t=0.18s, got {qi_particles_at_peak}"
+            "Expected VFX_Qi_Explosion to spawn >= 20 alive particles at t=0.18s, got {qi_particles_at_peak}"
         );
 
         // Verify procedural lightning arc determinism
@@ -223,6 +223,95 @@ mod tests {
 
             sim.seek(exp_dur + 0.05);
             assert_eq!(sim.total_alive_particles(), 0, "{file} particles must expire after {exp_dur}s");
+        }
+    }
+
+    #[test]
+    fn vortex_3d_pull_falloff_kill_radius_and_euler_orientation() {
+        let doc: VfxDocument = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "name": "TestVortex3D",
+            "duration": 2.0,
+            "loop": false,
+            "params": {},
+            "layers": [{
+                "id": "pull_test",
+                "kind": "particles",
+                "maxParticles": 16,
+                "space": "local",
+                "timing": { "delay": 0.0, "duration": 2.0 },
+                "spawn": { "bursts": [{ "time": 0.0, "count": 4 }] },
+                "init": [
+                    { "type": "shapePoint", "offset": [0.0, 2.0, 0.0] },
+                    { "type": "lifetime", "value": 3.0 },
+                    { "type": "size", "value": 0.1 },
+                    { "type": "orientation3D", "mode": "euler", "eulerDeg": [25.0, -40.0, 15.0] }
+                ],
+                "update": [
+                    {
+                        "type": "vortex",
+                        "strength": 4.0,
+                        "pull": 8.0,
+                        "pull3d": true,
+                        "radiusFalloff": 2.0,
+                        "killRadius": 0.4
+                    }
+                ],
+                "render": {
+                    "mode": "billboard",
+                    "material": { "preset": "anime_uber", "blend": "additive" }
+                }
+            }]
+        }))
+        .expect("parse test vortex doc");
+
+        let mut sim = VfxInstanceSim::new(doc, 42);
+        sim.seek(0.05);
+        let pool = sim.layers[0].pool.as_ref().unwrap();
+        assert_eq!(pool.alive, 4);
+        // Verify orientation3D euler produced non-identity orientation
+        assert!(
+            pool.orientation[0].w < 0.99,
+            "euler orientation3D must rotate particle away from identity"
+        );
+        // After short pull in 3D, particles spawned at (0, 2, 0) must move downward toward origin
+        sim.seek(0.25);
+        let pool_mid = sim.layers[0].pool.as_ref().unwrap();
+        assert!(
+            pool_mid.alive == 4 && pool_mid.pos_y[0] < 1.9,
+            "3D vortex pull must draw elevated particles along Y toward origin (got y={})",
+            pool_mid.pos_y[0]
+        );
+        // Once they reach killRadius (0.4m), particles should be absorbed cleanly without overshooting
+        sim.seek(1.5);
+        assert_eq!(
+            sim.total_alive_particles(),
+            0,
+            "particles entering killRadius must be consumed"
+        );
+    }
+
+    #[test]
+    fn black_hole_and_explosion_assets_parse_and_simulate() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for (file, peak_t, min_particles) in [
+            ("VFX_BlackHole.dvfx.json", 0.75_f32, 20_usize),
+            ("VFX_Qi_Explosion.dvfx.json", 0.12_f32, 20_usize),
+        ] {
+            let raw = std::fs::read_to_string(manifest_dir.join("../../assets/vfx").join(file))
+                .unwrap_or_else(|e| panic!("read {file}: {e}"));
+            let doc: VfxDocument = serde_json::from_str(&raw).expect("parse vfx doc");
+            let mut sim_a = VfxInstanceSim::new(doc.clone(), 1337);
+            let mut sim_b = VfxInstanceSim::new(doc, 1337);
+            sim_a.seek(peak_t);
+            sim_b.seek(peak_t * 1.5);
+            sim_b.seek(peak_t);
+            assert_eq!(sim_a.compute_digest().to_bits(), sim_b.compute_digest().to_bits());
+            assert!(
+                sim_a.total_alive_particles() >= min_particles,
+                "{file} should have >= {min_particles} alive particles at t={peak_t}, got {}",
+                sim_a.total_alive_particles()
+            );
         }
     }
 }

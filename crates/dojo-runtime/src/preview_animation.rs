@@ -942,7 +942,7 @@ fn draw_root_trajectory(
 
 pub(crate) fn step_skeletal_preview(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     active: Res<ActiveViewportState>,
     flags: Res<RuntimeDebugFlags>,
     mut world: ResMut<AssetPreviewWorld>,

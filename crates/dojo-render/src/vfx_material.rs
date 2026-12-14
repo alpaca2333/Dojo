@@ -42,6 +42,8 @@ pub const VFX_FLAG_STYLIZED_OPACITY: f32 = 4.0;
 pub const VFX_FLAG_REFRACTION: f32 = 8.0;
 pub const VFX_FLAG_DISTORTION: f32 = 16.0;
 pub const VFX_FLAG_SUBTRACT_MASK: f32 = 32.0;
+pub const VFX_FLAG_REFRACTION_GRAVITY: f32 = 64.0;
+pub const VFX_FLAG_USE_SHADER_CLOCK: f32 = 128.0;
 
 #[derive(Clone, Copy, Debug, ShaderType)]
 pub struct VfxUberUniform {
@@ -52,7 +54,7 @@ pub struct VfxUberUniform {
     pub edge_color: Vec4,
     pub fresnel_color: Vec4,
     pub intersection_color: Vec4,
-    /// x: time, y: hdr_boost, z: opacity, w: posterize_steps
+    /// x: explicit time or globals.time offset when VFX_FLAG_USE_SHADER_CLOCK is set, y: hdr_boost, z: opacity, w: posterize_steps
     pub params0: Vec4,
     /// x: dissolve_progress, y: dissolve_sharpness, z: dissolve_edge_width, w: dissolve_edge_hdr
     pub dissolve: Vec4,

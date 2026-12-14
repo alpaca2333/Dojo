@@ -265,6 +265,7 @@ mod tests {
                 name: "Beacon".into(),
                 parent_id: None,
                 enabled: true,
+                mobility: dojo_schema::EntityMobility::Movable,
                 tags: vec![],
                 position: [-4.5, 1.4, -3.5],
                 rotation_deg: [0.0, 0.0, 0.0],
@@ -276,6 +277,7 @@ mod tests {
                 name: "Door".into(),
                 parent_id: None,
                 enabled: true,
+                mobility: dojo_schema::EntityMobility::Movable,
                 tags: vec![],
                 position: [7.5, 1.4, -4.0],
                 rotation_deg: [0.0, 0.0, 0.0],
@@ -287,6 +289,7 @@ mod tests {
                 name: "Trigger".into(),
                 parent_id: None,
                 enabled: true,
+                mobility: dojo_schema::EntityMobility::Static,
                 tags: vec![],
                 position: [7.5, 1.0, -4.0],
                 rotation_deg: [0.0, 0.0, 0.0],
@@ -353,6 +356,51 @@ mod tests {
             "Door must open smoothly on trigger enter, got y={}",
             entities[1].position[1]
         );
+        vm.dispose();
+    }
+
+    #[test]
+    fn host_set_time_scale_emits_mutation() {
+        let mut vm = QuickJsScriptVm::new().expect("init quickjs");
+        let bundle = r#"
+          const { defineScript } = globalThis.__DOJO_SDK__;
+          globalThis.__DOJO_SCRIPTS__['scripts/SlowMoTest.ts'] = defineScript({
+            props: {},
+            onStart({ world }) { world.actions.setTimeScale(0.35); },
+            onFixedUpdate({ world }) { world.actions.setTimeScale(1.0); },
+          });
+        "#;
+        vm.load_bundle(bundle).expect("loadBundle");
+        let entities = vec![ScriptEntitySnapshot {
+            id: "actor".into(),
+            name: "Actor".into(),
+            parent_id: None,
+            enabled: true,
+            mobility: dojo_schema::EntityMobility::Movable,
+            tags: vec![],
+            position: [0.0; 3],
+            rotation_deg: [0.0; 3],
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        }];
+        let mounts = vec![MountedScriptSpec {
+            entity_id: "actor".into(),
+            script_path: "scripts/SlowMoTest.ts".into(),
+            props: serde_json::json!({}),
+        }];
+        vm.mount_scripts(&entities, &mounts).expect("mount");
+        let start_muts = vm.start_all().expect("startAll");
+        assert!(start_muts.iter().any(|m| matches!(
+            m,
+            ScriptWorldMutation::SetTimeScale { scale } if (scale - 0.35).abs() < 1e-6
+        )));
+        let update_muts = vm
+            .fixed_update(1.0 / 60.0, 1.0 / 60.0, &entities, &ScriptInputSnapshot::default(), &[])
+            .expect("fixedUpdate");
+        assert!(update_muts.iter().any(|m| matches!(
+            m,
+            ScriptWorldMutation::SetTimeScale { scale } if (scale - 1.0).abs() < 1e-6
+        )));
         vm.dispose();
     }
 }

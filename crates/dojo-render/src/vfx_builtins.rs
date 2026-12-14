@@ -152,6 +152,15 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 fn build_rgba_image(size: u32, wrap_repeat: bool, eval: impl Fn(f32, f32) -> [f32; 4]) -> Image {
+    build_rgba_image_uv(size, wrap_repeat, wrap_repeat, eval)
+}
+
+fn build_rgba_image_uv(
+    size: u32,
+    wrap_u: bool,
+    wrap_v: bool,
+    eval: impl Fn(f32, f32) -> [f32; 4],
+) -> Image {
     let mut data = vec![0u8; (size * size * 4) as usize];
     let inv = 1.0 / size as f32;
     for y in 0..size {
@@ -178,14 +187,16 @@ fn build_rgba_image(size: u32, wrap_repeat: bool, eval: impl Fn(f32, f32) -> [f3
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
-    let mode = if wrap_repeat {
-        ImageAddressMode::Repeat
-    } else {
-        ImageAddressMode::ClampToEdge
+    let addr = |rep: bool| {
+        if rep {
+            ImageAddressMode::Repeat
+        } else {
+            ImageAddressMode::ClampToEdge
+        }
     };
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: mode,
-        address_mode_v: mode,
+        address_mode_u: addr(wrap_u),
+        address_mode_v: addr(wrap_v),
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
@@ -279,8 +290,9 @@ fn generate_builtin_texture(uri: &str) -> Image {
             let reach = 0.42 + 0.32 * s1 + 0.13 * s2 + 0.12 * s3;
             let falloff = 1.0 - smoothstep(0.20, reach, r);
             let core = 1.0 - smoothstep(0.10, 0.30, r);
-            let a = core.max(falloff).min(1.0);
-            let lum = (core * 0.92 + falloff * 0.7).min(1.0);
+            let edge_env = 1.0 - smoothstep(0.84, 0.96, r);
+            let a = (core.max(falloff) * edge_env).min(1.0);
+            let lum = ((core * 0.92 + falloff * 0.7) * edge_env).min(1.0);
             [lum, lum, lum, a]
         }),
         "builtin://mask/sparkDiamond" => build_rgba_image(SIZE, false, |u, v| {
@@ -335,6 +347,42 @@ fn generate_builtin_texture(uri: &str) -> Image {
             let g = (base * wisp).min(1.0);
             [g, g, g, g]
         }),
+        "builtin://mask/vortexSwirl" => build_rgba_image_uv(256, true, false, |u, v| {
+            let radial_fade = smoothstep(0.03, 0.18, v) * (1.0 - smoothstep(0.62, 0.96, v));
+            let swirl = u + 0.85 * (1.0 - v).powf(1.35);
+            let arm_primary = (0.5 + 0.5 * (swirl * TAU * 3.0).cos()).powf(2.2);
+            let arm_secondary = (0.5 + 0.5 * ((swirl * 1.18 + 0.27) * TAU * 5.0).cos()).powf(3.0);
+            let n = periodic_fbm((swirl * 2.0).rem_euclid(1.0), v * 1.8, 6, 17.3);
+            let streaks = 0.45 + 0.55 * n;
+            let inner_photon = (-((v - 0.16) / 0.085).powi(2)).exp() * 0.92;
+            let plasma = (arm_primary * 0.82 + arm_secondary * 0.48) * streaks;
+            let val = ((plasma * radial_fade + inner_photon * smoothstep(0.02, 0.10, v)) * 1.15)
+                .min(1.0);
+            let core = (val * (0.52 + 0.65 * (arm_primary * radial_fade + inner_photon))).min(1.0);
+            [core, core, core, val]
+        }),
+        "builtin://mask/radialBurstRays" => build_rgba_image(256, false, |u, v| {
+            let dx = u * 2.0 - 1.0;
+            let dy = v * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let ang01 = (dy.atan2(dx) / TAU + 1.0).rem_euclid(1.0);
+            let spike = |phase: f32, freq: f32, sharp: f32| -> f32 {
+                let t = 1.0 - ((ang01 * freq + phase).rem_euclid(1.0) * 2.0 - 1.0).abs();
+                t.max(0.0).powf(sharp)
+            };
+            let p1 = spike(0.13, 16.0, 3.4);
+            let p2 = spike(0.41, 24.0, 4.2);
+            let p3 = spike(0.77, 9.0, 2.2);
+            let reach = (0.36 + 0.42 * p1 + 0.24 * p2 + 0.14 * p3).min(0.95);
+            let rays =
+                (1.0 - smoothstep(0.12, reach, r)) * (0.28 + 0.72 * p1.max(p2 * 0.85));
+            let core = 1.0 - smoothstep(0.05, 0.24, r);
+            let hot = (-r * r * 26.0).exp();
+            let edge_env = 1.0 - smoothstep(0.84, 0.96, r);
+            let a = (core.max(rays) * edge_env).min(1.0);
+            let lum = ((hot + core * 0.75 + rays * 0.88) * edge_env).min(1.0);
+            [lum, lum, lum, a]
+        }),
         "builtin://noise/perlin" => build_rgba_image(SIZE, true, |u, v| {
             let n = periodic_value_noise(u, v, 8, 3.14);
             [n, n, n, 1.0]
@@ -366,6 +414,7 @@ fn generate_builtin_mesh(uri: &str) -> Mesh {
         "builtin://mesh/swordSlash180" => build_sword_slash_180_mesh(),
         "builtin://mesh/swordSlash270" => build_sword_slash_270_mesh(),
         "builtin://mesh/windCrescent" => build_wind_crescent_mesh(),
+        "builtin://mesh/vortexDisc" => build_vortex_disc_mesh(),
         "builtin://mesh/projectileBullet" => build_projectile_bullet_mesh(),
         "builtin://mesh/ringFlat" => Plane3d::default().mesh().size(2.0, 2.0).build(),
         "builtin://mesh/hemisphere" => build_hemisphere_mesh(1.0, 32, 16),
@@ -499,6 +548,59 @@ fn build_wind_crescent_mesh() -> Mesh {
             let b = (i + 1) * stride + j;
             let c = (i + 1) * stride + (j + 1);
             let d = i * stride + (j + 1);
+            indices.extend_from_slice(&[a, b, d, b, c, d]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// Annular gravitational accretion & shockwave funnel disc (165 verts <= 512 MeshBatch cap).
+fn build_vortex_disc_mesh() -> Mesh {
+    let segs_u = 32usize;
+    let segs_v = 4usize;
+    let inner_r = 0.44_f32;
+    let outer_r = 1.85_f32;
+    let dr = outer_r - inner_r;
+
+    let vert_count = (segs_u + 1) * (segs_v + 1);
+    let mut positions = Vec::with_capacity(vert_count);
+    let mut normals = Vec::with_capacity(vert_count);
+    let mut uvs = Vec::with_capacity(vert_count);
+    let mut indices = Vec::with_capacity(segs_u * segs_v * 6);
+
+    for iu in 0..=segs_u {
+        let u = iu as f32 / segs_u as f32;
+        let ang = u * TAU;
+        let ca = ang.cos();
+        let sa = ang.sin();
+        for iv in 0..=segs_v {
+            let v = iv as f32 / segs_v as f32;
+            let r = inner_r + dr * v;
+            let y = -0.14 * (1.0 - v).powi(2);
+            let slope = 0.28 * (1.0 - v);
+            let n = Vec3::new(-ca * slope, dr, -sa * slope).normalize_or_zero();
+            positions.push([ca * r, y, sa * r]);
+            normals.push([n.x, n.y, n.z]);
+            uvs.push([u, v]);
+        }
+    }
+
+    let stride = (segs_v + 1) as u32;
+    for iu in 0..segs_u as u32 {
+        for iv in 0..segs_v as u32 {
+            let a = iu * stride + iv;
+            let b = (iu + 1) * stride + iv;
+            let c = (iu + 1) * stride + (iv + 1);
+            let d = iu * stride + (iv + 1);
             indices.extend_from_slice(&[a, b, d, b, c, d]);
         }
     }
@@ -874,4 +976,31 @@ fn build_projectile_bullet_mesh() -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_indices(Indices::U32(indices));
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::generate_builtin_texture;
+
+    #[test]
+    fn radial_burst_and_impact_masks_have_zero_border_alpha() {
+        for uri in ["builtin://mask/radialBurstRays", "builtin://mask/impactBurst"] {
+            let img = generate_builtin_texture(uri);
+            let w = img.width() as usize;
+            let h = img.height() as usize;
+            let data = img.data.as_ref().expect("procedural mask should have RGBA bytes");
+            for x in 0..w {
+                for y in [0usize, h - 1] {
+                    let a = data[(y * w + x) * 4 + 3];
+                    assert_eq!(a, 0, "{uri} border pixel ({x},{y}) must have zero alpha");
+                }
+            }
+            for y in 0..h {
+                for x in [0usize, w - 1] {
+                    let a = data[(y * w + x) * 4 + 3];
+                    assert_eq!(a, 0, "{uri} border pixel ({x},{y}) must have zero alpha");
+                }
+            }
+        }
+    }
 }

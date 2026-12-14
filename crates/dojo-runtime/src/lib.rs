@@ -33,9 +33,10 @@ use dojo_render::{
     apply_world_fog_to_camera, begin_gizmo_drag_session, doc_from_transform, evaluate_gizmo_drag,
     hit_test_gizmo as render_hit_test_gizmo, pick_entities_along_ray_in_domain, spawn_dojo_camera,
     spawn_dojo_camera_with_projection, spawn_dojo_overlay_camera, spawn_resolved_scene,
-    srgb_to_aces_pre_exposed_color, transform_from_doc, DojoEntityMarker, DojoOrbitCamera,
-    DojoRenderPlugin, GizmoState, KeepStandardMaterial, LfpStyleGlobalSettings, LfpStyleMaterial,
-    ModelAssetCache, ModelMeshMeta, ModelMeshReady, ProceduralSkyMaterial, SelectionOutline,
+    srgb_to_aces_pre_exposed_color, transform_from_doc, DojoEntityMarker, DojoEntityMobility,
+    DojoOrbitCamera, DojoRenderPlugin, GizmoState, KeepStandardMaterial, LfpStyleGlobalSettings,
+    LfpStyleMaterial, ModelAssetCache, ModelMeshMeta, ModelMeshReady, ProceduralSkyMaterial,
+    SelectionOutline,
 };
 use dojo_render::{
     camera::OrbitCameraTransformSync,
@@ -49,10 +50,11 @@ pub use dojo_render::{
     ModelAssetCache as RuntimeModelAssetCache,
 };
 use dojo_schema::{
-    parse_hex_color_srgb, resolve_scene_prefabs, PhysicsQueryResponse, PieScriptTransform,
-    PieScriptTrigger, RuntimeCommand, RuntimeEvent, SceneDocument, ViewportInputFrame,
-    ViewportTargetKind, WorldSettingsDoc, INPUT_KEY_CROUCH, INPUT_KEY_JUMP, INPUT_KEY_SPRINT,
-    INPUT_KEY_STRAFE_TOGGLE, INPUT_KEY_WALK, TELEMETRY_ACTIVE_CLIP_DURATION,
+    parse_hex_color_srgb, resolve_entity_mobilities, resolve_scene_prefabs, EntityMobility,
+    PhysicsQueryResponse, PieScriptTransform, PieScriptTrigger, RuntimeCommand, RuntimeEvent,
+    SceneDocument, ViewportInputFrame, ViewportTargetKind, WorldSettingsDoc, INPUT_KEY_CROUCH,
+    INPUT_KEY_JUMP, INPUT_KEY_SPRINT, INPUT_KEY_STRAFE_TOGGLE, INPUT_KEY_WALK,
+    TELEMETRY_ACTIVE_CLIP_DURATION,
     TELEMETRY_ACTIVE_CLIP_TIME, TELEMETRY_ENTITY_COUNT, TELEMETRY_FPS, TELEMETRY_FRAME_TIME_MS,
     TELEMETRY_MM_BEST_COST, TELEMETRY_MM_POSE_INDEX, TELEMETRY_MM_SEARCH_TIME_US,
     TELEMETRY_PIE_ELAPSED_TIME, TELEMETRY_PLAYER_GROUNDED, TELEMETRY_PLAYER_POS_X,
@@ -236,9 +238,9 @@ pub struct EditWorldState {
     pub selected_entity_id: Option<String>,
 }
 
-struct BrowserPieScripts {
-    run_id: u32,
-    ready: bool,
+pub(crate) struct BrowserPieScripts {
+    pub(crate) run_id: u32,
+    pub(crate) ready: bool,
 }
 
 pub struct PieTimedImpulse {
@@ -255,6 +257,11 @@ pub struct PieRuntimeState {
     pub camera_entity: Entity,
     pub entity_map: HashMap<String, Entity>,
     pub entity_meta: Vec<ScriptEntitySnapshot>,
+    pub entity_mobility: HashMap<String, EntityMobility>,
+    movable_meta_indices: Vec<usize>,
+    dirty_physics_transforms: HashSet<String>,
+    runtime_moved_entities: HashSet<String>,
+    static_move_warned: HashSet<String>,
     pub physics: Arc<RwLock<PhysicsWorld>>,
     pub player_entity_id: Option<String>,
     pub player_cc: Option<CharacterController>,
@@ -262,7 +269,7 @@ pub struct PieRuntimeState {
     deferred_player_models: Vec<Entity>,
     motion_trail: MotionTrail,
     pub script_vm: Option<Mutex<Box<dyn ScriptVm>>>,
-    browser_scripts: Option<BrowserPieScripts>,
+    pub(crate) browser_scripts: Option<BrowserPieScripts>,
     health_bars: HashMap<Entity, health_bar::HealthBar>,
     camera_shake: Option<camera_shake::CameraShake>,
     pub trigger_events_scratch: Vec<TriggerOverlapEvent>,
@@ -272,6 +279,20 @@ pub struct PieRuntimeState {
     pub elapsed_time: f32,
     pub paused: bool,
     pub time_scale: f32,
+}
+
+impl PieRuntimeState {
+    pub fn is_movable(&self, entity_id: &str) -> bool {
+        self.entity_mobility.get(entity_id).copied() == Some(EntityMobility::Movable)
+    }
+
+    fn warn_static_move_once(&mut self, entity_id: &str, op: &str) {
+        if self.static_move_warned.insert(entity_id.to_string()) {
+            warn!(
+                "Ignored {op} on static entity \"{entity_id}\". Set entity mobility to Movable to move it in Play Mode."
+            );
+        }
+    }
 }
 
 impl Drop for PieRuntimeState {
@@ -372,6 +393,7 @@ impl Plugin for DojoRuntimePlugin {
                     draw_pie_debug,
                     preview_animation::step_skeletal_preview,
                     step_vfx_render_system,
+                    sync_simulation_clock,
                     track_model_load_status,
                     mesh_overlay::prepare_mesh_overlays.after(dojo_render::lfp_style::upgrade_standard_materials_to_lfp),
                     sync_editor_gizmo_target,
@@ -465,8 +487,65 @@ fn setup_initial_world(
     }
 }
 
+/// Derive whether virtual simulation clock should pause and at what speed factor
+/// based on the currently focused viewport (`Edit`, `Pie`, or `Preview`).
+pub(crate) fn compute_active_sim_clock(
+    active_viewport: &ActiveViewportState,
+    pie_slot: &PieWorldSlot,
+    preview_world: &AssetPreviewWorld,
+) -> (bool, f32) {
+    match active_viewport.target {
+        ViewportTargetKind::Pie => match pie_slot.active.as_ref() {
+            Some(pie) => {
+                let paused = pie.paused
+                    || pie
+                        .browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| !host.ready);
+                let scale = if pie.time_scale.is_finite() {
+                    pie.time_scale.clamp(0.0, 4.0)
+                } else {
+                    1.0
+                };
+                (paused, scale)
+            }
+            None => (false, 1.0),
+        },
+        ViewportTargetKind::Preview => {
+            let scale = if preview_world.time_scale.is_finite() {
+                preview_world.time_scale.clamp(0.0, 4.0)
+            } else {
+                1.0
+            };
+            (preview_world.paused, scale)
+        }
+        ViewportTargetKind::Edit => (false, 1.0),
+    }
+}
+
+/// Mirror active viewport pause and slow-motion state onto Bevy's `Time<Virtual>` so GPU
+/// shaders reading `globals.time` follow simulation time without per-frame uniform re-uploads.
+pub(crate) fn sync_simulation_clock(
+    active_viewport: Res<ActiveViewportState>,
+    pie_slot: Res<PieWorldSlot>,
+    preview_world: Res<AssetPreviewWorld>,
+    mut virtual_time: ResMut<Time<Virtual>>,
+) {
+    let (paused, scale) = compute_active_sim_clock(&active_viewport, &pie_slot, &preview_world);
+    if paused {
+        if !virtual_time.is_paused() {
+            virtual_time.pause();
+        }
+    } else if virtual_time.is_paused() {
+        virtual_time.unpause();
+    }
+    if (virtual_time.relative_speed() - scale).abs() > 1e-6 {
+        virtual_time.set_relative_speed(scale);
+    }
+}
+
 fn step_editor_camera_movement(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     active: Res<ActiveViewportState>,
     movement: Res<EditorCameraMovement>,
     edit: Res<EditWorldState>,
@@ -951,6 +1030,7 @@ fn process_runtime_commands(
 
                 let mut physics = PhysicsWorld::new(ws.gravity);
                 physics.build_from_resolved_scene(&resolved.entities);
+                let mobilities = resolve_entity_mobilities(&resolved.entities);
 
                 let mut player_entity_id = None;
                 let mut player_cc = None;
@@ -960,16 +1040,27 @@ fn process_runtime_commands(
                 let mut player_enable_foot_lock = true;
                 let pie_motion_source = extract_scene_motion_source(&resolved.entities);
                 let mut entity_meta = Vec::with_capacity(resolved.entities.len());
+                let mut entity_mobility = HashMap::with_capacity(resolved.entities.len());
+                let mut movable_meta_indices = Vec::new();
                 let mut mounts = Vec::new();
 
                 for r in &resolved.entities {
                     let e = &r.entity;
                     let tr = transform_from_doc(&e.transform);
+                    let mobility = mobilities
+                        .get(&e.id)
+                        .copied()
+                        .unwrap_or(EntityMobility::Static);
+                    entity_mobility.insert(e.id.clone(), mobility);
+                    if mobility == EntityMobility::Movable {
+                        movable_meta_indices.push(entity_meta.len());
+                    }
                     entity_meta.push(ScriptEntitySnapshot {
                         id: e.id.clone(),
                         name: e.name.clone(),
                         parent_id: e.parent_id.clone(),
                         enabled: e.enabled,
+                        mobility,
                         tags: e.tags.clone(),
                         position: e.transform.position,
                         rotation_deg: e.transform.rotation,
@@ -1021,11 +1112,14 @@ fn process_runtime_commands(
                     }
                 }
 
+                let dynamic_entities = physics.collect_dynamic_entity_ids();
+
                 // Spin up embedded native ScriptVm if bundle & factory are provided
                 let physics = Arc::new(RwLock::new(physics));
                 let mut script_vm = None;
                 let mut camera_shake = None;
                 let mut initial_overlays = Vec::new();
+                let mut initial_time_scale = 1.0_f32;
                 if let (Some(ref factory), Some(ref bundle)) = (
                     &assets.config.script_vm_factory,
                     &assets.config.script_bundle_js,
@@ -1057,6 +1151,11 @@ fn process_runtime_commands(
                                         }
                                         ScriptWorldMutation::SetMeshOverlay { entity_id, selection } => {
                                             initial_overlays.push((entity_id, selection));
+                                        }
+                                        ScriptWorldMutation::SetTimeScale { scale } => {
+                                            if scale.is_finite() {
+                                                initial_time_scale = scale.clamp(0.0, 4.0);
+                                            }
                                         }
                                         _ => {}
                                     }
@@ -1175,7 +1274,18 @@ fn process_runtime_commands(
                     .map(|run_id| {
                         ev_queue.outgoing.push_back(RuntimeEvent::PieScriptMount {
                             run_id,
-                            entities: resolved.entities.into_iter().map(|r| r.entity).collect(),
+                            entities: resolved
+                                .entities
+                                .into_iter()
+                                .map(|mut r| {
+                                    let mob = entity_mobility
+                                        .get(&r.entity.id)
+                                        .copied()
+                                        .unwrap_or(EntityMobility::Static);
+                                    r.entity.mobility = Some(mob);
+                                    r.entity
+                                })
+                                .collect(),
                         });
                         BrowserPieScripts {
                             run_id,
@@ -1189,6 +1299,11 @@ fn process_runtime_commands(
                     camera_entity: pie_cam,
                     entity_map: summary.entity_map,
                     entity_meta,
+                    entity_mobility,
+                    movable_meta_indices,
+                    dirty_physics_transforms: HashSet::new(),
+                    runtime_moved_entities: HashSet::new(),
+                    static_move_warned: HashSet::new(),
                     physics,
                     player_entity_id,
                     player_cc,
@@ -1201,11 +1316,11 @@ fn process_runtime_commands(
                     camera_shake,
                     trigger_events_scratch: Vec::with_capacity(16),
                     space_jump_enabled: true,
-                    dynamic_entities: Vec::new(),
+                    dynamic_entities,
                     active_impulses: Vec::new(),
                     elapsed_time: 0.0,
                     paused: false,
-                    time_scale: 1.0,
+                    time_scale: initial_time_scale,
                 });
 
                 *assets.editor_camera_movement = Default::default();
@@ -1270,45 +1385,44 @@ fn process_runtime_commands(
                     continue;
                 };
                 for change in &changes {
-                    if let Some(&entity) = pie.entity_map.get(&change.entity_id) {
-                        if let Ok(mut transform) = transforms.get_mut(entity) {
-                            *transform = transform_from_doc(&change.transform);
-                        }
-                    }
-                }
-                for change in &changes {
-                    let is_kinematic = pie
-                        .physics
-                        .read()
-                        .ok()
-                        .and_then(|phys| {
-                            phys.get_entity_physics(&change.entity_id)
-                                .map(|body| body.body_type == BodyKind::Kinematic)
-                        })
-                        .unwrap_or(false);
-                    if !is_kinematic {
+                    if !pie.is_movable(&change.entity_id) {
+                        pie.warn_static_move_once(&change.entity_id, "ApplyPieScriptTransforms");
                         continue;
                     }
                     let Some(&entity) = pie.entity_map.get(&change.entity_id) else {
                         continue;
                     };
-                    let Ok(&local) = transforms.get(entity) else {
+                    let Ok(mut transform) = transforms.get_mut(entity) else {
                         continue;
                     };
-                    // Rapier takes world space; prefab children store parent-local transforms.
-                    let mut world = local;
-                    for ancestor in pick_queries.parents.iter_ancestors(entity) {
-                        if let Ok(parent) = transforms.get(ancestor) {
-                            world = parent.mul_transform(world);
-                        }
+                    let next = transform_from_doc(&change.transform);
+                    let mask = change.mask.unwrap_or(0b111);
+                    let mut changed = false;
+                    if (mask & 1) != 0 && transform.translation.distance_squared(next.translation) > 1e-10 {
+                        transform.translation = next.translation;
+                        changed = true;
                     }
-                    if let Ok(mut phys) = pie.physics.write() {
-                        phys.set_kinematic_target(
-                            &change.entity_id,
-                            world.translation,
-                            world.rotation,
-                        );
+                    if (mask & 2) != 0 && transform.rotation.dot(next.rotation).abs() < 1.0 - 1e-6 {
+                        transform.rotation = next.rotation;
+                        changed = true;
                     }
+                    if (mask & 4) != 0 && transform.scale.distance_squared(next.scale) > 1e-10 {
+                        transform.scale = next.scale;
+                        changed = true;
+                    }
+                    if changed {
+                        pie.dirty_physics_transforms.insert(change.entity_id.clone());
+                    }
+                }
+                if pie.paused && !pie.dirty_physics_transforms.is_empty() {
+                    flush_dirty_pie_physics_transforms(
+                        pie,
+                        &transforms,
+                        &pick_queries.parents,
+                        &pick_queries.children,
+                        &pick_queries.markers,
+                        true,
+                    );
                 }
             }
             RuntimeCommand::ApplyPieScriptEnabled { run_id, changes } => {
@@ -1320,7 +1434,14 @@ fn process_runtime_commands(
                     continue;
                 };
                 for change in changes {
-                    apply_pie_entity_enabled(pie, &change.entity_id, change.enabled, &mut commands);
+                    apply_pie_entity_enabled(
+                        pie,
+                        &change.entity_id,
+                        change.enabled,
+                        &mut commands,
+                        &pick_queries.children,
+                        &pick_queries.markers,
+                    );
                 }
             }
             RuntimeCommand::PlayPiePlayerAction {
@@ -1462,18 +1583,69 @@ fn process_runtime_commands(
                 }) else {
                     continue;
                 };
+                if !pie.is_movable(&entity_id) {
+                    pie.warn_static_move_once(&entity_id, "ApplyPieEntityImpulse");
+                    continue;
+                }
+                if pie.player_entity_id.as_deref() == Some(entity_id.as_str()) {
+                    continue;
+                }
                 let disp = Vec3::from_array(displacement);
+                if !disp.is_finite() {
+                    continue;
+                }
                 if duration <= 1e-4 {
-                    if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                        if let Ok(mut tr) = transforms.get_mut(ent) {
-                            tr.translation += disp;
+                    let mut is_dynamic = false;
+                    let mut eff_disp = disp;
+                    if let Ok(mut phys) = pie.physics.write() {
+                        if phys
+                            .get_entity_physics(&entity_id)
+                            .is_some_and(|h| h.body_type == BodyKind::Dynamic)
+                        {
+                            is_dynamic = true;
+                            phys.apply_dynamic_velocity(&entity_id, disp / (1.0 / 60.0), true);
+                        } else {
+                            eff_disp = phys.compute_kinematic_slide_displacement(
+                                &entity_id,
+                                disp,
+                                1.0 / 60.0,
+                            );
+                        }
+                    }
+                    if !is_dynamic && eff_disp.length_squared() > 1e-12 {
+                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                            let local_delta = world_delta_to_parent_local(
+                                ent,
+                                eff_disp,
+                                &transforms,
+                                &pick_queries.parents,
+                            );
+                            if let Ok(mut tr) = transforms.get_mut(ent) {
+                                tr.translation += local_delta;
+                            }
+                            pie.runtime_moved_entities.insert(entity_id.clone());
                             if let Ok(mut phys) = pie.physics.write() {
-                                phys.set_kinematic_target(&entity_id, tr.translation, tr.rotation);
+                                let mut synced = HashSet::new();
+                                sync_entity_subtree_physics(
+                                    pie,
+                                    &entity_id,
+                                    &mut phys,
+                                    &transforms,
+                                    &pick_queries.parents,
+                                    &pick_queries.children,
+                                    &pick_queries.markers,
+                                    true,
+                                    true,
+                                    &mut synced,
+                                );
                             }
                         }
                     }
                 } else {
                     let vel = disp / duration;
+                    if !vel.is_finite() {
+                        continue;
+                    }
                     if let Some(existing) = pie
                         .active_impulses
                         .iter_mut()
@@ -1589,6 +1761,7 @@ fn process_runtime_commands(
                 angular_damping,
                 linear_damping,
                 gravity_scale,
+                lock_rotations,
                 color,
                 visible,
             } => {
@@ -1606,11 +1779,13 @@ fn process_runtime_commands(
                 let pos = Vec3::from_array(position);
                 let vel = Vec3::from_array(velocity);
                 if let Ok(mut phys) = pie.physics.write() {
-                    phys.create_entity_physics(EntityPhysicsParams {
+                    let handle = phys.create_entity_physics(EntityPhysicsParams {
                         entity_id: entity_id.clone(),
+                        mobility: EntityMobility::Movable,
                         body_type: BodyKind::Dynamic,
                         position: pos,
                         quaternion: Quat::IDENTITY,
+                        scale: Vec3::ONE,
                         shape: ColliderShapeKind::Sphere,
                         size: [r * 2.0, r * 2.0, r * 2.0],
                         radius: r,
@@ -1622,12 +1797,12 @@ fn process_runtime_commands(
                         linear_damping: Some(linear_damping.max(0.0)),
                         angular_damping: Some(angular_damping.max(0.0)),
                         gravity_scale: Some(gravity_scale),
-                        lock_rotations: false,
+                        lock_rotations,
                         is_trigger: false,
                         world_only_collision: true,
                     });
                     phys.set_linear_velocity(&entity_id, vel);
-                    phys.flush_query_pipeline();
+                    phys.flush_query_pipeline_incremental(&[handle.collider_handle], &[]);
                 }
                 let rgb = color
                     .as_deref()
@@ -1652,6 +1827,7 @@ fn process_runtime_commands(
                             entity_id: entity_id.clone(),
                             domain_id,
                         },
+                        DojoEntityMobility(EntityMobility::Movable),
                         Mesh3d(mesh_h),
                         MeshMaterial3d(mat_h),
                         KeepStandardMaterial,
@@ -1666,6 +1842,8 @@ fn process_runtime_commands(
                     .id();
                 commands.entity(pie.root_entity).add_child(ent);
                 pie.entity_map.insert(entity_id.clone(), ent);
+                pie.entity_mobility
+                    .insert(entity_id.clone(), EntityMobility::Movable);
                 if !pie.dynamic_entities.contains(&entity_id) {
                     pie.dynamic_entities.push(entity_id);
                 }
@@ -1679,12 +1857,22 @@ fn process_runtime_commands(
                     continue;
                 };
                 if let Ok(mut phys) = pie.physics.write() {
+                    let old_col = phys
+                        .get_entity_physics(&entity_id)
+                        .map(|h| h.collider_handle);
                     phys.remove_entity_physics(&entity_id);
-                    phys.flush_query_pipeline();
+                    if let Some(ch) = old_col {
+                        phys.flush_query_pipeline_incremental(&[], &[ch]);
+                    }
                 }
                 if let Some(ent) = pie.entity_map.remove(&entity_id) {
                     commands.entity(ent).despawn();
                 }
+                pie.entity_mobility.remove(&entity_id);
+                pie.dirty_physics_transforms.remove(&entity_id);
+                pie.runtime_moved_entities.remove(&entity_id);
+                pie.active_impulses
+                    .retain(|imp| imp.entity_id != entity_id);
                 pie.dynamic_entities.retain(|id| id != &entity_id);
             }
             RuntimeCommand::SetPaused { paused } => {
@@ -1885,16 +2073,36 @@ fn process_runtime_commands(
                 let next_tr = transform_from_doc(&transform);
                 // Viewport transform edit during PIE; script writes use a run-scoped command.
                 if let Some(ref mut pie) = pie_slot.active {
-                    if let Some(&pie_ent) = pie.entity_map.get(&entity_id) {
-                        if let Ok(mut tr) = transforms.get_mut(pie_ent) {
-                            *tr = next_tr;
-                        }
-                        if let Ok(mut phys) = pie.physics.write() {
-                            phys.set_kinematic_target(
-                                &entity_id,
-                                next_tr.translation,
-                                next_tr.rotation,
-                            );
+                    if !pie.is_movable(&entity_id) {
+                        pie.warn_static_move_once(&entity_id, "ApplyEntityTransform");
+                    } else if let Some(&pie_ent) = pie.entity_map.get(&entity_id) {
+                        let changed = if let Ok(mut tr) = transforms.get_mut(pie_ent) {
+                            let diff = tr.translation.distance_squared(next_tr.translation) > 1e-10
+                                || tr.rotation.dot(next_tr.rotation).abs() < 1.0 - 1e-6
+                                || tr.scale.distance_squared(next_tr.scale) > 1e-10;
+                            if diff {
+                                *tr = next_tr;
+                            }
+                            diff
+                        } else {
+                            false
+                        };
+                        if changed {
+                            if let Ok(mut phys) = pie.physics.write() {
+                                let mut synced = HashSet::new();
+                                sync_entity_subtree_physics(
+                                    pie,
+                                    &entity_id,
+                                    &mut phys,
+                                    &transforms,
+                                    &pick_queries.parents,
+                                    &pick_queries.children,
+                                    &pick_queries.markers,
+                                    true,
+                                    true,
+                                    &mut synced,
+                                );
+                            }
                         }
                     }
                 }
@@ -2408,11 +2616,179 @@ fn track_model_load_status(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn compute_pie_world_transform(
+    entity: Entity,
+    transforms: &Query<&mut Transform, With<DojoEntityMarker>>,
+    parents: &Query<&ChildOf>,
+) -> Option<Transform> {
+    let mut world = *transforms.get(entity).ok()?;
+    for ancestor in parents.iter_ancestors(entity) {
+        if let Ok(parent_tr) = transforms.get(ancestor) {
+            world = parent_tr.mul_transform(world);
+        }
+    }
+    Some(world)
+}
+
+fn parent_world_transform(
+    entity: Entity,
+    transforms: &Query<&mut Transform, With<DojoEntityMarker>>,
+    parents: &Query<&ChildOf>,
+) -> Option<Transform> {
+    let parent_ent = parents.get(entity).ok()?.parent();
+    compute_pie_world_transform(parent_ent, transforms, parents)
+}
+
+fn world_delta_to_parent_local(
+    entity: Entity,
+    world_delta: Vec3,
+    transforms: &Query<&mut Transform, With<DojoEntityMarker>>,
+    parents: &Query<&ChildOf>,
+) -> Vec3 {
+    let Some(pw) = parent_world_transform(entity, transforms, parents) else {
+        return world_delta;
+    };
+    let inv_rot = pw.rotation.inverse();
+    let d = inv_rot * world_delta;
+    Vec3::new(
+        if pw.scale.x.abs() > 1e-6 { d.x / pw.scale.x } else { d.x },
+        if pw.scale.y.abs() > 1e-6 { d.y / pw.scale.y } else { d.y },
+        if pw.scale.z.abs() > 1e-6 { d.z / pw.scale.z } else { d.z },
+    )
+}
+
+fn world_pose_to_parent_local(
+    entity: Entity,
+    world_pos: Vec3,
+    world_rot: Quat,
+    transforms: &Query<&mut Transform, With<DojoEntityMarker>>,
+    parents: &Query<&ChildOf>,
+) -> (Vec3, Quat) {
+    let Some(pw) = parent_world_transform(entity, transforms, parents) else {
+        return (world_pos, world_rot);
+    };
+    let inv_rot = pw.rotation.inverse();
+    let unscaled = inv_rot * (world_pos - pw.translation);
+    let local_pos = Vec3::new(
+        if pw.scale.x.abs() > 1e-6 { unscaled.x / pw.scale.x } else { unscaled.x },
+        if pw.scale.y.abs() > 1e-6 { unscaled.y / pw.scale.y } else { unscaled.y },
+        if pw.scale.z.abs() > 1e-6 { unscaled.z / pw.scale.z } else { unscaled.z },
+    );
+    let local_rot = (inv_rot * world_rot).normalize();
+    (local_pos, local_rot)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_entity_subtree_physics(
+    pie: &PieRuntimeState,
+    root_entity_id: &str,
+    phys: &mut PhysicsWorld,
+    transforms: &Query<&mut Transform, With<DojoEntityMarker>>,
+    parents: &Query<&ChildOf>,
+    children_q: &Query<&Children>,
+    markers_q: &Query<&DojoEntityMarker>,
+    immediate: bool,
+    include_root: bool,
+    synced_ids: &mut HashSet<String>,
+) {
+    let Some(&root_ent) = pie.entity_map.get(root_entity_id) else {
+        return;
+    };
+    let mut stack = Vec::new();
+    if include_root {
+        stack.push(root_ent);
+    } else if let Ok(children) = children_q.get(root_ent) {
+        for child in children.iter() {
+            if markers_q.contains(child) {
+                stack.push(child);
+            }
+        }
+    }
+    while let Some(ent) = stack.pop() {
+        if let Ok(marker) = markers_q.get(ent) {
+            if synced_ids.insert(marker.entity_id.clone())
+                && pie.is_movable(&marker.entity_id)
+                && pie.player_entity_id.as_deref() != Some(marker.entity_id.as_str())
+                && phys.get_entity_physics(&marker.entity_id).is_some()
+            {
+                if let Some(world) = compute_pie_world_transform(ent, transforms, parents) {
+                    phys.sync_movable_transform(
+                        &marker.entity_id,
+                        world.translation,
+                        world.rotation,
+                        world.scale,
+                        immediate,
+                    );
+                }
+            }
+        }
+        if let Ok(children) = children_q.get(ent) {
+            for child in children.iter() {
+                if markers_q.contains(child) {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+}
+
+fn flush_dirty_pie_physics_transforms(
+    pie: &mut PieRuntimeState,
+    transforms: &Query<&mut Transform, With<DojoEntityMarker>>,
+    parents: &Query<&ChildOf>,
+    children_q: &Query<&Children>,
+    markers_q: &Query<&DojoEntityMarker>,
+    immediate: bool,
+) {
+    if pie.dirty_physics_transforms.is_empty() {
+        return;
+    }
+    let dirty_ids: Vec<String> = pie.dirty_physics_transforms.drain().collect();
+    if let Ok(mut phys) = pie.physics.write() {
+        let mut synced_ids = HashSet::with_capacity(dirty_ids.len());
+        for eid in &dirty_ids {
+            sync_entity_subtree_physics(
+                pie,
+                eid,
+                &mut phys,
+                transforms,
+                parents,
+                children_q,
+                markers_q,
+                immediate,
+                true,
+                &mut synced_ids,
+            );
+        }
+    }
+}
+
+fn is_effectively_enabled_in_meta(
+    entity_id: &str,
+    by_id: &HashMap<&str, (Option<&str>, bool)>,
+    depth: usize,
+) -> bool {
+    let Some(&(parent_id, own_enabled)) = by_id.get(entity_id) else {
+        return true;
+    };
+    if !own_enabled {
+        return false;
+    }
+    if depth < 32 {
+        if let Some(pid) = parent_id {
+            return is_effectively_enabled_in_meta(pid, by_id, depth + 1);
+        }
+    }
+    true
+}
+
 fn apply_pie_entity_enabled(
     pie: &mut PieRuntimeState,
     entity_id: &str,
     enabled: bool,
     commands: &mut Commands,
+    children_q: &Query<&Children>,
+    markers_q: &Query<&DojoEntityMarker>,
 ) {
     for snap in &mut pie.entity_meta {
         if snap.id == entity_id {
@@ -2420,15 +2796,48 @@ fn apply_pie_entity_enabled(
             break;
         }
     }
-    if let Some(&ent) = pie.entity_map.get(entity_id) {
-        commands.entity(ent).insert(if enabled {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+    let Some(&ent) = pie.entity_map.get(entity_id) else {
+        if let Ok(mut phys) = pie.physics.write() {
+            phys.set_entity_enabled(entity_id, enabled);
+        }
+        return;
+    };
+    commands.entity(ent).insert(if enabled {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    let mut subtree_ids = Vec::new();
+    let mut stack = vec![ent];
+    while let Some(cur) = stack.pop() {
+        if let Ok(marker) = markers_q.get(cur) {
+            subtree_ids.push(marker.entity_id.clone());
+        }
+        if let Ok(children) = children_q.get(cur) {
+            for child in children.iter() {
+                if markers_q.contains(child) {
+                    stack.push(child);
+                }
+            }
+        }
     }
+    let by_id: HashMap<&str, (Option<&str>, bool)> = if enabled {
+        pie.entity_meta
+            .iter()
+            .map(|s| (s.id.as_str(), (s.parent_id.as_deref(), s.enabled)))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     if let Ok(mut phys) = pie.physics.write() {
-        phys.set_entity_enabled(entity_id, enabled);
+        for sub_id in subtree_ids {
+            let eff = if enabled {
+                is_effectively_enabled_in_meta(&sub_id, &by_id, 0)
+            } else {
+                false
+            };
+            phys.set_entity_enabled(&sub_id, eff);
+        }
     }
 }
 
@@ -2543,12 +2952,14 @@ struct PieDynamicsInputs<'w, 's> {
             &'static InheritedVisibility,
         ),
     >,
+    parents: Query<'w, 's, &'static ChildOf>,
+    markers: Query<'w, 's, &'static DojoEntityMarker>,
     wind_scratch: Local<'s, Vec<dojo_anim::BoneDynamicsWind>>,
 }
 
 fn step_pie_world(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     motion_bank: Res<MotionAssetBank>,
     mm_cache: Res<MotionMatchingCacheRes>,
@@ -2636,14 +3047,16 @@ fn step_pie_world(
         move_dir = move_dir.normalize();
     }
 
-    // 1. Step embedded native ScriptVm with latest entity snapshots & trigger events
+    // 1. Step embedded native ScriptVm with latest movable entity snapshots & trigger events
     let script_muts = if let Some(ref vm_lock) = pie.script_vm {
-        for snap in &mut pie.entity_meta {
-            if let Some(&ent) = pie.entity_map.get(&snap.id) {
-                if let Ok(tr) = transforms.get(ent) {
-                    snap.position = tr.translation.to_array();
-                    snap.quaternion = tr.rotation.to_array();
-                    snap.scale = tr.scale.to_array();
+        for &idx in &pie.movable_meta_indices {
+            if let Some(snap) = pie.entity_meta.get_mut(idx) {
+                if let Some(&ent) = pie.entity_map.get(&snap.id) {
+                    if let Ok(tr) = transforms.get(ent) {
+                        snap.position = tr.translation.to_array();
+                        snap.quaternion = tr.rotation.to_array();
+                        snap.scale = tr.scale.to_array();
+                    }
                 }
             }
         }
@@ -2684,107 +3097,206 @@ fn step_pie_world(
 
     if let Some(muts) = script_muts {
         let mut enabled_changes: Vec<(String, bool)> = Vec::new();
-        if let Ok(mut phys) = pie.physics.write() {
-            for m in muts {
-                match m {
-                    ScriptWorldMutation::SetPosition { entity_id, x, y, z } => {
-                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                            if let Ok(mut tr) = transforms.get_mut(ent) {
-                                tr.translation = Vec3::new(x, y, z);
-                                phys.set_kinematic_target(
-                                    &entity_id,
-                                    tr.translation,
-                                    tr.rotation,
-                                );
+        for m in muts {
+            match m {
+                ScriptWorldMutation::SetPosition { entity_id, x, y, z } => {
+                    if !pie.is_movable(&entity_id) {
+                        pie.warn_static_move_once(&entity_id, "SetPosition");
+                    } else if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                        if let Ok(mut tr) = transforms.get_mut(ent) {
+                            let next = Vec3::new(x, y, z);
+                            if tr.translation.distance_squared(next) > 1e-10 {
+                                tr.translation = next;
+                                pie.dirty_physics_transforms.insert(entity_id);
                             }
                         }
                     }
-                    ScriptWorldMutation::SetPositionY { entity_id, y } => {
-                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                            if let Ok(mut tr) = transforms.get_mut(ent) {
+                }
+                ScriptWorldMutation::SetPositionY { entity_id, y } => {
+                    if !pie.is_movable(&entity_id) {
+                        pie.warn_static_move_once(&entity_id, "SetPositionY");
+                    } else if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                        if let Ok(mut tr) = transforms.get_mut(ent) {
+                            if (tr.translation.y - y).abs() > 1e-5 {
                                 tr.translation.y = y;
-                                phys.set_kinematic_target(
-                                    &entity_id,
-                                    tr.translation,
-                                    tr.rotation,
-                                );
+                                pie.dirty_physics_transforms.insert(entity_id);
                             }
                         }
                     }
-                    ScriptWorldMutation::Translate {
-                        entity_id,
-                        dx,
-                        dy,
-                        dz,
-                    } => {
-                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                }
+                ScriptWorldMutation::Translate {
+                    entity_id,
+                    dx,
+                    dy,
+                    dz,
+                } => {
+                    if !pie.is_movable(&entity_id) {
+                        pie.warn_static_move_once(&entity_id, "Translate");
+                    } else if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                        let d = Vec3::new(dx, dy, dz);
+                        if d.length_squared() > 1e-10 {
                             if let Ok(mut tr) = transforms.get_mut(ent) {
-                                tr.translation += Vec3::new(dx, dy, dz);
-                                phys.set_kinematic_target(
-                                    &entity_id,
-                                    tr.translation,
-                                    tr.rotation,
-                                );
+                                tr.translation += d;
+                                pie.dirty_physics_transforms.insert(entity_id);
                             }
                         }
                     }
-                    ScriptWorldMutation::RotateY { entity_id, rad } => {
-                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                }
+                ScriptWorldMutation::RotateY { entity_id, rad } => {
+                    if !pie.is_movable(&entity_id) {
+                        pie.warn_static_move_once(&entity_id, "RotateY");
+                    } else if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                        if rad.abs() > 1e-6 {
                             if let Ok(mut tr) = transforms.get_mut(ent) {
                                 tr.rotate_y(rad);
-                                phys.set_kinematic_target(
-                                    &entity_id,
-                                    tr.translation,
-                                    tr.rotation,
-                                );
+                                pie.dirty_physics_transforms.insert(entity_id);
                             }
                         }
                     }
-                    ScriptWorldMutation::SetRotationDeg { entity_id, x, y, z } => {
-                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                            if let Ok(mut tr) = transforms.get_mut(ent) {
-                                tr.rotation = Quat::from_euler(
-                                    EulerRot::XYZ,
-                                    x.to_radians(),
-                                    y.to_radians(),
-                                    z.to_radians(),
-                                );
-                                phys.set_kinematic_target(
-                                    &entity_id,
-                                    tr.translation,
-                                    tr.rotation,
-                                );
-                            }
-                        }
-                    }
-                    ScriptWorldMutation::SetScale { entity_id, x, y, z } => {
-                        if let Some(&ent) = pie.entity_map.get(&entity_id) {
-                            if let Ok(mut tr) = transforms.get_mut(ent) {
-                                tr.scale = Vec3::new(x, y, z);
-                            }
-                        }
-                    }
-                    ScriptWorldMutation::SetMeshOverlay { entity_id, selection } => {
-                        if let Some(&entity) = pie.entity_map.get(&entity_id) {
-                            mesh_overlay::set_override(&mut commands, entity, selection);
-                        }
-                    }
-                    ScriptWorldMutation::PlayCameraShake { preset } => {
-                        if let Some(shake) = camera_shake::CameraShake::new(preset) {
-                            pie.camera_shake = Some(shake);
-                        }
-                    }
-                    ScriptWorldMutation::SetEnabled { entity_id, enabled } => {
-                        enabled_changes.push((entity_id, enabled));
-                    }
-                    _ => {}
                 }
+                ScriptWorldMutation::SetRotationDeg { entity_id, x, y, z } => {
+                    if !pie.is_movable(&entity_id) {
+                        pie.warn_static_move_once(&entity_id, "SetRotationDeg");
+                    } else if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                        let next_rot = Quat::from_euler(
+                            EulerRot::XYZ,
+                            x.to_radians(),
+                            y.to_radians(),
+                            z.to_radians(),
+                        );
+                        if let Ok(mut tr) = transforms.get_mut(ent) {
+                            if tr.rotation.dot(next_rot).abs() < 1.0 - 1e-6 {
+                                tr.rotation = next_rot;
+                                pie.dirty_physics_transforms.insert(entity_id);
+                            }
+                        }
+                    }
+                }
+                ScriptWorldMutation::SetScale { entity_id, x, y, z } => {
+                    if !pie.is_movable(&entity_id) {
+                        pie.warn_static_move_once(&entity_id, "SetScale");
+                    } else if let Some(&ent) = pie.entity_map.get(&entity_id) {
+                        let next_scale = Vec3::new(x, y, z);
+                        if let Ok(mut tr) = transforms.get_mut(ent) {
+                            if tr.scale.distance_squared(next_scale) > 1e-10 {
+                                tr.scale = next_scale;
+                                pie.dirty_physics_transforms.insert(entity_id);
+                            }
+                        }
+                    }
+                }
+                ScriptWorldMutation::SetMeshOverlay {
+                    entity_id,
+                    selection,
+                } => {
+                    if let Some(&entity) = pie.entity_map.get(&entity_id) {
+                        mesh_overlay::set_override(&mut commands, entity, selection);
+                    }
+                }
+                ScriptWorldMutation::PlayCameraShake { preset } => {
+                    if let Some(shake) = camera_shake::CameraShake::new(preset) {
+                        pie.camera_shake = Some(shake);
+                    }
+                }
+                ScriptWorldMutation::SetEnabled { entity_id, enabled } => {
+                    enabled_changes.push((entity_id, enabled));
+                }
+                ScriptWorldMutation::SetTimeScale { scale } => {
+                    if scale.is_finite() {
+                        pie.time_scale = scale.clamp(0.0, 4.0);
+                    }
+                }
+                _ => {}
             }
         }
         for (entity_id, enabled) in enabled_changes {
-            apply_pie_entity_enabled(pie, &entity_id, enabled, &mut commands);
+            apply_pie_entity_enabled(
+                pie,
+                &entity_id,
+                enabled,
+                &mut commands,
+                &children_q,
+                &dyn_inputs.markers,
+            );
         }
     }
+
+    // 1b. Step timed entity impulses (e.g. BlackHole pull / knockback) BEFORE physics step
+    if !pie.active_impulses.is_empty() {
+        let mut idx = 0;
+        while idx < pie.active_impulses.len() {
+            let eid = pie.active_impulses[idx].entity_id.clone();
+            if !pie.is_movable(&eid) || pie.player_entity_id.as_deref() == Some(eid.as_str()) {
+                pie.active_impulses.swap_remove(idx);
+                continue;
+            }
+            let step_dt = dt.min(pie.active_impulses[idx].remaining.max(0.0));
+            let vel = pie.active_impulses[idx].vel;
+            if pie.dirty_physics_transforms.remove(&eid) {
+                if let Ok(mut phys) = pie.physics.write() {
+                    let mut synced = HashSet::new();
+                    sync_entity_subtree_physics(
+                        pie,
+                        &eid,
+                        &mut phys,
+                        &transforms,
+                        &dyn_inputs.parents,
+                        &children_q,
+                        &dyn_inputs.markers,
+                        true,
+                        true,
+                        &mut synced,
+                    );
+                }
+            }
+            let mut is_dynamic = false;
+            let desired_delta = vel * step_dt;
+            let mut eff_delta = desired_delta;
+            if let Ok(mut phys) = pie.physics.write() {
+                if phys
+                    .get_entity_physics(&eid)
+                    .is_some_and(|h| h.body_type == BodyKind::Dynamic)
+                {
+                    is_dynamic = true;
+                    phys.apply_dynamic_velocity(&eid, vel, true);
+                } else {
+                    eff_delta =
+                        phys.compute_kinematic_slide_displacement(&eid, desired_delta, step_dt);
+                }
+            }
+            if !is_dynamic && eff_delta.length_squared() > 1e-12 {
+                if let Some(&ent) = pie.entity_map.get(&eid) {
+                    let local_delta = world_delta_to_parent_local(
+                        ent,
+                        eff_delta,
+                        &transforms,
+                        &dyn_inputs.parents,
+                    );
+                    if let Ok(mut tr) = transforms.get_mut(ent) {
+                        tr.translation += local_delta;
+                        pie.dirty_physics_transforms.insert(eid.clone());
+                        pie.runtime_moved_entities.insert(eid.clone());
+                    }
+                }
+            }
+            pie.active_impulses[idx].remaining -= dt;
+            if pie.active_impulses[idx].remaining <= 0.0 {
+                pie.active_impulses.swap_remove(idx);
+            } else {
+                idx += 1;
+            }
+        }
+    }
+
+    // 1c. Flush dirty script / impulse transforms to physics BEFORE CharacterController / Rapier step
+    flush_dirty_pie_physics_transforms(
+        pie,
+        &transforms,
+        &dyn_inputs.parents,
+        &children_q,
+        &dyn_inputs.markers,
+        false,
+    );
 
     // 2. Two-phase PIE CharacterController + 35-DB Chooser Motion Matching + FootLock/GroundIK + BoneDynamics + Rapier step
     dyn_inputs.wind_scratch.clear();
@@ -2951,9 +3463,35 @@ fn step_pie_world(
 
         if let Some(ref player_id) = pie.player_entity_id {
             if let Some(&ent) = pie.entity_map.get(player_id) {
-                if let Ok(mut tr) = transforms.get_mut(ent) {
-                    tr.translation = p;
-                    tr.rotation = q;
+                let changed = if let Ok(mut tr) = transforms.get_mut(ent) {
+                    if tr.translation.distance_squared(p) > 1e-10
+                        || tr.rotation.dot(q).abs() < 1.0 - 1e-6
+                    {
+                        tr.translation = p;
+                        tr.rotation = q;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if changed && children_q.get(ent).is_ok_and(|c| !c.is_empty()) {
+                    if let Ok(mut phys) = pie.physics.write() {
+                        let mut synced = HashSet::new();
+                        sync_entity_subtree_physics(
+                            pie,
+                            player_id,
+                            &mut phys,
+                            &transforms,
+                            &dyn_inputs.parents,
+                            &children_q,
+                            &dyn_inputs.markers,
+                            stepped_physics,
+                            false,
+                            &mut synced,
+                        );
+                    }
                 }
             }
         }
@@ -2966,30 +3504,6 @@ fn step_pie_world(
         pie.motion_trail.sample(p, dt);
     }
 
-    // Step timed entity impulses (e.g. BlackHole pull / knockback)
-    if !pie.active_impulses.is_empty() {
-        if let Ok(mut phys) = pie.physics.write() {
-            let mut idx = 0;
-            while idx < pie.active_impulses.len() {
-                let step_dt = dt.min(pie.active_impulses[idx].remaining.max(0.0));
-                let delta = pie.active_impulses[idx].vel * step_dt;
-                let eid = pie.active_impulses[idx].entity_id.clone();
-                if let Some(&ent) = pie.entity_map.get(&eid) {
-                    if let Ok(mut tr) = transforms.get_mut(ent) {
-                        tr.translation += delta;
-                        phys.set_kinematic_target(&eid, tr.translation, tr.rotation);
-                    }
-                }
-                pie.active_impulses[idx].remaining -= dt;
-                if pie.active_impulses[idx].remaining <= 0.0 {
-                    pie.active_impulses.swap_remove(idx);
-                } else {
-                    idx += 1;
-                }
-            }
-        }
-    }
-
     if !stepped_physics {
         pie.trigger_events_scratch.clear();
         if let Ok(mut phys) = pie.physics.write() {
@@ -2997,37 +3511,92 @@ fn step_pie_world(
         }
     }
 
-    // Sync dynamically spawned physics entities (e.g. BlackHole sphere) back to Bevy Transforms
-    let mut dynamic_entities = Vec::with_capacity(pie.dynamic_entities.len());
+    // Sync dynamically simulated physics entities back to Bevy Transforms & JS mirror,
+    // and include any kinematic entities moved by runtime impulses this step.
+    let mut synced_entities =
+        Vec::with_capacity(pie.dynamic_entities.len() + pie.runtime_moved_entities.len());
+    let mut synced_ids: HashSet<String> = HashSet::new();
+    let mut dyn_children_to_sync: Vec<String> = Vec::new();
     if !pie.dynamic_entities.is_empty() {
         if let Ok(phys) = pie.physics.read() {
             for eid in &pie.dynamic_entities {
-                if let (Some((pos, rot)), Some(&ent)) =
+                if let (Some((world_pos, world_rot)), Some(&ent)) =
                     (phys.get_entity_transform(eid), pie.entity_map.get(eid))
                 {
+                    let (local_pos, local_rot) = world_pose_to_parent_local(
+                        ent,
+                        world_pos,
+                        world_rot,
+                        &transforms,
+                        &dyn_inputs.parents,
+                    );
                     if let Ok(mut tr) = transforms.get_mut(ent) {
-                        tr.translation = pos;
-                        tr.rotation = rot;
-                        dynamic_entities.push(PieScriptTransform {
-                            entity_id: eid.clone(),
-                            transform: doc_from_transform(&tr),
-                        });
+                        if tr.translation.distance_squared(local_pos) > 1e-10
+                            || tr.rotation.dot(local_rot).abs() < 1.0 - 1e-6
+                        {
+                            tr.translation = local_pos;
+                            tr.rotation = local_rot;
+                            if children_q.get(ent).is_ok_and(|c| !c.is_empty()) {
+                                dyn_children_to_sync.push(eid.clone());
+                            }
+                            synced_ids.insert(eid.clone());
+                            synced_entities.push(PieScriptTransform {
+                                entity_id: eid.clone(),
+                                transform: doc_from_transform(&tr),
+                                mask: None,
+                            });
+                        }
                     }
+                }
+            }
+        }
+    }
+    if !dyn_children_to_sync.is_empty() {
+        if let Ok(mut phys) = pie.physics.write() {
+            let mut visited = HashSet::new();
+            for eid in &dyn_children_to_sync {
+                sync_entity_subtree_physics(
+                    pie,
+                    eid,
+                    &mut phys,
+                    &transforms,
+                    &dyn_inputs.parents,
+                    &children_q,
+                    &dyn_inputs.markers,
+                    true,
+                    false,
+                    &mut visited,
+                );
+            }
+        }
+    }
+    if !pie.runtime_moved_entities.is_empty() {
+        for eid in pie.runtime_moved_entities.drain() {
+            if !synced_ids.insert(eid.clone()) {
+                continue;
+            }
+            if let Some(&ent) = pie.entity_map.get(&eid) {
+                if let Ok(tr) = transforms.get(ent) {
+                    synced_entities.push(PieScriptTransform {
+                        entity_id: eid,
+                        transform: doc_from_transform(tr),
+                        mask: None,
+                    });
                 }
             }
         }
     }
 
     if let Some(host) = &pie.browser_scripts {
-        // The player is the transform written by this simulation step. Script-owned transforms
-        // already live in the JS mirror, so no per-step sweep of the entity table is needed.
         let player = pie.player_entity_id.as_ref().and_then(|id| {
             let transform = transforms.get(*pie.entity_map.get(id)?).ok()?;
             Some(PieScriptTransform {
                 entity_id: id.clone(),
                 transform: doc_from_transform(transform),
+                mask: None,
             })
         });
+        let dynamic_entities = synced_entities;
         let player_y = pie
             .player_cc
             .as_ref()
@@ -3221,7 +3790,7 @@ fn sync_editor_gizmo_target(
     gizmo_state.hit_snapshot = gizmo_state.build_hit_snapshot();
 }
 
-fn update_telemetry(time: Res<Time>, mut telemetry: ResMut<TelemetryBuffer>) {
+fn update_telemetry(time: Res<Time<Real>>, mut telemetry: ResMut<TelemetryBuffer>) {
     let dt = time.delta_secs();
     telemetry.slots[TELEMETRY_FRAME_TIME_MS] = dt * 1000.0;
     telemetry.frame_accum_sec += dt;
@@ -3275,7 +3844,7 @@ mod tests {
         use std::time::Duration;
 
         let mut world = World::new();
-        let mut time = Time::<()>::default();
+        let mut time = Time::<Real>::default();
         time.advance_by(Duration::from_millis(50));
         world.insert_resource(time);
         world.init_resource::<ActiveViewportState>();
@@ -3524,6 +4093,7 @@ mod tests {
                     name: id.into(),
                     parent_id: None,
                     enabled: true,
+                    mobility: None,
                     tags: Vec::new(),
                     transform: Default::default(),
                     prefab: None,
@@ -3583,5 +4153,473 @@ mod tests {
         assert!((swapped.distance - 22.0).abs() < 1e-4);
         assert!((swapped.pitch - 50.0_f32.to_radians()).abs() < 1e-4);
         assert!((swapped.fov_deg - 40.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pie_static_entities_ignore_impulses_and_movable_impulses_sync_in_same_frame() {
+        use bevy::ecs::system::RunSystemOnce;
+        use std::time::Duration;
+
+        let mut physics = PhysicsWorld::new([0.0, -9.81, 0.0]);
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "floor".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, -0.25, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [40.0, 0.5, 40.0],
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "static_box".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, 0.5, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [1.0, 1.0, 1.0],
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "kin_dummy".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(3.0, 0.9, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.35,
+            height: 1.1,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "dyn_box".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Dynamic,
+            position: Vec3::new(6.0, 2.0, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [1.0, 1.0, 1.0],
+            mass: Some(1.0),
+            ..Default::default()
+        });
+        physics.flush_query_pipeline();
+
+        let mut world = World::new();
+        let mut time = Time::<Real>::default();
+        time.advance_by(Duration::from_secs_f32(1.0 / 60.0));
+        world.insert_resource(time);
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<MotionAssetBank>();
+        world.init_resource::<MotionMatchingCacheRes>();
+        world.init_resource::<WebInputState>();
+        world.init_resource::<PieWorldSlot>();
+        world.init_resource::<RuntimeEventQueue>();
+        world.init_resource::<TelemetryBuffer>();
+        world.init_resource::<VfxRenderSystemState>();
+        world.insert_resource(Assets::<cloth::ModelSidecar>::default());
+        world.insert_resource(Assets::<cloth::ClothAsset>::default());
+        world.insert_resource(Assets::<cloth::PhysicsBodyAsset>::default());
+
+        let root_entity = world.spawn(Transform::default()).id();
+        let camera_entity = world.spawn((Camera::default(), DojoOrbitCamera::default())).id();
+
+        let spawn_marker = |world: &mut World, id: &str, pos: Vec3| {
+            let e = world
+                .spawn((
+                    DojoEntityMarker {
+                        entity_id: id.into(),
+                        domain_id: "pie:test".into(),
+                    },
+                    Transform::from_translation(pos),
+                ))
+                .id();
+            world.entity_mut(root_entity).add_child(e);
+            e
+        };
+        let static_ent = spawn_marker(&mut world, "static_box", Vec3::new(0.0, 0.5, 0.0));
+        let kin_ent = spawn_marker(&mut world, "kin_dummy", Vec3::new(3.0, 0.9, 0.0));
+        let dyn_ent = spawn_marker(&mut world, "dyn_box", Vec3::new(6.0, 2.0, 0.0));
+
+        let mut entity_map = HashMap::new();
+        entity_map.insert("static_box".into(), static_ent);
+        entity_map.insert("kin_dummy".into(), kin_ent);
+        entity_map.insert("dyn_box".into(), dyn_ent);
+
+        let mut entity_mobility = HashMap::new();
+        entity_mobility.insert("static_box".into(), EntityMobility::Static);
+        entity_mobility.insert("kin_dummy".into(), EntityMobility::Movable);
+        entity_mobility.insert("dyn_box".into(), EntityMobility::Movable);
+
+        let dynamic_entities = physics.collect_dynamic_entity_ids();
+        assert_eq!(dynamic_entities, vec!["dyn_box".to_string()]);
+
+        world.resource_mut::<PieWorldSlot>().active = Some(PieRuntimeState {
+            session_id: "test".into(),
+            root_entity,
+            camera_entity,
+            entity_map,
+            entity_meta: Vec::new(),
+            entity_mobility,
+            movable_meta_indices: Vec::new(),
+            dirty_physics_transforms: HashSet::new(),
+            runtime_moved_entities: HashSet::new(),
+            static_move_warned: HashSet::new(),
+            physics: Arc::new(RwLock::new(physics)),
+            player_entity_id: None,
+            player_cc: None,
+            player_anim: None,
+            deferred_player_models: Vec::new(),
+            motion_trail: MotionTrail::default(),
+            script_vm: None,
+            browser_scripts: Some(BrowserPieScripts {
+                run_id: 7,
+                ready: true,
+            }),
+            health_bars: HashMap::new(),
+            camera_shake: None,
+            trigger_events_scratch: Vec::new(),
+            space_jump_enabled: true,
+            dynamic_entities,
+            active_impulses: vec![
+                PieTimedImpulse {
+                    entity_id: "static_box".into(),
+                    vel: Vec3::new(6.0, 0.0, 0.0),
+                    remaining: 0.2,
+                },
+                PieTimedImpulse {
+                    entity_id: "kin_dummy".into(),
+                    vel: Vec3::new(6.0, 0.0, 0.0),
+                    remaining: 0.2,
+                },
+                PieTimedImpulse {
+                    entity_id: "dyn_box".into(),
+                    vel: Vec3::new(6.0, 0.0, 0.0),
+                    remaining: 0.2,
+                },
+            ],
+            elapsed_time: 0.0,
+            paused: false,
+            time_scale: 1.0,
+        });
+
+        world.run_system_once(step_pie_world).unwrap();
+
+        let static_tr = *world.get::<Transform>(static_ent).unwrap();
+        let kin_tr = *world.get::<Transform>(kin_ent).unwrap();
+        let dyn_tr = *world.get::<Transform>(dyn_ent).unwrap();
+        assert!((static_tr.translation - Vec3::new(0.0, 0.5, 0.0)).length() < 1e-6);
+        assert!(kin_tr.translation.x > 3.05, "kin_dummy should move in same frame, got {}", kin_tr.translation.x);
+        assert!(dyn_tr.translation.x > 6.05, "dyn_box should move in same frame, got {}", dyn_tr.translation.x);
+
+        let pie = world.resource::<PieWorldSlot>().active.as_ref().unwrap();
+        let phys = pie.physics.read().unwrap();
+        let (static_col_pos, _) = phys.get_collider_world_transform("static_box").unwrap();
+        let (kin_col_pos, _) = phys.get_collider_world_transform("kin_dummy").unwrap();
+        let (dyn_phys_pos, _) = phys.get_entity_transform("dyn_box").unwrap();
+        assert!((static_col_pos - Vec3::new(0.0, 0.5, 0.0)).length() < 1e-5);
+        assert!(
+            (kin_col_pos - kin_tr.translation).length() < 1e-4,
+            "kinematic visual ({:?}) and collider ({:?}) must match in the same frame",
+            kin_tr.translation,
+            kin_col_pos
+        );
+        assert!(
+            (dyn_phys_pos - dyn_tr.translation).length() < 1e-4,
+            "dynamic visual and physics must match"
+        );
+        drop(phys);
+
+        let ev_queue = world.resource::<RuntimeEventQueue>();
+        let step_ev = ev_queue
+            .outgoing
+            .iter()
+            .find_map(|e| match e {
+                RuntimeEvent::PieScriptStep { dynamic_entities, .. } => Some(dynamic_entities),
+                _ => None,
+            })
+            .expect("PieScriptStep event emitted");
+        let synced_ids: Vec<&str> = step_ev.iter().map(|s| s.entity_id.as_str()).collect();
+        assert!(synced_ids.contains(&"kin_dummy"));
+        assert!(synced_ids.contains(&"dyn_box"));
+        assert!(!synced_ids.contains(&"static_box"));
+    }
+
+    #[test]
+    fn pie_hierarchy_dirty_flush_and_scale_sync_keep_colliders_aligned() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut physics = PhysicsWorld::new([0.0, -9.81, 0.0]);
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "child".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(3.0, 1.0, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [1.0, 1.0, 1.0],
+            offset: [0.0, 0.5, 0.0],
+            ..Default::default()
+        });
+        physics.flush_query_pipeline();
+
+        let mut world = World::new();
+        world.init_resource::<PieWorldSlot>();
+        let root_entity = world.spawn(Transform::default()).id();
+        let camera_entity = world.spawn(Transform::default()).id();
+
+        let parent_ent = world
+            .spawn((
+                DojoEntityMarker {
+                    entity_id: "parent".into(),
+                    domain_id: "pie:hier".into(),
+                },
+                Transform::from_xyz(1.0, 0.0, 0.0),
+            ))
+            .id();
+        let child_ent = world
+            .spawn((
+                DojoEntityMarker {
+                    entity_id: "child".into(),
+                    domain_id: "pie:hier".into(),
+                },
+                Transform::from_xyz(2.0, 1.0, 0.0),
+            ))
+            .id();
+        world.entity_mut(root_entity).add_child(parent_ent);
+        world.entity_mut(parent_ent).add_child(child_ent);
+
+        let mut entity_map = HashMap::new();
+        entity_map.insert("parent".into(), parent_ent);
+        entity_map.insert("child".into(), child_ent);
+
+        let mut entity_mobility = HashMap::new();
+        entity_mobility.insert("parent".into(), EntityMobility::Movable);
+        entity_mobility.insert("child".into(), EntityMobility::Movable);
+
+        let mk_snap = |id: &str, pid: Option<&str>, enabled: bool| ScriptEntitySnapshot {
+            id: id.into(),
+            name: id.into(),
+            parent_id: pid.map(str::to_string),
+            enabled,
+            mobility: EntityMobility::Movable,
+            tags: Vec::new(),
+            position: [0.0; 3],
+            rotation_deg: [0.0; 3],
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+
+        world.resource_mut::<PieWorldSlot>().active = Some(PieRuntimeState {
+            session_id: "hier".into(),
+            root_entity,
+            camera_entity,
+            entity_map,
+            entity_meta: vec![
+                mk_snap("parent", None, true),
+                mk_snap("child", Some("parent"), true),
+            ],
+            entity_mobility,
+            movable_meta_indices: Vec::new(),
+            dirty_physics_transforms: HashSet::from(["parent".to_string()]),
+            runtime_moved_entities: HashSet::new(),
+            static_move_warned: HashSet::new(),
+            physics: Arc::new(RwLock::new(physics)),
+            player_entity_id: None,
+            player_cc: None,
+            player_anim: None,
+            deferred_player_models: Vec::new(),
+            motion_trail: MotionTrail::default(),
+            script_vm: None,
+            browser_scripts: None,
+            health_bars: HashMap::new(),
+            camera_shake: None,
+            trigger_events_scratch: Vec::new(),
+            space_jump_enabled: true,
+            dynamic_entities: Vec::new(),
+            active_impulses: Vec::new(),
+            elapsed_time: 0.0,
+            paused: false,
+            time_scale: 1.0,
+        });
+
+        // Move & rotate parent (+90 deg around Y -> +X local becomes -Z world), and scale child Y by 2.
+        *world.get_mut::<Transform>(parent_ent).unwrap() =
+            Transform::from_xyz(1.0, 0.0, 2.0).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        world.get_mut::<Transform>(child_ent).unwrap().scale = Vec3::new(1.0, 2.0, 1.0);
+
+        world
+            .run_system_once(
+                |mut pie_slot: ResMut<PieWorldSlot>,
+                 transforms: Query<&mut Transform, With<DojoEntityMarker>>,
+                 parents: Query<&ChildOf>,
+                 children_q: Query<&Children>,
+                 markers_q: Query<&DojoEntityMarker>| {
+                    let pie = pie_slot.active.as_mut().unwrap();
+                    flush_dirty_pie_physics_transforms(
+                        pie,
+                        &transforms,
+                        &parents,
+                        &children_q,
+                        &markers_q,
+                        true,
+                    );
+                },
+            )
+            .unwrap();
+
+        {
+            let pie = world.resource::<PieWorldSlot>().active.as_ref().unwrap();
+            let phys = pie.physics.read().unwrap();
+            // Expected world pivot = (1, 0, 2) + rotY(90) * (2, 1, 0) = (1, 1, 0)
+            // Scaled collider offset = (0, 0.5 * 2, 0) = (0, 1, 0) -> collider center = (1, 2, 0)
+            let (col_pos, _) = phys.get_collider_world_transform("child").unwrap();
+            assert!(
+                (col_pos - Vec3::new(1.0, 2.0, 0.0)).length() < 1e-4,
+                "expected child collider world center (1, 2, 0), got {:?}",
+                col_pos
+            );
+            let hit = phys
+                .query_raycast(
+                    Vec3::new(1.0, 2.0, 3.0),
+                    Vec3::NEG_Z,
+                    5.0,
+                    &dojo_schema::PhysicsQueryFilter::default(),
+                )
+                .expect("raycast hits moved child collider at (1, 2, 0)");
+            assert_eq!(hit.entity_id.as_deref(), Some("child"));
+        }
+
+        // Test cascading enable/disable respecting child's own enabled=false state.
+        world
+            .run_system_once(
+                |mut cmds: Commands,
+                 children_q: Query<&Children>,
+                 markers_q: Query<&DojoEntityMarker>,
+                 mut pie_slot: ResMut<PieWorldSlot>| {
+                    let pie = pie_slot.active.as_mut().unwrap();
+                    apply_pie_entity_enabled(pie, "child", false, &mut cmds, &children_q, &markers_q);
+                    apply_pie_entity_enabled(pie, "parent", false, &mut cmds, &children_q, &markers_q);
+                    apply_pie_entity_enabled(pie, "parent", true, &mut cmds, &children_q, &markers_q);
+                },
+            )
+            .unwrap();
+        {
+            let pie = world.resource::<PieWorldSlot>().active.as_ref().unwrap();
+            let phys = pie.physics.read().unwrap();
+            assert!(
+                phys.query_raycast(
+                    Vec3::new(1.0, 2.0, 3.0),
+                    Vec3::NEG_Z,
+                    5.0,
+                    &dojo_schema::PhysicsQueryFilter::default(),
+                )
+                .is_none(),
+                "child collider must stay disabled when parent is re-enabled while child.enabled == false"
+            );
+        }
+    }
+
+    #[test]
+    fn sync_simulation_clock_tracks_pie_preview_and_edit_state() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.insert_resource(Time::<Virtual>::default());
+        world.insert_resource(ActiveViewportState {
+            target: ViewportTargetKind::Edit,
+            id: "edit".into(),
+        });
+        world.insert_resource(AssetPreviewWorld {
+            paused: true,
+            time_scale: 0.25,
+            ..default()
+        });
+        world.insert_resource(PieWorldSlot {
+            active: Some(PieRuntimeState {
+                session_id: "pie".into(),
+                root_entity: Entity::PLACEHOLDER,
+                camera_entity: Entity::PLACEHOLDER,
+                entity_map: HashMap::new(),
+                entity_meta: Vec::new(),
+                entity_mobility: HashMap::new(),
+                movable_meta_indices: Vec::new(),
+                dirty_physics_transforms: HashSet::new(),
+                runtime_moved_entities: HashSet::new(),
+                static_move_warned: HashSet::new(),
+                physics: Arc::new(RwLock::new(PhysicsWorld::new([0.0, -9.81, 0.0]))),
+                player_entity_id: None,
+                player_cc: None,
+                player_anim: None,
+                deferred_player_models: Vec::new(),
+                motion_trail: MotionTrail::default(),
+                script_vm: None,
+                browser_scripts: Some(BrowserPieScripts {
+                    run_id: 1,
+                    ready: true,
+                }),
+                health_bars: HashMap::new(),
+                camera_shake: None,
+                trigger_events_scratch: Vec::new(),
+                space_jump_enabled: true,
+                dynamic_entities: Vec::new(),
+                active_impulses: Vec::new(),
+                elapsed_time: 0.0,
+                paused: false,
+                time_scale: 0.35,
+            }),
+        });
+
+        // Edit target runs unpaused at 1.0x regardless of PIE/Preview settings.
+        world.run_system_once(sync_simulation_clock).unwrap();
+        {
+            let vt = world.resource::<Time<Virtual>>();
+            assert!(!vt.is_paused());
+            assert!((vt.relative_speed() - 1.0).abs() < 1e-6);
+        }
+
+        // PIE target mirrors pie.time_scale and unpauses when browser scripts are ready.
+        world.resource_mut::<ActiveViewportState>().target = ViewportTargetKind::Pie;
+        world.run_system_once(sync_simulation_clock).unwrap();
+        {
+            let vt = world.resource::<Time<Virtual>>();
+            assert!(!vt.is_paused());
+            assert!((vt.relative_speed() - 0.35).abs() < 1e-6);
+        }
+
+        // PIE target pauses when browser_scripts are not yet ready.
+        world
+            .resource_mut::<PieWorldSlot>()
+            .active
+            .as_mut()
+            .unwrap()
+            .browser_scripts = Some(BrowserPieScripts {
+            run_id: 1,
+            ready: false,
+        });
+        world.run_system_once(sync_simulation_clock).unwrap();
+        assert!(world.resource::<Time<Virtual>>().is_paused());
+
+        // Ready again, explicit pie.paused pauses Time<Virtual>.
+        {
+            let mut slot = world.resource_mut::<PieWorldSlot>();
+            let pie = slot.active.as_mut().unwrap();
+            pie.browser_scripts.as_mut().unwrap().ready = true;
+            pie.paused = true;
+        }
+        world.run_system_once(sync_simulation_clock).unwrap();
+        assert!(world.resource::<Time<Virtual>>().is_paused());
+
+        // Preview target mirrors preview_world.paused and preview_world.time_scale.
+        world.resource_mut::<ActiveViewportState>().target = ViewportTargetKind::Preview;
+        world.run_system_once(sync_simulation_clock).unwrap();
+        {
+            let vt = world.resource::<Time<Virtual>>();
+            assert!(vt.is_paused());
+            assert!((vt.relative_speed() - 0.25).abs() < 1e-6);
+        }
+
+        world.resource_mut::<AssetPreviewWorld>().paused = false;
+        world.run_system_once(sync_simulation_clock).unwrap();
+        {
+            let vt = world.resource::<Time<Virtual>>();
+            assert!(!vt.is_paused());
+            assert!((vt.relative_speed() - 0.25).abs() < 1e-6);
+        }
     }
 }

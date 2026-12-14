@@ -8,6 +8,7 @@
       "name": "Player SchoolGirl",
       "parentId": null,
       "enabled": true,
+      "mobility": "movable",
       "transform": {
         "position": [
           0,

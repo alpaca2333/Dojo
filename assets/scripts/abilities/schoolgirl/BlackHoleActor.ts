@@ -30,6 +30,9 @@ interface ActiveBlackHole {
   elapsed: number;
   pullTimer: number;
   damageTimer: number;
+  pullPulseTimer: number;
+  lastSentScale: number;
+  lastSentIntensity: number;
 }
 
 /**
@@ -97,18 +100,23 @@ export class BlackHoleActorManager {
       angularDamping: 8,
       linearDamping: 0.2,
       gravityScale: 1.0,
+      lockRotations: true,
       color: '#340b63',
-      visible: true,
+      visible: false,
       tags: ['projectile', 'black_hole'],
     });
     if (!sphere) return;
 
+    const initialScale = 0.22;
+    const initialIntensity = 1.6;
     const vfx = ctx.world.vfx.spawn(params.blackHoleFx, {
       position: params.startPos,
       parentEntityId: id,
+      offset: [0, 0.40, 0],
       loop: true,
       autoDestroy: false,
-      scale: 1.0,
+      scale: initialScale,
+      intensity: initialIntensity,
       seed: (this.nextId * 7919) & 0xffff,
     });
 
@@ -120,6 +128,9 @@ export class BlackHoleActorManager {
       elapsed: 0,
       pullTimer: params.pullInterval,
       damageTimer: params.damageInterval,
+      pullPulseTimer: 0,
+      lastSentScale: initialScale,
+      lastSentIntensity: initialIntensity,
     });
   }
 
@@ -137,12 +148,64 @@ export class BlackHoleActorManager {
 
       if (bh.pullTimer <= 0) {
         bh.pullTimer += bh.params.pullInterval;
+        bh.pullPulseTimer = 0.34;
         this.pullNearbyEnemies(ctx, bh, center);
       }
 
       if (bh.damageTimer <= 0) {
         bh.damageTimer += bh.params.damageInterval;
         this.dealDamageInRadius(ctx, bh, center, bh.params.tickDamage);
+      }
+
+      bh.pullPulseTimer = Math.max(0, bh.pullPulseTimer - dt);
+      const dur = Math.max(0.8, bh.params.duration);
+      const remaining = dur - bh.elapsed;
+      let targetScale = 1.0;
+      let targetIntensity = 1.0;
+
+      if (bh.elapsed < 0.35) {
+        // Ignition elastic pop: 0.22 -> 1.12 -> 1.0
+        const t = bh.elapsed / 0.35;
+        if (t < 0.55) {
+          const u = t / 0.55;
+          const ease = 1 - Math.pow(1 - u, 2);
+          targetScale = 0.22 + (1.12 - 0.22) * ease;
+        } else {
+          const u = (t - 0.55) / 0.45;
+          targetScale = 1.12 + (1.0 - 1.12) * u;
+        }
+        targetIntensity = 1.6 + (1.0 - 1.6) * t;
+      } else if (remaining <= 0.22) {
+        // Vacuum implosion pinch right before detonation
+        const u = Math.min(1, Math.max(0, 1 - remaining / 0.22));
+        const u3 = u * u * u;
+        targetScale = 1.26 * (1 - u3) + 0.16 * u3;
+        targetIntensity = 2.2 + 1.4 * u * u;
+      } else if (remaining <= 0.65) {
+        // Unstable overcharge shudder before pinch
+        const u = Math.min(1, Math.max(0, 1 - (remaining - 0.22) / (0.65 - 0.22)));
+        targetScale = 1.12 + (1.26 - 1.12) * u + Math.sin(bh.elapsed * 44) * 0.055;
+        targetIntensity = 1.15 + (2.2 - 1.15) * u;
+      } else {
+        // Active suction with pull-synced inhale dip & rebound
+        const mainSpan = Math.max(0.01, dur - 0.65 - 0.35);
+        const mainProgress = Math.min(1, Math.max(0, (bh.elapsed - 0.35) / mainSpan));
+        targetScale = 1.0 + 0.12 * mainProgress;
+        targetIntensity = 1.0 + 0.15 * mainProgress;
+        if (bh.pullPulseTimer > 0) {
+          const p = 1 - bh.pullPulseTimer / 0.34;
+          targetScale += -0.14 * Math.sin(p * Math.PI) + 0.07 * Math.sin(p * Math.PI * 2) * (1 - p);
+          targetIntensity += 0.50 * Math.sin(p * Math.PI);
+        }
+      }
+
+      if (Math.abs(targetScale - bh.lastSentScale) > 0.015) {
+        bh.lastSentScale = targetScale;
+        bh.vfx.setScale(targetScale);
+      }
+      if (Math.abs(targetIntensity - bh.lastSentIntensity) > 0.03) {
+        bh.lastSentIntensity = targetIntensity;
+        bh.vfx.setIntensity(targetIntensity);
       }
 
       if (bh.elapsed >= bh.params.duration) {
@@ -166,15 +229,16 @@ export class BlackHoleActorManager {
       excludeTags: ['ground', 'projectile'],
       includeTriggers: false,
       includeSolid: true,
+      includeStatic: false,
     });
     const seen = new Set<string>();
     for (const hit of hits) {
       if (!hit.entityId || seen.has(hit.entityId)) continue;
       seen.add(hit.entityId);
       const target = ctx.world.getEntity(hit.entityId);
-      if (!target || !target.enabled) continue;
+      if (!target || !target.enabled || target.mobility !== 'movable') continue;
 
-      const tPos = target.transform.position;
+      const tPos = target.transform.getWorldPosition();
       const dx = center.x - tPos.x;
       const dz = center.z - tPos.z;
       const dist = Math.hypot(dx, dz);
@@ -227,12 +291,14 @@ export class BlackHoleActorManager {
   ): void {
     bh.vfx.stop({ graceful: false });
     ctx.world.vfx.spawn(bh.params.explodeFx, {
-      position: center,
+      position: { x: center.x, y: center.y + 0.40, z: center.z },
       loop: false,
       autoDestroy: true,
-      scale: 1.35,
+      scale: 1.55,
+      intensity: 1.25,
       seed: Math.floor(ctx.world.elapsedTime * 1000) & 0xffff,
     });
+    ctx.world.playCameraShake('BlackHoleExplode');
     this.dealDamageInRadius(ctx, bh, center, bh.params.explodeDamage);
     ctx.world.actions.destroyDynamicEntity(bh.id);
   }

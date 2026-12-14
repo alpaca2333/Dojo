@@ -1,6 +1,6 @@
 use crate::scene::{
-    ComponentDoc, EntityDoc, EntityOverridePatch, EntityTransformDoc, EntityTransformPatch,
-    SceneDocument,
+    ComponentDoc, EntityDoc, EntityMobility, EntityOverridePatch, EntityTransformDoc,
+    EntityTransformPatch, SceneDocument,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -125,6 +125,10 @@ fn apply_override_patch(resolved: &mut ResolvedEntityDoc, patch: &EntityOverride
     if let Some(enabled) = patch.enabled {
         resolved.entity.enabled = enabled;
         resolved.overridden_fields.insert("enabled".to_string());
+    }
+    if let Some(mobility) = patch.mobility {
+        resolved.entity.mobility = Some(mobility);
+        resolved.overridden_fields.insert("mobility".to_string());
     }
     if let Some(ref tags) = patch.tags {
         resolved.entity.tags = tags.clone();
@@ -315,6 +319,7 @@ where
                 },
                 parent_id: entity.parent_id.clone(),
                 enabled: entity.enabled && prefab_root.entity.enabled,
+                mobility: entity.mobility.or(prefab_root.entity.mobility),
                 tags: root_tags,
                 transform: entity.transform.clone(),
                 prefab: Some(prefab_path.clone()),
@@ -381,6 +386,45 @@ where
         entities: resolved,
         issues,
     }
+}
+
+/// Resolves effective mobility across parent-child hierarchies:
+/// any descendant of a `Movable` ancestor is promoted to `EntityMobility::Movable`.
+pub fn resolve_entity_mobilities(resolved: &[ResolvedEntityDoc]) -> HashMap<String, EntityMobility> {
+    let mut by_id: HashMap<&str, &ResolvedEntityDoc> = HashMap::with_capacity(resolved.len());
+    for r in resolved {
+        by_id.insert(r.entity.id.as_str(), r);
+    }
+
+    let mut cache: HashMap<String, EntityMobility> = HashMap::with_capacity(resolved.len());
+    fn eval_entity(
+        id: &str,
+        by_id: &HashMap<&str, &ResolvedEntityDoc>,
+        cache: &mut HashMap<String, EntityMobility>,
+        depth: usize,
+    ) -> EntityMobility {
+        if let Some(&cached) = cache.get(id) {
+            return cached;
+        }
+        let Some(doc) = by_id.get(id) else {
+            return EntityMobility::Static;
+        };
+        let mut mob = doc.entity.inferred_base_mobility();
+        if mob != EntityMobility::Movable && depth < 32 {
+            if let Some(ref pid) = doc.entity.parent_id {
+                if eval_entity(pid, by_id, cache, depth + 1) == EntityMobility::Movable {
+                    mob = EntityMobility::Movable;
+                }
+            }
+        }
+        cache.insert(id.to_string(), mob);
+        mob
+    }
+
+    for r in resolved {
+        eval_entity(&r.entity.id, &by_id, &mut cache, 0);
+    }
+    cache
 }
 
 #[cfg(test)]
@@ -490,5 +534,90 @@ mod tests {
             script_comp.prop_str("triggerEntity"),
             Some("demo_sliding_gate/trigger_zone")
         );
+    }
+
+    #[test]
+    fn resolves_entity_mobilities_with_inference_hierarchy_and_prefab_overrides() {
+        use serde_json::json;
+
+        let door_prefab: SceneDocument = serde_json::from_value(json!({
+            "version": 1,
+            "kind": "prefab",
+            "name": "MobPrefab",
+            "entities": [
+                {
+                    "id": "root",
+                    "name": "Root",
+                    "mobility": "static",
+                    "components": []
+                },
+                {
+                    "id": "moving_part",
+                    "name": "MovingPart",
+                    "parentId": "root",
+                    "mobility": "movable",
+                    "components": []
+                },
+                {
+                    "id": "child_of_moving",
+                    "name": "ChildOfMoving",
+                    "parentId": "moving_part",
+                    "mobility": "static",
+                    "components": []
+                }
+            ]
+        }))
+        .unwrap();
+
+        let scene: SceneDocument = serde_json::from_value(json!({
+            "version": 1,
+            "kind": "scene",
+            "name": "MobilityTest",
+            "entities": [
+                { "id": "default_static", "name": "DefaultStatic" },
+                {
+                    "id": "inferred_dyn",
+                    "name": "InferredDyn",
+                    "components": [{ "type": "rigidBody", "enabled": true, "props": { "bodyType": "dynamic" } }]
+                },
+                {
+                    "id": "inferred_kin",
+                    "name": "InferredKin",
+                    "components": [{ "type": "rigidBody", "enabled": true, "props": { "bodyType": "kinematic" } }]
+                },
+                {
+                    "id": "cc_forced_static",
+                    "name": "CcForcedStatic",
+                    "mobility": "static",
+                    "components": [{ "type": "characterController", "enabled": true, "props": {} }]
+                },
+                { "id": "movable_parent", "name": "MovableParent", "mobility": "movable" },
+                { "id": "static_child", "name": "StaticChild", "parentId": "movable_parent", "mobility": "static" },
+                { "id": "static_grandchild", "name": "StaticGrandchild", "parentId": "static_child" },
+                { "id": "inst_inherited", "name": "InstInherited", "prefab": "prefabs/Mob.dprefab.json" },
+                { "id": "inst_overridden", "name": "InstOverridden", "mobility": "movable", "prefab": "prefabs/Mob.dprefab.json" }
+            ]
+        }))
+        .unwrap();
+
+        let resolved = resolve_scene_prefabs(&scene, &|p| {
+            (p == "prefabs/Mob.dprefab.json").then(|| door_prefab.clone())
+        });
+        assert!(resolved.issues.is_empty());
+        let mobs = resolve_entity_mobilities(&resolved.entities);
+
+        assert_eq!(mobs.get("default_static"), Some(&EntityMobility::Static));
+        assert_eq!(mobs.get("inferred_dyn"), Some(&EntityMobility::Movable));
+        assert_eq!(mobs.get("inferred_kin"), Some(&EntityMobility::Movable));
+        assert_eq!(mobs.get("cc_forced_static"), Some(&EntityMobility::Movable));
+        assert_eq!(mobs.get("movable_parent"), Some(&EntityMobility::Movable));
+        assert_eq!(mobs.get("static_child"), Some(&EntityMobility::Movable));
+        assert_eq!(mobs.get("static_grandchild"), Some(&EntityMobility::Movable));
+
+        assert_eq!(mobs.get("inst_inherited"), Some(&EntityMobility::Static));
+        assert_eq!(mobs.get("inst_inherited/moving_part"), Some(&EntityMobility::Movable));
+        assert_eq!(mobs.get("inst_inherited/child_of_moving"), Some(&EntityMobility::Movable));
+
+        assert_eq!(mobs.get("inst_overridden"), Some(&EntityMobility::Movable));
     }
 }

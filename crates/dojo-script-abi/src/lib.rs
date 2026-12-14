@@ -101,6 +101,7 @@ pub enum ScriptWorldMutation {
     },
     SetMeshOverlay { entity_id: String, selection: dojo_schema::overlay::MeshOverlayOverride },
     PlayCameraShake { preset: CameraShakePreset },
+    SetTimeScale { scale: f32 },
     SpawnVfx {
         asset_path: String,
         options: serde_json::Value,
@@ -114,6 +115,8 @@ pub struct ScriptEntitySnapshot {
     pub name: String,
     pub parent_id: Option<String>,
     pub enabled: bool,
+    #[serde(default)]
+    pub mobility: dojo_schema::EntityMobility,
     pub tags: Vec<String>,
     pub position: [f32; 3],
     pub rotation_deg: [f32; 3],

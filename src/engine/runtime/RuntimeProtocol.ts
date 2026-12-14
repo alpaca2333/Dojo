@@ -130,6 +130,7 @@ export interface PickCandidate {
 export interface PieScriptTransform {
   entityId: string;
   transform: EntityTransformDoc;
+  mask?: number;
 }
 
 export interface PieScriptEnabledChange {
@@ -163,6 +164,8 @@ export interface PhysicsQueryFilterDoc {
   excludeTags?: readonly string[];
   includeTriggers?: boolean;
   includeSolid?: boolean;
+  includeStatic?: boolean;
+  includeMovable?: boolean;
   maxHits?: number;
 }
 
@@ -320,6 +323,7 @@ export type RuntimeCommand =
       angularDamping?: number;
       linearDamping?: number;
       gravityScale?: number;
+      lockRotations?: boolean;
       color?: string;
       visible?: boolean;
     }

@@ -8,6 +8,7 @@
       "name": "Player Mannequin",
       "parentId": null,
       "enabled": true,
+      "mobility": "movable",
       "tags": ["player"],
       "transform": {
         "position": [0, 0, 0],

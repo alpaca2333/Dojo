@@ -461,4 +461,195 @@ mod tests {
         ).expect("must hit enemy_front again");
         assert_eq!(after_enable.entity_id.as_deref(), Some("enemy_front"));
     }
+
+    #[test]
+    fn verify_static_movable_isolation_and_collider_sync() {
+        use dojo_schema::{EntityMobility, PhysicsQueryFilter, PhysicsQueryShape};
+        use glam::Quat;
+
+        let mut physics = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        let floor_h = physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "gym_floor".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, -0.25, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [40.0, 0.5, 40.0],
+            ..Default::default()
+        });
+        let wall_h = physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "wall".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(2.0, 2.0, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [1.0, 4.0, 6.0],
+            ..Default::default()
+        });
+        let trig_h = physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "trig".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(-2.0, 1.0, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [2.0, 2.0, 2.0],
+            is_trigger: true,
+            ..Default::default()
+        });
+        let dummy_h = physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "dummy".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(0.0, 0.9, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.35,
+            height: 1.1,
+            ..Default::default()
+        });
+        let proj_h = physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "proj".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Dynamic,
+            position: Vec3::new(0.9, 0.5, 0.0),
+            shape: ColliderShapeKind::Sphere,
+            radius: 0.25,
+            world_only_collision: true,
+            ..Default::default()
+        });
+        physics.flush_query_pipeline();
+
+        // 1. Static colliders have no RigidBody; movable colliders do.
+        assert!(floor_h.body_handle.is_none());
+        assert!(wall_h.body_handle.is_none());
+        assert!(trig_h.body_handle.is_none());
+        assert!(dummy_h.body_handle.is_some());
+        assert!(proj_h.body_handle.is_some());
+
+        // 2. QueryFilter include_static / include_movable isolation.
+        let movable_hits = physics.query_overlap(
+            &PhysicsQueryShape::Sphere { radius: 5.0 },
+            Vec3::new(0.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            &PhysicsQueryFilter {
+                include_static: false,
+                ..Default::default()
+            },
+        );
+        let movable_ids: Vec<_> = movable_hits
+            .iter()
+            .filter_map(|h| h.entity_id.as_deref())
+            .collect();
+        assert!(movable_ids.contains(&"dummy"));
+        assert!(movable_ids.contains(&"proj"));
+        assert!(!movable_ids.contains(&"gym_floor"));
+        assert!(!movable_ids.contains(&"wall"));
+
+        let static_hits = physics.query_overlap(
+            &PhysicsQueryShape::Sphere { radius: 5.0 },
+            Vec3::new(0.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            &PhysicsQueryFilter {
+                include_movable: false,
+                ..Default::default()
+            },
+        );
+        let static_ids: Vec<_> = static_hits
+            .iter()
+            .filter_map(|h| h.entity_id.as_deref())
+            .collect();
+        assert!(static_ids.contains(&"gym_floor"));
+        assert!(static_ids.contains(&"wall"));
+        assert!(!static_ids.contains(&"dummy"));
+        assert!(!static_ids.contains(&"proj"));
+
+        // 3. Kinematic slide displacement: flush with floor (clearance 0) + ignores GROUP_3 proj, stops at static wall.
+        let slide = physics.compute_kinematic_slide_displacement(
+            "dummy",
+            Vec3::new(1.0, 0.0, 0.0),
+            1.0 / 60.0,
+        );
+        assert!(
+            slide.x > 0.9,
+            "capsule resting flush on floor must slide past GROUP_3 sphere, got {:?}",
+            slide
+        );
+        let wall_slide = physics.compute_kinematic_slide_displacement(
+            "dummy",
+            Vec3::new(3.0, 0.0, 0.0),
+            1.0 / 60.0,
+        );
+        // Wall front face is at x = 1.5; dummy radius is 0.35 -> max x before wall is <= 1.16
+        assert!(
+            wall_slide.x < 1.25 && wall_slide.x > 0.5,
+            "capsule must stop cleanly in front of static wall, got {:?}",
+            wall_slide
+        );
+
+        // 4. sync_movable_transform updates collider world pose & scaled shape immediately.
+        assert!(physics.sync_movable_transform(
+            "dummy",
+            Vec3::new(0.0, 0.9, 3.0),
+            Quat::IDENTITY,
+            Vec3::splat(2.0),
+            true,
+        ));
+        let (col_pos, _) = physics
+            .get_collider_world_transform("dummy")
+            .expect("dummy collider world transform");
+        assert!((col_pos - Vec3::new(0.0, 0.9, 3.0)).length() < 1e-4);
+        let scaled_hit = physics
+            .query_raycast(
+                Vec3::new(0.0, 0.9, 5.0),
+                Vec3::NEG_Z,
+                5.0,
+                &PhysicsQueryFilter::default(),
+            )
+            .expect("raycast hits moved & scaled dummy");
+        assert_eq!(scaled_hit.entity_id.as_deref(), Some("dummy"));
+        // Scaled radius = 0.35 * 2 = 0.7 -> front hit around z = 3.7 (distance ~ 1.3 from z = 5.0)
+        assert!(
+            (scaled_hit.distance - 1.3).abs() < 0.05,
+            "scaled collider radius must shrink raycast distance to ~1.3, got {}",
+            scaled_hit.distance
+        );
+
+        // 5. Parentless static trigger still emits Enter/Exit overlap events when kinematic enters & exits.
+        let mut events = Vec::new();
+        physics.sync_movable_transform(
+            "dummy",
+            Vec3::new(-2.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::ONE,
+            false,
+        );
+        physics.step(1.0 / 60.0, Some(&mut events));
+        assert!(
+            events.iter().any(|ev| {
+                ev.kind == TriggerEventKind::Enter
+                    && ev.trigger_entity_id == "trig"
+                    && ev.other_entity_id == "dummy"
+            }),
+            "expected trigger Enter from static parentless trigger, got {:?}",
+            events
+        );
+
+        events.clear();
+        physics.sync_movable_transform(
+            "dummy",
+            Vec3::new(0.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::ONE,
+            false,
+        );
+        physics.step(1.0 / 60.0, Some(&mut events));
+        assert!(
+            events.iter().any(|ev| {
+                ev.kind == TriggerEventKind::Exit
+                    && ev.trigger_entity_id == "trig"
+                    && ev.other_entity_id == "dummy"
+            }),
+            "expected trigger Exit from static parentless trigger, got {:?}",
+            events
+        );
+    }
 }

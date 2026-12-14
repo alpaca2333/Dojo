@@ -8,6 +8,7 @@
       "name": "SchoolGirl Training NPC",
       "parentId": null,
       "enabled": true,
+      "mobility": "movable",
       "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
       "tags": ["enemy"],
       "components": [

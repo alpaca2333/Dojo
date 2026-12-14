@@ -35,21 +35,28 @@ export interface SegmentedControlProps<T extends string> {
   value: T;
   options: Array<SegmentedOption<T>>;
   onChange: (value: T) => void;
+  disabled?: boolean;
+  title?: string;
 }
 
 export function SegmentedControl<T extends string>({
   value,
   options,
   onChange,
+  disabled = false,
+  title,
 }: SegmentedControlProps<T>) {
   return (
-    <div className="dojo-segmented">
+    <div className={`dojo-segmented${disabled ? ' disabled' : ''}`} title={title}>
       {options.map((opt) => (
         <button
           key={opt.value}
           type="button"
+          disabled={disabled}
           className={`dojo-segmented-opt ${opt.value === value ? 'active' : ''}`}
-          onClick={() => onChange(opt.value)}
+          onClick={() => {
+            if (!disabled) onChange(opt.value);
+          }}
         >
           {opt.label}
         </button>

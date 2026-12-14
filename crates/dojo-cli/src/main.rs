@@ -19,8 +19,8 @@ use dojo_physics::{
     TriggerEventKind,
 };
 use dojo_schema::{
-    collect_asset_paths_in_json, resolve_scene_prefabs, DataAssetDoc, DataTableDoc,
-    ResolvedEntityDoc, SceneDocument,
+    collect_asset_paths_in_json, resolve_entity_mobilities, resolve_scene_prefabs, DataAssetDoc,
+    DataTableDoc, EntityMobility, ResolvedEntityDoc, SceneDocument,
 };
 use dojo_script_abi::{
     MountedScriptSpec, ScriptEntitySnapshot, ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm,
@@ -620,17 +620,23 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
     );
     cc.teleport(&mut physics, 7.5, 0.0, -7.0);
 
+    let mobilities = resolve_entity_mobilities(&resolved);
     let mut entity_snaps = Vec::new();
     let mut idx_by_id = HashMap::new();
     let mut mounts = Vec::new();
     for r in &resolved {
         let e = &r.entity;
+        let mobility = mobilities
+            .get(&e.id)
+            .copied()
+            .unwrap_or_else(|| e.inferred_base_mobility());
         idx_by_id.insert(e.id.clone(), entity_snaps.len());
         entity_snaps.push(ScriptEntitySnapshot {
             id: e.id.clone(),
             name: e.name.clone(),
             parent_id: e.parent_id.clone(),
             enabled: e.enabled,
+            mobility,
             tags: e.tags.clone(),
             position: e.transform.position,
             rotation_deg: e.transform.rotation,
@@ -785,6 +791,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
                 name: "DamageAura".into(),
                 parent_id: None,
                 enabled: true,
+                mobility: EntityMobility::Static,
                 tags: vec!["hazard".into()],
                 position: [0.0, 1.0, 0.0],
                 rotation_deg: [0.0, 0.0, 0.0],
@@ -796,6 +803,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
                 name: "Enemy".into(),
                 parent_id: None,
                 enabled: true,
+                mobility: EntityMobility::Static,
                 tags: vec!["enemy".into()],
                 position: [0.0, 1.0, 1.5],
                 rotation_deg: [0.0, 0.0, 0.0],
@@ -807,6 +815,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
                 name: "Ally".into(),
                 parent_id: None,
                 enabled: true,
+                mobility: EntityMobility::Static,
                 tags: vec!["ally".into()],
                 position: [0.0, 1.0, -1.5],
                 rotation_deg: [0.0, 0.0, 0.0],

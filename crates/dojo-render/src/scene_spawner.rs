@@ -15,7 +15,8 @@ use bevy::{
     prelude::*,
 };
 use dojo_schema::{
-    parse_hex_color_srgb, EntityTransformDoc, ResolvedEntityDoc, SkyPreset, WorldSettingsDoc,
+    parse_hex_color_srgb, resolve_entity_mobilities, EntityMobility, EntityTransformDoc,
+    ResolvedEntityDoc, SkyPreset, WorldSettingsDoc,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -24,6 +25,9 @@ pub struct DojoEntityMarker {
     pub entity_id: String,
     pub domain_id: String,
 }
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DojoEntityMobility(pub EntityMobility);
 
 #[derive(Component, Debug)]
 pub struct DojoWorldRoot {
@@ -590,12 +594,43 @@ pub fn spawn_resolved_scene(
         commands.entity(root_entity).add_child(sky_entity);
     }
 
+    let mobilities = resolve_entity_mobilities(resolved);
     let mut entity_map = HashMap::with_capacity(resolved.len());
     let mut deferred_models = Vec::new();
+
+    // Per-scene deduplication caches for static primitive meshes and materials,
+    // cutting GPU buffer/bind-group allocations and enabling Bevy batching/instancing.
+    #[derive(Hash, PartialEq, Eq)]
+    enum StaticPrimitiveMeshKey {
+        Plane([u32; 2]),
+        Cylinder([u32; 2]),
+        Capsule([u32; 2]),
+        MetricGrid([u32; 4]),
+    }
+
+    #[derive(Hash, PartialEq, Eq)]
+    struct StaticPrimitiveMatKey {
+        is_grid: bool,
+        rgb: [u8; 3],
+        roughness_milli: u16,
+        metalness_milli: u16,
+        grid_sub: u32,
+    }
+
+    let mut static_unit_box_mesh: Option<Handle<Mesh>> = None;
+    let mut static_unit_sphere_mesh: Option<Handle<Mesh>> = None;
+    let mut static_primitive_meshes: HashMap<StaticPrimitiveMeshKey, Handle<Mesh>> = HashMap::new();
+    let mut static_primitive_mats: HashMap<StaticPrimitiveMatKey, Handle<LfpStyleMaterial>> =
+        HashMap::new();
+    let mut static_grid_textures: HashMap<([u8; 3], u32), Handle<Image>> = HashMap::new();
 
     // 1. Spawn entity nodes. Create editor icons independently of preview playback.
     for rdoc in resolved {
         let ent_doc = &rdoc.entity;
+        let mobility = mobilities
+            .get(&ent_doc.id)
+            .copied()
+            .unwrap_or(EntityMobility::Static);
         let vis = if ent_doc.enabled {
             Visibility::Inherited
         } else {
@@ -608,6 +643,7 @@ pub fn spawn_resolved_scene(
                     entity_id: ent_doc.id.clone(),
                     domain_id: domain_id.to_string(),
                 },
+                DojoEntityMobility(mobility),
                 transform_from_doc(&ent_doc.transform),
                 vis,
                 render_layers.clone(),
@@ -645,6 +681,7 @@ pub fn spawn_resolved_scene(
     for rdoc in resolved {
         let ent_doc = &rdoc.entity;
         let entity = entity_map[&ent_doc.id];
+        let is_static_entity = mobilities.get(&ent_doc.id).copied() == Some(EntityMobility::Static);
 
         for comp in &ent_doc.components {
             if !comp.enabled {
@@ -659,40 +696,174 @@ pub fn spawn_resolved_scene(
                     let metallic = comp.prop_f32("metalness", 0.04).clamp(0.0, 1.0);
                     let cast_shadow = comp.prop_bool("castShadow", true);
                     let receive_shadow = comp.prop_bool("receiveShadow", true);
-                    let mesh_handle = meshes.add(build_primitive_mesh(comp));
 
-                    let base_color_texture = if shape == "metricGrid" {
+                    let qbits = |v: f32| ((v * 1000.0).round() as i32) as u32;
+                    let mut visual_tr = Transform::default();
+                    let mesh_handle = if is_static_entity {
+                        let size = comp.prop_vec3("size", [1.0, 1.0, 1.0]);
+                        let radius = comp.prop_f32("radius", 0.5).max(0.01);
+                        let height = comp.prop_f32("height", 1.0).max(0.01);
+                        match shape {
+                            "box" => {
+                                visual_tr.scale = Vec3::new(
+                                    size[0].max(0.01),
+                                    size[1].max(0.01),
+                                    size[2].max(0.01),
+                                );
+                                static_unit_box_mesh
+                                    .get_or_insert_with(|| {
+                                        meshes.add(Cuboid::new(1.0, 1.0, 1.0).mesh().build())
+                                    })
+                                    .clone()
+                            }
+                            "sphere" => {
+                                visual_tr.scale = Vec3::splat(radius);
+                                static_unit_sphere_mesh
+                                    .get_or_insert_with(|| {
+                                        meshes.add(Sphere::new(1.0).mesh().uv(32, 18))
+                                    })
+                                    .clone()
+                            }
+                            "plane" => static_primitive_meshes
+                                .entry(StaticPrimitiveMeshKey::Plane([
+                                    qbits(size[0].max(0.01)),
+                                    qbits(size[2].max(0.01)),
+                                ]))
+                                .or_insert_with(|| meshes.add(build_primitive_mesh(comp)))
+                                .clone(),
+                            "cylinder" => static_primitive_meshes
+                                .entry(StaticPrimitiveMeshKey::Cylinder([
+                                    qbits(radius),
+                                    qbits(height),
+                                ]))
+                                .or_insert_with(|| meshes.add(build_primitive_mesh(comp)))
+                                .clone(),
+                            "capsule" => static_primitive_meshes
+                                .entry(StaticPrimitiveMeshKey::Capsule([
+                                    qbits(radius),
+                                    qbits(height),
+                                ]))
+                                .or_insert_with(|| meshes.add(build_primitive_mesh(comp)))
+                                .clone(),
+                            "metricGrid" => {
+                                let major_divs = comp.prop_f32("majorDivisions", 12.0).max(1.0);
+                                static_primitive_meshes
+                                    .entry(StaticPrimitiveMeshKey::MetricGrid([
+                                        qbits(size[0].max(0.01)),
+                                        qbits(size[1].max(0.01)),
+                                        qbits(size[2].max(0.01)),
+                                        qbits(major_divs),
+                                    ]))
+                                    .or_insert_with(|| meshes.add(build_primitive_mesh(comp)))
+                                    .clone()
+                            }
+                            _ => {
+                                visual_tr.scale = Vec3::new(
+                                    size[0].max(0.01),
+                                    size[1].max(0.01),
+                                    size[2].max(0.01),
+                                );
+                                static_unit_box_mesh
+                                    .get_or_insert_with(|| {
+                                        meshes.add(Cuboid::new(1.0, 1.0, 1.0).mesh().build())
+                                    })
+                                    .clone()
+                            }
+                        }
+                    } else {
+                        meshes.add(build_primitive_mesh(comp))
+                    };
+
+                    let is_grid = shape == "metricGrid";
+                    let grid_sub = if is_grid {
                         let grid_divs = comp.prop_f32("gridDivisions", 60.0).max(2.0);
                         let major_divs = comp.prop_f32("majorDivisions", 12.0).max(1.0);
-                        let sub = (grid_divs / major_divs).round().clamp(1.0, 16.0) as u32;
-                        Some(images.add(create_metric_grid_texture(color_hex, 512, sub)))
+                        (grid_divs / major_divs).round().clamp(1.0, 16.0) as u32
                     } else {
-                        None
+                        0
                     };
-                    let base_color = if shape == "metricGrid" {
-                        Color::WHITE
-                    } else {
-                        Color::srgb(rgb[0], rgb[1], rgb[2])
-                    };
+                    let rgb_u8 = [
+                        (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    ];
 
-                    let mat_handle = lfp_mats.add(ExtendedMaterial {
-                        base: StandardMaterial {
-                            base_color,
-                            base_color_texture,
-                            perceptual_roughness: roughness,
-                            metallic,
-                            ..default()
-                        },
-                        extension: LfpStyleExtension {
-                            uniform: lfp_uniform,
-                            ..default()
-                        },
-                    });
+                    let mat_handle = if is_static_entity {
+                        let mat_key = StaticPrimitiveMatKey {
+                            is_grid,
+                            rgb: rgb_u8,
+                            roughness_milli: (roughness * 1000.0).round() as u16,
+                            metalness_milli: (metallic * 1000.0).round() as u16,
+                            grid_sub,
+                        };
+                        if let Some(cached) = static_primitive_mats.get(&mat_key) {
+                            cached.clone()
+                        } else {
+                            let base_color_texture = if is_grid {
+                                Some(
+                                    static_grid_textures
+                                        .entry((rgb_u8, grid_sub))
+                                        .or_insert_with(|| {
+                                            images.add(create_metric_grid_texture(
+                                                color_hex, 512, grid_sub,
+                                            ))
+                                        })
+                                        .clone(),
+                                )
+                            } else {
+                                None
+                            };
+                            let base_color = if is_grid {
+                                Color::WHITE
+                            } else {
+                                Color::srgb(rgb[0], rgb[1], rgb[2])
+                            };
+                            let created = lfp_mats.add(ExtendedMaterial {
+                                base: StandardMaterial {
+                                    base_color,
+                                    base_color_texture,
+                                    perceptual_roughness: roughness,
+                                    metallic,
+                                    ..default()
+                                },
+                                extension: LfpStyleExtension {
+                                    uniform: lfp_uniform,
+                                    ..default()
+                                },
+                            });
+                            static_primitive_mats.insert(mat_key, created.clone());
+                            created
+                        }
+                    } else {
+                        let base_color_texture = if is_grid {
+                            Some(images.add(create_metric_grid_texture(color_hex, 512, grid_sub)))
+                        } else {
+                            None
+                        };
+                        let base_color = if is_grid {
+                            Color::WHITE
+                        } else {
+                            Color::srgb(rgb[0], rgb[1], rgb[2])
+                        };
+                        lfp_mats.add(ExtendedMaterial {
+                            base: StandardMaterial {
+                                base_color,
+                                base_color_texture,
+                                perceptual_roughness: roughness,
+                                metallic,
+                                ..default()
+                            },
+                            extension: LfpStyleExtension {
+                                uniform: lfp_uniform,
+                                ..default()
+                            },
+                        })
+                    };
 
                     let mut visual_cmd = commands.spawn((
                         Mesh3d(mesh_handle),
                         MeshMaterial3d(mat_handle),
-                        Transform::default(),
+                        visual_tr,
                         render_layers.clone(),
                     ));
                     if !cast_shadow {
@@ -1155,5 +1326,190 @@ pub fn normalize_skinned_mesh_weights(
                 skinned.joints.len()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use dojo_schema::{ComponentDoc, EntityDoc};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn static_primitives_deduplicate_meshes_and_materials_while_tagging_mobility() {
+        fn make_box_comp() -> ComponentDoc {
+            let mut props = BTreeMap::new();
+            props.insert("shape".into(), serde_json::json!("box"));
+            props.insert("color".into(), serde_json::json!("#557799"));
+            props.insert("edgeLines".into(), serde_json::json!(false));
+            ComponentDoc {
+                kind: "primitiveMesh".into(),
+                id: None,
+                enabled: true,
+                script: None,
+                props,
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<LfpStyleMaterial>()
+            .init_asset::<ProceduralSkyMaterial>()
+            .init_resource::<ModelAssetCache>()
+            .init_resource::<LfpStyleGlobalSettings>()
+            .init_resource::<GlobalAmbientLight>();
+
+        let mut box_a = make_box_comp();
+        box_a
+            .props
+            .insert("size".into(), serde_json::json!([2.0, 1.0, 2.0]));
+        let mut box_b = make_box_comp();
+        box_b
+            .props
+            .insert("size".into(), serde_json::json!([4.0, 2.0, 1.0]));
+        let mut box_c = make_box_comp();
+        box_c
+            .props
+            .insert("size".into(), serde_json::json!([2.0, 1.0, 2.0]));
+
+        let resolved = vec![
+            ResolvedEntityDoc {
+                entity: EntityDoc {
+                    id: "static_a".into(),
+                    name: "StaticA".into(),
+                    parent_id: None,
+                    enabled: true,
+                    mobility: Some(EntityMobility::Static),
+                    tags: vec![],
+                    transform: Default::default(),
+                    prefab: None,
+                    overrides: None,
+                    components: vec![box_a],
+                },
+                source_prefab_path: None,
+                prefab_instance_root_id: None,
+                source_prefab_entity_id: None,
+                is_prefab_child: false,
+                overridden_fields: HashSet::new(),
+            },
+            ResolvedEntityDoc {
+                entity: EntityDoc {
+                    id: "static_b".into(),
+                    name: "StaticB".into(),
+                    parent_id: None,
+                    enabled: true,
+                    mobility: Some(EntityMobility::Static),
+                    tags: vec![],
+                    transform: Default::default(),
+                    prefab: None,
+                    overrides: None,
+                    components: vec![box_b],
+                },
+                source_prefab_path: None,
+                prefab_instance_root_id: None,
+                source_prefab_entity_id: None,
+                is_prefab_child: false,
+                overridden_fields: HashSet::new(),
+            },
+            ResolvedEntityDoc {
+                entity: EntityDoc {
+                    id: "movable_c".into(),
+                    name: "MovableC".into(),
+                    parent_id: None,
+                    enabled: true,
+                    mobility: Some(EntityMobility::Movable),
+                    tags: vec![],
+                    transform: Default::default(),
+                    prefab: None,
+                    overrides: None,
+                    components: vec![box_c],
+                },
+                source_prefab_path: None,
+                prefab_instance_root_id: None,
+                source_prefab_entity_id: None,
+                is_prefab_child: false,
+                overridden_fields: HashSet::new(),
+            },
+        ];
+
+        let summary = app
+            .world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      asset_server: Res<AssetServer>,
+                      mut model_cache: ResMut<ModelAssetCache>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut images: ResMut<Assets<Image>>,
+                      mut std_mats: ResMut<Assets<StandardMaterial>>,
+                      mut lfp_mats: ResMut<Assets<LfpStyleMaterial>>,
+                      mut sky_mats: ResMut<Assets<ProceduralSkyMaterial>>,
+                      mut lfp_global: ResMut<LfpStyleGlobalSettings>,
+                      mut ambient: ResMut<GlobalAmbientLight>| {
+                    spawn_resolved_scene(
+                        &mut commands,
+                        &asset_server,
+                        &mut model_cache,
+                        &mut meshes,
+                        &mut images,
+                        &mut std_mats,
+                        &mut lfp_mats,
+                        &mut sky_mats,
+                        &mut lfp_global,
+                        &mut ambient,
+                        "test:static_cache",
+                        &resolved,
+                        &WorldSettingsDoc::default(),
+                        RenderLayers::layer(0),
+                        None,
+                        None,
+                    )
+                },
+            )
+            .unwrap();
+
+        let world = app.world();
+        let ent_a = summary.entity_map["static_a"];
+        let ent_b = summary.entity_map["static_b"];
+        let ent_c = summary.entity_map["movable_c"];
+        assert_eq!(
+            world.get::<DojoEntityMobility>(ent_a),
+            Some(&DojoEntityMobility(EntityMobility::Static))
+        );
+        assert_eq!(
+            world.get::<DojoEntityMobility>(ent_b),
+            Some(&DojoEntityMobility(EntityMobility::Static))
+        );
+        assert_eq!(
+            world.get::<DojoEntityMobility>(ent_c),
+            Some(&DojoEntityMobility(EntityMobility::Movable))
+        );
+
+        let visual_of = |ent: Entity| {
+            let children = world.get::<Children>(ent).unwrap();
+            for c in children.iter() {
+                if let (Some(mesh), Some(mat), Some(tr)) = (
+                    world.get::<Mesh3d>(c),
+                    world.get::<MeshMaterial3d<LfpStyleMaterial>>(c),
+                    world.get::<Transform>(c),
+                ) {
+                    return (mesh.0.id(), mat.0.id(), *tr);
+                }
+            }
+            panic!("missing visual mesh child on {ent:?}");
+        };
+
+        let (mesh_a, mat_a, tr_a) = visual_of(ent_a);
+        let (mesh_b, mat_b, tr_b) = visual_of(ent_b);
+        let (_, mat_c, tr_c) = visual_of(ent_c);
+        assert_eq!(mesh_a, mesh_b, "static boxes must share unit mesh handle");
+        assert_eq!(mat_a, mat_b, "static boxes must share LfpStyleMaterial handle");
+        assert_ne!(mat_a, mat_c, "movable box must not share static material handle");
+        assert_eq!(tr_a.scale, Vec3::new(2.0, 1.0, 2.0));
+        assert_eq!(tr_b.scale, Vec3::new(4.0, 2.0, 1.0));
+        assert_eq!(tr_c.scale, Vec3::ONE);
     }
 }

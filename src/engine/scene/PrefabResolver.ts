@@ -9,6 +9,7 @@ import {
   SceneValidationIssue,
   getComponentOverrideKey,
   getPrefabComponentKey,
+  inferEntityBaseMobility,
 } from './SceneTypes';
 
 export interface ResolvedEntityDoc extends EntityDoc {
@@ -150,6 +151,10 @@ function applyOverridePatch(
     entity.enabled = patch.enabled;
     fields.add('enabled');
   }
+  if (patch.mobility !== undefined) {
+    entity.mobility = patch.mobility;
+    fields.add('mobility');
+  }
   if (patch.tags !== undefined) {
     entity.tags = [...patch.tags];
     fields.add('tags');
@@ -269,6 +274,7 @@ export function resolveScenePrefabs(
       name: entity.name || prefabRoot.name,
       parentId: entity.parentId,
       enabled: entity.enabled ?? prefabRoot.enabled ?? true,
+      mobility: entity.mobility ?? prefabRoot.mobility,
       tags: entity.tags
         ? [...entity.tags]
         : prefabRoot.tags
@@ -348,6 +354,10 @@ export function computeEntityOverridePatch(
   }
   if ((editedEntity.enabled ?? true) !== (baseEntity.enabled ?? true)) {
     patch.enabled = editedEntity.enabled ?? true;
+    hasDiff = true;
+  }
+  if (editedEntity.mobility !== baseEntity.mobility) {
+    patch.mobility = editedEntity.mobility ?? inferEntityBaseMobility(editedEntity);
     hasDiff = true;
   }
   if (includeTransform) {

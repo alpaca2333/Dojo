@@ -63,16 +63,17 @@ pub use picking::{
 pub use primitives::{build_primitive_mesh, create_metric_grid_texture};
 pub use procedural_sky::{ProceduralSkyMaterial, ProceduralSkyPlugin};
 pub use scene_spawner::{
-    doc_from_transform, spawn_resolved_scene, transform_from_doc, DojoEntityMarker, DojoWorldRoot,
-    ModelAssetCache, ModelMeshMeta, ModelMeshReady, NormalizedSkinWeights, SpawnedSceneSummary,
-    WindZoneComponent,
+    doc_from_transform, spawn_resolved_scene, transform_from_doc, DojoEntityMarker,
+    DojoEntityMobility, DojoWorldRoot, ModelAssetCache, ModelMeshMeta, ModelMeshReady,
+    NormalizedSkinWeights, SpawnedSceneSummary, WindZoneComponent,
 };
 pub use selection_outline::SelectionOutline;
 pub use vfx_builtins::VfxBuiltinAssets;
 pub use vfx_material::{
     VfxBlendMode, VfxUberMaterial, VfxUberPlugin, VfxUberUniform, VFX_FLAG_DISTORTION,
-    VFX_FLAG_REFRACTION, VFX_FLAG_STYLIZED_OPACITY, VFX_FLAG_SUBTRACT_MASK,
-    VFX_FLAG_USE_COLOR_RAMP, VFX_FLAG_USE_DISSOLVE,
+    VFX_FLAG_REFRACTION, VFX_FLAG_REFRACTION_GRAVITY, VFX_FLAG_STYLIZED_OPACITY,
+    VFX_FLAG_SUBTRACT_MASK, VFX_FLAG_USE_COLOR_RAMP, VFX_FLAG_USE_DISSOLVE,
+    VFX_FLAG_USE_SHADER_CLOCK,
 };
 
 /// Shared directional-shadow budget for scene/PIE and asset-preview lights.

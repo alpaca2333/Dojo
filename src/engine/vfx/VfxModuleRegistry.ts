@@ -315,12 +315,15 @@ export function ensureBuiltInVfxModulesRegistered(): void {
     type: 'vortex',
     stage: 'update',
     label: 'Vortex Force',
-    description: 'Swirls particles around a vertical axis with optional inward pull.',
+    description: 'Swirls particles around an axis with optional 3D pull, Keplerian falloff, and core sink radius.',
     niagaraEquivalent: 'VortexForce',
     params: {
       strength: { type: 'number', label: 'Swirl Strength', default: 4.0, min: -40, max: 40, step: 0.2 },
       pull: { type: 'number', label: 'Radial Pull', default: 0.5, min: -20, max: 20, step: 0.1 },
       axis: { type: 'vec3', label: 'Axis', default: [0, 1, 0] },
+      pull3d: { type: 'boolean', label: '3D Pull', default: false },
+      radiusFalloff: { type: 'number', label: 'Radius Falloff', default: 0, min: 0, max: 10, step: 0.1 },
+      killRadius: { type: 'number', label: 'Kill Radius', default: 0, min: 0, max: 5, step: 0.02 },
     },
   });
 

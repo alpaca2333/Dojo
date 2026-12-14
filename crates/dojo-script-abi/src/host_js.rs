@@ -101,43 +101,119 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
     getCameraYaw() { return Math.PI; },
   };
 
+  function quatMultiply(a, b) {
+    return {
+      x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+      y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+      z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+      w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    };
+  }
+
+  function quatRotateVec3(q, v) {
+    const tx = 2 * (q.y * v.z - q.z * v.y);
+    const ty = 2 * (q.z * v.x - q.x * v.z);
+    const tz = 2 * (q.x * v.y - q.y * v.x);
+    return {
+      x: v.x + q.w * tx + (q.y * tz - q.z * ty),
+      y: v.y + q.w * ty + (q.z * tx - q.x * tz),
+      z: v.z + q.w * tz + (q.x * ty - q.y * tx),
+    };
+  }
+
+  function getWorldTransform(view) {
+    const chain = [];
+    const seen = Object.create(null);
+    let cur = view;
+    let depth = 0;
+    while (cur && depth < 32) {
+      if (seen[cur.id]) break;
+      seen[cur.id] = true;
+      chain.push(cur);
+      cur = cur.parentId ? entityMap[cur.parentId] : null;
+      depth += 1;
+    }
+    let pos = { x: 0, y: 0, z: 0 };
+    let quat = { x: 0, y: 0, z: 0, w: 1 };
+    let scale = { x: 1, y: 1, z: 1 };
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const t = chain[i].transform;
+      const scaledLocal = {
+        x: t.position.x * scale.x,
+        y: t.position.y * scale.y,
+        z: t.position.z * scale.z,
+      };
+      const rotLocal = quatRotateVec3(quat, scaledLocal);
+      pos = { x: pos.x + rotLocal.x, y: pos.y + rotLocal.y, z: pos.z + rotLocal.z };
+      quat = quatMultiply(quat, t.quaternion);
+      scale = { x: scale.x * t.scale.x, y: scale.y * t.scale.y, z: scale.z * t.scale.z };
+    }
+    return { pos, quat };
+  }
+
   function makeEntityView(snap) {
     const sigBus = createSignalBus();
+    const mobility = snap.mobility === 'movable' ? 'movable' : 'static';
     const pos = { x: snap.position[0], y: snap.position[1], z: snap.position[2] };
     const quat = { x: snap.quaternion[0], y: snap.quaternion[1], z: snap.quaternion[2], w: snap.quaternion[3] };
     const scale = { x: snap.scale[0], y: snap.scale[1], z: snap.scale[2] };
     const rotDeg = [snap.rotation_deg[0], snap.rotation_deg[1], snap.rotation_deg[2]];
+    let warnedStatic = false;
+
+    function checkMovable(opName) {
+      if (mobility === 'movable') return true;
+      if (!warnedStatic) {
+        warnedStatic = true;
+        mutations.push({
+          op: 'Log',
+          level: 'warn',
+          channel: 'script-runtime',
+          source: 'host_js',
+          message: 'Ignored ' + opName + ' on static entity "' + snap.id + '". Set entity mobility to Movable to move it in Play Mode.',
+          entity_id: snap.id,
+          script_path: null,
+          line: null,
+        });
+      }
+      return false;
+    }
 
     const transform = {
       position: pos,
       quaternion: quat,
       scale: scale,
       setPosition(x, y, z) {
+        if (!checkMovable('setPosition')) return;
         pos.x = x; pos.y = y; pos.z = z;
         mutations.push({ op: 'SetPosition', entity_id: snap.id, x, y, z });
       },
       setPositionY(y) {
+        if (!checkMovable('setPositionY')) return;
         pos.y = y;
         mutations.push({ op: 'SetPositionY', entity_id: snap.id, y });
       },
       translate(dx, dy, dz) {
+        if (!checkMovable('translate')) return;
         pos.x += dx; pos.y += dy; pos.z += dz;
         mutations.push({ op: 'Translate', entity_id: snap.id, dx, dy, dz });
       },
       setRotationDeg(x, y, z) {
+        if (!checkMovable('setRotationDeg')) return;
         rotDeg[0] = x; rotDeg[1] = y; rotDeg[2] = z;
         mutations.push({ op: 'SetRotationDeg', entity_id: snap.id, x, y, z });
       },
       rotateY(rad) {
+        if (!checkMovable('rotateY')) return;
         rotDeg[1] += (rad * 180) / Math.PI;
         mutations.push({ op: 'RotateY', entity_id: snap.id, rad });
       },
       setScale(x, y, z) {
+        if (!checkMovable('setScale')) return;
         scale.x = x; scale.y = y; scale.z = z;
         mutations.push({ op: 'SetScale', entity_id: snap.id, x, y, z });
       },
-      getWorldPosition() { return { x: pos.x, y: pos.y, z: pos.z }; },
-      getWorldQuaternion() { return { x: quat.x, y: quat.y, z: quat.z, w: quat.w }; },
+      getWorldPosition() { return getWorldTransform(entityView).pos; },
+      getWorldQuaternion() { return getWorldTransform(entityView).quat; },
       toDoc() {
         return {
           position: [pos.x, pos.y, pos.z],
@@ -147,11 +223,12 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
       },
     };
 
-    return {
+    const entityView = {
       id: snap.id,
       name: snap.name,
       parentId: snap.parent_id,
       enabled: snap.enabled,
+      mobility,
       tags: snap.tags || [],
       transform,
       components: [],
@@ -177,6 +254,7 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
         sigBus.emit(name, payload);
       }
     };
+    return entityView;
   }
 
   function normDataPath(raw) {
@@ -226,6 +304,8 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
       excludeTags: Array.isArray(f.excludeTags) ? f.excludeTags : [],
       includeTriggers: !!f.includeTriggers,
       includeSolid: f.includeSolid !== false,
+      includeStatic: f.includeStatic !== false,
+      includeMovable: f.includeMovable !== false,
       maxHits: typeof f.maxHits === 'number' && f.maxHits > 0 ? Math.floor(f.maxHits) : 32,
     };
   }
@@ -342,7 +422,11 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
       applyEntityImpulse() {},
       spawnDynamicSphere() { return null; },
       destroyDynamicEntity() {},
-      setTimeScale() {},
+      setTimeScale(scale) {
+        if (typeof scale === 'number' && Number.isFinite(scale)) {
+          mutations.push({ op: 'SetTimeScale', scale });
+        }
+      },
     },
     getEntity(id) { return id ? entityMap[id] : undefined; },
     getEntities() { return entityList; },

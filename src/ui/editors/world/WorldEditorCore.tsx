@@ -26,7 +26,9 @@ import {
   cloneSceneDoc,
   createDefaultTransform,
   EntityDoc,
+  EntityMobility,
   EntityTransformDoc,
+  resolveEntityMobilities,
   SceneDocument,
   SceneKind,
   WorldSettingsDoc,
@@ -593,6 +595,24 @@ export function WorldEditorCore({
     }
     return entities;
   }, [authoredById, resolvedById]);
+  const mobilityInputEntities = useMemo(
+    () =>
+      outlinerEntities.map((e) => {
+        const resolved = resolvedById.get(e.id);
+        const authored = authoredById.get(e.id);
+        return {
+          id: e.id,
+          parentId: e.parentId,
+          mobility: authored?.mobility ?? resolved?.mobility,
+          components: resolved?.components ?? e.components,
+        };
+      }),
+    [outlinerEntities, authoredById, resolvedById],
+  );
+  const resolvedMobilities = useMemo(
+    () => resolveEntityMobilities(mobilityInputEntities),
+    [mobilityInputEntities],
+  );
   const entityPickerItems = useMemo<EntityPickerItem[]>(
     () => outlinerEntities.map((e) => ({ id: e.id, name: e.name })),
     [outlinerEntities],
@@ -1846,6 +1866,50 @@ export function WorldEditorCore({
               }}
             />
           </PropertyRow>
+          {(() => {
+            const effectiveMobility: EntityMobility =
+              resolvedMobilities.get(selectedEntity.id) ?? 'static';
+            const effectiveComponents =
+              selectedResolved?.components ?? selectedEntity.components;
+            const hasCc = effectiveComponents.some(
+              (c) => c.enabled !== false && c.type === 'characterController',
+            );
+            const hasMovableParent =
+              selectedEntity.parentId !== null &&
+              resolvedMobilities.get(selectedEntity.parentId) === 'movable';
+            const lockedReason = hasCc
+              ? 'Forced to Movable by CharacterController'
+              : hasMovableParent
+                ? 'Forced to Movable by movable parent entity'
+                : undefined;
+            return (
+              <PropertyRow
+                label="Mobility"
+                description={
+                  lockedReason ??
+                  'Static optimizes physics/rendering and cannot move in Play Mode; Movable allows script/physics movement'
+                }
+              >
+                <SegmentedControl<EntityMobility>
+                  value={effectiveMobility}
+                  disabled={Boolean(lockedReason)}
+                  title={lockedReason}
+                  options={[
+                    { value: 'static', label: 'Static' },
+                    { value: 'movable', label: 'Movable' },
+                  ]}
+                  onChange={(mobility) => {
+                    if (mobility === effectiveMobility) return;
+                    executeCommand({
+                      type: 'scene.setEntityMobility',
+                      entityId: selectedEntity.id,
+                      mobility,
+                    });
+                  }}
+                />
+              </PropertyRow>
+            );
+          })()}
           <PropertyRow label="Tags" description="Comma-separated entity tags">
             <TextField
               value={(selectedEntity.tags ?? []).join(', ')}

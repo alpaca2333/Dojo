@@ -151,11 +151,20 @@ impl ComponentDoc {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntityMobility {
+    #[default]
+    Static,
+    Movable,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct EntityOverridePatch {
     pub name: Option<String>,
     pub enabled: Option<bool>,
+    pub mobility: Option<EntityMobility>,
     pub tags: Option<Vec<String>>,
     pub transform: Option<EntityTransformPatch>,
     pub components: Option<BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
@@ -185,6 +194,8 @@ pub struct EntityDoc {
     pub parent_id: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobility: Option<EntityMobility>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -195,6 +206,31 @@ pub struct EntityDoc {
     pub overrides: Option<PrefabOverridesDoc>,
     #[serde(default)]
     pub components: Vec<ComponentDoc>,
+}
+
+impl EntityDoc {
+    pub fn has_enabled_character_controller(&self) -> bool {
+        self.components
+            .iter()
+            .any(|c| c.enabled && c.kind == "characterController")
+    }
+
+    pub fn inferred_base_mobility(&self) -> EntityMobility {
+        if self.has_enabled_character_controller() {
+            return EntityMobility::Movable;
+        }
+        if let Some(m) = self.mobility {
+            return m;
+        }
+        if self.components.iter().any(|c| {
+            c.enabled
+                && c.kind == "rigidBody"
+                && matches!(c.prop_str("bodyType"), Some("dynamic" | "kinematic"))
+        }) {
+            return EntityMobility::Movable;
+        }
+        EntityMobility::Static
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

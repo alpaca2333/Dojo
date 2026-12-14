@@ -70,12 +70,14 @@ import {
 import { resolveScenePrefabs } from './scene/PrefabResolver';
 import {
   ComponentDoc,
+  EntityMobility,
   EntityTransformDoc,
   SceneDocument,
   Vec3Tuple,
   WorldSettingsDoc,
   cloneSceneDoc,
   createDefaultWorldSettings,
+  resolveEntityMobilities,
 } from './scene/SceneTypes';
 import {
   ScreenMessageItem,
@@ -142,6 +144,7 @@ export interface SceneSessionEntitySummary {
   readonly name: string;
   readonly parentId: string | null;
   readonly enabled: boolean;
+  readonly mobility: EntityMobility;
   readonly tags: readonly string[];
   readonly sourcePrefabPath?: string | null;
   readonly prefabInstanceRootId?: string;
@@ -485,6 +488,7 @@ function buildSessionEntities(doc: SceneDocument): {
   const resolved = resolveScenePrefabs(doc, (p) =>
     dojoAssetManager.getCachedPrefabDoc(p),
   );
+  const mobilities = resolveEntityMobilities(resolved.entities);
   let hasPlayer = false;
   const entities: SceneSessionEntitySummary[] = resolved.entities.map((e) => {
     const comps = e.components ?? [];
@@ -502,6 +506,7 @@ function buildSessionEntities(doc: SceneDocument): {
       name: e.name,
       parentId: e.parentId ?? null,
       enabled: e.enabled !== false,
+      mobility: mobilities.get(e.id) ?? 'static',
       tags: e.tags ? [...e.tags] : [],
       sourcePrefabPath: e.sourcePrefabPath ?? e.prefab ?? null,
       prefabInstanceRootId: e.prefabInstanceRootId,

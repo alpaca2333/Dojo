@@ -117,6 +117,34 @@ Scene / Prefab 编辑视口在 WASM 中使用与资产 Preview 相同的飞行�
 - 单指按中当前选中物体的 Gizmo 手柄时，优先平移／旋转／缩放物体；未命中手柄才交给拾取或相机。`ViewportTools` 复用鼠标的手柄拾取和变换提交，成功拖动只记一次撤销；取消触摸时恢复起始变换。拖手柄期间其他手指不会转动或缩放相机。
 - `ViewportPanel` 仅在编辑画布内接管这些触摸手势，避免浏览器抢占缩放；工具栏、鼠标和触控笔输入不改动。PIE 则按[当前输入切换触屏 HUD](../../project/design/mobile-touch-controls.md#32-编辑器-pie按实际输入切换触屏-hud)。
 
+## 2.3 实体移动性（Static / Movable）与视觉-碰撞严格同步
+
+#### 背景 / 问题
+1. 原场景数据缺少显式的静态/动态移动性语义：脚本与技能（如黑洞牵引 `BlackHoleActor`）仅靠排除 `'ground'`、`'projectile'` 等标签过滤目标，导致普通静态场景网格也会被施加位移或冲击；同时物理引擎仍为静态碰撞体分配独立 `RigidBody`、参与全组碰撞检测并重复生成与动态物体等价的几何/材质 GPU 资源。
+2. PIE 运行期中视觉 `Transform` 与物理碰撞同步存在多处脱节：`ApplyPieEntityImpulse` 仅对 `BodyKind::Kinematic` 的单帧冲量生效且位于 `physics.step` 之后（造成一帧视觉领先碰撞）、未向物理同步场景级父子层级与缩放变更、部分更新写回易覆盖实体坐标，且场景 authored `Dynamic` 刚体未全量回写 Bevy 与 JS 镜像。
+
+#### 选定方案
+- **显式 `mobility` 语义与层级传播（`static` | `movable`，默认 `static`）**：
+  - Schema 层（`crates/dojo-schema`、`src/engine/scene/SceneTypes.ts`）为实体与 Prefab 覆盖引入可选 `mobility` 字段，提供 `resolve_entity_mobilities` / `resolveEntityMobilities`：挂载启用的 `characterController` 强制为 `movable`；未显式声明时按 `dynamic`/`kinematic` `rigidBody` 自动推断为 `movable`；`movable` 父实体的所有后代自动提升为 `movable`。
+  - 编辑器 Transform 面板提供 `Mobility` 分段开关与 `scene.setEntityMobility` 命令（带 Undo/Redo、启用动态/运动学刚体或 `characterController` 时自动提升、`static` 降级动态/运动学刚体为 `fixed`）。
+- **静态物理与渲染分层优化**：
+  - `PhysicsWorld` 中 `Static`（`BodyKind::Fixed`）实体仅创建无父刚体的 Rapier `Collider` 并划分到静态碰撞组 `Group::GROUP_1`（仅与 `Group::GROUP_2` 普通可移动体及 `Group::GROUP_3` 仅碰世界体交互），跳过静静碰撞检测与不必要的碰撞事件；仅保留 `isTrigger: true` 的触发事件。
+  - `PhysicsQueryFilter` 新增 `includeStatic` / `includeMovable`，直接映射 Rapier `QueryFilterFlags::EXCLUDE_FIXED` / `ONLY_FIXED`，在空间查询阶段直接剪枝。
+  - 静态 `primitiveMesh` 实体按场景构建共享几何体与材质/网格纹理缓存，并附加 `DojoEntityMobility` 标记。
+- **视觉与碰撞严格同步链路**：
+  - 运行时（`crates/dojo-runtime`、`ScriptRunner.ts`、`host_js.rs`）对 `static` 实体的脚本变换与 PIE 冲量做统一保护并仅告警一次；JS 向 Rust 同步 `PieScriptTransform` 时携带位掩码 `mask`（位置/旋转/缩放独立合批），只读回/写入真实变更的字段以避免触发无效 GPU 变更检测。
+  - PIE 帧序调整为：`ScriptVm` 写入脏队列 → 在 `physics.step` 之前处理 `active_impulses`（`Dynamic` 通过 `apply_dynamic_velocity`，`Kinematic` 通过 `KinematicCharacterController::move_shape` 做贴地滑动并遇墙阻挡）→ 统一沿 ECS 父子链递归将 `dirty_physics_transforms`（含世界旋转、缩放与 scaled offset）同步到 Rapier 并增量刷新 `query_pipeline` → 执行 `CharacterController` 与 `physics.step` → 将 `Dynamic` 与被冲量推进的 `Kinematic` 实体换算为父局部坐标并同步回 Bevy `Transform` 与 JS 镜像。
+
+#### 取舍与原因
+- 将默认 `mobility` 设为 `static` 并把 `EntityDoc.mobility` 保持为可选字段，使既有未标注场景与测试序列化保持向后兼容与 exact round-trip，同时让绝大多数静态关卡架构开箱即享零静态刚体与批处理优化。
+- 运动学冲量位移选用 Rapier `KinematicCharacterController::move_shape` 而非 `stop_at_penetration: true` 的裸形状投射，使贴地站立的可移动 NPC（底面与地面零间隙）也能顺滑贴地被拉动并正确受静态墙体阻挡。
+
+#### 影响范围
+- Schema / 运行协议：`crates/dojo-schema/src/{scene,prefab,physics_query,commands}.rs`、`src/engine/scene/{SceneTypes,PrefabResolver}.ts`、`src/engine/runtime/RuntimeProtocol.ts`
+- 物理与渲染内核：`crates/dojo-physics/src/world.rs`、`crates/dojo-render/src/{lib,scene_spawner}.rs`
+- 运行时与脚本：`crates/dojo-runtime/src/lib.rs`、`crates/dojo-script-abi/src/{lib,host_js}.rs`、`crates/dojo-cli/src/main.rs`、`src/engine/scripting/{sdk,ScriptRunner}.ts`、`src/engine/runtime/BrowserPieScripts.ts`、`assets/scripts/abilities/schoolgirl/BlackHoleActor.ts`
+- 编辑器与资产：`src/engine/commands/CommandBus.ts`、`src/engine/DojoEngine.ts`、`src/engine/mcp/DojoMcpBridgeClient.ts`、`src/ui/editors/world/WorldEditorCore.tsx`、`tools/generate_engine_manifest.mjs`、`assets/scenes/*.dscene.json`、`assets/prefabs/*.dprefab.json`
+
 ## 3. 脚本挂载、HMR 热重载与异常沙盒
 
 ### 选定方案

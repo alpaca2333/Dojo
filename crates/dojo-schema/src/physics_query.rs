@@ -62,6 +62,10 @@ pub struct PhysicsQueryFilter {
     pub include_triggers: bool,
     #[serde(default = "default_true")]
     pub include_solid: bool,
+    #[serde(default = "default_true")]
+    pub include_static: bool,
+    #[serde(default = "default_true")]
+    pub include_movable: bool,
     #[serde(default = "default_max_hits")]
     pub max_hits: usize,
 }
@@ -76,6 +80,8 @@ impl Default for PhysicsQueryFilter {
             exclude_tags: Vec::new(),
             include_triggers: false,
             include_solid: true,
+            include_static: true,
+            include_movable: true,
             max_hits: default_max_hits(),
         }
     }

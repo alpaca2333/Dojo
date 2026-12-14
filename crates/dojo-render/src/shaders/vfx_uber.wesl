@@ -12,7 +12,7 @@ struct VfxUberUniform {
     edge_color: vec4<f32>,
     fresnel_color: vec4<f32>,
     intersection_color: vec4<f32>,
-    /// x: time, y: hdr_boost, z: opacity, w: posterize_steps
+    /// x: explicit time or globals.time offset when VFX_FLAG_USE_SHADER_CLOCK is set, y: hdr_boost, z: opacity, w: posterize_steps
     params0: vec4<f32>,
     /// x: dissolve_progress, y: dissolve_sharpness, z: dissolve_edge_width, w: dissolve_edge_hdr
     dissolve: vec4<f32>,
@@ -25,7 +25,7 @@ struct VfxUberUniform {
     /// x: soft_depth_range, y: intersection_width, z: fresnel_power, w: fresnel_intensity
     depth_fresnel: vec4<f32>,
     /// x: center_erode_scale, y: subtract_gain, z: blend_mode_code (0=alpha,1=premul,2=add,3=mul), w: flags
-    /// (bit0: colorRamp, bit1: dissolve, bit2: stylizedOpacity, bit3: screenRefraction, bit4: uvDistortion, bit5: subtractMask)
+    /// (bit0: colorRamp, bit1: dissolve, bit2: stylizedOpacity, bit3: screenRefraction, bit4: uvDistortion, bit5: subtractMask, bit6: gravityRefraction, bit7: useShaderClock)
     stylized: vec4<f32>,
     /// x: distortion_tiling_x, y: distortion_tiling_y, z: distortion_scroll_x, w: distortion_scroll_y
     uv_distortion: vec4<f32>,
@@ -83,26 +83,6 @@ fn linearize_reverse_z(ndc_z: f32) -> f32 {
 
 @fragment
 fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
-    let time = select(vfx.params0.x, globals.time, vfx.params0.x < -0.5);
-    let hdr_boost = vfx.params0.y;
-    var base_color = vfx.base_color;
-    var opacity = vfx.params0.z;
-    var dissolve_progress = vfx.dissolve.x;
-    var center_erode = vfx.stylized.x;
-    var subtract_threshold = vfx.stylized2.x;
-    var uv_shift = vfx.uv_flip_custom.zw;
-    var distortion_strength = vfx.distortion_refraction.x;
-    @if(DOJO_VFX_BILLBOARD_BATCH) {
-        base_color = in.color;
-        opacity = in.style.x;
-        dissolve_progress = in.style.y;
-        center_erode = in.style.z;
-        subtract_threshold = in.style.w;
-        uv_shift = in.custom_uv.xy;
-        distortion_strength = in.custom_uv.z;
-    }
-    let posterize_steps = vfx.params0.w;
-    let intensity = max(vfx.distortion_refraction.w, 0.0);
     let blend_code = u32(vfx.stylized.z + 0.5);
     let flags = u32(vfx.stylized.w + 0.5);
     let use_color_ramp = (flags & 1u) != 0u;
@@ -111,6 +91,30 @@ fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
     let use_refraction = (flags & 8u) != 0u;
     let use_uv_distortion = (flags & 16u) != 0u;
     let use_subtract_mask = (flags & 32u) != 0u;
+    let use_gravity_refraction = (flags & 64u) != 0u;
+    let use_shader_clock = (flags & 128u) != 0u;
+    let time = select(vfx.params0.x, max(globals.time + vfx.params0.x, 0.0), use_shader_clock);
+    let hdr_boost = vfx.params0.y;
+    var base_color = vfx.base_color;
+    var opacity = vfx.params0.z;
+    var dissolve_progress = vfx.dissolve.x;
+    var center_erode = vfx.stylized.x;
+    var subtract_threshold = vfx.stylized2.x;
+    var uv_shift = vfx.uv_flip_custom.zw;
+    var distortion_strength = vfx.distortion_refraction.x;
+    var diss_seed = 0.0;
+    @if(DOJO_VFX_BILLBOARD_BATCH) {
+        base_color = in.color;
+        opacity = in.style.x;
+        dissolve_progress = in.style.y;
+        center_erode = in.style.z;
+        subtract_threshold = in.style.w;
+        uv_shift = in.custom_uv.xy;
+        distortion_strength = in.custom_uv.z;
+        diss_seed = in.custom_uv.w;
+    }
+    let posterize_steps = vfx.params0.w;
+    let intensity = max(vfx.distortion_refraction.w, 0.0);
 
     var base_uv = in.uv;
     @if(!DOJO_VFX_BILLBOARD_BATCH) if (vfx.uv_flip_custom.x < -0.5) {
@@ -132,8 +136,9 @@ fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
         uv_dist_offset = (dist_center.rg * 2.0 - vec2<f32>(1.0)) * distortion_strength;
     }
 
+    let diss_seed_offset = vec2<f32>(diss_seed, fract(diss_seed * 1.618034));
     let uv = fb_uv * vfx.uv_main.xy + vfx.uv_main.zw * time + uv_shift + uv_dist_offset;
-    let d_uv = fb_uv * vfx.uv_dissolve.xy + vfx.uv_dissolve.zw * time + uv_dist_offset * 0.65;
+    let d_uv = fb_uv * vfx.uv_dissolve.xy + vfx.uv_dissolve.zw * time + diss_seed_offset + uv_dist_offset * 0.65;
 
     var main_sample = textureSample(main_tex, main_sampler, uv);
     let diss_sample = textureSample(dissolve_tex, dissolve_sampler, d_uv);
@@ -245,18 +250,51 @@ fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
         }
         let screen_uv = (in.position.xy - view.viewport.xy) / max(view.viewport.zw, vec2<f32>(1.0));
         let eps = 0.025;
-        let nx = textureSampleLevel(distortion_tex, distortion_sampler, dist_uv + vec2<f32>(eps, 0.0), 0.0).r - dist_center.r;
-        let ny = textureSampleLevel(distortion_tex, distortion_sampler, dist_uv + vec2<f32>(0.0, eps), 0.0).r - dist_center.r;
-        let noise_grad = vec2<f32>(nx, ny) * 3.5;
+        let nx1 = textureSampleLevel(distortion_tex, distortion_sampler, dist_uv + vec2<f32>(eps, 0.0), 0.0).r - dist_center.r;
+        let ny1 = textureSampleLevel(distortion_tex, distortion_sampler, dist_uv + vec2<f32>(0.0, eps), 0.0).r - dist_center.r;
+        let dist_uv2 = fb_uv * (vfx.uv_distortion.xy * 2.15)
+            - vec2<f32>(vfx.uv_distortion.w, -vfx.uv_distortion.z) * (time * 1.65)
+            + vec2<f32>(0.37, 0.71);
+        let dist2 = textureSampleLevel(distortion_tex, distortion_sampler, dist_uv2, 0.0).r;
+        let nx2 = textureSampleLevel(distortion_tex, distortion_sampler, dist_uv2 + vec2<f32>(eps, 0.0), 0.0).r - dist2;
+        let ny2 = textureSampleLevel(distortion_tex, distortion_sampler, dist_uv2 + vec2<f32>(0.0, eps), 0.0).r - dist2;
+        let noise_grad = vec2<f32>(nx1, ny1) * 3.0 + vec2<f32>(nx2, ny2) * 2.4;
 
         let centered = in.uv - vec2<f32>(0.5, 0.5);
         let radial_len = length(centered);
         let radial_dir = select(vec2<f32>(0.0), centered / max(radial_len, 1e-4), radial_len > 1e-4);
-        let edge_fade = 1.0 - smoothstep(0.38, 0.50, radial_len);
+        let tangent_dir = vec2<f32>(-radial_dir.y, radial_dir.x);
+        let edge_fade = 1.0 - smoothstep(0.44, 0.50, radial_len);
 
-        let refract_strength = vfx.distortion_refraction.y * alpha * edge_fade;
-        let offset = (radial_dir * 0.75 + noise_grad * 0.85) * refract_strength;
-        let chroma = offset * vfx.distortion_refraction.z;
+        var offset: vec2<f32>;
+        var chroma: vec2<f32>;
+        var darken = 1.0;
+        var shimmer: vec3<f32>;
+        var comp_alpha = clamp(alpha * edge_fade * 1.45, 0.0, 1.0);
+        if (use_gravity_refraction) {
+            let outer_blend = 1.0 - smoothstep(0.28, 0.48, radial_len);
+            let instability = 0.78
+                + 0.36
+                    * sin(time * 18.5 + radial_len * 24.0 + dist_center.r * 6.28318)
+                    * cos(time * 11.7 - dist2 * 6.28318);
+            let jitter_r = radial_len + (dist_center.r - 0.5) * 0.055 + (dist2 - 0.5) * 0.035;
+            let einstein = exp(-pow((jitter_r - 0.19) / 0.13, 2.0));
+            let core_pull = 1.0 - smoothstep(0.0, 0.36, radial_len);
+            let refract_strength = vfx.distortion_refraction.y * outer_blend * edge_fade * instability;
+            let radial_bend = radial_dir * (1.35 * einstein - 1.15 * core_pull);
+            let swirl_bend = tangent_dir * (1.10 * einstein + 0.85 * core_pull) * (0.75 + 0.55 * dist2);
+            offset = (radial_bend + swirl_bend + noise_grad * 1.45) * refract_strength;
+            chroma = offset * (vfx.distortion_refraction.z * (1.2 + 1.4 * einstein));
+            let core_shadow = (1.0 - smoothstep(0.05, 0.15, jitter_r)) * outer_blend;
+            darken = mix(1.0, 0.05, clamp(core_shadow * 0.95, 0.0, 1.0));
+            shimmer = rgb * (0.22 * einstein * einstein * outer_blend * edge_fade * instability);
+            comp_alpha = clamp(smoothstep(0.0, 0.18, alpha * edge_fade) * base_color.a * opacity, 0.0, 1.0);
+        } else {
+            let refract_strength = vfx.distortion_refraction.y * alpha * edge_fade;
+            offset = (radial_dir * 0.75 + noise_grad * 0.85) * refract_strength;
+            chroma = offset * vfx.distortion_refraction.z;
+            shimmer = rgb * (0.12 * alpha * edge_fade);
+        }
 
         let uv_r = clamp(screen_uv + offset + chroma, vec2<f32>(0.002), vec2<f32>(0.998));
         let uv_g = clamp(screen_uv + offset, vec2<f32>(0.002), vec2<f32>(0.998));
@@ -265,10 +303,8 @@ fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
         let bg_r = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv_r, 0.0).r;
         let bg_g = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv_g, 0.0).g;
         let bg_b = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv_b, 0.0).b;
-        let refracted_bg = vec3<f32>(bg_r, bg_g, bg_b);
+        let refracted_bg = vec3<f32>(bg_r, bg_g, bg_b) * darken;
 
-        let shimmer = rgb * (0.28 * alpha * edge_fade);
-        let comp_alpha = clamp(alpha * edge_fade * 1.35, 0.0, 1.0);
         return vec4<f32>(refracted_bg + shimmer, comp_alpha);
     }
 

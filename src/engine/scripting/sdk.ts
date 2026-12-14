@@ -18,11 +18,12 @@ import {
   type DefineDataSchemaOptions,
   type InferDataSchema,
 } from '../data/DataSchema';
-import type { ComponentDoc, EntityTransformDoc } from '../scene/SceneTypes';
+import type { ComponentDoc, EntityMobility, EntityTransformDoc } from '../scene/SceneTypes';
 import type { SignalListener } from './SignalBus';
 
 export { prop, defineDataSchema, isDataSchemaDefinition };
 export type {
+  EntityMobility,
   PropDef,
   PropSchemaMap,
   InferProps,
@@ -72,6 +73,7 @@ export interface ScriptEntityApi {
   name: string;
   readonly parentId: string | null;
   readonly enabled: boolean;
+  readonly mobility: EntityMobility;
   readonly tags: readonly string[];
   readonly transform: ScriptTransformApi;
   readonly components: readonly ComponentDoc[];
@@ -173,6 +175,7 @@ export interface ScriptDynamicSphereOptions {
   angularDamping?: number;
   linearDamping?: number;
   gravityScale?: number;
+  lockRotations?: boolean;
   color?: string;
   visible?: boolean;
   tags?: readonly string[];
@@ -223,6 +226,10 @@ export interface ScriptPhysicsQueryFilter {
   readonly includeTriggers?: boolean;
   /** Include solid non-trigger colliders. Default: true. */
   readonly includeSolid?: boolean;
+  /** Include static colliders (`mobility: 'static'`). Default: true. */
+  readonly includeStatic?: boolean;
+  /** Include movable colliders (`mobility: 'movable'`). Default: true. */
+  readonly includeMovable?: boolean;
   /** Maximum hits returned for multi-hit queries (1..256, default: 32). */
   readonly maxHits?: number;
 }

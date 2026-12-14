@@ -871,7 +871,7 @@ fn draw_capsule(debug: &mut dojo_render::DebugDrawBuffer, c: CollisionCapsule, c
 }
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_cloth(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     active: Res<ActiveViewportState>,
     previews: Res<AssetPreviewWorld>,
     pie: Res<PieWorldSlot>,
@@ -938,7 +938,11 @@ pub(crate) fn step_cloth(
                 continue;
             };
             (
-                if p.paused {
+                if p.paused
+                    || p.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| !host.ready)
+                {
                     0.
                 } else {
                     (time.delta_secs() * p.time_scale).min(0.05)
