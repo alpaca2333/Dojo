@@ -10,8 +10,9 @@
 
 ## 临时文件规范
 
-- 本项目的临时文件（调试脚本、测试日志、截图、浏览器测试数据和临时构建产物等）统一写入仓库根目录的 `.tmp/`，不要写入系统 `/tmp`。
-- 按需创建 `.tmp/` 或任务专用子目录。调用默认使用系统临时目录的工具时，将 `TMPDIR`（或工具对应的临时目录参数）指向 `.tmp/` 下的绝对路径。临时文件不提交到 Git。
+- 构建、测试、临时命令和浏览器数据一律落盘。禁止使用 `/dev/shm`、tmpfs、RAM disk 或指向它们的链接、挂载、旧脚本及环境覆盖。不要复用旧内存盘目录，也不要擅自清理。
+- 本机项目缓存为 `/data/super-agent-dev/dojo-cache/dojo-dev`。命令未继承环境时先执行 `DOJO_CACHE_ROOT=/data/super-agent-dev/dojo-cache/dojo-dev; . /data/super-agent-dev/dojo-cache/env.sh || exit 1`。使用 `$TMPDIR`、`npm run build:wasm`、Cargo 默认成品位置及 `$CHROME_BIN`（独立磁盘 profile，带 `--disable-dev-shm-usage`）。不要重设 Cargo 缓存到内存盘。
+- 依赖项目相对路径、模块解析或原子发布的临时文件可以留在仓库磁盘 `.tmp/` 或目标目录。其他机器使用独立磁盘目录；不确定先用 `findmnt -T` 核实，不回退内存盘。临时文件不提交。见 `docs/project/tech/disk-cache.md`。
 
 ## 文档规范
 

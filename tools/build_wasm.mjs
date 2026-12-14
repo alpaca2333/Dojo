@@ -6,7 +6,7 @@
  * `src/engine/wasm/pkg/` causes a running Vite dev server to serve truncated/mismatched files
  * or fire premature mid-build reloads.
  *
- * This script builds into `.tmp/wasm-staging/<runId>`, validates all required outputs, and then
+ * This script builds in an isolated staging directory, validates all required outputs, and then
  * publishes each file into `src/engine/wasm/pkg/` via same-filesystem temp-file + `renameSync`
  * (`dojo_web_bg.wasm` first, `dojo_web.js` last).
  */
@@ -20,7 +20,8 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 const CRATE_DIR = path.join(REPO_ROOT, 'crates', 'dojo-web');
 const PKG_DIR = path.join(REPO_ROOT, 'src', 'engine', 'wasm', 'pkg');
-const STAGING_ROOT = path.join(REPO_ROOT, '.tmp', 'wasm-staging');
+const diskCache = process.env.DOJO_CACHE_ROOT;
+const STAGING_ROOT = path.join(diskCache || path.join(REPO_ROOT, '.tmp'), 'wasm-staging');
 const WASM_MAGIC = Buffer.from([0x00, 0x61, 0x73, 0x6d]);
 const RETRYABLE_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
@@ -232,7 +233,11 @@ function main() {
     const res = spawnSync('wasm-pack', wasmPackArgs, {
       cwd: REPO_ROOT,
       stdio: 'inherit',
-      env: withCargoPath(),
+      env: withCargoPath(diskCache ? {
+        ...process.env,
+        CARGO_TARGET_DIR: path.join(diskCache, 'wasm'),
+        CARGO_BUILD_BUILD_DIR: path.join(diskCache, 'wasm'),
+      } : process.env),
     });
 
     if (res.error) {
