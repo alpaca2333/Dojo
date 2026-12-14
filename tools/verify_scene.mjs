@@ -77,6 +77,12 @@ async function verifyBrowserScriptRoutes(vite) {
     }
 
     const prefabPath = 'prefabs/SlidingGate.dprefab.json';
+    for (const modulePath of [`${prefabPath}?import`, 'models/SKM_UEFN_Mannequin.glb?import&url']) {
+      const response = await fetch(`${url}assets/${modulePath}`);
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type') ?? '', /javascript/);
+      assert.match(await response.text(), /export default/);
+    }
     for (const route of [`assets/${prefabPath}`, `__dojo_assets/file?path=${encodeURIComponent(prefabPath)}`]) {
       const response = await fetch(`${url}${route}`);
       assert.equal(response.status, 200, `Prefab must still load under the base path: ${route}`);

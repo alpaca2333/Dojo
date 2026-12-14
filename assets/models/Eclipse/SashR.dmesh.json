@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "SashR",
+  "rootBone": "",
+  "pelvisBone": "",
+  "ik": {
+    "enabled": false
+  },
+  "sockets": [],
+  "materialSlots": {}
+}

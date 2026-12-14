@@ -249,6 +249,7 @@ export type RuntimeCommand =
   | { type: 'ExitPlayMode'; sessionId: string }
   | { type: 'PieScriptsReady'; runId: number }
   | { type: 'ApplyPieScriptTransforms'; runId: number; transforms: PieScriptTransform[] }
+  | { type: 'SetPieCameraPose'; runId:number; target:Vec3Tuple; yaw:number; pitch:number; distance:number }
   | { type: 'ApplyPieScriptEnabled'; runId: number; changes: PieScriptEnabledChange[] }
   | {
       type: 'PlayPiePlayerAction';

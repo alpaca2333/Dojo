@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Arm2",
+  "rootBone": "",
+  "pelvisBone": "",
+  "ik": {
+    "enabled": false
+  },
+  "sockets": [],
+  "materialSlots": {}
+}

@@ -1,0 +1,57 @@
+{
+  "version": 1, "name": "Eclipse_ascend", "description": "满能 · 星翼双弧向上舒展",
+  "duration": 1, "loop": false, "playbackSpeed": 1,
+  "params": { "accentColor": { "type": "color", "default": "#8eeaff" } },
+  "layers": [
+    {
+      "id": "blue_wing", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0, "duration": 0.77 },
+      "transform": {
+        "position": { "curve": [[0, [0, 0.04, 0]], [0.39, [-0.12, 0.89, -0.13]], [1, [-0.44, 1.5, -0.24]]] },
+        "rotationDeg": { "curve": [[0, [5, 12, 0]], [0.54, [5, -158, -24]], [1, [-14, -239, -48]]] },
+        "scale": { "curve": [[0, 0.31], [0.41, 0.87], [1, 0.48]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0.15], [0.29, 0.72], [0.53, 0.62], [1, 0]] },
+        "colorRamp": { "outer": "#321571", "mid": "#36cdff", "core": "#c8ffff", "hdrBoost": 1.86 },
+        "dissolveTex": "builtin://noise/swordSlashErosion59", "dissolveTiling": [1.75, 1.36], "dissolveScroll": [0.18, -0.21],
+        "dissolve": { "progress": { "curve": [[0, 0.06], [0.51, 0.18], [1, 0.91]] }, "sharpness": 0.9, "edgeWidth": 0.043, "edgeColor": "#ffefb8", "edgeHdr": 1.2 }
+      }
+    },
+    {
+      "id": "element_wing", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0.035, "duration": 0.77 },
+      "transform": {
+        "position": { "curve": [[0, [0, 0.04, 0]], [0.39, [0.12, 0.89, -0.13]], [1, [0.44, 1.5, -0.24]]] },
+        "rotationDeg": { "curve": [[0, [5, 192, 0]], [0.54, [5, 22, 24]], [1, [-14, -59, 48]]] },
+        "scale": { "curve": [[0, 0.31], [0.41, 0.87], [1, 0.48]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0.15], [0.29, 0.71], [0.53, 0.59], [1, 0]] },
+        "colorRamp": { "outer": "#48235c", "mid": "$param.accentColor", "core": "#ffe7aa", "hdrBoost": 1.85 }
+      }
+    },
+    {
+      "id": "star_dust", "kind": "particles", "space": "local", "maxParticles": 18,
+      "timing": { "delay": 0.12, "duration": 0.88 }, "transform": { "position": [0, 0.34, 0] },
+      "spawn": { "bursts": [{ "time": 0, "count": 18 }] },
+      "init": [
+        { "type": "shapeArc", "startAngleDeg": 0, "angleDeg": 360, "radius": 0.48, "thickness": 0.15 },
+        { "type": "velocityRadial", "speed": { "range": [0.46, 1.16] }, "upwardBias": 0.93 },
+        { "type": "lifetime", "value": { "range": [0.58, 0.87] } },
+        { "type": "size", "value": { "range": [0.038, 0.083] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, 1.78, 0] },
+        { "type": "sizeOverLife", "curve": [[0, 0.17], [0.24, 1], [0.6, 0.72], [1, 0]] },
+        { "type": "colorOverLife", "gradient": [[0, "#ffe8bf", 1], [0.61, "#aefff8", 1], [1, "#a2ccff", 0]] }
+      ],
+      "render": { "mode": "stretchedBillboard", "lengthScale": 1.62, "velocityScale": 0.032,
+        "material": { "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/sparkDiamond", "opacity": 0.94,
+          "colorRamp": { "outer": "#30336f", "mid": "$param.accentColor", "core": "#fff7d1", "hdrBoost": 2.45 } }
+      }
+    }
+  ]
+}

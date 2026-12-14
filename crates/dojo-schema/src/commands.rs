@@ -310,6 +310,14 @@ pub enum RuntimeCommand {
         selection: crate::overlay::MeshOverlayOverride,
     },
     #[serde(rename_all = "camelCase")]
+    SetPieCameraPose {
+        run_id: u32,
+        target: [f32; 3],
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+    },
+    #[serde(rename_all = "camelCase")]
     PlayPieCameraShake {
         run_id: u32,
         preset: CameraShakePreset,

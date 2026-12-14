@@ -1,0 +1,35 @@
+{
+  "version": 1, "name": "Eclipse_silk", "description": "闪避 · 交错双星带",
+  "duration": 1, "loop": false, "playbackSpeed": 1,
+  "params": { "accentColor": { "type": "color", "default": "#55e8ff" } },
+  "layers": [
+    {
+      "id": "polar_silk", "kind": "mesh", "mesh": "builtin://mesh/ringFlat",
+      "timing": { "delay": 0, "duration": 0.83 },
+      "transform": {
+        "position": { "curve": [[0, [-0.09, -0.08, 0.06]], [0.26, [0.04, 0.12, 0.38]], [0.53, [0.11, 0.015, 0.61]], [1, [-0.08, -0.09, 0.87]]] },
+        "rotationDeg": { "curve": [[0, [-18, 15, -33]], [0.45, [8, -4, 22]], [1, [19, -18, 68]]] },
+        "scale": { "curve": [[0, [0.014, 1, 0.04]], [0.4, [0.089, 1, 0.386]], [1, [0.002, 1, 0.14]]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0], [0.15, 0.98], [0.6, 0.74], [1, 0]] },
+        "colorRamp": { "outer": "#4e43d8", "mid": "$param.accentColor", "core": "#f1ffff", "hdrBoost": 3.1 }
+      }
+    },
+    {
+      "id": "camellia_silk", "kind": "mesh", "mesh": "builtin://mesh/ringFlat",
+      "timing": { "delay": 0.05, "duration": 0.87 },
+      "transform": {
+        "position": { "curve": [[0, [0.09, 0.09, 0.055]], [0.28, [-0.04, -0.08, 0.43]], [0.52, [-0.11, 0.04, 0.68]], [1, [0.07, 0.12, 0.92]]] },
+        "rotationDeg": { "curve": [[0, [18, -15, 33]], [0.45, [-8, 4, -22]], [1, [-19, 18, -68]]] },
+        "scale": { "curve": [[0, [0.012, 1, 0.05]], [0.4, [0.074, 1, 0.34]], [1, [0.002, 1, 0.09]]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0], [0.2, 0.92], [0.64, 0.71], [1, 0]] },
+        "colorRamp": { "outer": "#7f238a", "mid": "#ff689f", "core": "#ffedbd", "hdrBoost": 2.7 }
+      }
+    }
+  ]
+}

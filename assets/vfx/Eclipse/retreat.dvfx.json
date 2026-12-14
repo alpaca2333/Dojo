@@ -1,0 +1,43 @@
+{
+  "version": 1, "name": "Eclipse_retreat", "description": "斜退 · 足下双瓣分离光迹",
+  "duration": 1, "loop": false, "playbackSpeed": 1,
+  "params": { "accentColor": { "type": "color", "default": "#9cfbff" } },
+  "layers": [
+    {
+      "id": "left", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0, "duration": 0.86 },
+      "transform": {
+        "position": { "curve": [[0, [-0.04, 0, 0]], [0.41, [-0.22, 0.08, 0.31]], [1, [-0.42, 0.16, 0.64]]] },
+        "rotationDeg": { "curve": [[0, [0, -82, 0]], [0.53, [7, -22, 8]], [1, [9, 28, 12]]] },
+        "scale": { "curve": [[0, 0.19], [0.35, 0.57], [1, 0.85]] }
+      },
+      "material": { "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0.16], [0.23, 0.82], [0.67, 0.47], [1, 0]] },
+        "colorRamp": { "outer": "#25306e", "mid": "$param.accentColor", "core": "#fff0bb", "hdrBoost": 2 } }
+    },
+    {
+      "id": "right", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0.08, "duration": 0.92 },
+      "transform": {
+        "position": { "curve": [[0, [0.04, 0, 0]], [0.41, [0.22, 0.08, 0.31]], [1, [0.42, 0.16, 0.64]]] },
+        "rotationDeg": { "curve": [[0, [0, 82, 180]], [0.53, [7, 22, 172]], [1, [9, -28, 168]]] },
+        "scale": { "curve": [[0, 0.19], [0.35, 0.57], [1, 0.85]] }
+      },
+      "material": { "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0.16], [0.23, 0.76], [0.67, 0.4], [1, 0]] },
+        "colorRamp": { "outer": "#331768", "mid": "#5beaff", "core": "#caffff", "hdrBoost": 2.1 } }
+    },
+    {
+      "id": "heel", "kind": "mesh", "mesh": "builtin://mesh/ringFlat",
+      "timing": { "delay": 0, "duration": 0.78 },
+      "transform": {
+        "position": { "curve": [[0, [0, 0.025, 0]], [1, [0, 0.06, 0.24]]] },
+        "rotationDeg": { "curve": [[0, [0, -21, 0]], [1, [0, 22, 0]]] },
+        "scale": { "curve": [[0, 0.06], [0.26, 0.33], [1, 0.012]] }
+      },
+      "material": { "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/star4",
+        "opacity": { "curve": [[0, 0.08], [0.24, 0.93], [1, 0]] },
+        "colorRamp": { "outer": "#283854", "mid": "$param.accentColor", "core": "#fffbd8", "hdrBoost": 2.3 } }
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "version": 1, "name": "Eclipse_sigil", "description": "刻印预览 · 元素星核与环轨",
+  "duration": 1.8, "loop": true, "playbackSpeed": 1,
+  "params": { "accentColor": { "type": "color", "default": "#66efff" } },
+  "layers": [
+    {
+      "id": "rim", "kind": "mesh", "mesh": "builtin://mesh/ringFlat",
+      "timing": { "delay": 0, "duration": 1.8 },
+      "transform": {
+        "position": [0, 0, -0.022], "rotationDeg": [80, 0, 0],
+        "scale": { "curve": [[0, 0.18], [0.32, 0.216], [0.71, 0.189], [1, 0.18]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/ring",
+        "opacity": 0.55, "colorRamp": { "outer": "#452967", "mid": "$param.accentColor", "core": "$param.accentColor", "hdrBoost": 1.65 }
+      }
+    },
+    {
+      "id": "veil", "kind": "mesh", "mesh": "builtin://mesh/ringFlat",
+      "timing": { "delay": 0, "duration": 1.8 },
+      "transform": { "position": [0, 0, -0.034], "rotationDeg": [80, 0, 0], "scale": 0.24 },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/radialSoft",
+        "opacity": { "curve": [[0, 0.35], [0.33, 0.67], [0.68, 0.27], [1, 0.35]] },
+        "colorRamp": { "outer": "#201e48", "mid": "$param.accentColor", "core": "$param.accentColor", "hdrBoost": 1.57 }
+      }
+    },
+    {
+      "id": "orbit", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0, "duration": 1.8 },
+      "transform": {
+        "position": [0, 0, 0], "rotationDeg": { "curve": [[0, [72, 0, 0]], [1, [72, -360, 0]]] },
+        "scale": { "curve": [[0, 0.257], [0.44, 0.296], [1, 0.257]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/slashStreak",
+        "opacity": 0.53, "colorRamp": { "outer": "#26153b", "mid": "$param.accentColor", "core": "#fff2d4", "hdrBoost": 1.9 }
+      }
+    },
+    {
+      "id": "satellite", "kind": "mesh", "mesh": "builtin://mesh/ringFlat",
+      "timing": { "delay": 0, "duration": 1.8 },
+      "transform": {
+        "position": { "curve": [[0, [-0.22, 0, 0]], [0.125, [-0.16, 0.16, -0.03]], [0.25, [0, 0.22, -0.04]], [0.375, [0.16, 0.16, -0.03]], [0.5, [0.22, 0, 0]], [0.625, [0.16, -0.16, 0.03]], [0.75, [0, -0.22, 0.04]], [0.875, [-0.16, -0.16, 0.03]], [1, [-0.22, 0, 0]]] },
+        "rotationDeg": [80, 0, 0], "scale": { "curve": [[0, 0.039], [0.25, 0.064], [0.5, 0.033], [0.75, 0.06], [1, 0.039]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/star4",
+        "opacity": 0.96, "colorRamp": { "outer": "#3f2c66", "mid": "$param.accentColor", "core": "#fff6df", "hdrBoost": 2.5 }
+      }
+    }
+  ]
+}

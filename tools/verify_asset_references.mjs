@@ -6,9 +6,8 @@ import { build } from 'esbuild';
 
 const tmp = path.resolve('.tmp');
 await fs.mkdir(tmp, { recursive: true });
-// Optional local tmpfs for large fixture sets, always within the repository's temporary area.
-const parent = process.env.TMPDIR?.startsWith(tmp + path.sep) ? process.env.TMPDIR : tmp;
-const dir = await fs.mkdtemp(path.join(parent, 'reference-test-'));
+// Keep the generated ESM bundle under the project so external packages resolve.
+const dir = await fs.mkdtemp(path.join(tmp, 'reference-test-'));
 const root = path.join(dir, 'assets'),
   cache = path.join(dir, 'index.json');
 const write = async (p, d) => {

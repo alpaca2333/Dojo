@@ -152,7 +152,7 @@ function streamFileResponse(
   stream.pipe(res);
 }
 
-function scanAssetsDirectory(rootDir: string): AssetListResponse {
+export function scanAssetsDirectory(rootDir: string): AssetListResponse {
   if (!fs.existsSync(rootDir)) {
     fs.mkdirSync(rootDir, { recursive: true });
   }
@@ -757,11 +757,10 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
           ? `/${parsed.pathname.slice(base.length)}`
           : parsed.pathname;
 
-        // Serve /assets/* directly in dev mode, EXCEPT TypeScript modules (.ts)
-        // which must fall through to Vite's transform pipeline for ESM/HMR execution.
+        // Keep raw fetches separate from Vite's ESM imports, including JSON and ?url modules.
         if (pathname.startsWith('/assets/') && req.method === 'GET') {
           const rel = decodeURIComponent(pathname.slice('/assets/'.length));
-          if (rel.toLowerCase().endsWith('.ts')) {
+          if (rel.toLowerCase().endsWith('.ts') || parsed.searchParams.has('import')) {
             next();
             return;
           }

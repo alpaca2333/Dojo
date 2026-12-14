@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "name": "Eclipse_orbit",
+  "description": "回轮 · 牵引阶段的收束弧",
+  "duration": 1, "loop": false, "playbackSpeed": 1,
+  "params": { "accentColor": { "type": "color", "default": "#ffedaa" } },
+  "layers": [
+    {
+      "id": "sweep", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0, "duration": 1 },
+      "transform": {
+        "position": { "curve": [[0, [0, 0.03, 0]], [1, [0, 0.115, 0]]] },
+        "rotationDeg": { "curve": [[0, [7, 64, -5]], [0.46, [4, -88, 9]], [1, [-8, -198, -4]]] },
+        "scale": { "curve": [[0, 0.94], [0.34, 0.83], [0.8, 0.58], [1, 0.46]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true,
+        "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0.32], [0.15, 0.74], [0.56, 0.57], [1, 0]] },
+        "colorRamp": { "outer": "#292267", "mid": "#40cfeb", "core": "#8af7ff", "hdrBoost": 1.75 },
+        "dissolveTex": "builtin://noise/swordSlashErosion59", "dissolveTiling": [1.4, 1.2], "dissolveScroll": [0.16, -0.31],
+        "dissolve": { "progress": { "curve": [[0, 0.15], [0.52, 0.24], [1, 0.89]] }, "sharpness": 0.81, "edgeWidth": 0.046, "edgeColor": "#fff1bd", "edgeHdr": 1.07 }
+      }
+    },
+    {
+      "id": "gold_line", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0.09, "duration": 0.91 },
+      "transform": {
+        "position": [0, -0.055, 0],
+        "rotationDeg": { "curve": [[0, [-8, 232, 6]], [0.34, [-3, 106, -6]], [1, [7, -19, 4]]] },
+        "scale": { "curve": [[0, 0.88], [0.4, 0.73], [1, 0.39]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true,
+        "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0], [0.24, 0.59], [0.69, 0.29], [1, 0]] },
+        "colorRamp": { "outer": "#4f165e", "mid": "$param.accentColor", "core": "#ffbc85", "hdrBoost": 1.64 }
+      }
+    }
+  ]
+}

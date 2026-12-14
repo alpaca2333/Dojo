@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "name": "Eclipse_missile",
+  "duration": 1,
+  "loop": true,
+  "params": {
+    "accentColor": {
+      "type": "color",
+      "default": "#fff085"
+    }
+  },
+  "layers": [
+    {
+      "id": "heart",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/icosphere",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          0.22,
+          0.22,
+          0.3
+        ]
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "opacity": 1,
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "#fff6da",
+          "hdrBoost": 3
+        }
+      }
+    },
+    {
+      "id": "tail",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/icosphere",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0,
+          0,
+          -0.4
+        ],
+        "scale": [
+          0.12,
+          0.12,
+          0.83
+        ]
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "opacity": 0.66,
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "$param.accentColor",
+          "hdrBoost": 3
+        }
+      }
+    },
+    {
+      "id": "glow",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/icosphere",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0,
+          0,
+          -0.1
+        ],
+        "scale": [
+          0.33,
+          0.33,
+          0.49
+        ]
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "opacity": 0.28,
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "$param.accentColor",
+          "hdrBoost": 3
+        }
+      }
+    }
+  ]
+}

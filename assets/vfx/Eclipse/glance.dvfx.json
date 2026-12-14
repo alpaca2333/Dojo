@@ -1,0 +1,26 @@
+{
+  "version": 1, "name": "Eclipse_glance", "description": "对视 · 发夹旁的双星闪光",
+  "duration": 0.84, "loop": false, "playbackSpeed": 1,
+  "layers": [
+    {
+      "id": "spark", "kind": "mesh", "mesh": "builtin://mesh/ringFlat",
+      "timing": { "delay": 0.06, "duration": 0.55 },
+      "transform": {
+        "position": { "curve": [[0, [0, 0, 0]], [0.5, [0.05, 0.11, 0]], [1, [0.07, 0.15, 0]]] },
+        "rotationDeg": { "curve": [[0, [78, 0, -16]], [1, [78, 0, 46]]] },
+        "scale": { "curve": [[0, 0.005], [0.28, 0.116], [0.65, 0.058], [1, 0.002]] }
+      },
+      "material": { "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/star4", "opacity": { "curve": [[0, 0], [0.19, 1], [0.68, 0.73], [1, 0]] }, "colorRamp": { "outer": "#893f66", "mid": "#ffbe53", "core": "#fffacb", "hdrBoost": 3 } }
+    },
+    {
+      "id": "echo", "kind": "mesh", "mesh": "builtin://mesh/ringFlat",
+      "timing": { "delay": 0.19, "duration": 0.6 },
+      "transform": {
+        "position": { "curve": [[0, [0.06, -0.01, 0]], [0.47, [0.149, 0.038, 0]], [1, [0.187, 0.072, 0]]] },
+        "rotationDeg": { "curve": [[0, [80, 0, 22]], [1, [80, 0, -25]]] },
+        "scale": { "curve": [[0, 0.002], [0.36, 0.073], [0.64, 0.045], [1, 0.001]] }
+      },
+      "material": { "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/star4", "opacity": { "curve": [[0, 0.05], [0.33, 1], [1, 0]] }, "colorRamp": { "outer": "#414f81", "mid": "#67e9ff", "core": "#eeffff", "hdrBoost": 2.7 } }
+    }
+  ]
+}

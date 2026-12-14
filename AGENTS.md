@@ -10,8 +10,16 @@
 
 ## 临时文件规范
 
-- 本项目的临时文件（调试脚本、测试日志、截图、浏览器测试数据和临时构建产物等）统一写入仓库根目录的 `.tmp/`，不要写入系统 `/tmp`。
-- 按需创建 `.tmp/` 或任务专用子目录。调用默认使用系统临时目录的工具时，将 `TMPDIR`（或工具对应的临时目录参数）指向 `.tmp/` 下的绝对路径。临时文件不提交到 Git。
+- 构建、测试、临时命令和浏览器数据一律落盘。禁止使用 `/dev/shm`、tmpfs、RAM disk 或指向它们的链接、挂载、旧脚本及环境覆盖。不要复用旧内存盘目录，也不要擅自清理。
+- 本机项目缓存为 `/data/super-agent-dev/dojo-cache/dojo-dev`。命令未继承环境时先执行 `DOJO_CACHE_ROOT=/data/super-agent-dev/dojo-cache/dojo-dev; . /data/super-agent-dev/dojo-cache/env.sh || exit 1`。使用 `$TMPDIR`、`npm run build:wasm`、Cargo 默认成品位置及 `$CHROME_BIN`（独立磁盘 profile，带 `--disable-dev-shm-usage`）。不要重设 Cargo 缓存到内存盘。
+- 依赖项目相对路径、模块解析或原子发布的临时文件可以留在仓库磁盘 `.tmp/` 或目标目录。其他机器使用独立磁盘目录；不确定先用 `findmnt -T` 核实，不回退内存盘。临时文件不提交。见 `docs/project/tech/disk-cache.md`。
+
+## Blender 无头建模与 MCP
+
+- 在仓库根目录执行。首次使用或 `.dojo/blender/` 缺失时，运行 `bash tools/blender/setup.sh`（Linux x86_64，安装 Blender 4.5.17 LTS 和独立 Python 环境，最后自动自检）。已有环境直接用 `bash tools/blender/run.sh verify` 检查 MCP、建模、存盘重开及 Cycles CPU 渲染。成功标志为 `BLENDER_SMOKE_OK`。
+- 日常建模优先无头运行：将可信 `bpy` 脚本写到 `.tmp/blender/<任务>/model.py`，执行 `bash tools/blender/run.sh run .tmp/blender/<任务>/model.py`。工作目录是仓库根目录，用 `Path(__file__).resolve().parent` 定位任务输出。每次都是新进程，继续修改前显式打开上次的 `.blend`，结束前保存并渲染 PNG，读取图片检查结果。可参考 `tools/blender/smoke.py`。
+- MCP 客户端以仓库根目录为工作目录，启动 `bash tools/blender/run.sh serve`（stdio），调用 `run_blender`，参数示例 `{"script":".tmp/blender/<任务>/model.py"}`。未注册 MCP 时直接用上面的 `run`，不需要启动编辑器或常驻服务。脚本具有当前用户权限，只运行审阅过的代码。
+- 临时模型、预览和日志留在 `.tmp/blender/`，仅将确认交付的资产放入项目对应目录。安装依赖、客户端配置与限制见 `docs/project/tech/blender-headless.md`。
 
 ## 文档规范
 

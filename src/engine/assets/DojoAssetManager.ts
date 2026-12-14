@@ -83,6 +83,14 @@ function assetApiUrl(pathAndQuery: string): string {
   return `${normBase}${pathAndQuery.replace(/^\/+/, '')}`;
 }
 
+// Game builds read the packaged catalog and files, never the editor API.
+const published = import.meta.env.MODE === 'game';
+function assetReadUrl(path: string): string {
+  return published
+    ? assetApiUrl(`assets/${path.split('/').map(encodeURIComponent).join('/')}`)
+    : assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(path)}`);
+}
+
 export type AssetKind =
   | 'scene'
   | 'prefab'
@@ -421,7 +429,7 @@ export class DojoAssetManager {
   }
 
   private ensureEventSource(): void {
-    if (this.eventSource || typeof EventSource === 'undefined') return;
+    if (published || this.eventSource || typeof EventSource === 'undefined') return;
 
     this.renameProtocol = 0;
     const es = new EventSource(assetApiUrl(`__dojo_assets/events?clientId=${encodeURIComponent(this.clientId)}${this.renameParticipant ? '&drafts=1' : ''}`));
@@ -518,7 +526,7 @@ export class DojoAssetManager {
       return this.listAssetsInFlight;
     }
     const req = (async () => {
-      const res = await fetch(assetApiUrl('__dojo_assets/list'), { cache: 'no-store' });
+      const res = await fetch(assetApiUrl(published ? 'assets/catalog.json' : '__dojo_assets/list'), { cache: 'no-store' });
       if (!res.ok) {
         throw new Error(`Failed to list assets (${res.status})`);
       }
@@ -540,7 +548,7 @@ export class DojoAssetManager {
     signal?: AbortSignal,
     cache: 'no-cache' | 'reload' = 'no-cache',
   ): Promise<ArrayBuffer> {
-    const url = assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(relPath)}`);
+    const url = assetReadUrl(relPath);
     let lastError: unknown = null;
 
     for (let attempt = 0; attempt <= FETCH_MAX_RETRIES; attempt++) {
@@ -638,7 +646,7 @@ export class DojoAssetManager {
     relPath: string,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    const url = assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(relPath)}`);
+    const url = assetReadUrl(relPath);
     let lastError: unknown = null;
 
     for (let attempt = 0; attempt <= FETCH_MAX_RETRIES; attempt++) {
@@ -992,7 +1000,7 @@ export class DojoAssetManager {
 
   public getAssetFileUrl(relPath: string): string {
     const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-    return assetApiUrl(`__dojo_assets/file?path=${encodeURIComponent(clean)}`);
+    return assetReadUrl(clean);
   }
 
   public async loadVfxDoc(

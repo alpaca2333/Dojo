@@ -1,0 +1,2511 @@
+{
+  "version": 1,
+  "kind": "scene",
+  "name": "Eclipse",
+  "worldSettings": {
+    "gravity": [
+      0,
+      -16,
+      0
+    ],
+    "skyPreset": "night",
+    "backgroundColor": "#211b47",
+    "fogEnabled": true,
+    "fogColor": "#403779",
+    "fogNear": 38,
+    "fogFar": 84,
+    "environmentIntensity": 0.65,
+    "defaultCameraEntity": "",
+    "lfpStyle": {
+      "enabled": true,
+      "customData0": 0.5,
+      "roughnessOverride": 0.69,
+      "shadowFeather": 0.025,
+      "specular": 0.965,
+      "subsurfaceTintHex": "#2f81f7",
+      "subsurfaceTintStrength": 0.05
+    }
+  },
+  "entities": [
+    {
+      "id": "sun_light",
+      "name": "Sun Key Light",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          12,
+          20,
+          -10
+        ],
+        "rotation": [
+          -109.34,
+          46.18,
+          80.34
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "light",
+          "enabled": true,
+          "props": {
+            "lightType": "directional",
+            "color": "#c4ccff",
+            "intensity": 2.2,
+            "castShadow": true,
+            "shadowRange": 45,
+            "groundColor": "#455b82",
+            "distance": 30
+          }
+        }
+      ]
+    },
+    {
+      "id": "sky_fill_light",
+      "name": "Hemisphere Fill Light",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          0,
+          12,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "light",
+          "enabled": true,
+          "props": {
+            "lightType": "hemisphere",
+            "color": "#c7d0ff",
+            "groundColor": "#5f6876",
+            "intensity": 0.78,
+            "castShadow": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "moon_court",
+      "name": "月殿 · 星轨池",
+      "parentId": null,
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/MoonCourt.glb",
+            "castShadow": false,
+            "receiveShadow": true
+          }
+        },
+        {
+          "type": "rigidBody",
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "props": {
+            "shape": "cylinder",
+            "height": 0.24,
+            "radius": 14,
+            "offset": [
+              0,
+              -0.12,
+              0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "moonbound",
+      "name": "月卫 · 试炼控制器",
+      "parentId": null,
+      "enabled": true,
+      "tags": [
+        "hero"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "springArmCamera",
+          "props": {
+            "isMainCamera": true,
+            "distance": 27,
+            "pitchDeg": 53,
+            "fov": 35,
+            "minDistance": 5,
+            "maxDistance": 55
+          }
+        },
+        {
+          "type": "script",
+          "script": "scripts/Eclipse.ts",
+          "props": {}
+        },
+        {
+          "type": "script", "script": "scripts/EclipseRig.ts", "props": {}
+        },
+        {
+          "type": "script", "script": "scripts/EclipseEffects.ts", "props": {}
+        }
+      ]
+    },
+    {
+      "id": "rig",
+      "name": "月卫 · 动作根",
+      "parentId": "moonbound",
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": []
+    },
+    {
+      "id": "torso",
+      "name": "月卫 · 西装与格裙",
+      "parentId": "rig",
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Hero.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "stride_root", "name": "月卫 · 步向", "parentId": "rig", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": []
+    },
+    {
+      "id": "leg_l",
+      "name": "左腿",
+      "parentId": "stride_root",
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          -0.105,
+          0.9,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Leg.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "leg_r",
+      "name": "右腿",
+      "parentId": "stride_root",
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0.105,
+          0.9,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Leg.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "bowknot", "name": "月卫 · 缎面领结", "parentId": "torso", "enabled": true, "tags": [],
+      "transform": { "position": [0, 1.349, 0.17], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Bowknot.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "renewal", "name": "月卫 · 回春领针", "parentId": "bowknot", "enabled": false, "tags": [],
+      "transform": { "position": [0, 0, 0.062], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Renewal.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "clasp", "name": "月卫 · 领针", "parentId": "bowknot", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0, 0.062], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Clasp.glb", "castShadow": false, "receiveShadow": true } }]
+    },
+    {
+      "id": "pulse", "name": "月卫 · 赤色领针", "parentId": "bowknot", "enabled": false, "tags": [],
+      "transform": { "position": [0, 0, 0.062], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Pulse.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "skirt", "name": "月卫 · 百褶裙", "parentId": "stride_root", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0.9, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": []
+    },
+    {
+      "id": "pleat_f", "name": "百褶裙 · 前片", "parentId": "skirt", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Skirt.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "pleat_r", "name": "百褶裙 · 右片", "parentId": "skirt", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/PleatR.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "pleat_b", "name": "百褶裙 · 后片", "parentId": "skirt", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/PleatB.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "pleat_l", "name": "百褶裙 · 左片", "parentId": "skirt", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/PleatL.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "sash_l", "name": "月卫 · 左腰带尾", "parentId": "stride_root", "enabled": true, "tags": [],
+      "transform": { "position": [-0.089, 0.913, -0.167], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/SashL.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "sash_r", "name": "月卫 · 右腰带尾", "parentId": "stride_root", "enabled": true, "tags": [],
+      "transform": { "position": [0.089, 0.913, -0.167], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/SashR.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "head", "name": "月卫 · 高马尾", "parentId": "torso", "enabled": true, "tags": [],
+      "transform": { "position": [0, 1.498, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Head.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "mouth", "name": "月卫 · 口型", "parentId": "head", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0.059, 0.194], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Mouth.glb", "castShadow": false, "receiveShadow": true } }]
+    },
+    {
+      "id": "forearm", "name": "月卫 · 左肘", "parentId": "sleeve", "enabled": true, "tags": [],
+      "transform": { "position": [-0.069, -0.28, -0.012], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Forearm.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "shoulder", "name": "月卫 · 右肩", "parentId": "torso", "enabled": true, "tags": [],
+      "transform": { "position": [0.238, 1.363, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Shoulder.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "hand", "name": "月卫 · 左腕", "parentId": "forearm", "enabled": true, "tags": [],
+      "transform": { "position": [-0.024, -0.198, 0.173], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Hand.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "iris_l", "name": "月卫 · 左虹膜", "parentId": "eyes", "enabled": true, "tags": [],
+      "transform": { "position": [-0.082, 0, 0.2], "rotation": [0, 0, 0], "scale": [1, 0.92, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/IrisL.glb", "castShadow": false, "receiveShadow": true } }]
+    },
+    {
+      "id": "iris_r", "name": "月卫 · 右虹膜", "parentId": "eyes", "enabled": true, "tags": [],
+      "transform": { "position": [0.082, 0, 0.2], "rotation": [0, 0, 0], "scale": [1, 0.92, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/IrisR.glb", "castShadow": false, "receiveShadow": true } }]
+    },
+    {
+      "id": "eyes", "name": "月卫 · 眼睑与眼白", "parentId": "head", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0.148, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Eyes.glb", "castShadow": false, "receiveShadow": true } }]
+    },
+    {
+      "id": "ponytail", "name": "月卫 · 马尾发束", "parentId": "head", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0.38, -0.195], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Ponytail.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "wisp_l", "name": "月卫 · 左侧发束", "parentId": "ponytail", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/WispL.glb", "castShadow": false, "receiveShadow": true } }]
+    },
+    {
+      "id": "wisp_r", "name": "月卫 · 右侧发束", "parentId": "ponytail", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/WispR.glb", "castShadow": false, "receiveShadow": true } }]
+    },
+    {
+      "id": "glint_l", "name": "星芒 · 左发梢", "parentId": "wisp_l", "enabled": false, "tags": [],
+      "transform": { "position": [0, -0.18, -0.31], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/WispGlint.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "glint_r", "name": "星芒 · 右发梢", "parentId": "wisp_r", "enabled": false, "tags": [],
+      "transform": { "position": [0.26, -0.18, -0.31], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/WispGlint.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "ribbons", "name": "月卫 · 缎带", "parentId": "head", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0.405, -0.215], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Ribbons.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "sleeve", "name": "月卫 · 左臂", "parentId": "torso", "enabled": true, "tags": [],
+      "transform": { "position": [-0.238, 1.363, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Sleeve.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "shin_l", "name": "左膝", "parentId": "leg_l", "enabled": true, "tags": [],
+      "transform": { "position": [0, -0.4, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Shin.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "shin_r", "name": "右膝", "parentId": "leg_r", "enabled": true, "tags": [],
+      "transform": { "position": [0, -0.4, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Shin.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "lining", "name": "月卫 · 波纹衬边", "parentId": "stride_root", "enabled": true, "tags": [],
+      "transform": { "position": [0, 0.9, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Lining.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "shoe_l", "name": "左踝", "parentId": "shin_l", "enabled": true, "tags": [],
+      "transform": { "position": [0, -0.39, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Loafer.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "shoe_r", "name": "右踝", "parentId": "shin_r", "enabled": true, "tags": [],
+      "transform": { "position": [0, -0.39, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Loafer.glb", "castShadow": true, "receiveShadow": true } }]
+    },
+    {
+      "id": "arm0",
+      "name": "弦月刃",
+      "parentId": "shoulder",
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [0.069, -0.28, -0.012],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Arm0.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "arm1",
+      "name": "逐星弓",
+      "parentId": "shoulder",
+      "enabled": false,
+      "tags": [],
+      "transform": {
+        "position": [0.069, -0.28, -0.012],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Arm1.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "arm2",
+      "name": "溯夜杖",
+      "parentId": "shoulder",
+      "enabled": false,
+      "tags": [],
+      "transform": {
+        "position": [0.069, -0.28, -0.012],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Arm2.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "charge_l", "name": "月卫 · 左月翼", "parentId": "moonbound", "enabled": false, "tags": [],
+      "transform": { "position": [-0.178, 1.369, -0.372], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/LunarWingL.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "charge_r", "name": "月卫 · 右月翼", "parentId": "moonbound", "enabled": false, "tags": [],
+      "transform": { "position": [0.178, 1.369, -0.372], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/LunarWingR.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "rune_frost", "name": "月印 · 六角霜花", "parentId": "moonbound", "enabled": false, "tags": [],
+      "transform": { "position": [-0.5, 1.541, 0.454], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/RuneFrost.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "rune_ember", "name": "月印 · 焰心", "parentId": "moonbound", "enabled": false, "tags": [],
+      "transform": { "position": [-0.5, 1.541, 0.454], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/RuneEmber.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "rune_volt", "name": "月印 · 闪电", "parentId": "moonbound", "enabled": false, "tags": [],
+      "transform": { "position": [-0.5, 1.541, 0.454], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/RuneVolt.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "rune_bloom", "name": "月印 · 三叶芽", "parentId": "moonbound", "enabled": false, "tags": [],
+      "transform": { "position": [-0.5, 1.541, 0.454], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/RuneBloom.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "astrolabe", "name": "月卫 · 掌心星盘", "parentId": "moonbound", "enabled": false, "tags": [],
+      "transform": { "position": [-0.5, 1.541, 0.424], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Astrolabe.glb", "castShadow": false, "receiveShadow": true } }]
+    },
+    {
+      "id": "seal",
+      "name": "月印",
+      "parentId": "moonbound",
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          1.68,
+          -0.6
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          0.72,
+          0.72,
+          0.72
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Moonseal.glb",
+            "castShadow": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "step_l", "name": "星迹 · 左脚", "parentId": null, "enabled": false, "tags": [],
+      "transform": { "position": [0, 0.025, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/StepStar.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "step_r", "name": "星迹 · 右脚", "parentId": null, "enabled": false, "tags": [],
+      "transform": { "position": [0, 0.025, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/StepStar.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "wake_start", "name": "闪避 · 起步残像", "parentId": null, "enabled": false, "tags": [],
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/Afterimage.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "wake_mid", "name": "闪避 · 团身残像", "parentId": null, "enabled": false, "tags": [],
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [{ "type": "modelMesh", "props": { "asset": "models/Eclipse/RollEcho.glb", "castShadow": false, "receiveShadow": false } }]
+    },
+    {
+      "id": "pool",
+      "name": "敌群 · 实例池",
+      "parentId": null,
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": []
+    },
+    {
+      "id": "foe_0_0",
+      "name": "夜爪 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-0"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe0.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_0_1",
+      "name": "夜爪 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-0"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe0.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_0_2",
+      "name": "夜爪 3",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-0"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe0.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_0_3",
+      "name": "夜爪 4",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-0"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe0.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_0_4",
+      "name": "夜爪 5",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-0"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe0.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_0_5",
+      "name": "夜爪 6",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-0"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe0.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_1_0",
+      "name": "驰犬 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-1"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe1.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_1_1",
+      "name": "驰犬 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-1"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe1.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_1_2",
+      "name": "驰犬 3",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-1"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe1.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_2_0",
+      "name": "弦侍 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-2"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe2.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_2_1",
+      "name": "弦侍 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-2"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe2.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_2_2",
+      "name": "弦侍 3",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-2"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe2.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_3_0",
+      "name": "镜盾 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-3"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe3.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_3_1",
+      "name": "镜盾 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-3"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe3.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_3_2",
+      "name": "镜盾 3",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-3"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe3.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_4_0",
+      "name": "烬虫 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-4"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe4.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_4_1",
+      "name": "烬虫 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-4"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe4.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_4_2",
+      "name": "烬虫 3",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-4"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe4.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_4_3",
+      "name": "烬虫 4",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-4"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe4.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_4_4",
+      "name": "烬虫 5",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-4"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe4.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_4_5",
+      "name": "烬虫 6",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-4"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe4.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_5_0",
+      "name": "咏咒者 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-5"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe5.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_5_1",
+      "name": "咏咒者 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-5"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe5.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_5_2",
+      "name": "咏咒者 3",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-5"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe5.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_0",
+      "name": "幽翼 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_1",
+      "name": "幽翼 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_2",
+      "name": "幽翼 3",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_3",
+      "name": "幽翼 4",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_4",
+      "name": "幽翼 5",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_5",
+      "name": "幽翼 6",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_6",
+      "name": "幽翼 7",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_7",
+      "name": "幽翼 8",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_8",
+      "name": "幽翼 9",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_9",
+      "name": "幽翼 10",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_10",
+      "name": "幽翼 11",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_6_11",
+      "name": "幽翼 12",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-6"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe6.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_7_0",
+      "name": "丧钟 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-7"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe7.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_7_1",
+      "name": "丧钟 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-7"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe7.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_7_2",
+      "name": "丧钟 3",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-7"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe7.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_8_0",
+      "name": "祈灯 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-8"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe8.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_8_1",
+      "name": "祈灯 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-8"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe8.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_9_0",
+      "name": "母蛛 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-9"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe9.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_9_1",
+      "name": "母蛛 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-9"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe9.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_9_2",
+      "name": "母蛛 3",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-9"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe9.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_10_0",
+      "name": "双刃执刑者 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-10"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe10.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_10_1",
+      "name": "双刃执刑者 2",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-10"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe10.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_11_0",
+      "name": "天火机枢 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-11"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe11.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_12_0",
+      "name": "招魂司 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-12"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe12.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "foe_13_0",
+      "name": "蚀月女皇 1",
+      "parentId": "pool",
+      "enabled": false,
+      "tags": [
+        "eclipse-foe",
+        "kind-13"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "props": {
+            "asset": "models/Eclipse/Foe13.glb",
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        }
+      ]
+    }
+  ]
+}

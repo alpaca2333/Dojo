@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Foe3",
+  "rootBone": "",
+  "pelvisBone": "",
+  "ik": {
+    "enabled": false
+  },
+  "sockets": [],
+  "materialSlots": {}
+}

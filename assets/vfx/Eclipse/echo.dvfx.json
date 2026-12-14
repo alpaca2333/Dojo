@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "name": "Eclipse_echo",
+  "description": "第三击 · 青金残月与落星",
+  "duration": 1,
+  "loop": false,
+  "playbackSpeed": 1,
+  "params": { "accentColor": { "type": "color", "default": "#ffedaa" } },
+  "layers": [
+    {
+      "id": "outer_crescent", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0.075, "duration": 0.85 },
+      "transform": {
+        "position": { "curve": [[0, [0, -0.11, 0]], [0.43, [0, 0.075, 0.03]], [1, [0, 0.16, 0.04]]] },
+        "rotationDeg": { "curve": [[0, [11, 63, -7]], [0.24, [5, -44, -10]], [0.53, [-9, -214, 9]], [1, [-16, -302, 15]]] },
+        "scale": { "curve": [[0, 0.57], [0.32, 0.88], [0.67, 0.94], [1, 0.98]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true,
+        "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0], [0.18, 0.76], [0.6, 0.6], [1, 0]] },
+        "colorRamp": { "outer": "#203884", "mid": "#25e4ff", "core": "#a6fffb", "hdrBoost": 2.45 },
+        "dissolveTex": "builtin://noise/swordSlashErosion59", "dissolveTiling": [1.4, 1.6], "dissolveScroll": [0.45, -0.17],
+        "dissolve": { "progress": { "curve": [[0, 0], [0.44, 0.04], [1, 0.97]] }, "sharpness": 0.91, "edgeWidth": 0.055, "edgeColor": "#ffe6a0", "edgeHdr": 1.35 }
+      }
+    },
+    {
+      "id": "return_arc", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0.22, "duration": 0.78 },
+      "transform": {
+        "position": { "curve": [[0, [0, 0.16, 0]], [1, [0, -0.15, 0.07]]] },
+        "rotationDeg": { "curve": [[0, [-15, 196, 15]], [0.37, [8, 8, -6]], [1, [4, -127, -12]]] },
+        "scale": { "curve": [[0, 0.78], [0.4, 0.84], [1, 0.45]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true,
+        "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0], [0.25, 0.56], [0.62, 0.46], [1, 0]] },
+        "colorRamp": { "outer": "#51206c", "mid": "$param.accentColor", "core": "#ffc6d5", "hdrBoost": 1.8 }
+      }
+    },
+    {
+      "id": "starfall", "kind": "particles", "space": "local", "maxParticles": 14,
+      "timing": { "delay": 0.27, "duration": 0.73 }, "transform": { "position": [0, 0.055, 0] },
+      "spawn": { "bursts": [{ "time": 0, "count": 14 }] },
+      "init": [
+        { "type": "shapeArc", "startAngleDeg": 0, "angleDeg": 360, "radius": 0.82, "thickness": 0.12 },
+        { "type": "velocityRadial", "speed": { "range": [0.12, 0.33] }, "upwardBias": 0.57 },
+        { "type": "lifetime", "value": { "range": [0.34, 0.7] } },
+        { "type": "size", "value": { "range": [0.022, 0.055] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, -1.15, 0] },
+        { "type": "sizeOverLife", "curve": [[0, 0.12], [0.29, 1], [1, 0.02]] },
+        { "type": "colorOverLife", "gradient": [[0, "#fffcde", 1], [0.6, "#93ffff", 1], [1, "#4c89ff", 0]] }
+      ],
+      "render": { "mode": "stretchedBillboard", "lengthScale": 1.35, "velocityScale": 0.028,
+        "material": { "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/sparkDiamond", "opacity": 0.95,
+          "colorRamp": { "outer": "#173a6e", "mid": "#60dbff", "core": "#ffffed", "hdrBoost": 2.4 } }
+      }
+    }
+  ]
+}

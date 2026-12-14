@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "name": "Eclipse_aurora",
+  "description": "月徽 · 秘技与大招起手的双轨星冠",
+  "duration": 1, "loop": false, "playbackSpeed": 1,
+  "params": { "accentColor": { "type": "color", "default": "#86d9ed" } },
+  "layers": [
+    {
+      "id": "rising_thread", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0, "duration": 0.79 },
+      "transform": {
+        "position": { "curve": [[0, [0, 0.02, 0]], [0.43, [0, 0.8, 0]], [1, [0, 1.21, 0]]] },
+        "rotationDeg": { "curve": [[0, [14, -38, 8]], [0.42, [24, -168, -26]], [1, [-22, -318, 14]]] },
+        "scale": { "curve": [[0, 0.32], [0.35, 0.79], [0.62, 0.57], [1, 0.19]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true,
+        "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0.21], [0.2, 0.8], [0.61, 0.61], [1, 0]] },
+        "colorRamp": { "outer": "#382063", "mid": "$param.accentColor", "core": "#79eaff", "hdrBoost": 2.34 },
+        "dissolveTex": "builtin://noise/swordSlashErosion59", "dissolveTiling": [2, 1.1], "dissolveScroll": [0.27, -0.44],
+        "dissolve": { "progress": { "curve": [[0, 0.29], [0.42, 0.09], [1, 0.98]] }, "sharpness": 0.88, "edgeWidth": 0.042, "edgeColor": "#ffedc1", "edgeHdr": 1.32 }
+      }
+    },
+    {
+      "id": "counter_thread", "kind": "mesh", "mesh": "builtin://mesh/slashArc",
+      "timing": { "delay": 0.07, "duration": 0.74 },
+      "transform": {
+        "position": { "curve": [[0, [0, 0.1, 0]], [0.38, [0, 0.72, 0]], [1, [0, 1.18, 0]]] },
+        "rotationDeg": { "curve": [[0, [-24, 146, -9]], [0.41, [-16, 14, 14]], [1, [19, -137, -24]]] },
+        "scale": { "curve": [[0, 0.42], [0.31, 0.84], [0.67, 0.46], [1, 0.14]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true,
+        "mainTex": "builtin://mask/slashStreak",
+        "opacity": { "curve": [[0, 0], [0.27, 0.73], [0.66, 0.41], [1, 0]] },
+        "colorRamp": { "outer": "#51305d", "mid": "#ffba6c", "core": "#fff1bf", "hdrBoost": 2.18 }
+      }
+    },
+    {
+      "id": "crown_glint", "kind": "mesh", "mesh": "builtin://mesh/ringFlat",
+      "timing": { "delay": 0.36, "duration": 0.44 },
+      "transform": {
+        "position": [0, 1.14, 0], "rotationDeg": { "curve": [[0, [18, -23, 0]], [1, [18, 42, 0]]] },
+        "scale": { "curve": [[0, [0.05, 1, 0.11]], [0.32, [0.45, 1, 0.33]], [1, [0.08, 1, 0.02]]] }
+      },
+      "material": {
+        "preset": "anime_uber", "blend": "additive", "doubleSided": true,
+        "mainTex": "builtin://mask/star4", "opacity": { "curve": [[0, 0], [0.33, 0.91], [1, 0]] },
+        "colorRamp": { "outer": "#414f90", "mid": "$param.accentColor", "core": "#fff7df", "hdrBoost": 2.27 }
+      }
+    },
+    {
+      "id": "filigree", "kind": "particles", "space": "local", "maxParticles": 16,
+      "timing": { "delay": 0.04, "duration": 0.96 }, "transform": { "position": [0, 0.15, 0] },
+      "spawn": { "bursts": [{ "time": 0, "count": 16 }] },
+      "init": [
+        { "type": "shapeArc", "startAngleDeg": 0, "angleDeg": 360, "radius": 0.75, "thickness": 0.08 },
+        { "type": "velocityRadial", "speed": { "range": [0.5, 1.13] }, "upwardBias": 0.95 },
+        { "type": "lifetime", "value": { "range": [0.51, 0.92] } },
+        { "type": "size", "value": { "range": [0.037, 0.082] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, 1.22, 0] },
+        { "type": "sizeOverLife", "curve": [[0, 0.15], [0.35, 1], [0.77, 0.62], [1, 0]] },
+        { "type": "colorOverLife", "gradient": [[0, "#ffde85", 1], [0.53, "#bdffff", 1], [1, "#7f8cff", 0]] }
+      ],
+      "render": { "mode": "stretchedBillboard", "lengthScale": 1.66, "velocityScale": 0.035,
+        "material": { "preset": "anime_uber", "blend": "additive", "doubleSided": true, "mainTex": "builtin://mask/sparkDiamond", "opacity": 0.89,
+          "colorRamp": { "outer": "#271a58", "mid": "#8be9ff", "core": "#fffed0", "hdrBoost": 2.3 } }
+      }
+    }
+  ]
+}

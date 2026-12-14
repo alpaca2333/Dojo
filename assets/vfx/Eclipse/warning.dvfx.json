@@ -1,0 +1,250 @@
+{
+  "version": 1,
+  "name": "Eclipse_warning",
+  "description": "警戒 · 外界固定，内圈合拢",
+  "duration": 1,
+  "loop": false,
+  "playbackSpeed": 1,
+  "params": {
+    "accentColor": {
+      "type": "color",
+      "default": "#ff355e"
+    }
+  },
+  "layers": [
+    {
+      "id": "danger",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotationDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1.13
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "premultiplied",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/radialHard",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              0.15
+            ],
+            [
+              0.68,
+              0.23
+            ],
+            [
+              1,
+              0.38
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "$param.accentColor",
+          "hdrBoost": 1
+        }
+      }
+    },
+    {
+      "id": "perimeter",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0,
+          0.002,
+          0
+        ],
+        "rotationDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1.11
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/ring",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              0.51
+            ],
+            [
+              0.25,
+              0.85
+            ],
+            [
+              0.46,
+              0.56
+            ],
+            [
+              0.7,
+              0.87
+            ],
+            [
+              0.82,
+              0.63
+            ],
+            [
+              0.96,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "$param.accentColor",
+          "hdrBoost": 1.42
+        },
+        "centerErode": {
+          "scale": 0.845
+        }
+      }
+    },
+    {
+      "id": "countdown",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0,
+          0.004,
+          0
+        ],
+        "rotationDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": {
+          "curve": [
+            [
+              0,
+              0.07
+            ],
+            [
+              1,
+              1.11
+            ]
+          ]
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/ring",
+        "opacity": 0.73,
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "$param.accentColor",
+          "hdrBoost": 1.42
+        },
+        "centerErode": {
+          "scale": 0.795
+        }
+      }
+    },
+    {
+      "id": "reticle",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0,
+          0.006,
+          0
+        ],
+        "rotationDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.118
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/sparkDiamond",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              0.51
+            ],
+            [
+              0.25,
+              0.85
+            ],
+            [
+              0.46,
+              0.56
+            ],
+            [
+              0.7,
+              0.87
+            ],
+            [
+              0.82,
+              0.63
+            ],
+            [
+              0.96,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "$param.accentColor",
+          "hdrBoost": 1
+        }
+      }
+    }
+  ]
+}

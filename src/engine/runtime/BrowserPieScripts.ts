@@ -1,3 +1,4 @@
+import { attachPieView } from './PiePresentation';
 import { decodeDanim } from '../anim/DanimFormat';
 import { dojoAssetManager } from '../assets/DojoAssetManager';
 import { dojoConsole } from '../ConsoleStore';
@@ -522,7 +523,9 @@ export class BrowserPieScripts {
     });
   }
 
-  public async start(): Promise<void> {
+  private readonly detachViews: Array<() => void> = [];
+
+  public async start(viewKernel?: WasmRuntimeKernel): Promise<void> {
     const paths = new Set<string>();
     for (const entity of this.entities) {
       for (const comp of entity.components) {
@@ -537,6 +540,12 @@ export class BrowserPieScripts {
     if (this.disposed || this.started) return;
     for (const entity of this.entities) {
       this.runner.mountEntityScripts(entity, (path) => scriptRegistry.getCached(path), false);
+    }
+    if (viewKernel) {
+      for (const instance of this.runner.getAllInstances()) {
+        const detach = attachPieView(instance.scriptPath, instance.context.entity, viewKernel, this.runId);
+        if (detach) this.detachViews.push(detach);
+      }
     }
     this.started = true;
     this.runner.startAll();
@@ -687,6 +696,7 @@ export class BrowserPieScripts {
 
   public dispose(): void {
     this.disposed = true;
+    for (const detach of this.detachViews.splice(0)) detach();
     this.runner.dispose();
     this.signals.clear();
     for (const entity of this.entities) entity.signals.clear();
@@ -799,7 +809,7 @@ export class PieScriptCoordinator {
       },
     );
     run.host = host;
-    void host.start().catch((error) => {
+    void host.start(this.kernel).catch((error) => {
       if (this.activeRun !== run) return;
       dojoConsole.error('script-runtime', 'BrowserPieScripts', `Failed to start browser scripts: ${String(error)}`);
     }).finally(() => {

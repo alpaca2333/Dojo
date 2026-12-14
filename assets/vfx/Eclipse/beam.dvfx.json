@@ -1,0 +1,676 @@
+{
+  "version": 1,
+  "name": "Eclipse_beam",
+  "description": "汲电 · 目标间跳跃",
+  "duration": 1,
+  "loop": false,
+  "playbackSpeed": 1,
+  "params": {
+    "accentColor": {
+      "type": "color",
+      "default": "#ffde69"
+    }
+  },
+  "layers": [
+    {
+      "id": "fork_0",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0.0205,
+          0,
+          0.105
+        ],
+        "rotationDeg": [
+          0,
+          11.04735,
+          0
+        ],
+        "scale": {
+          "curve": [
+            [
+              0,
+              [
+                0.009,
+                1,
+                0.1104
+              ]
+            ],
+            [
+              0.35,
+              [
+                0.00414,
+                1,
+                0.1104
+              ]
+            ],
+            [
+              0.45,
+              [
+                0.009,
+                1,
+                0.1104
+              ]
+            ],
+            [
+              1,
+              [
+                0.00045,
+                1,
+                0.1104
+              ]
+            ]
+          ]
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://noise/perlin",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              1
+            ],
+            [
+              0.23,
+              0.92
+            ],
+            [
+              0.33,
+              0.12
+            ],
+            [
+              0.44,
+              1
+            ],
+            [
+              0.72,
+              0.28
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "#fffced",
+          "hdrBoost": 3.1
+        },
+        "uvScroll": [
+          1.8,
+          -4
+        ]
+      }
+    },
+    {
+      "id": "fork_1",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          -0.0085,
+          0,
+          0.285
+        ],
+        "rotationDeg": [
+          0,
+          -33.42481,
+          0
+        ],
+        "scale": {
+          "curve": [
+            [
+              0,
+              [
+                0.009,
+                1,
+                0.09328
+              ]
+            ],
+            [
+              0.35,
+              [
+                0.00414,
+                1,
+                0.09328
+              ]
+            ],
+            [
+              0.45,
+              [
+                0.009,
+                1,
+                0.09328
+              ]
+            ],
+            [
+              1,
+              [
+                0.00045,
+                1,
+                0.09328
+              ]
+            ]
+          ]
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://noise/perlin",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              1
+            ],
+            [
+              0.23,
+              0.92
+            ],
+            [
+              0.33,
+              0.12
+            ],
+            [
+              0.44,
+              1
+            ],
+            [
+              0.72,
+              0.28
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "#fffced",
+          "hdrBoost": 3.1
+        },
+        "uvScroll": [
+          1.8,
+          -4
+        ]
+      }
+    },
+    {
+      "id": "fork_2",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          -0.013,
+          0,
+          0.43
+        ],
+        "rotationDeg": [
+          0,
+          32.73523,
+          0
+        ],
+        "scale": {
+          "curve": [
+            [
+              0,
+              [
+                0.009,
+                1,
+                0.08664
+              ]
+            ],
+            [
+              0.35,
+              [
+                0.00414,
+                1,
+                0.08664
+              ]
+            ],
+            [
+              0.45,
+              [
+                0.009,
+                1,
+                0.08664
+              ]
+            ],
+            [
+              1,
+              [
+                0.00045,
+                1,
+                0.08664
+              ]
+            ]
+          ]
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://noise/perlin",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              1
+            ],
+            [
+              0.23,
+              0.92
+            ],
+            [
+              0.33,
+              0.12
+            ],
+            [
+              0.44,
+              1
+            ],
+            [
+              0.72,
+              0.28
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "#fffced",
+          "hdrBoost": 3.1
+        },
+        "uvScroll": [
+          1.8,
+          -4
+        ]
+      }
+    },
+    {
+      "id": "fork_3",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0.0035,
+          0,
+          0.59
+        ],
+        "rotationDeg": [
+          0,
+          -17.57126,
+          0
+        ],
+        "scale": {
+          "curve": [
+            [
+              0,
+              [
+                0.009,
+                1,
+                0.09782
+              ]
+            ],
+            [
+              0.35,
+              [
+                0.00414,
+                1,
+                0.09782
+              ]
+            ],
+            [
+              0.45,
+              [
+                0.009,
+                1,
+                0.09782
+              ]
+            ],
+            [
+              1,
+              [
+                0.00045,
+                1,
+                0.09782
+              ]
+            ]
+          ]
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://noise/perlin",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              1
+            ],
+            [
+              0.23,
+              0.92
+            ],
+            [
+              0.33,
+              0.12
+            ],
+            [
+              0.44,
+              1
+            ],
+            [
+              0.72,
+              0.28
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "#fffced",
+          "hdrBoost": 3.1
+        },
+        "uvScroll": [
+          1.8,
+          -4
+        ]
+      }
+    },
+    {
+      "id": "fork_4",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0.0095,
+          0,
+          0.74
+        ],
+        "rotationDeg": [
+          0,
+          29.8989,
+          0
+        ],
+        "scale": {
+          "curve": [
+            [
+              0,
+              [
+                0.009,
+                1,
+                0.07263
+              ]
+            ],
+            [
+              0.35,
+              [
+                0.00414,
+                1,
+                0.07263
+              ]
+            ],
+            [
+              0.45,
+              [
+                0.009,
+                1,
+                0.07263
+              ]
+            ],
+            [
+              1,
+              [
+                0.00045,
+                1,
+                0.07263
+              ]
+            ]
+          ]
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://noise/perlin",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              1
+            ],
+            [
+              0.23,
+              0.92
+            ],
+            [
+              0.33,
+              0.12
+            ],
+            [
+              0.44,
+              1
+            ],
+            [
+              0.72,
+              0.28
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "#fffced",
+          "hdrBoost": 3.1
+        },
+        "uvScroll": [
+          1.8,
+          -4
+        ]
+      }
+    },
+    {
+      "id": "fork_5",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0.022,
+          0,
+          0.9
+        ],
+        "rotationDeg": [
+          0,
+          -12.40742,
+          0
+        ],
+        "scale": {
+          "curve": [
+            [
+              0,
+              [
+                0.009,
+                1,
+                0.10581
+              ]
+            ],
+            [
+              0.35,
+              [
+                0.00414,
+                1,
+                0.10581
+              ]
+            ],
+            [
+              0.45,
+              [
+                0.009,
+                1,
+                0.10581
+              ]
+            ],
+            [
+              1,
+              [
+                0.00045,
+                1,
+                0.10581
+              ]
+            ]
+          ]
+        }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://noise/perlin",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              1
+            ],
+            [
+              0.23,
+              0.92
+            ],
+            [
+              0.33,
+              0.12
+            ],
+            [
+              0.44,
+              1
+            ],
+            [
+              0.72,
+              0.28
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "$param.accentColor",
+          "mid": "$param.accentColor",
+          "core": "#fffced",
+          "hdrBoost": 3.1
+        },
+        "uvScroll": [
+          1.8,
+          -4
+        ]
+      }
+    },
+    {
+      "id": "terminal",
+      "kind": "mesh",
+      "mesh": "builtin://mesh/ringFlat",
+      "timing": {
+        "delay": 0,
+        "duration": 1
+      },
+      "transform": {
+        "position": [
+          0,
+          0,
+          1
+        ],
+        "rotationDeg": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.139
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "mainTex": "builtin://mask/star4",
+        "opacity": {
+          "curve": [
+            [
+              0,
+              1
+            ],
+            [
+              0.12,
+              0.92
+            ],
+            [
+              0.39,
+              0.22
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        "colorRamp": {
+          "outer": "#170c31",
+          "mid": "$param.accentColor",
+          "core": "#fffced",
+          "hdrBoost": 2
+        }
+      }
+    }
+  ]
+}

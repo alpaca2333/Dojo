@@ -5,8 +5,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { build } from 'esbuild';
 
-await fs.mkdir('.tmp/animation-mesh', { recursive: true });
-const dir = await fs.mkdtemp(path.resolve('.tmp/animation-mesh/ui-'));
+const scratch = path.resolve(process.env.DOJO_CACHE_ROOT || '.tmp', 'animation-mesh');
+await fs.mkdir(scratch, { recursive: true });
+const dir = await fs.mkdtemp(path.join(scratch, 'ui-'));
 let server;
 try {
   await build({
@@ -111,7 +112,7 @@ try {
     const chrome = spawn(process.env.CHROME_BIN || 'google-chrome', [
       '--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       `--user-data-dir=${path.join(dir, 'chrome')}`, '--dump-dom', '--virtual-time-budget=8000', url,
-    ], { env: { ...process.env, TMPDIR: path.resolve('.tmp/animation-mesh') } });
+    ], { env: { ...process.env, TMPDIR: scratch } });
     let stderr = '';
     chrome.stdout.on('data', data => { dom += data; });
     chrome.stderr.on('data', data => { stderr += data; });

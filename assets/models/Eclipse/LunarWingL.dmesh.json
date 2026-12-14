@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "LunarWingL",
+  "rootBone": "",
+  "pelvisBone": "",
+  "ik": {
+    "enabled": false
+  },
+  "sockets": [],
+  "materialSlots": {}
+}

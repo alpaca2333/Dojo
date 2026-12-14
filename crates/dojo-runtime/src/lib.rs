@@ -1498,6 +1498,25 @@ fn process_runtime_commands(
                     mesh_overlay::set_override(&mut commands, *entity, selection);
                 }
             }
+            RuntimeCommand::SetPieCameraPose { run_id, target, yaw, pitch, distance } => {
+                let Some(pie) = pie_slot.active.as_ref().filter(|pie| {
+                    pie.browser_scripts.as_ref().is_some_and(|host| host.run_id == run_id)
+                }) else { continue };
+                if let Ok((_, mut orbit, _)) = cameras.get_mut(pie.camera_entity) {
+                    let target = Vec3::from_array(target);
+                    if !target.is_finite() || !yaw.is_finite() || !pitch.is_finite() || !distance.is_finite() {
+                        continue;
+                    }
+                    let pitch = pitch.clamp(5.0_f32.to_radians(), 80.0_f32.to_radians());
+                    let distance = distance.clamp(orbit.min_distance, orbit.max_distance);
+                    if orbit.target != target || orbit.yaw != yaw || orbit.pitch != pitch || orbit.distance != distance {
+                        orbit.target = target;
+                        orbit.yaw = yaw;
+                        orbit.pitch = pitch;
+                        orbit.distance = distance;
+                    }
+                }
+            }
             RuntimeCommand::PlayPieCameraShake { run_id, preset } => {
                 if let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
                     pie.browser_scripts.as_ref().is_some_and(|host| host.run_id == run_id)

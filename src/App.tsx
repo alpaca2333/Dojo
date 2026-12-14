@@ -321,8 +321,9 @@ export function App() {
   );
 
   const openDefaultScene = useCallback(
-    (entries: readonly AssetEntry[]) => {
+    (entries: readonly AssetEntry[], initialScene?: string | null) => {
       const defaultEntry =
+        (initialScene ? entries.find((e) => e.kind === 'scene' && e.path === initialScene) : undefined) ??
         entries.find((e) => e.path === DEFAULT_SCENE_PATH) ??
         entries.find((e) => e.kind === 'scene');
       if (!defaultEntry) {
@@ -355,7 +356,7 @@ export function App() {
 
         if (!initialSceneOpenedRef.current) {
           initialSceneOpenedRef.current = true;
-          openDefaultScene(data.entries);
+          openDefaultScene(data.entries, new URLSearchParams(location.search).get('scene'));
         } else {
           const entriesByPath = new Map(data.entries.map(entry => [entry.path, entry]));
           const isTabStillValid = (path: string) =>
