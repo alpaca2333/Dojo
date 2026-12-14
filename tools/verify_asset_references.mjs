@@ -6,9 +6,9 @@ import { build } from 'esbuild';
 
 const tmp = path.resolve('.tmp');
 await fs.mkdir(tmp, { recursive: true });
-// Optional local tmpfs for large fixture sets, always within the repository's temporary area.
-const parent = process.env.TMPDIR?.startsWith(tmp + path.sep) ? process.env.TMPDIR : tmp;
-const dir = await fs.mkdtemp(path.join(parent, 'reference-test-'));
+const dir = await fs.mkdtemp(path.join(process.env.DOJO_CACHE_ROOT || tmp, 'reference-test-'));
+// Keep only the generated ESM bundle under the project so external packages resolve.
+const bundle = path.join(tmp, `${path.basename(dir)}.mjs`);
 const root = path.join(dir, 'assets'),
   cache = path.join(dir, 'index.json');
 const write = async (p, d) => {
@@ -25,7 +25,6 @@ const model = 'models/A.glb',
 const ent = (id, components, extra = {}) => ({ id, name: id, parentId: null, components, ...extra });
 let idx;
 try {
-  const bundle = path.join(dir, 'index.mjs');
   await build({
     entryPoints: ['tools/vite/assetReferenceIndex.ts'],
     bundle: true,
@@ -207,4 +206,5 @@ try {
 } finally {
   idx?.close();
   await fs.rm(dir, { recursive: true, force: true });
+  await fs.rm(bundle, { force: true });
 }
