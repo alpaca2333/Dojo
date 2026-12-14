@@ -66,3 +66,10 @@ npm run init
 初始化脚本只安装 npm 依赖与准备资产，不安装 Rust 工具链。安装 Rust 和 `wasm-pack` 后，首次开发运行 `npm run build:wasm`，再运行 `npm run dev`；修改 Rust 源码后重新生成 WASM。`npm run build` 会自动生成发布版 WASM，再构建前端，避免干净检出或 CI 依赖本地残留产物。
 
 作为反向代理下的子应用运行时，使用仓库内的 `scripts/portal/`；这个启动脚本直接调用 Vite，首次启动前也需要生成 WASM。参见 [门户子路径部署](portal-subpath-deployment.md)。
+
+### WASM 体积与传输
+
+- **问题**：`wasm-pack` 的 dev profile 保留未剥离的 `name` 自定义段（调试符号名），约占 130MB 产物的 60MB，浏览器运行时不读取它；同时 Vite dev server 以原始字节流发送 WASM，首次加载需传输完整 135MB。
+- **选定方案**：`tools/build_wasm.mjs` 在发布前删除 wasm 的 `name` 自定义段，其余合法段（`target_features`、`producers` 等）原样保留，dev 与 release 构建统一生效；`tools/vite/dojoWasmHmrPlugin.ts` 按 `Accept-Encoding` 对 `.wasm` 按需压缩（优先 brotli q5，其次 gzip），内存缓存压缩结果（LRU 4 条，按文件 mtime/size 区分版本），并返回 `Vary: Accept-Encoding`、带编码后缀的 `ETag` 与 `X-Dojo-Wasm-Raw-Length` 解码后长度头。`WasmRuntimeKernel` 读取该头维持启动页下载字节进度，因为压缩响应的 `Content-Length` 是压缩后长度。
+- **取舍与原因**：压缩放在 dev server 而非构建期写死预压缩文件，因为 dev 构建频繁、浏览器缓存命中又受 immutable URL 版本控制；压缩一次约 0.5–1.1s，仅首个新版本请求付费。生产构建（`npm run build`）已使用 `wasm-release` profile（`opt-level = "z"`、LTO、`strip`、`wasm-opt -Oz`），无需额外处理；静态托管部署可在服务器侧开启 brotli/gzip 静态压缩。
+- **影响范围**：`tools/build_wasm.mjs`、`tools/vite/dojoWasmHmrPlugin.ts`、`src/engine/runtime/WasmRuntimeKernel.ts`。

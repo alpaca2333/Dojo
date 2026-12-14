@@ -171,11 +171,17 @@ async function fetchWasmWithProgress(
   if (!response.body) return response;
 
   // Fetch yields decoded chunks; a compressed response's Content-Length is not comparable.
+  // The dev server reports the decoded size separately so progress stays meaningful.
   const encoding = response.headers.get('Content-Encoding');
+  const decodedLength = Number(response.headers.get('X-Dojo-Wasm-Raw-Length'));
   const length = Number(response.headers.get('Content-Length'));
-  const total = response.type === 'basic' && (!encoding || encoding === 'identity') && length > 0
-    ? length
-    : undefined;
+  const total = response.type !== 'basic'
+    ? undefined
+    : decodedLength > 0
+      ? decodedLength
+      : (!encoding || encoding === 'identity') && length > 0
+        ? length
+        : undefined;
   let loaded = 0;
   let lastPercent = 0;
   let lastUpdate = performance.now();

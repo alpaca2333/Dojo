@@ -57,6 +57,47 @@ function renameWithRetry(src, dest, maxAttempts = 12) {
   }
 }
 
+/**
+ * Drop the `name` custom section (debug symbol names) from a wasm module.
+ * wasm-pack's dev profile keeps it unstripped (~60MB of the ~130MB bundle); the
+ * browser never reads it, so dev startup would download it for nothing.
+ */
+export function stripWasmNameSection(wasm) {
+  if (wasm.length < WASM_MAGIC.length || !wasm.subarray(0, WASM_MAGIC.length).equals(WASM_MAGIC)) {
+    throw new Error('Refusing to strip a module without valid WebAssembly magic bytes.');
+  }
+  const kept = [wasm.subarray(0, WASM_MAGIC.length)];
+  let offset = WASM_MAGIC.length;
+  while (offset < wasm.length) {
+    const sectionStart = offset;
+    const id = wasm[offset++];
+    let size = 0;
+    let shift = 0;
+    let byte;
+    do {
+      byte = wasm[offset++];
+      size |= (byte & 0x7f) << shift;
+      shift += 7;
+    } while (byte & 0x80);
+    const payloadStart = offset;
+    offset += size;
+    if (id === 0) {
+      let cursor = payloadStart;
+      let nameLength = 0;
+      let nameShift = 0;
+      do {
+        byte = wasm[cursor++];
+        nameLength |= (byte & 0x7f) << nameShift;
+        nameShift += 7;
+      } while (byte & 0x80);
+      const sectionName = wasm.toString('utf8', cursor, cursor + nameLength);
+      if (sectionName === 'name') continue;
+    }
+    kept.push(wasm.subarray(sectionStart, offset));
+  }
+  return Buffer.concat(kept);
+}
+
 function prepareStagedArtifacts(stagingDir) {
   const artifacts = new Map(fs.readdirSync(stagingDir, { withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -67,9 +108,14 @@ function prepareStagedArtifacts(stagingDir) {
     }
   }
 
-  const wasm = artifacts.get('dojo_web_bg.wasm');
-  if (!wasm.subarray(0, WASM_MAGIC.length).equals(WASM_MAGIC)) {
+  const rawWasm = artifacts.get('dojo_web_bg.wasm');
+  if (!rawWasm.subarray(0, WASM_MAGIC.length).equals(WASM_MAGIC)) {
     throw new Error('Staged dojo_web_bg.wasm does not start with valid WebAssembly magic bytes.');
+  }
+  const wasm = stripWasmNameSection(rawWasm);
+  if (wasm.length !== rawWasm.length) {
+    console.log(`Stripped WASM name section: ${(rawWasm.length / 1048576).toFixed(1)}MB -> ${(wasm.length / 1048576).toFixed(1)}MB`);
+    artifacts.set('dojo_web_bg.wasm', wasm);
   }
   // On a shared mount, wasm-opt can read only the header and successfully emit
   // an empty module. Validate the actual module and its startup export before publishing.

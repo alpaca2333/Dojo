@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
+import zlib from 'node:zlib';
 import type { Plugin, ViteDevServer } from 'vite';
 
 export interface DojoWasmHmrPluginOptions {
@@ -11,6 +12,54 @@ export interface DojoWasmHmrPluginOptions {
 
 const MARKER = 'dojo_web.version';
 const SHARED_MOUNT_POLL_MS = 1_000;
+const COMPRESSED_WASM_CACHE_LIMIT = 4;
+
+type Compression = 'br' | 'gzip';
+
+const compressedWasmCache = new Map<string, Buffer>();
+
+/** Negotiate an accepted encoding; q=0 means "not acceptable". Prefer brotli. */
+export function pickCompression(acceptEncoding: string | string[] | undefined): Compression | null {
+  const header = Array.isArray(acceptEncoding) ? acceptEncoding.join(',') : (acceptEncoding ?? '');
+  const accepted = new Map<string, number>();
+  for (const part of header.split(',')) {
+    const [name, ...params] = part.trim().toLowerCase().split(';');
+    if (!name) continue;
+    const qParam = params.find((param) => param.trim().startsWith('q='));
+    const q = qParam ? Number(qParam.trim().slice(2)) : 1;
+    accepted.set(name.trim(), Number.isFinite(q) ? q : 0);
+  }
+  if ((accepted.get('br') ?? 0) > 0) return 'br';
+  if ((accepted.get('gzip') ?? 0) > 0) return 'gzip';
+  return null;
+}
+
+function readCompressedWasm(file: string, stat: fs.Stats, compression: Compression): Buffer {
+  const key = `${file}:${stat.mtimeMs}:${stat.size}:${compression}`;
+  const cached = compressedWasmCache.get(key);
+  if (cached) {
+    // Refresh LRU order.
+    compressedWasmCache.delete(key);
+    compressedWasmCache.set(key, cached);
+    return cached;
+  }
+  const raw = fs.readFileSync(file);
+  const body = compression === 'br'
+    ? zlib.brotliCompressSync(raw, {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
+        [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+      },
+    })
+    : zlib.gzipSync(raw, { level: 6 });
+  compressedWasmCache.set(key, body);
+  while (compressedWasmCache.size > COMPRESSED_WASM_CACHE_LIMIT) {
+    const oldest = compressedWasmCache.keys().next().value;
+    if (oldest === undefined) break;
+    compressedWasmCache.delete(oldest);
+  }
+  return body;
+}
 
 function normalizePathKey(filePath: string): string {
   const posix = path.resolve(filePath).split(path.sep).join('/');
@@ -74,8 +123,11 @@ export function dojoWasmHmrPlugin(options: DojoWasmHmrPluginOptions = {}): Plugi
           res.end();
           return;
         }
+        const isWasm = relative.endsWith('.wasm');
+        const compression = isWasm ? pickCompression(req.headers['accept-encoding']) : null;
+        const encodingTag = compression ?? 'identity';
         if (match[1]) {
-          const etag = `"${match[1]}-${match[2]}"`;
+          const etag = `"${match[1]}-${match[2]}-${encodingTag}"`;
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           res.setHeader('ETag', etag);
           if (req.headers['if-none-match'] === etag) {
@@ -84,7 +136,26 @@ export function dojoWasmHmrPlugin(options: DojoWasmHmrPluginOptions = {}): Plugi
             return;
           }
         }
-        res.setHeader('Content-Type', relative.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'application/wasm');
+        if (isWasm) res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Type', isWasm ? 'application/wasm' : 'text/javascript; charset=utf-8');
+        if (isWasm && compression) {
+          // The dev wasm is huge; compress on demand once per build and keep it in
+          // memory so the browser downloads ~10MB instead of the raw bundle.
+          let body: Buffer;
+          try {
+            body = readCompressedWasm(file, stat, compression);
+          } catch (error) {
+            next(error);
+            return;
+          }
+          res.setHeader('Content-Encoding', compression);
+          res.setHeader('Content-Length', body.length);
+          // Lets the fetch progress bar keep counting decoded bytes.
+          res.setHeader('X-Dojo-Wasm-Raw-Length', String(stat.size));
+          if (req.method === 'HEAD') res.end();
+          else res.end(body);
+          return;
+        }
         res.setHeader('Content-Length', stat.size);
         if (req.method === 'HEAD') res.end();
         else pipeline(fs.createReadStream(file), res, () => { /* pipeline closes both ends on disconnect */ });
