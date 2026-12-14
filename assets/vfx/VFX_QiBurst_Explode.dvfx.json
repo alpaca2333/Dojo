@@ -192,15 +192,14 @@
         { "type": "color", "value": "#ffffff", "hdr": 1 }
       ],
       "update": [
-        { "type": "customDataOverLife", "slot": "custom1.x", "curve": [ [0, 0.04], [0.29, 0.23], [0.72, 0.42], [1, 0.72] ] },
         { "type": "sizeOverLife", "curve": [ [0, 0.1], [0.115, 0.49], [0.255, 0.77], [0.46, 0.95], [0.64, 1], [1, 1.06] ] },
         {
           "type": "colorOverLife",
           "gradient": [
-            [0, "#bbddff", 0.32, 1],
-            [0.18, "#caafff", 0.69, 1],
-            [0.62, "#977aff", 0.49, 1],
-            [0.82, "#977aff", 0.28, 1],
+            [0, "#d5efff", 0.3, 1],
+            [0.2, "#d1bfff", 0.66, 1],
+            [0.51, "#af98ff", 0.59, 1],
+            [0.78, "#9e84ff", 0.34, 1],
             [1, "#7d46ff", 0, 1]
           ]
         }
@@ -213,11 +212,86 @@
           "mainTex": "builtin://mask/radialBurstRays",
           "cameraOffset": 0.09,
           "distortionTex": "builtin://noise/perlin",
-          "distortionTiling": [2.2, 2.2],
+          "distortionTiling": [1.35, 1.65],
           "distortionScroll": [0, 0],
-          "refractionStrength": 0.032,
+          "refractionStrength": 0.036,
           "chromaticAberration": 0.045,
-          "centerErode": { "scale": 0, "useCustomData1X": true }
+          "distortionStrength": 0.043
+        }
+      }
+    },
+    {
+      "id": "fading_pressure_ribbons",
+      "name": "Fading Pressure Ribbons",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 4,
+      "space": "local",
+      "timing": { "delay": 0.016, "duration": 0.404 },
+      "spawn": {
+        "bursts": [
+          { "time": 0, "count": 4 }
+        ]
+      },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0, 0] },
+        {
+          "type": "lifetime",
+          "value": { "range": [0.24, 0.34] }
+        },
+        {
+          "type": "size",
+          "value": { "range": [1.18, 1.79] }
+        },
+        { "type": "orientation3D", "mode": "randomSphere" },
+        { "type": "customData1", "x": 0, "y": 0, "z": 0, "w": 1 },
+        {
+          "type": "customData2",
+          "x": { "range": [0, 1] },
+          "y": { "range": [0, 1] },
+          "z": 0,
+          "w": 0
+        },
+        { "type": "color", "value": "#ffffff", "hdr": 1 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [ [0, 0.15], [0.12, 0.51], [0.3, 0.81], [0.6, 1], [1, 1.14] ] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#f2eaff", 0.09, 1],
+            [0.17, "#f3e2ff", 0.62, 1.55],
+            [0.39, "#dbacff", 0.54, 1.32],
+            [0.68, "#c38aff", 0.31, 1.1],
+            [1, "#986fff", 0, 0.8]
+          ]
+        },
+        {
+          "type": "customDataOverLife",
+          "slot": "custom1.x",
+          "curve": [
+            [0, 0.06],
+            [0.26, 0.16],
+            [0.59, 0.48],
+            [0.83, 0.78],
+            [1, 1.08]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "mesh",
+        "mesh": "builtin://mesh/windCrescent",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/windRibbon",
+          "dissolveTex": "builtin://noise/voronoi",
+          "dissolveTiling": [0.82, 0.74],
+          "dissolveScroll": [0, 0],
+          "dissolve": { "progress": 0, "useCustomData1X": true, "sharpness": 0.94, "edgeWidth": 0.045, "edgeColor": "#e7caff", "edgeHdr": 0.78 },
+          "stylizedOpacity": { "steps": 8, "contrast": 2.3, "softness": 0.06 }
         }
       }
     },
