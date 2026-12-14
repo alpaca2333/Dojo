@@ -108,3 +108,41 @@
 
 ### 4.3 重导动画保留标注（Merge 机制）
 - `bakeDanimFromThreeClip(threeClip, options, existingMetaToMerge)` 支持传入已有 `DanimDocument`：重导同名 `.glb` 时仅替换骨骼轨道与 Binary Chunk，自动继承原有 `notifies / notifyStates / curves / syncMarkers / sections / blend / additive / editor`，并将时间字段 clamp 至新动画时长范围内。
+
+---
+
+## 5. 命令行一键烘焙（`.glb/.gltf -> .danim`）
+
+### 背景 / 问题
+过去 `.glb` 烘焙为 `.danim` 仅暴露在编辑器的前端导入入口（`DojoAssetManager.importExternalFiles`），需要启动浏览器并在 UI 中拖入文件和手动选择预览 Skeletal Mesh。在无头资产管线（如 Blender 脚本批导出、CI 或 AI 代理批量制作角色动画）中，缺少一条可直接执行的命令行工具，导致外部动画难以与骨骼资产闭环校验。
+
+### 选定方案
+新增无头 CLI `tools/bake_danim.mjs`（npm 脚本 `npm run bake:danim`），通过 Vite SSR 直接复用引擎核心纯 TS 模块（`GlbPureParser`、`DanimThreeBaker`、`DanimFormat`、`SkeletalMeshBinding`）：
+
+```bash
+# 单文件一键烘焙（自动在 assets/ 中按骨名覆盖率匹配预览 Skeletal Mesh）
+npm run bake:danim -- path/to/Run.glb --out assets/animations/Hero
+
+# 显式指定预览骨骼模型与采样率
+npm run bake:danim -- path/to/Run.glb --mesh models/SKM_UEFN_Mannequin.glb --fps 60
+
+# 批量烘焙目录下全部 .glb，按文件名加前缀并输出 JSON 报告（支持 --dry-run）
+npm run bake:danim -- .tmp/blender/hero/anims --out assets/animations/Hero --prefix --json
+```
+
+关键行为与参数：
+- **输入支持**：单个或多个 `.glb` / 自包含 `.gltf` 文件，或递归扫描目录（无动画轨道的静态模型自动跳过并列出）。引用外部 `.bin` URI 的 `.gltf` 会显式报错，要求导出为自包含 `.glb` 或内联 `.gltf`。
+- **预览骨骼关联与覆盖率诊断**：传入 `--mesh <path>` 时校验其位于 `assets/` 内且含真实 `SkinnedMesh`；未传时优先沿用目标 `.danim` 既有的有效 `editor.previewModelPath`，否则扫描 `assets/` 全部骨骼模型并按 `findBestSkeletalMesh`（骨名精确匹配）自动选择，并输出匹配骨骼数、覆盖率与未匹配骨名列表。若无匹配骨骼默认报错（测试场景可用 `--allow-unmatched-mesh` 放行）。
+- **重导保留标注**：目标 `.danim` 已存在时默认解码并合并既有 `notifies / notifyStates / curves / syncMarkers / sections / blend / additive / editor`（`--no-merge` 可强制清空重写）。
+- **安全与原子写入**：整批输入先完成解析与输出路径冲突检查；编码后立即执行 `decodeDanim` 往返校验，再通过临时文件 + `rename` 原子落盘，避免中断或并发读取看到半成品。
+- **常用选项**：`--out <dir|file.danim>`、`--mesh <modelPath>`、`--assets <dir>`、`--fps <1..240>`、`--root-bone <name>`、`--loop` / `--no-loop`、`--clip <name>`（可重复）、`--name <name>`、`--prefix`、`--use-clip-name`、`--no-merge`、`--allow-unmatched-mesh`、`--dry-run`、`--json`。
+
+### 取舍与原因
+- **复用引擎 TS 模块 vs 单独重写 Node/Rust 烘焙器**：通过 `vite.ssrLoadModule` 直接调用与浏览器导入完全相同的解析、重采样与容器编码实现，保证 CLI 与编辑器产物字节级一致，零格式漂移与零额外 npm 依赖；代价是单次进程启动需经过 Vite 轻量 SSR 初始化（约数百毫秒），批量处理时只初始化一次，可接受。
+- **默认要求匹配真实骨骼模型**：延续 §3.1 的资产约束，避免离线烘焙绕过 `editor.previewModelPath` 校验或悄然产生骨名完全不匹配的悬空动画。
+
+### 影响范围
+- `tools/bake_danim.mjs`
+- `tools/verify_bake_danim.mjs`
+- `package.json`（`bake:danim`、`verify:bake-danim`）
+- 验证命令：`npm run verify:bake-danim`（覆盖单片段/多片段 `.glb`、自动骨骼匹配、重导保留标注与 `--no-merge`、目录批处理跳过静态模型、干跑 JSON 报告与无匹配骨骼拦截）。

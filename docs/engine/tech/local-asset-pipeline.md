@@ -96,6 +96,7 @@ External File (.glb / .gltf / .danim)
 
 ### 取舍与原因
 - **浏览器端烘焙 vs 服务端 Node 烘焙**：复用纯 TypeScript `GlbPureParser` 解析 `.glb/.gltf` 与 `DanimFormat.ts` 同一套编码器；模型检查按路径、大小和修改时间缓存，批量检查有界并发，避免依赖视口渲染实例。实现零额外 npm 依赖。
+- **无头 CLI 烘焙入口**：离线脚本、Blender 导出流水线与 AI 代理可直接运行 `npm run bake:danim -- <input.glb|dir> [--out <dir|file.danim>] [--mesh <modelPath>]`（实现位于 `tools/bake_danim.mjs`，复用同一套纯 TS 烘焙内核并输出骨骼匹配覆盖率，详参 `docs/engine/tech/danim-format.md` 第 5 节）。
 - **保留既有标注**：美术迭代修改动画帧重新导出 `.glb` 时，只需再次拖入覆盖同名动画，编辑器中手工配置的战斗判定窗口、音效 Notify 与曲线不会丢失。
 
 ---

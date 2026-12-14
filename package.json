@@ -30,6 +30,8 @@
     "verify:pipelines": "node tools/verify_pipeline_budget.mjs",
     "verify:animation-mesh": "node tools/verify_animation_preview_mesh.mjs",
     "verify:animation-mesh-ui": "node tools/verify_animation_preview_mesh_ui.mjs",
+    "bake:danim": "node tools/bake_danim.mjs",
+    "verify:bake-danim": "node tools/verify_bake_danim.mjs",
     "migrate:animation-mesh": "node tools/migrate_animation_preview_meshes.mjs",
     "verify:native": "cargo run -p dojo-cli -- verify",
     "build:player": "cargo build -p dojo-player --release",
