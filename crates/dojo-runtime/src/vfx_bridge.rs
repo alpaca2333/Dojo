@@ -1404,10 +1404,45 @@ impl LightningArcVisual {
             &mut self.ribbon_meta,
         );
 
-        // 2) Companion Braided Helical Tendrils (2 strands, 33..38 segments)
+        // 2) Sharp has a single offset filament instead of the showcase's helical tendrils.
         let tendril_pts_count = self.tendril_segments + 1;
         for ti in 0..self.spec.tendril_count {
             let t_seed = self.spec.seed + (ti + 1) as f32 * 19.37;
+            if self.sharp {
+                // Keep the filament on one side for the whole fracture. Independent,
+                // staggered teeth stop it looking like a translated copy of the trunk.
+                let seed = t_seed + (step_index / 3) as f32 * 2.73;
+                let side = lightning_hash_signed(seed).signum();
+                fill_midpoint_displacement(&mut self.kink_v_b[..tendril_pts_count], seed, 0.66);
+                self.scratch_pts[0] = start;
+                self.scratch_pts[self.tendril_segments] = end;
+                for i in 1..self.tendril_segments {
+                    let salt = step_index as f32 * 5.31 + i as f32 * 9.77;
+                    let t = (i as f32 + 0.3 * lightning_hash_signed(salt))
+                        / self.tendril_segments as f32;
+                    let taper = (t.min(1.0 - t) * 6.0).min(1.0);
+                    let gap =
+                        (0.56 + self.kink_v_b[i] * 0.28 + lightning_hash_signed(salt + 2.7) * 0.16)
+                            .clamp(0.29, 1.08);
+                    let depth = 0.21 + lightning_hash_signed(salt + 4.9) * 0.18;
+                    self.scratch_pts[i] = self.sample_main_point(t)
+                        + (up * (side * gap) + right * depth) * (disp_scale * taper);
+                }
+                Self::write_strand_into_arrays(
+                    self.tendril_ranges[ti],
+                    &self.scratch_pts[..tendril_pts_count],
+                    base_half_width * 0.51,
+                    [0.55, 0.78, 0.46][step_index as usize % 3],
+                    -1.0,
+                    t_seed,
+                    false,
+                    &mut self.ribbon_pos,
+                    &mut self.ribbon_tan,
+                    &mut self.ribbon_uv,
+                    &mut self.ribbon_meta,
+                );
+                continue;
+            }
             let dir_sign = if ti % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
             let orbit_turns = 1.65 + ti as f32 * 0.65;
             let orbit_radius = disp_scale * (0.42 + ti as f32 * 0.14);
@@ -1637,6 +1672,7 @@ pub struct SceneLightningEntry {
     pub entity: Entity,
     pub intensity: f32,
     pub preset: String,
+    sharp_speed: f32,
     start: Vec3,
     end: Vec3,
     pub phase: f32,
@@ -2053,6 +2089,7 @@ impl VfxRenderSystemState {
                         entity: bevy_ent,
                         intensity,
                         preset,
+                        sharp_speed: comp.prop_f32("sharpSpeed", 1.5).clamp(0.1, 3.0),
                         start: comp.prop_vec3("start", [-1.8, 2.1, 0.0]).into(),
                         end: comp.prop_vec3("end", [1.8, 0.45, 0.0]).into(),
                         phase: 0.0,
@@ -3155,13 +3192,13 @@ fn ensure_lightning_visuals(
             outer_hex: 0x403aff,
             light_hex: 0,
             segments: 32,
-            tendril_count: 0,
+            tendril_count: 1,
             branch_count: 3,
             spark_count: 0,
             jaggedness: 0.135,
             arch_height: 0.0,
-            flow_speed: 1.6,
-            crackle_rate: 12.0,
+            flow_speed: 1.6 * bolt.sharp_speed,
+            crackle_rate: 12.0 * bolt.sharp_speed,
             seed: bolt.seed as f32 * 0.01,
             point_light_intensity: 0.0,
             point_light_distance: 0.0,
@@ -4326,6 +4363,7 @@ mod tests {
             entity: bolt_ent,
             intensity: 1.5,
             preset: "default".into(),
+            sharp_speed: 1.0,
             start: Vec3::ZERO,
             end: Vec3::Y * 3.0,
             phase: 0.0,

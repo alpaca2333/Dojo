@@ -568,6 +568,7 @@ export function ensureBuiltInComponentsRegistered(): void {
         ],
         { label: 'Preset' },
       ),
+      sharpSpeed: prop.number(1.5, { label: 'Sharp Bolt · Speed', min: 0.1, max: 3, step: 0.1 }),
       start: prop.vec3([-1.8, 2.1, 0], { label: 'Sharp Bolt · Start', step: 0.05, unit: 'm' }),
       end: prop.vec3([1.8, 0.45, 0], { label: 'Sharp Bolt · End', step: 0.05, unit: 'm' }),
     },
