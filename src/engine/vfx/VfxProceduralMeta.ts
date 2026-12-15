@@ -36,7 +36,31 @@ export const BUILTIN_LIGHTNING_ARC_META: VfxProceduralLayerMeta = {
   },
 };
 
+export const BUILTIN_SHARP_BOLT_META: VfxProceduralLayerMeta = {
+  type: 'builtin/sharp_bolt',
+  label: 'Sharp Bolt',
+  description: 'Two-point lightning with a split return stroke and tapered forks.',
+  defaultProps: {
+    start: [-1.8, 2.1, 0],
+    end: [1.8, 0.45, 0],
+    accentColor: '#36cbff',
+    intensity: 1,
+    width: 1,
+    jaggedness: 0.14,
+    speed: 1.5,
+  },
+};
+
+export const FULGUR_META: VfxProceduralLayerMeta = {
+  type: 'builtin/fulgur',
+  label: 'Fulgur · 霜电',
+  description: '单通道冷白放电，按图层局部坐标指定起止点。',
+  defaultProps: { start: [-1.6, 2.8, 0], end: [1.6, 0.1, 0], width: 0.014 },
+};
+
 const proceduralMetaRegistry = new Map<string, VfxProceduralLayerMeta>([
+  [FULGUR_META.type, FULGUR_META],
+  [BUILTIN_SHARP_BOLT_META.type, BUILTIN_SHARP_BOLT_META],
   [BUILTIN_LIGHTNING_ARC_META.type, BUILTIN_LIGHTNING_ARC_META],
 ]);
 

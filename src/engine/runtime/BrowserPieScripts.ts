@@ -198,6 +198,20 @@ export interface BrowserPieScriptsOptions {
   writeEnabled?: (changes: PieScriptEnabledChange[]) => void;
   queryPhysics?: (req: PhysicsQueryRequest) => PhysicsQueryResponse;
   sendCommand?: (cmd: RuntimeCommand) => void;
+  stageDamageNumber?: (
+    runId: number,
+    value: number,
+    x: number,
+    y: number,
+    z: number,
+    colorRgba: number,
+    outlineRgba: number,
+    scale: number,
+    flags: number,
+    durationSec: number,
+  ) => void;
+  flushDamageNumbers?: (runId: number) => void;
+  clearStagedDamageNumbers?: () => void;
   registerDanim?: (relPath: string, bytes: Uint8Array) => void;
   registerVfxJson?: (relPath: string, json: string) => void;
   assetsBaseUrl?: string;
@@ -219,6 +233,9 @@ export class BrowserPieScripts {
   private readonly physicsApi: ScriptPhysicsApi | null;
   private readonly writeEnabled?: (changes: PieScriptEnabledChange[]) => void;
   private readonly sendCommand?: (cmd: RuntimeCommand) => void;
+  private readonly stageDamageNumberFn?: BrowserPieScriptsOptions['stageDamageNumber'];
+  private readonly flushDamageNumbersFn?: BrowserPieScriptsOptions['flushDamageNumbers'];
+  private readonly clearStagedDamageNumbersFn?: BrowserPieScriptsOptions['clearStagedDamageNumbers'];
   private readonly registerDanim?: (relPath: string, bytes: Uint8Array) => void;
   private readonly registerVfxJson?: (relPath: string, json: string) => void;
   private readonly assetsBaseUrl: string;
@@ -244,6 +261,9 @@ export class BrowserPieScripts {
     this.runId = options?.runId ?? 1;
     this.writeEnabled = options?.writeEnabled;
     this.sendCommand = options?.sendCommand;
+    this.stageDamageNumberFn = options?.stageDamageNumber;
+    this.flushDamageNumbersFn = options?.flushDamageNumbers;
+    this.clearStagedDamageNumbersFn = options?.clearStagedDamageNumbers;
     this.registerDanim = options?.registerDanim;
     this.registerVfxJson = options?.registerVfxJson;
     this.assetsBaseUrl = (options?.assetsBaseUrl ?? 'assets').replace(/\/+$/, '');
@@ -325,7 +345,12 @@ export class BrowserPieScripts {
           get isAlive() {
             return alive;
           },
-          setParam() {},
+          setParam(name: string, value: unknown) {
+            if (!alive || !name) return;
+            host.sendCommand?.({
+              type: 'UpdatePieVfx', runId: host.runId, vfxId, params: { [name]: value },
+            });
+          },
           setIntensity(intensity: number) {
             if (!alive) return;
             host.sendCommand?.({ type: 'UpdatePieVfx', runId: host.runId, vfxId, intensity });
@@ -408,6 +433,14 @@ export class BrowserPieScripts {
           runId: host.runId,
           actionId,
           playRate,
+        });
+      },
+      setRootMotion(actionId: number, enabled: boolean) {
+        host.sendCommand?.({
+          type: 'SetPiePlayerActionRootMotion',
+          runId: host.runId,
+          actionId,
+          useRootMotion: Boolean(enabled),
         });
       },
       getStatus() {
@@ -510,7 +543,7 @@ export class BrowserPieScripts {
       physics: this.physicsApi,
       data: this.dataStore.api,
       actions: actionsApi,
-      playCameraShake: rowName => {
+      playCameraShake: (rowName, options) => {
         if (host.disposed) return;
         const row = host.dataStore.api.getTableRow('data/CameraShakes.dtable.json', rowName);
         if (!row) return;
@@ -518,14 +551,62 @@ export class BrowserPieScripts {
         if (typeof durationSec !== 'number' || typeof frequencyHz !== 'number' ||
             typeof horizontalM !== 'number' || typeof verticalM !== 'number' || typeof rollDeg !== 'number' ||
             ![durationSec, frequencyHz, horizontalM, verticalM, rollDeg].every(Number.isFinite)) return;
-        host.sendCommand?.({ type: 'PlayPieCameraShake', runId: host.runId,
-          preset: { durationSec, frequencyHz, horizontalM, verticalM, rollDeg } });
+        const requestedScale = options?.strengthScale;
+        const scale = typeof requestedScale === 'number' && Number.isFinite(requestedScale) && requestedScale > 0
+          ? requestedScale : 1;
+        const preset = {
+          durationSec,
+          frequencyHz,
+          horizontalM: horizontalM * scale,
+          verticalM: verticalM * scale,
+          rollDeg: rollDeg * scale,
+        };
+        if (options?.loop) {
+          if (!options.id) return;
+          host.sendCommand?.({ type: 'PlayPieCameraShake', runId: host.runId, preset, id: options.id, loop: true });
+        } else {
+          host.sendCommand?.({ type: 'PlayPieCameraShake', runId: host.runId, preset });
+        }
+      },
+      stopCameraShake: (id) => {
+        if (!host.disposed && id) {
+          host.sendCommand?.({ type: 'StopPieCameraShake', runId: host.runId, id });
+        }
       },
       setMeshOverlay: (entityId, selection) => {
         if (!host.disposed) host.sendCommand?.({ type: 'SetPieMeshOverlay', runId: host.runId, entityId, selection });
       },
       setHealthBar: (entityId, fraction, height) => {
         host.sendCommand?.({ type: 'SetPieHealthBar', runId: host.runId, entityId, fraction, height });
+      },
+      spawnDamageNumber: (
+        value,
+        x,
+        y,
+        z,
+        colorRgba = 0,
+        outlineRgba = 0,
+        scale = 1,
+        flags = 0,
+        durationSec = 0,
+      ) => {
+        if (host.disposed) return;
+        host.stageDamageNumberFn?.(
+          host.runId,
+          value,
+          x,
+          y,
+          z,
+          colorRgba,
+          outlineRgba,
+          scale,
+          flags,
+          durationSec,
+        );
+      },
+      setDamageTextStyle: (style) => {
+        if (host.disposed || !style || typeof style !== 'object') return;
+        host.sendCommand?.({ type: 'SetDamageTextStyle', style });
       },
       getEntity: (id) => id == null ? undefined : this.byId.get(id),
       getEntities: () => this.entities,
@@ -705,6 +786,7 @@ export class BrowserPieScripts {
 
   public dispose(): void {
     this.disposed = true;
+    this.clearStagedDamageNumbersFn?.();
     this.runner.dispose();
     this.signals.clear();
     for (const entity of this.entities) entity.signals.clear();
@@ -739,6 +821,7 @@ export class BrowserPieScripts {
       })));
       this.dirtyEnabled.clear();
     }
+    this.flushDamageNumbersFn?.(this.runId);
   }
 }
 
@@ -757,6 +840,7 @@ export class PieScriptCoordinator {
 
   public beginSession(sessionId: string): number {
     this.activeRun?.host?.dispose();
+    this.kernel.clearStagedDamageNumbers?.();
     const id = this.nextRunId++;
     this.activeRun = { id, sessionId };
     return id;
@@ -766,10 +850,17 @@ export class PieScriptCoordinator {
     return this.activeRun?.id === runId;
   }
 
+  public getActiveRunId(sessionId?: string): number | null {
+    if (!this.activeRun) return null;
+    if (sessionId && this.activeRun.sessionId !== sessionId) return null;
+    return this.activeRun.id;
+  }
+
   public endSession(sessionId: string): void {
     if (this.activeRun?.sessionId === sessionId) {
       this.activeRun.host?.dispose();
       this.activeRun = null;
+      this.kernel.clearStagedDamageNumbers?.();
     }
   }
 
@@ -810,6 +901,43 @@ export class PieScriptCoordinator {
             this.kernel.sendCommand(cmd);
           }
         },
+        stageDamageNumber: (
+          runId,
+          value,
+          x,
+          y,
+          z,
+          colorRgba,
+          outlineRgba,
+          scale,
+          flags,
+          durationSec,
+        ) => {
+          if (this.activeRun === run) {
+            this.kernel.stageDamageNumber(
+              runId,
+              value,
+              x,
+              y,
+              z,
+              colorRgba,
+              outlineRgba,
+              scale,
+              flags,
+              durationSec,
+            );
+          }
+        },
+        flushDamageNumbers: (runId) => {
+          if (this.activeRun === run) {
+            this.kernel.flushDamageNumbers(runId);
+          }
+        },
+        clearStagedDamageNumbers: () => {
+          if (this.activeRun === run) {
+            this.kernel.clearStagedDamageNumbers();
+          }
+        },
         registerDanim: (relPath, bytes) => {
           if (this.activeRun === run) {
             this.kernel.registerDanim(relPath, bytes);
@@ -838,5 +966,6 @@ export class PieScriptCoordinator {
     this.unsubscribeEvents();
     this.activeRun?.host?.dispose();
     this.activeRun = null;
+    this.kernel.clearStagedDamageNumbers?.();
   }
 }

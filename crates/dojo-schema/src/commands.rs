@@ -202,6 +202,29 @@ pub struct CameraShakePreset {
     pub roll_deg: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DamageTextStyleConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size_px: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic_shear: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_outline_rgba: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rise_px: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread_x_px: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread_y_px: Option<f32>,
+}
+
 /// 1:1 Rust mirror of TypeScript `RuntimeCommand` in `src/engine/runtime/RuntimeProtocol.ts`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -285,6 +308,13 @@ pub enum RuntimeCommand {
         play_rate: f32,
     },
     #[serde(rename_all = "camelCase")]
+    SetPiePlayerActionRootMotion {
+        run_id: u32,
+        action_id: u32,
+        #[serde(default = "default_true")]
+        use_root_motion: bool,
+    },
+    #[serde(rename_all = "camelCase")]
     SetPieHealthBar {
         run_id: u32,
         entity_id: String,
@@ -313,6 +343,15 @@ pub enum RuntimeCommand {
     PlayPieCameraShake {
         run_id: u32,
         preset: CameraShakePreset,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default, rename = "loop")]
+        looping: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    StopPieCameraShake {
+        run_id: u32,
+        id: String,
     },
     #[serde(rename_all = "camelCase")]
     SpawnPieVfx {
@@ -353,6 +392,8 @@ pub enum RuntimeCommand {
         scale: Option<f32>,
         #[serde(default)]
         intensity: Option<f32>,
+        #[serde(default)]
+        params: Option<serde_json::Map<String, serde_json::Value>>,
     },
     #[serde(rename_all = "camelCase")]
     StopPieVfx {
@@ -419,6 +460,8 @@ pub enum RuntimeCommand {
     #[serde(rename_all = "camelCase")]
     SetLfpStyle { settings: LfpStyleSettingsDoc },
     SetRenderFeatures { features: crate::RenderFeatures },
+    #[serde(rename_all = "camelCase")]
+    SetDamageTextStyle { style: DamageTextStyleConfig },
     #[serde(rename_all = "camelCase")]
     SetDebugFlags { flags: DebugFlagsPatch },
     ResetCamera,
@@ -565,6 +608,15 @@ pub struct PieActionWindows {
     pub allow_move_cancel: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieHitboxWindowStatus {
+    pub id: String,
+    pub bone: String,
+    pub radius: f32,
+    pub center: crate::ScriptVec3Doc,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PiePlayerActionStatus {
@@ -579,6 +631,9 @@ pub struct PiePlayerActionStatus {
     /// Hitbox profile indices fired in this step, not persistent action state.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hit_detections: Vec<u32>,
+    /// Active bone-attached `HitboxWindow` NotifyState volumes sampled this step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hitbox_windows: Vec<PieHitboxWindowStatus>,
     #[serde(default)]
     pub move_cancelled: bool,
     /// The move-cancelled action can still hand off to the next attack stage.
@@ -734,5 +789,37 @@ mod tests {
         assert_eq!(flags.show_mm_chooser_debug, Some(true));
         assert_eq!(flags.show_root_trajectory, Some(false));
         assert_eq!(flags.show_capsule, None);
+    }
+
+    #[test]
+    fn damage_text_style_command_accepts_camel_case_and_partial_updates() {
+        let full = serde_json::from_str::<RuntimeCommand>(
+            r#"{"type":"SetDamageTextStyle","style":{"fontSizePx":42,"fontWeight":0.04,"italicShear":0.15,"outlineWidth":0.18,"defaultOutlineRgba":305419896,"letterSpacing":1.15,"risePx":64,"spreadXPx":52,"spreadYPx":30}}"#,
+        )
+        .unwrap();
+        let RuntimeCommand::SetDamageTextStyle { style } = full else {
+            panic!("not SetDamageTextStyle");
+        };
+        assert_eq!(style.font_size_px, Some(42.0));
+        assert_eq!(style.font_weight, Some(0.04));
+        assert_eq!(style.italic_shear, Some(0.15));
+        assert_eq!(style.outline_width, Some(0.18));
+        assert_eq!(style.default_outline_rgba, Some(305419896));
+        assert_eq!(style.letter_spacing, Some(1.15));
+        assert_eq!(style.rise_px, Some(64.0));
+        assert_eq!(style.spread_x_px, Some(52.0));
+        assert_eq!(style.spread_y_px, Some(30.0));
+
+        let partial = serde_json::from_str::<RuntimeCommand>(
+            r#"{"type":"SetDamageTextStyle","style":{"fontSizePx":28,"spreadXPx":60}}"#,
+        )
+        .unwrap();
+        let RuntimeCommand::SetDamageTextStyle { style: p } = partial else {
+            panic!("not partial SetDamageTextStyle");
+        };
+        assert_eq!(p.font_size_px, Some(28.0));
+        assert_eq!(p.spread_x_px, Some(60.0));
+        assert_eq!(p.spread_y_px, None);
+        assert_eq!(p.outline_width, None);
     }
 }

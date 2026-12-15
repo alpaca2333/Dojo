@@ -241,6 +241,62 @@ export interface MotionMatchingProgressEvent {
   label: string;
 }
 
+export interface DamageTextStyle {
+  fontSizePx: number;
+  fontWeight: number;
+  italicShear: number;
+  outlineWidth: number;
+  defaultOutlineRgba: number;
+  letterSpacing: number;
+  risePx: number;
+  spreadXPx: number;
+  spreadYPx: number;
+}
+
+export type DamageTextStylePatch = Partial<DamageTextStyle>;
+
+export const DEFAULT_DAMAGE_TEXT_STYLE: Readonly<DamageTextStyle> = Object.freeze({
+  fontSizePx: 36,
+  fontWeight: 0,
+  italicShear: 0,
+  outlineWidth: 0.145,
+  defaultOutlineRgba: 0x0a0a0ff2,
+  letterSpacing: 1.0,
+  risePx: 56,
+  spreadXPx: 48,
+  spreadYPx: 28,
+});
+
+function clampDamageStyleNumber(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return value < min ? min : value > max ? max : value;
+}
+
+export function sanitizeDamageTextStyle(
+  base: Readonly<DamageTextStyle>,
+  patch: DamageTextStylePatch,
+): DamageTextStyle {
+  return {
+    fontSizePx: clampDamageStyleNumber(patch.fontSizePx, base.fontSizePx, 12, 128),
+    fontWeight: clampDamageStyleNumber(patch.fontWeight, base.fontWeight, -0.09, 0.09),
+    italicShear: clampDamageStyleNumber(patch.italicShear, base.italicShear, -0.35, 0.45),
+    outlineWidth: clampDamageStyleNumber(patch.outlineWidth, base.outlineWidth, 0, 0.28),
+    defaultOutlineRgba:
+      typeof patch.defaultOutlineRgba === 'number' && Number.isFinite(patch.defaultOutlineRgba)
+        ? patch.defaultOutlineRgba >>> 0
+        : base.defaultOutlineRgba >>> 0,
+    letterSpacing: clampDamageStyleNumber(patch.letterSpacing, base.letterSpacing, 0.6, 1.5),
+    risePx: clampDamageStyleNumber(patch.risePx, base.risePx, 10, 240),
+    spreadXPx: clampDamageStyleNumber(patch.spreadXPx, base.spreadXPx, 0, 200),
+    spreadYPx: clampDamageStyleNumber(patch.spreadYPx, base.spreadYPx, 0, 160),
+  };
+}
+
 /**
  * Structured low-frequency commands sent from the TypeScript Editor Shell / CommandBus
  * into the Rust `dojo-runtime` kernel (1:1 Serde mirror in `crates/dojo-schema`).
@@ -278,6 +334,7 @@ export type RuntimeCommand =
     }
   | { type: 'StopPiePlayerAction'; runId: number; actionId?: number | null; blendOut?: number }
   | { type: 'SetPiePlayerActionRate'; runId: number; actionId: number; playRate: number }
+  | { type: 'SetPiePlayerActionRootMotion'; runId: number; actionId: number; useRootMotion: boolean }
   | { type: 'SetPieHealthBar'; runId: number; entityId: string; fraction: number; height: number }
   | { type: 'SetPieSpaceJumpEnabled'; runId: number; enabled: boolean }
   | { type: 'ApplyPieEntityImpulse'; runId: number; entityId: string; displacement: Vec3Tuple; duration: number }
@@ -285,7 +342,10 @@ export type RuntimeCommand =
       type: 'PlayPieCameraShake';
       runId: number;
       preset: { durationSec: number; frequencyHz: number; horizontalM: number; verticalM: number; rollDeg: number };
+      id?: string;
+      loop?: boolean;
     }
+  | { type: 'StopPieCameraShake'; runId: number; id: string }
   | {
       type: 'SpawnPieVfx';
       runId: number;
@@ -311,6 +371,7 @@ export type RuntimeCommand =
       position?: Vec3Tuple;
       scale?: number;
       intensity?: number;
+      params?: Record<string, unknown>;
     }
   | { type: 'StopPieVfx'; runId: number; vfxId: number; graceful?: boolean }
   | {
@@ -341,6 +402,7 @@ export type RuntimeCommand =
   | { type: 'GizmoPointerUp' }
   | { type: 'GizmoPointerCancel' }
   | { type: 'SetLfpStyle'; settings: Partial<LFPStyleSettings> }
+  | { type: 'SetDamageTextStyle'; style: DamageTextStylePatch }
   | { type: 'SetRenderFeatures'; features: RenderFeatures }
   | { type: 'SetDebugFlags'; flags: Partial<DebugFlags> }
   | { type: 'ResetCamera' }

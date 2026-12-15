@@ -27,8 +27,14 @@
       },
       "init": [
         { "type": "shapePoint", "offset": [0, 0, 0] },
-        { "type": "lifetime", "value": 0.132 },
-        { "type": "size", "value": 1.65 },
+        {
+          "type": "lifetime",
+          "value": { "range": [0.115, 0.145] }
+        },
+        {
+          "type": "size",
+          "value": { "range": [1.45, 1.85] }
+        },
         { "type": "color", "value": "#ffffff", "hdr": 1 }
       ],
       "update": [
@@ -61,9 +67,21 @@
       },
       "init": [
         { "type": "shapePoint", "offset": [0, 0, 0] },
-        { "type": "lifetime", "value": 0.115 },
-        { "type": "size", "value": 4.15 },
-        { "type": "color", "value": "#ffffff", "hdr": 1 }
+        {
+          "type": "lifetime",
+          "value": { "range": [0.1, 0.13] }
+        },
+        {
+          "type": "size",
+          "value": { "range": [3.5, 4.6] }
+        },
+        { "type": "color", "value": "#ffffff", "hdr": 1 },
+        {
+          "type": "rotation",
+          "angleDeg": { "range": [0, 360] },
+          "angularVelDeg": { "range": [-45, 45] }
+        },
+        { "type": "uvFlip", "randomU": true, "randomV": true }
       ],
       "update": [
         { "type": "sizeOverLife", "curve": [ [0, 0.37], [0.27, 1], [1, 1.17] ] },
@@ -97,8 +115,20 @@
       },
       "init": [
         { "type": "shapePoint", "offset": [0, 0, 0] },
-        { "type": "lifetime", "value": 0.179 },
-        { "type": "size", "value": 3.13 }
+        {
+          "type": "lifetime",
+          "value": { "range": [0.155, 0.2] }
+        },
+        {
+          "type": "size",
+          "value": { "range": [2.7, 3.5] }
+        },
+        {
+          "type": "rotation",
+          "angleDeg": { "range": [0, 360] },
+          "angularVelDeg": { "range": [-35, 35] }
+        },
+        { "type": "uvFlip", "randomU": true, "randomV": true }
       ],
       "update": [
         { "type": "sizeOverLife", "curve": [ [0, 0.28], [0.23, 0.79], [0.52, 1.03], [1, 1.27] ] },
@@ -154,7 +184,7 @@
         },
         {
           "type": "size",
-          "value": { "range": [0.61, 1.05] }
+          "value": { "range": [0.55, 1.18] }
         },
         {
           "type": "rotation",
@@ -225,7 +255,7 @@
         },
         {
           "type": "size",
-          "value": { "range": [0.35, 0.65] }
+          "value": { "range": [0.32, 0.72] }
         },
         { "type": "uvFlip", "randomU": true, "randomV": true }
       ],
@@ -281,8 +311,17 @@
       "init": [
         { "type": "shapePoint", "offset": [0, 0, 0] },
         { "type": "lifetime", "value": 0.251 },
-        { "type": "size", "value": 4.7 },
-        { "type": "color", "value": "#ffffff", "hdr": 1 }
+        {
+          "type": "size",
+          "value": { "range": [4.3, 5.1] }
+        },
+        { "type": "color", "value": "#ffffff", "hdr": 1 },
+        {
+          "type": "rotation",
+          "angleDeg": { "range": [0, 360] },
+          "angularVelDeg": 0
+        },
+        { "type": "uvFlip", "randomU": true, "randomV": true }
       ],
       "update": [
         { "type": "sizeOverLife", "curve": [ [0, 0.13], [0.21, 0.58], [0.52, 0.88], [1, 1.07] ] },
@@ -327,9 +366,21 @@
       },
       "init": [
         { "type": "shapePoint", "offset": [0, 0, 0] },
-        { "type": "lifetime", "value": 0.184 },
-        { "type": "size", "value": 4.35 },
-        { "type": "color", "value": "#ffffff", "hdr": 1 }
+        {
+          "type": "lifetime",
+          "value": { "range": [0.165, 0.205] }
+        },
+        {
+          "type": "size",
+          "value": { "range": [3.9, 4.8] }
+        },
+        { "type": "color", "value": "#ffffff", "hdr": 1 },
+        {
+          "type": "rotation",
+          "angleDeg": { "range": [0, 360] },
+          "angularVelDeg": 0
+        },
+        { "type": "uvFlip", "randomU": true, "randomV": true }
       ],
       "update": [
         { "type": "customDataOverLife", "slot": "custom1.x", "curve": [ [0, 0.64], [0.22, 0.755], [0.54, 0.825], [1, 0.98] ] },
@@ -366,48 +417,49 @@
       "name": "Stretched Flame Sparks",
       "kind": "particles",
       "enabled": true,
-      "maxParticles": 26,
+      "maxParticles": 34,
       "space": "local",
       "timing": { "delay": 0, "duration": 0.46 },
       "spawn": {
         "bursts": [
-          { "time": 0, "count": 26 }
+          { "time": 0, "count": 24 },
+          { "time": 0.028, "count": 10 }
         ]
       },
       "init": [
-        { "type": "shapeSphere", "radius": 0.18, "surfaceOnly": true },
+        { "type": "shapeSphere", "radius": 0.14, "surfaceOnly": true },
         {
           "type": "velocityRadial",
-          "speed": { "range": [11, 22] },
-          "upwardBias": 0.13
+          "speed": { "range": [13, 25] },
+          "upwardBias": 0.08
         },
         {
           "type": "lifetime",
-          "value": { "range": [0.145, 0.29] }
+          "value": { "range": [0.16, 0.31] }
         },
         {
           "type": "size",
-          "value": { "range": [0.07, 0.158] }
+          "value": { "range": [0.095, 0.19] }
         }
       ],
       "update": [
-        { "type": "drag", "coefficient": 6.2 },
-        { "type": "gravity", "value": [0, -7, 0] },
-        { "type": "sizeOverLife", "curve": [ [0, 0.68], [0.14, 1], [0.54, 0.72], [1, 0] ] },
+        { "type": "drag", "coefficient": 4.2 },
+        { "type": "gravity", "value": [0, -4.5, 0] },
+        { "type": "sizeOverLife", "curve": [ [0, 0.55], [0.12, 1.15], [0.5, 0.85], [1, 0] ] },
         {
           "type": "colorOverLife",
           "gradient": [
-            [0, "#fffadb", 1, 3],
-            [0.2, "#ffe483", 1, 2.7],
-            [0.56, "#ff7308", 0.93, 2],
-            [1, "#ff2400", 0, 1]
+            [0, "#ffffff", 1, 3.4],
+            [0.18, "#ffef9e", 1, 2.9],
+            [0.52, "#ff6a08", 0.92, 2.1],
+            [1, "#ff1e00", 0, 1]
           ]
         }
       ],
       "render": {
         "mode": "stretchedBillboard",
-        "velocityScale": 0.068,
-        "lengthScale": 1.3,
+        "velocityScale": 0.095,
+        "lengthScale": 2.4,
         "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/sparkDiamond" }
       }
     },
@@ -416,21 +468,21 @@
       "name": "Falling Embers",
       "kind": "particles",
       "enabled": true,
-      "maxParticles": 19,
+      "maxParticles": 24,
       "space": "local",
       "timing": { "delay": 0.047, "duration": 0.413 },
       "spawn": {
         "bursts": [
-          { "time": 0, "count": 12 },
-          { "time": 0.045, "count": 7 }
+          { "time": 0, "count": 15 },
+          { "time": 0.045, "count": 9 }
         ]
       },
       "init": [
         { "type": "shapeSphere", "radius": 0.37, "surfaceOnly": true },
         {
           "type": "velocityRadial",
-          "speed": { "range": [4.3, 9.6] },
-          "upwardBias": 0.52
+          "speed": { "range": [5.5, 12.5] },
+          "upwardBias": 0.35
         },
         {
           "type": "lifetime",
@@ -458,8 +510,8 @@
       ],
       "render": {
         "mode": "stretchedBillboard",
-        "velocityScale": 0.041,
-        "lengthScale": 1.24,
+        "velocityScale": 0.048,
+        "lengthScale": 1.45,
         "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/sparkDiamond" }
       }
     },

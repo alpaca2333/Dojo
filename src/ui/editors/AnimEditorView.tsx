@@ -1,5 +1,6 @@
 import { jsonRenameDraft, renamedJson } from './assetRenameDraft';
 import {
+  type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -32,6 +33,7 @@ import {
   DanimNotifyTriggerMode,
 } from '../../engine/anim/DanimFormat';
 import { DojoAnimClip } from '../../engine/anim/AnimClip';
+import { exportDanimToGlb } from '../../engine/anim/DanimGlbExporter';
 import { findBestSkeletalMesh, type SkeletalMeshAsset } from '../../engine/assets/SkeletalMeshBinding';
 import { useEngineSelector } from '../../engine/useEngineSelector';
 import { AnimTimeline, TimelineSelection } from './AnimTimeline';
@@ -56,6 +58,8 @@ import {
 } from '../inspector';
 import {
   IconActivity,
+  IconBone,
+  IconChevronDown,
   IconCompass,
   IconCube,
   IconFilm,
@@ -63,8 +67,69 @@ import {
   IconSliders,
   IconTrash,
 } from '../icons/DojoIcons';
+import {
+  PopoverMenu,
+  type PopoverMenuSection,
+} from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
-import { EditorToolbar, EditorWorkspaceLayout } from './EditorToolbar';
+import {
+  EditorToolbar,
+  EditorToolbarSeparator,
+  EditorWorkspaceLayout,
+} from './EditorToolbar';
+
+function IconExportGlb({ size = 13 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="dojo-icon"
+      aria-hidden="true"
+    >
+      <path d="M8 3.2V10.5" />
+      <path d="M5.2 7.7L8 10.5L10.8 7.7" />
+      <path d="M2.8 10.6V12.2C2.8 12.7 3.2 13 3.7 13H12.3C12.8 13 13.2 12.7 13.2 12.2V10.6" />
+    </svg>
+  );
+}
+
+function sanitizeGlbFileName(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/\.glb$/i, '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || 'animation';
+}
+
+function triggerGlbDownload(fileName: string, bytes: Uint8Array): void {
+  const blobPart: ArrayBuffer =
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+      ? bytes.buffer
+      : new Uint8Array(bytes).buffer;
+  const blob = new Blob([blobPart], { type: 'model/gltf-binary' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+}
 
 const NOTIFY_PRESETS = [
   'PlaySound',
@@ -189,6 +254,7 @@ export function AnimEditorView({
   onOpenAsset,
 }: AssetEditorProps) {
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [doc, setDoc] = useState<DanimDocument | null>(null);
   const [selection, setSelection] = useState<TimelineSelection>(null);
@@ -205,6 +271,15 @@ export function AnimEditorView({
   const modelLoadSeqRef = useRef(0);
   const savedPlayTimeRef = useRef(0);
   const savedPausedRef = useRef(false);
+  const exportingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => () => { ++modelLoadSeqRef.current; }, [asset.path]);
 
@@ -306,6 +381,56 @@ export function AnimEditorView({
       setSaving(false);
     }
   }, [asset.path, doc, saving, onDirtyChange, onCatalogRefresh, onToast]);
+
+  const handleExportGlb = useCallback(
+    async (includeMesh: boolean) => {
+      if (exportingRef.current) return;
+      const clip = clipRef.current;
+      if (!doc || !clip?.danim) {
+        onToast('Animation data is not loaded yet.', 'error');
+        return;
+      }
+      if (!previewModelPath) {
+        onToast('Select a Skeletal Mesh before exporting to GLB.', 'error');
+        return;
+      }
+
+      exportingRef.current = true;
+      setExporting(true);
+      try {
+        const modelGlbBuffer = await dojoAssetManager.readFileArrayBuffer(previewModelPath);
+        if (!mountedRef.current) return;
+        const { glb, report } = exportDanimToGlb(
+          { doc, binary: clip.danim.binary },
+          modelGlbBuffer,
+          {
+            clipName: doc.name || asset.name,
+            includeRootMotion: true,
+            stripExistingAnimations: true,
+            includeMesh,
+          },
+        );
+        const fileName = `${sanitizeGlbFileName(report.clipName || doc.name || asset.name)}.glb`;
+        triggerGlbDownload(fileName, glb);
+        const kb = (report.byteLength / 1024).toFixed(1);
+        const modeLabel = report.includeMesh ? 'with mesh' : 'anim only';
+        onToast(
+          `Exported ${fileName} (${modeLabel}, ${report.matchedBones}/${report.totalDanimBones} bones, ${kb} KB)`,
+          'success',
+        );
+      } catch (err) {
+        if (!mountedRef.current) return;
+        onToast(
+          `Export GLB failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+      } finally {
+        exportingRef.current = false;
+        if (mountedRef.current) setExporting(false);
+      }
+    },
+    [asset.name, doc, previewModelPath, onToast],
+  );
 
   const loadPreviewModelByPath = useCallback(
     async (modelPath: string, signal?: LifecycleSignal, allowFallback = false) => {
@@ -1605,6 +1730,62 @@ export function AnimEditorView({
   const previewModelTooltip = matchReport
     ? `Preview Mesh: ${currentPreviewLabel} (${matchReport.matchedCount}/${matchReport.totalTrackCount} bones)`
     : `Preview Mesh: ${currentPreviewLabel}`;
+  const exportGlbTooltip = exporting
+    ? 'Exporting .glb...'
+    : !previewModelPath
+      ? 'Select a Skeletal Mesh to export as .glb'
+      : `Export ${currentPreviewLabel} animation as .glb`;
+  const exportDisabled = loading || exporting || switchingModel || !doc;
+  const exportMenuSections = useMemo<PopoverMenuSection[]>(
+    () => [
+      {
+        title: 'Export GLB',
+        items: [
+          {
+            id: 'anim-only',
+            label: 'Animation Only (.glb)',
+            icon: <IconBone size={12} />,
+            shortcut: 'Skeleton',
+            disabled: exportDisabled,
+            onSelect: () => {
+              void handleExportGlb(false);
+            },
+          },
+          {
+            id: 'with-mesh',
+            label: 'With Skeletal Mesh (.glb)',
+            icon: <IconCube size={12} />,
+            shortcut: 'Full',
+            disabled: exportDisabled,
+            onSelect: () => {
+              void handleExportGlb(true);
+            },
+          },
+        ],
+      },
+    ],
+    [exportDisabled, handleExportGlb],
+  );
+  const renderExportTrigger = useCallback(
+    ({ open, toggle }: { open: boolean; toggle: (event?: ReactMouseEvent) => void }) => (
+      <RichTooltip simpleText={exportGlbTooltip}>
+        <button
+          type="button"
+          className={`dojo-btn dojo-toolbar-save-btn subtle ${open ? 'active' : ''}`}
+          disabled={exportDisabled}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-busy={exporting || undefined}
+          onClick={toggle}
+        >
+          <IconExportGlb size={13} />
+          <span>{exporting ? 'Exporting...' : 'Export GLB'}</span>
+          <IconChevronDown size={10} />
+        </button>
+      </RichTooltip>
+    ),
+    [exportDisabled, exportGlbTooltip, exporting],
+  );
 
   return (
     <EditorWorkspaceLayout
@@ -1618,20 +1799,28 @@ export function AnimEditorView({
             tooltip: 'Save .danim (Cmd/Ctrl + S)',
           }}
           left={
-            <ObjectPicker
-              variant="toolbar"
-              kind="model"
-              value={previewModelPath}
-              options={modelOptions}
-              placeholder="Select Skeletal Mesh"
-              allowClear={false}
-              loading={switchingModel}
-              statusTone={previewMatchRatio < 0.99 ? 'warn' : 'ok'}
-              tooltip={previewModelTooltip}
-              locateLabel="Open Model Asset"
-              onChange={(v) => void handleSwitchPreviewModel(v)}
-              onLocate={previewModelPath ? handleLocatePreviewModel : undefined}
-            />
+            <>
+              <PopoverMenu
+                minWidth={220}
+                sections={exportMenuSections}
+                trigger={renderExportTrigger}
+              />
+              <EditorToolbarSeparator />
+              <ObjectPicker
+                variant="toolbar"
+                kind="model"
+                value={previewModelPath}
+                options={modelOptions}
+                placeholder="Select Skeletal Mesh"
+                allowClear={false}
+                loading={switchingModel}
+                statusTone={previewMatchRatio < 0.99 ? 'warn' : 'ok'}
+                tooltip={previewModelTooltip}
+                locateLabel="Open Model Asset"
+                onChange={(v) => void handleSwitchPreviewModel(v)}
+                onLocate={previewModelPath ? handleLocatePreviewModel : undefined}
+              />
+            </>
           }
           right={<span className="dojo-toolbar-path">assets/{asset.path}</span>}
         />

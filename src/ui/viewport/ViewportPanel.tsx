@@ -20,6 +20,7 @@ import { RichTooltip } from '../primitives/RichTooltip';
 import { useTabActivity } from '../editors/useAssetEditorLifecycle';
 import { PieTouchControls } from '../mobile/PieTouchControls';
 import { CharacterChooserDebugOverlay } from './CharacterChooserDebugOverlay';
+import { DamageTextStylePopover } from './DamageTextStylePopover';
 import { ScreenMessageOverlay } from './ScreenMessageOverlay';
 import { PointerFrameProbe } from './PointerFrameProbe';
 import { useEditorViewportTouch } from './useEditorViewportTouch';
@@ -414,6 +415,9 @@ export function ViewportPanel({
               </button>
             )}
           />
+          {(mode === 'playground' || mode === 'scene_editor' || mode === 'prefab_editor') && (
+            <DamageTextStylePopover engine={engine} isPie={isPieViewport} />
+          )}
           {extraLeftControls}
         </div>
 

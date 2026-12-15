@@ -18,7 +18,7 @@ import {
 } from './RuntimeProtocol';
 
 interface DojoWasmExports {
-  default: (options?: { module_or_path: Response }) => Promise<unknown>;
+  default: (options?: { module_or_path: Response }) => Promise<{ memory?: WebAssembly.Memory } | void>;
   dojo_wasm_version: () => string;
   dojo_wasm_validate_wesl?: (source: string) => string;
   dojo_wasm_set_error_reporter?: (report?: (source: string, message: string) => void) => void;
@@ -29,6 +29,9 @@ interface DojoWasmExports {
   dojo_wasm_register_json_asset?: (kind: string, relPath: string, json: string) => void;
   dojo_wasm_register_danim?: (relPath: string, bytes: Uint8Array) => void;
   dojo_wasm_commit_mm_source?: (sourcePath: string) => void;
+  dojo_wasm_damage_staging_ptr?: () => number;
+  dojo_wasm_damage_staging_cap?: () => number;
+  dojo_wasm_damage_commit?: (runId: number, count: number) => void;
   dojo_wasm_send_command: (cmdJson: string) => void;
   dojo_wasm_set_input?: (inputJson: string) => void;
   dojo_wasm_resize: (width: number, height: number) => void;
@@ -53,6 +56,7 @@ interface PendingRequestEntry {
 const NATIVE_WGPU_CANVAS_ID = 'dojo-native-wgpu-canvas';
 const MAX_PENDING_COMMANDS = 256;
 const TOUCH_VIEWPORT_DPR_LIMIT = 1.5;
+const DAMAGE_RECORD_WORDS = 8;
 const NATIVE_WASM_GLOBAL_STATE_KEY = Symbol.for('dojo.nativeWasmRuntimeState');
 
 interface BrowserNativeWasmState {
@@ -227,6 +231,15 @@ export interface WasmMountOptions {
  */
 export class WasmRuntimeKernel {
   private wasm: DojoWasmExports | null = null;
+  private wasmMemory: WebAssembly.Memory | null = null;
+  private damageStagingPtr = 0;
+  private damageStagingCap = 0;
+  private damageStagingBuffer: ArrayBufferLike | null = null;
+  private damageStagingF32: Float32Array | null = null;
+  private damageStagingI32: Int32Array | null = null;
+  private damageStagingU32: Uint32Array | null = null;
+  private damageStagedRunId = 0;
+  private damageStagedCount = 0;
   private canvas: HTMLCanvasElement | null = null;
   private activeHostEl: HTMLElement | null = null;
   private parkingContainer: HTMLDivElement | null = null;
@@ -439,16 +452,19 @@ export class WasmRuntimeKernel {
 
         report({ phase: 'download' });
         let mod = this.wasm;
+        let initOut: { memory?: WebAssembly.Memory } | void;
         if (!mod) {
           const bundle = await loadWasmBundle();
           mod = bundle.mod;
-          await mod.default({ module_or_path: await fetchWasmWithProgress(bundle.url, report) });
+          initOut = await mod.default({ module_or_path: await fetchWasmWithProgress(bundle.url, report) });
         } else {
-          await mod.default();
+          initOut = await mod.default();
         }
         if (this.disposed || browserState?.reloading) return;
 
         this.wasm = mod;
+        this.wasmMemory = initOut?.memory ?? null;
+        this.resetDamageStagingViews();
         const baseUrl = (options.assetsBaseUrl ?? this.assetsBaseUrl).replace(/\/+$/, '');
         this.assetsBaseUrl = baseUrl;
 
@@ -587,6 +603,9 @@ export class WasmRuntimeKernel {
 
   private sendCommandNow(cmd: RuntimeCommand): void {
     if (!this.wasm || this.disposed) return;
+    if (cmd.type === 'ExitPlayMode' || cmd.type === 'EnterPlayMode') {
+      this.clearStagedDamageNumbers();
+    }
     try {
       this.wasm.dojo_wasm_send_command(JSON.stringify(cmd));
       if (cmd.type === 'SetActiveViewport') startupProgress.viewport(cmd.id);
@@ -748,6 +767,108 @@ export class WasmRuntimeKernel {
     this.wasm?.dojo_wasm_evict_preloaded_asset?.(relPath);
   }
 
+  private resetDamageStagingViews(): void {
+    this.damageStagingPtr = 0;
+    this.damageStagingCap = 0;
+    this.damageStagingBuffer = null;
+    this.damageStagingF32 = null;
+    this.damageStagingI32 = null;
+    this.damageStagingU32 = null;
+    this.damageStagedRunId = 0;
+    this.damageStagedCount = 0;
+  }
+
+  private ensureDamageStagingViews(): boolean {
+    const wasm = this.wasm;
+    const mem = this.wasmMemory;
+    if (!wasm || !mem || this.disposed) return false;
+    if (this.damageStagingCap === 0) {
+      const getPtr = wasm.dojo_wasm_damage_staging_ptr;
+      const getCap = wasm.dojo_wasm_damage_staging_cap;
+      if (!getPtr || !getCap || !wasm.dojo_wasm_damage_commit) return false;
+      const ptr = getPtr() >>> 0;
+      const cap = getCap() >>> 0;
+      if (cap === 0 || (ptr & 3) !== 0) return false;
+      this.damageStagingPtr = ptr;
+      this.damageStagingCap = cap;
+    }
+    const buf = mem.buffer;
+    if (
+      this.damageStagingBuffer !== buf ||
+      !this.damageStagingF32 ||
+      !this.damageStagingI32 ||
+      !this.damageStagingU32
+    ) {
+      const words = this.damageStagingCap * DAMAGE_RECORD_WORDS;
+      if (this.damageStagingPtr + words * 4 > buf.byteLength) return false;
+      this.damageStagingF32 = new Float32Array(buf, this.damageStagingPtr, words);
+      this.damageStagingI32 = new Int32Array(buf, this.damageStagingPtr, words);
+      this.damageStagingU32 = new Uint32Array(buf, this.damageStagingPtr, words);
+      this.damageStagingBuffer = buf;
+    }
+    return true;
+  }
+
+  /**
+   * Stage one floating damage number directly into WASM linear memory (zero JS heap allocation).
+   * Auto-commits if the staging buffer fills to capacity; otherwise call `flushDamageNumbers(runId)`
+   * once at the end of the step/burst.
+   */
+  public stageDamageNumber(
+    runId: number,
+    value: number,
+    x: number,
+    y: number,
+    z: number,
+    fillRgba = 0,
+    outlineRgba = 0,
+    scale = 1,
+    flags = 0,
+    durationSec = 0,
+  ): void {
+    if (!this.started || !this.ensureDamageStagingViews()) return;
+    if (this.damageStagedCount === 0) {
+      this.damageStagedRunId = runId;
+    } else if (this.damageStagedRunId !== runId) {
+      this.damageStagedCount = 0;
+      this.damageStagedRunId = runId;
+    }
+    const base = this.damageStagedCount * DAMAGE_RECORD_WORDS;
+    let durationMs = 0;
+    if (durationSec > 0 && Number.isFinite(durationSec)) {
+      const ms = Math.round(durationSec * 1000);
+      durationMs = ms < 1 ? 1 : ms > 0xffff ? 0xffff : ms;
+    }
+    this.damageStagingF32![base] = x;
+    this.damageStagingF32![base + 1] = y;
+    this.damageStagingF32![base + 2] = z;
+    this.damageStagingI32![base + 3] = value | 0;
+    this.damageStagingU32![base + 4] = fillRgba >>> 0;
+    this.damageStagingU32![base + 5] = outlineRgba >>> 0;
+    this.damageStagingF32![base + 6] = scale;
+    this.damageStagingU32![base + 7] = (((flags & 0xffff) << 16) | (durationMs & 0xffff)) >>> 0;
+    this.damageStagedCount += 1;
+    if (this.damageStagedCount >= this.damageStagingCap) {
+      this.flushDamageNumbers(runId);
+    }
+  }
+
+  public flushDamageNumbers(runId?: number): void {
+    const count = this.damageStagedCount;
+    if (count === 0) return;
+    const stagedRunId = this.damageStagedRunId;
+    this.damageStagedCount = 0;
+    if (this.disposed || !this.started) return;
+    const targetRunId = runId ?? stagedRunId;
+    if (targetRunId !== stagedRunId) return;
+    this.wasm?.dojo_wasm_damage_commit?.(targetRunId >>> 0, count >>> 0);
+  }
+
+  public clearStagedDamageNumbers(): void {
+    this.damageStagedCount = 0;
+    this.damageStagedRunId = 0;
+  }
+
   public onEvent(listener: (ev: RuntimeEvent) => void): () => void {
     this.eventListeners.add(listener);
     return () => {
@@ -823,6 +944,8 @@ export class WasmRuntimeKernel {
     this.pendingCommands.length = 0;
     this.eventListeners.clear();
     this.mountedListeners.clear();
+    this.wasmMemory = null;
+    this.resetDamageStagingViews();
   }
 }
 

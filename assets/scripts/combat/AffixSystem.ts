@@ -9,6 +9,8 @@ export interface ApplyAttackEventPayload {
   damage: number;
   damageType: string;
   sourceSkillRow: string;
+  /** Camera shake row configured on the source ability; empty when it has none. */
+  hitCameraShake?: string;
 }
 
 export interface DefendedEventPayload {

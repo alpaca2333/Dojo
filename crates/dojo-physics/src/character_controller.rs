@@ -205,6 +205,12 @@ impl CharacterController {
         self.vertical_velocity
     }
 
+    pub fn clear_horizontal_velocity(&mut self) {
+        self.kinematic_horiz_vel = Vec3::ZERO;
+        self.velocity.x = 0.0;
+        self.velocity.z = 0.0;
+    }
+
     pub fn teleport(&mut self, physics: &mut PhysicsWorld, x: f32, y: f32, z: f32) {
         self.position = Vec3::new(x, y, z);
         self.capsule_bottom_y = y + TARGET_FLOOR_DIST;

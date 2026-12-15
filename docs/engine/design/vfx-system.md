@@ -374,13 +374,13 @@ Dojo 主体采用 `LFPStyleMaterial` 赛璐璐硬阴影着色与 `LFPStylePipeli
 
 ---
 
-### 场景组件：Sharp Bolt 双端闪电
+### Sharp Bolt：双端程序化闪电
 
-`assets/prefabs/SharpBolt.dprefab.json` 使用 `lightningVfx.preset = sharp_bolt`。原有展示预设的固定电极和螺旋副束不适合定向放电，因此新增独立预设，不改变 `dojo_showcase` 和 `emitter_only` 的配置语义。`start`、`end` 为实体局部空间的 XYZ 米制坐标，跟随实体及父级变换；两端重合或强度为零时不绘制。此入口为场景组件，不是 `.dvfx.json` 的程序化图层。
+独立场景组件无法参与 VFX 时间轴、资产预览和脚本参数覆盖。现以 `assets/vfx/VFX_SharpBolt.dvfx.json` 为主入口，单层 `builtin/sharp_bolt` 在 Rust 的 VFX 播放器中分配、同步和释放，和旧 `lightningVfx` 组件共用带状网格生成器。旧组件仍可用，`SharpBolt.dprefab.json` 改为引用资产的 `vfxPlayer`，不再复制端点配置。
 
-主干（32 段）、细闪电（22 段）与 3 条渐尖分叉共用一个面向镜头的带状网格。细闪电与主干共用两端，宽度为主干的 51%，沿局部横截面偏向一侧，独立错开折点、纵深与亮度节奏，避免平移复制或螺旋缠绕。
-
-`sharpSpeed` 只缩放本预设的放电频率和沿线电流速度，默认 1.5 倍（每秒 18 次放电、6 次主轮廓切换），设为 1 可恢复原节奏。每三次放电更新主轮廓，中间仅改变细齿、分叉和明暗，不做形状插值。材质以负 `coreSharpness` 区分硬边截面，GPU 时钟驱动沿线电流；保持阶段不上传网格，不生成端点光斑、粒子或点光源。
+- 编辑器在系统参数中修改 `start`、`end`（局部 XYZ，米）；端点先应用图层变换，再应用实例位置、旋转和缩放。重合、强度为零或图层不在播放区间时隐藏，恢复有效值后复用同一网格。`accentColor` 控制外焰，`width` 和 `intensity` 为倍率，`jaggedness` 为相对长度的偏移系数，`speed` 缩放放电和流光节奏。
+- 浏览器 PIE 脚本可用 `world.vfx.spawn('vfx/VFX_SharpBolt.dvfx.json', { params: { start: [0, 0, 0], end: [3, 1, 0] } })`，随后调用返回句柄的 `setParam('end', [x, y, z])`。`UpdatePieVfx.params` 是实例级增量，按运行轮次和实例 ID 路由，不改源资产。只有实例位于原点且没有旋转或缩放时才可直接传世界坐标。
+- 单网格承载 32 段主干、22 段局部分流和 3 条渐尖分叉，不创建额外光源、端点光斑和粒子。默认每秒 18 次离散放电，每三次改变主轮廓；分流在主干折点分离和汇合，白芯宽度沿路径变化。端点或锯齿参数变化立即刷新，否则仅在换形时上传几何。材质复用 VFX 时钟锁存机制，正常播放用 GPU 时钟，暂停、拖动和非标准倍速用图层时间。
 
 ## 7. 分阶段实施路线图
 

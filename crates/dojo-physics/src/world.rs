@@ -1218,8 +1218,10 @@ impl PhysicsWorld {
         dir_unit: Vec3,
         hit: &rapier3d::parry::query::ShapeCastHit,
     ) -> PhysicsQueryHit {
-        let mut pt = Vec3::new(hit.witness2.x, hit.witness2.y, hit.witness2.z);
-        let mut n = Vec3::new(hit.normal2.x, hit.normal2.y, hit.normal2.z).normalize_or_zero();
+        // In Rapier's QueryPipeline::cast_shape, shape 1 is the hit world collider
+        // (transformed into world space) while shape 2 is the cast shape in local space.
+        let mut pt = Vec3::new(hit.witness1.x, hit.witness1.y, hit.witness1.z);
+        let mut n = Vec3::new(hit.normal1.x, hit.normal1.y, hit.normal1.z).normalize_or_zero();
         if hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist || !pt.is_finite() {
             if let Some(col) = self.collider_set.get(handle) {
                 let proj = col.shape().project_point(

@@ -403,4 +403,122 @@ mod tests {
         )));
         vm.dispose();
     }
+
+    #[test]
+    fn host_spawn_damage_number_and_style_emit_mutations_with_sdk_helpers() {
+        let mut vm = QuickJsScriptVm::new().expect("init quickjs");
+        let bundle = r#"
+          const {
+            defineScript,
+            packRgba,
+            DAMAGE_FLAG_SHOW_PLUS,
+            DAMAGE_FLAG_SHOW_MINUS,
+            DAMAGE_FLAG_CRIT_BANG,
+          } = globalThis.__DOJO_SDK__;
+          globalThis.__DOJO_SCRIPTS__['scripts/DamageTest.ts'] = defineScript({
+            props: {},
+            onStart({ world }) {
+              world.setDamageTextStyle({
+                fontSizePx: 40,
+                fontWeight: 0.03,
+                italicShear: 0.1,
+                outlineWidth: 0.18,
+                defaultOutlineRgba: packRgba(20, 10, 30, 255),
+                letterSpacing: 1.1,
+                risePx: 60,
+                spreadXPx: 50,
+                spreadYPx: 24,
+              });
+              world.spawnDamageNumber(
+                9876,
+                1.5,
+                2.25,
+                -3.0,
+                packRgba(255, 51, 85),
+                packRgba(10, 10, 15, 242),
+                1.25,
+                DAMAGE_FLAG_CRIT_BANG | DAMAGE_FLAG_SHOW_MINUS,
+                1.1,
+              );
+              world.spawnDamageNumber(42, 0, 1, 0, undefined, undefined, undefined, DAMAGE_FLAG_SHOW_PLUS);
+            },
+          });
+        "#;
+        vm.load_bundle(bundle).expect("loadBundle");
+        let entities = vec![ScriptEntitySnapshot {
+            id: "actor".into(),
+            name: "Actor".into(),
+            parent_id: None,
+            enabled: true,
+            mobility: dojo_schema::EntityMobility::Movable,
+            tags: vec![],
+            position: [0.0; 3],
+            rotation_deg: [0.0; 3],
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        }];
+        let mounts = vec![MountedScriptSpec {
+            entity_id: "actor".into(),
+            script_path: "scripts/DamageTest.ts".into(),
+            props: serde_json::json!({}),
+        }];
+        vm.mount_scripts(&entities, &mounts).expect("mount");
+        let start_muts = vm.start_all().expect("startAll");
+        assert_eq!(start_muts.len(), 3);
+        match &start_muts[0] {
+            ScriptWorldMutation::SetDamageTextStyle { style } => {
+                assert_eq!(style.font_size_px, Some(40.0));
+                assert_eq!(style.font_weight, Some(0.03));
+                assert_eq!(style.italic_shear, Some(0.1));
+                assert_eq!(style.outline_width, Some(0.18));
+                assert_eq!(style.default_outline_rgba, Some(0x140A1EFF));
+                assert_eq!(style.letter_spacing, Some(1.1));
+                assert_eq!(style.rise_px, Some(60.0));
+                assert_eq!(style.spread_x_px, Some(50.0));
+                assert_eq!(style.spread_y_px, Some(24.0));
+            }
+            other => panic!("expected SetDamageTextStyle, got {other:?}"),
+        }
+        match &start_muts[1] {
+            ScriptWorldMutation::SpawnDamageNumber {
+                world_pos,
+                value,
+                fill_rgba,
+                outline_rgba,
+                scale,
+                duration,
+                flags,
+            } => {
+                assert_eq!(*world_pos, [1.5, 2.25, -3.0]);
+                assert_eq!(*value, 9876);
+                assert_eq!(*fill_rgba, 0xFF3355FF);
+                assert_eq!(*outline_rgba, 0x0A0A0FF2);
+                assert!((*scale - 1.25).abs() < 1e-6);
+                assert!((*duration - 1.1).abs() < 1e-6);
+                assert_eq!(*flags, 6);
+            }
+            other => panic!("expected SpawnDamageNumber, got {other:?}"),
+        }
+        match &start_muts[2] {
+            ScriptWorldMutation::SpawnDamageNumber {
+                world_pos,
+                value,
+                fill_rgba,
+                outline_rgba,
+                scale,
+                duration,
+                flags,
+            } => {
+                assert_eq!(*world_pos, [0.0, 1.0, 0.0]);
+                assert_eq!(*value, 42);
+                assert_eq!(*fill_rgba, 0);
+                assert_eq!(*outline_rgba, 0);
+                assert!((*scale - 1.0).abs() < 1e-6);
+                assert_eq!(*duration, 0.0);
+                assert_eq!(*flags, 1);
+            }
+            other => panic!("expected SpawnDamageNumber, got {other:?}"),
+        }
+        vm.dispose();
+    }
 }

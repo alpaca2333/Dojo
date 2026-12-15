@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "VFX_Fulgur",
+  "description": "霜电 · 单道冷白放电。start、end 为图层局部坐标（米）。",
+  "duration": 2,
+  "loop": true,
+  "params": {
+    "start": { "type": "vec3", "label": "起点", "default": [-1.6, 2.8, 0] },
+    "end": { "type": "vec3", "label": "终点", "default": [1.6, 0.1, 0] },
+    "width": { "type": "number", "label": "亮芯半宽 (m)", "default": 0.014, "min": 0.001, "max": 0.1, "step": 0.001 }
+  },
+  "layers": [
+    {
+      "id": "channel",
+      "name": "霜电",
+      "enabled": true,
+      "kind": "procedural",
+      "proceduralType": "builtin/fulgur",
+      "timing": { "delay": 0, "duration": 2 },
+      "props": { "start": "$param.start", "end": "$param.end", "width": "$param.width" }
+    }
+  ]
+}

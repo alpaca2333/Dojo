@@ -20,10 +20,10 @@
 - **技能组件与词条体系（`assets/scripts/combat/SkillComponent.ts`、`AffixSystem.ts`）**：
   - 吸收 LFP `LFPSkillComponent` 的核心骨架，剥离 UE GAS 与 Replication 复杂度：
     - **槽位解耦（`SkillSlot -> DataTable Row`）**：通过 `Game.AbilityConfig`（`assets/schemas/GameDataSchemas.ts` + `assets/data/SchoolGirlAbilities.dtable.json`）集中配置技能消耗、冷却、`.danim` 路径、HitBox 几何参数、伤害倍率、顿帧时长与 `.dvfx.json` 特效路径。
-    - **时间轴事件与物理判定**：普攻命中由 `.danim` 上的 `HitDetection` 点通知触发；吸附位移、投掷物生成和旧技能的命中等仍可用 `scheduleTimelineEvent`。持续的输入、取消与防御窗口由 `.danim` NotifyState 配置，不在技能脚本里另起计时器。
+    - **时间轴事件与物理判定**：普攻命中由 `.danim` 上的 `HitDetection` 点通知触发；吸附位移、投掷物生成和旧技能的命中等仍可用 `scheduleTimelineEvent`。持续的输入、取消与防御窗口由 `.danim` NotifyState 配置，不在技能脚本里另起计时器。龙腾踢的脚部判定使用 `.danim` 的 `HitboxWindow` NotifyState（绑 `foot_l`）配合 `world.physics.shapeCastAll` 做球体扫掠。
     - **词条钩子（`AffixManager`）**：通过 `onApplyAttack` / `onDefended` 解耦 buff 与技能，支持可堆叠词条（如 `QiBurstStrikeAffix`：左右手挂持效，命中消耗 1 层并引发 2m 真气爆炸）。
 - **按键映射与瞄准模式**：
-  - **龙腾踢命中**：踢击拖尾跟随脚骨，爆炸独立留在受击点。金白尖芒标记接触瞬间，橙红火团径向崩开，错峰上扬的火舌与热浪表现燃烧，末段仅留零散余烬。复用拖尾火焰遮罩保持色形一致；不用持续发射，单次命中 460 ms 内收尾，避免多目标命中遮住后续动作。
+  - **龙腾踢命中**：踢击拖尾跟随脚骨，爆炸独立留在受击点。金白尖芒标记接触瞬间，橙红火团径向崩开，错峰上扬的火舌与热浪表现燃烧，末段仅留零散余烬。复用拖尾火焰遮罩保持色形一致；不用持续发射，单次命中 460 ms 内收尾，避免多目标命中遮住后续动作。**攻击检测**同样跟随 `foot_l`：动画上的 `HitboxWindow`（`bone: "foot_l"`、`radius: 0.32`，区间 `[0.2291, 0.4333)`）由内核每步发布骨骼世界球心，脚本在上一帧与当前帧球心之间做球体 sweep，并对当前球心补一次 overlap，保证高速突进不穿模；每次施放对同一目标只结算一次。
   - **聚气击视觉节奏**：区别于黑洞的持续内吸，E 用径向扩散的紫色气浪和青白尖芒。双手在 1.2 秒循环内按强、弱、重三拍泄气；贴手层绑定骨骼，短残焰按移动距离在世界空间补点，避免挥拳时整团特效跟着平移。命中爆炸不旋转：闪光、放射碎芒和压力波同时起爆，约 80 ms 内波前推进至最大半径的四分之三，205 ms 内发光波峰消散，折射余波继续缓慢外扩至 320 ms，420 ms 内收尾。外圈折射跟随波前，中心放射纹不挖空，用随波放大的静态噪声弯曲纹路。外围四条淡紫半透明弧带沿各自固定朝向扩张、错时溶解，不沿用黑洞的环绕旋转。视觉沿用词条的挂点、命中位置与范围缩放，不另设伤害判定。
   - `MouseLeft` -> Attack、`MouseRight` -> Defend、`Space` -> Dash、`KeyQ` -> Skill 1（DragonKick）、`KeyE` -> Skill 2（QiBurstAttack）、`KeyF` -> Skill 3（预留空槽）、`KeyR` -> Ultimate（BlackHole）。
   - 采用 **ARPG 光标水平面瞄准**：PIE 模式下鼠标指针投影至角色脚底水平面作为技能朝向与黑洞抛射落点；PIE 相机旋转改为中键拖动或 `Alt + 拖动`。
@@ -50,9 +50,13 @@
 
 ### 命中震屏
 
-震屏预设集中在 `assets/data/CameraShakes.dtable.json`。脚本调用 `world.playCameraShake('AttackHit')` 只传行名；每行可调持续时间（秒）、频率（Hz）、相机局部横/纵向振幅（米）和滚转角（度）。空值、不存在的行和非法参数不播放。`SchoolGirlAbilities.dtable.json` 的 `hitCameraShake` 引用预设：普攻用 `AttackHit`（短促），龙腾踢用 `DragonKickHit`（更强、更长）。一次判定至少成功应用一次伤害才播放，多个形状或多个受击者不叠加；龙腾踢的后续扫掠对同一受击者不重复触发。普攻仍由各段动画的 `HitDetection` 通知决定命中帧，不把震屏绑到挥击 VFX 或技能启动。
+震屏预设集中在 `assets/data/CameraShakes.dtable.json`。脚本调用 `world.playCameraShake('AttackHit')` 只传行名（可选 `{ strengthScale }` 等比缩放横/纵振幅与滚转角，时长和频率不变）；每行可调持续时间（秒）、频率（Hz）、相机局部横/纵向振幅（米）和滚转角（度）。空值、不存在的行和非法参数不播放。`SchoolGirlAbilities.dtable.json` 的 `hitCameraShake` 引用预设：普攻用 `AttackHit`（短促），龙腾踢用 `DragonKickHit`（更强、更长）。一次判定至少成功应用一次伤害才播放，多个形状或多个受击者不叠加；龙腾踢的后续扫掠对同一受击者不重复触发。普攻仍由各段动画的 `HitDetection` 通知决定命中帧，不把震屏绑到挥击 VFX 或技能启动。
 
-浏览器脚本和原生脚本均从同一张表取参数，Rust 在单次 Play 会话内播放衰减后的局部偏移。新的有效请求替换当前震动，不累计振幅；按真实帧时间衰减、暂停冻结、Stop 清空。相机在变换传播前叠加效果，输入、跟随和瞄准仍使用未震动的轨道相机。该路径不自动触发历史动画编辑器里的 `CameraShake` Notify。
+带聚气击（E）时，命中结算先播放技能自身震屏，再延迟刷新 `onApplyAttack` 词条事件；`QiBurstStrikeAffix` 随真气爆炸以 `strengthScale: 1.35` 重放同一行预设，因此带 E 的震屏始终比不带 E 的同一击略强，而不会被后续的基础命中反馈覆盖。
+
+普攻的 `SnapToTarget` 参数集中在 `Game.AbilityConfig`（`assets/data/SchoolGirlAbilities.dtable.json` 的 `EmptyHand_Attack.snap`：`stopDistance` 默认 `0.8m`、`maxRange` `3.5m`、`duration` `0.1s`、`maxAngleDeg` `45°`），编辑器数据表可一键调整并作用于全部四段连击。筛选时仅在玩家当前瞄准方向的前向扇区、水平半径及高度容差（默认 `2.0m`）内匹配存活敌人，并按方向偏角、光标接近度与距离综合打分：鼠标瞄向敌人反方向或侧向时不会向身后/身旁敌人吸附，多敌人共存时优先选中鼠标指向的目标而非单纯距角色最近的敌人。`AttackAbility` 在起招瞬间捕获本次鼠标瞄准方向与落点；若起招时已命中前向目标则从第 0 帧关闭动画根位移防止前摇偷步。吸附距离规则为：目标距离大于 `stopDistance` 时推进 `distance - stopDistance` 停在 `stopDistance` 处，小于等于 `stopDistance` 时发 `distance = 0` 保持原点仅对齐朝向；内核在 `custom_move` 结束与零距离吸附时清零 `CharacterController` 水平速度并同步更新动作 `target_yaw_rad`，杜绝高速线性吸附后的刹车惯性滑冲与朝向回弹。扇区内没有有效目标时保持原瞄准方向与动画根运动前进。
+
+浏览器脚本和原生脚本均从同一张表取参数，Rust 在单次 Play 会话内播放衰减后的局部偏移。新的单次请求替换当前单次震动，不累计振幅；按真实帧时间衰减、暂停冻结、Stop 清空。需要随场域或技能生命周期持续震动时（如黑洞大招存在期间的 `BlackHoleLoop`），脚本可传 `{ id, loop: true }` 启动按 `id` 管理的持续震动，并在引爆或销毁时调用 `world.stopCameraShake(id)` 停止；多个重叠持续震源取最强者不叠加，与单次命中/引爆震屏独立叠加且互不覆盖，淡入采用平滑包络（复用行内 `durationSec`，上限 `0.5s`）。相机在变换传播前叠加效果，输入、跟随和瞄准仍使用未震动的轨道相机。该路径不自动触发历史动画编辑器里的 `CameraShake` Notify。
 
 SchoolGirl 的普攻四段、格挡、冲刺、DragonKick、BlackHole 已迁移到 `assets/animations/SchoolGirl/`。普攻、格挡和两个有动画的主动技能可在后摇移动取消；冲刺默认不配置该窗口，以保留曲线位移。`QiBurstAttack` 是瞬发词条，无动作窗口。格挡时长现在只改 `SchoolGirl_DefendKick.danim` 上的 `Defending`，不读 DataTable 的 `params.duration`。
 
@@ -72,15 +76,17 @@ SchoolGirl 控制器按闪避 → 大招 → Q/E/F → 格挡 → 普攻的顺�
 
 默认 `Playground` 和 `SchoolGirl_Locomotion` 各有三个被动的 `NPC_SchoolGirl` 练习目标。`Health.healthBarHeight` 大于 0 时，浏览器 PIE 通过 `SetPieHealthBar` 将初始血量和后续变动比率交给 Bevy UI，不增加 React 状态或逐帧脚本查询。Bevy 将头顶锚点投影至当前 PIE 相机，离屏时隐藏，停止或重新 Play 时清理。Native QuickJS 目前未桥接玩家动作或此 UI 发布接口。
 
+龙腾踢改用动画自带的 `HitboxWindow` NotifyState 做持续判定：`PlayerMotionMatchingRuntime` 按源片段时间与 `minWeight` 采样活动窗口，在最终动画姿势上解析骨骼（`bone`/`socket`）与局部偏移，得到世界球心并随 `actionState.hitboxWindows` 发布；动作结束、被取消或移动取消后立即清空。脚本按窗口 `id` 缓存上一帧球心，用 `world.physics.shapeCastAll` 沿位移方向做球体 sweep，并在当前球心做一次 `overlapSphere` 兜底；命中候选按技能伤害规则调用 `performAttackDamage`，同一次施放用集合去重。动画编辑器里可直接调整 `Attach To` 与 `Radius` 并看到预览判定球，不再为龙腾踢在 DataTable 配置静态 `hitBoxes`。
+
 ## 3. Rust/WASM 与 `dojo/script` 桥接扩展
 
 为支撑 TS 技能脚本在真实 3D 视口中驱动动画、物理、VFX 与动态投掷物，在 `crates/dojo-schema`、`crates/dojo-physics`、`crates/dojo-runtime` 与 `BrowserPieScripts.ts` 补齐四项轻量桥接（全部运行态严格收敛在 `PieRuntimeState` 与 `VfxRenderSystemState` 的 PIE 槽位中，Stop 即销毁）：
 
 | 桥接能力 | 核心命令 / 事件 | 运行时归属与隔离方式 |
 | --- | --- | --- |
-| **动作覆盖、Montage Slot 融合、分段蒙太奇与曲线位移** | `PlayPiePlayerAction`（含 `segments`/`maxDuration`）/ `StopPiePlayerAction` / `SetPiePlayerActionRate` / `StartPiePlayerCustomMove` / `SetPieSpaceJumpEnabled` | `PlayerMotionMatchingRuntime` 在 `Locomotion` 之上维护类似 UE `FullBody` Montage Slot 的两级融合：`Locomotion <-> Slot`（按 `blendIn`/`blendOut` 做 Hermite 三次平滑）与 `Outgoing Montage -> Incoming Montage`（连击/闪避打断时同步推进旧 Montage 并在 `Incoming.blendIn` 内平滑交叉淡入），按 `C02_Dash_Attack_Distance` 曲线驱动位移，动作期放开 FootLock/GroundIK 并保留布料动力学 |
+| **动作覆盖、Montage Slot 融合、分段蒙太奇与曲线位移** | `PlayPiePlayerAction`（含 `segments`/`maxDuration`）/ `StopPiePlayerAction` / `SetPiePlayerActionRate` / `SetPiePlayerActionRootMotion` / `StartPiePlayerCustomMove` / `SetPieSpaceJumpEnabled` | `PlayerMotionMatchingRuntime` 在 `Locomotion` 之上维护类似 UE `FullBody` Montage Slot 的两级融合：`Locomotion <-> Slot`（按 `blendIn`/`blendOut` 做 Hermite 三次平滑）与 `Outgoing Montage -> Incoming Montage`（连击/闪避打断时同步推进旧 Montage 并在 `Incoming.blendIn` 内平滑交叉淡入），按 `C02_Dash_Attack_Distance` 曲线驱动位移，动作期放开 FootLock/GroundIK 并保留布料动力学；`SetPiePlayerActionRootMotion` 允许脚本在吸附后关闭当前动作的根位移 |
 | **ARPG 光标瞄准** | `PieScriptStep.aimWorldPos` / `cameraYaw` | `step_pie_world` 每帧用 PIE 相机与 NDC 指针射线求交角色水平面；`WasmRuntimeKernel.setInput` 合并指针与键盘状态避免互相覆盖 |
-| **动作窗口状态** | `PieScriptStep.actionState.windows` / `moveCancelled` / `moveCancelComboOpen` | `PlayerMotionMatchingRuntime` 按当前动作采样普通窗口；移动取消时清理动作位移、轨道 VFX 和未触发的脚本点事件，只通过 `moveCancelComboOpen` 发布剩余的连段资格。`SkillComponent` 按 action ID 匹配消费。 |
+| **动作窗口状态** | `PieScriptStep.actionState.windows` / `hitboxWindows` / `moveCancelled` / `moveCancelComboOpen` | `PlayerMotionMatchingRuntime` 按当前动作采样普通窗口与 `HitboxWindow` 骨骼世界球心；移动取消时清理动作位移、轨道 VFX 和未触发的脚本点事件，只通过 `moveCancelComboOpen` 发布剩余的连段资格。`SkillComponent` 按 action ID 匹配消费。 |
 | **脚本与动画 NotifyState 3D VFX** | `SpawnPieVfx` / `UpdatePieVfx` / `StopPieVfx` 及 `.danim` `TrailVFX` NotifyState（`AnimNotifyRunner` -> `AnimVfxCommand`） | `VfxRenderSystemState.pie_script_vfx`；支持脚本生成与 `.danim` 动画轨道上的 `TrailVFX`（如 `SchoolGirl_Skill_DragonKick.danim` 挂接 `foot_l`），跟随父实体旋转并在 `ExitPlayMode` 自动清空 despawn |
 | **动态物理球与受击位移** | `SpawnPieDynamicSphere` / `DestroyPieDynamicEntity` / `ApplyPieEntityImpulse` | 在 `PieRuntimeState` 与 Rapier `PhysicsWorld` 创建仅与静态世界碰撞（`GROUP_3 -> GROUP_1`）的动态球并每帧同步位姿给脚本（供 `BlackHoleActor` 吸附、伤害与爆炸） |
 

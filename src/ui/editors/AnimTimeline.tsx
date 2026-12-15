@@ -628,7 +628,10 @@ export const AnimTimeline = React.memo(function AnimTimeline({
     }
   };
 
-  const laneWidthPercent = `${Math.round(zoom * 100)}%`;
+  const laneGridWidth =
+    zoom > 1
+      ? `calc(${LABEL_COL_W + 2}px + max(0px, 100% - ${LABEL_COL_W + 2}px) * ${zoom})`
+      : '100%';
 
   return (
     <div className="dojo-timeline">
@@ -745,12 +748,13 @@ export const AnimTimeline = React.memo(function AnimTimeline({
         </div>
       </div>
 
-      {/* Scrollable Tracks Area */}
+      {/* Single 2D Scroll Container: avoids nested X/Y wheel lock in notify lanes */}
       <div className="dojo-tl-body" ref={scrollAreaRef}>
         <div
           className="dojo-tl-grid"
           style={{
             gridTemplateColumns: `${LABEL_COL_W}px minmax(0, 1fr)`,
+            width: laneGridWidth,
           }}
         >
           {/* Left Sticky Header Column */}
@@ -922,14 +926,12 @@ export const AnimTimeline = React.memo(function AnimTimeline({
             </div>
           </div>
 
-          {/* Right Scrollable Lanes */}
-          <div className="dojo-tl-lanes-scroll">
-            <div
-              className="dojo-tl-lanes"
-              ref={laneRef}
-              style={{ width: laneWidthPercent }}
-              onClick={() => onSelect(null)}
-            >
+          {/* Right Lanes (horizontally & vertically scrolled by .dojo-tl-body) */}
+          <div
+            className="dojo-tl-lanes"
+            ref={laneRef}
+            onClick={() => onSelect(null)}
+          >
               {/* Ruler */}
               <div className="dojo-tl-ruler" onPointerDown={startScrub}>
                 {rulerTicks.map((tick, idx) => (
@@ -1450,7 +1452,6 @@ export const AnimTimeline = React.memo(function AnimTimeline({
               <div className="dojo-tl-lane add-track-row" />
 
               <TimelinePlayhead engine={engine} duration={duration} onScrub={startScrub} />
-            </div>
           </div>
         </div>
       </div>

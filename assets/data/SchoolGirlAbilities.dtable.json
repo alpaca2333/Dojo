@@ -31,18 +31,134 @@
       ],
       "hitBoxes": [],
       "impactProfiles": [
-        { "shapes": [
-          { "shape": "box", "offset": [0, 0.9, 0.7], "extent": [0.56, 0.52, 0.76] },
-          { "shape": "sphere", "offset": [0, 1.05, 1.15], "extent": [0.52, 0, 0] }
-        ] },
-        { "shapes": [{ "shape": "sphere", "offset": [-0.22, 1.05, 0.95], "extent": [0.7, 0, 0] }] },
-        { "shapes": [{ "shape": "sphere", "offset": [0.22, 1.05, 0.95], "extent": [0.7, 0, 0] }] },
-        { "shapes": [{ "shape": "box", "offset": [0, 0.9, 0.9], "extent": [0.82, 0.6, 0.85] }] },
-        { "shapes": [{ "shape": "box", "offset": [0, 0.85, 0.75], "extent": [0.75, 0.6, 0.8] }] },
-        { "shapes": [
-          { "shape": "box", "offset": [0, 0.9, 0.8], "extent": [0.8, 0.6, 0.88] },
-          { "shape": "sphere", "offset": [0, 1.05, 1.45], "extent": [0.65, 0, 0] }
-        ] }
+        {
+          "shapes": [
+            {
+              "shape": "box",
+              "offset": [
+                0,
+                0.9,
+                0.7
+              ],
+              "extent": [
+                0.56,
+                0.52,
+                0.76
+              ]
+            },
+            {
+              "shape": "sphere",
+              "offset": [
+                0,
+                1.05,
+                1.15
+              ],
+              "extent": [
+                0.52,
+                0,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "shapes": [
+            {
+              "shape": "sphere",
+              "offset": [
+                -0.22,
+                1.05,
+                0.95
+              ],
+              "extent": [
+                0.7,
+                0,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "shapes": [
+            {
+              "shape": "sphere",
+              "offset": [
+                0.22,
+                1.05,
+                0.95
+              ],
+              "extent": [
+                0.7,
+                0,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "shapes": [
+            {
+              "shape": "box",
+              "offset": [
+                0,
+                0.9,
+                0.9
+              ],
+              "extent": [
+                0.82,
+                0.6,
+                0.85
+              ]
+            }
+          ]
+        },
+        {
+          "shapes": [
+            {
+              "shape": "box",
+              "offset": [
+                0,
+                0.85,
+                0.75
+              ],
+              "extent": [
+                0.75,
+                0.6,
+                0.8
+              ]
+            }
+          ]
+        },
+        {
+          "shapes": [
+            {
+              "shape": "box",
+              "offset": [
+                0,
+                0.9,
+                0.8
+              ],
+              "extent": [
+                0.8,
+                0.6,
+                0.88
+              ]
+            },
+            {
+              "shape": "sphere",
+              "offset": [
+                0,
+                1.05,
+                1.45
+              ],
+              "extent": [
+                0.65,
+                0,
+                0
+              ]
+            }
+          ]
+        }
       ],
       "baseDamage": 20,
       "damageRates": [
@@ -62,6 +178,12 @@
         "handFx": "",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"
+      },
+      "snap": {
+        "stopDistance": 1.5,
+        "maxRange": 3.5,
+        "duration": 0.1,
+        "maxAngleDeg": 45
       },
       "params": {
         "duration": 0.6,
@@ -91,18 +213,26 @@
         "animations/SchoolGirl/SchoolGirl_DefendKick.danim"
       ],
       "hitBoxes": [],
+      "impactProfiles": [],
       "baseDamage": 0,
       "damageRates": [
         1
       ],
       "damageType": "physical",
       "hitstopDuration": 0,
+      "hitCameraShake": "",
       "vfx": {
         "primaryFx": "vfx/VFX_Defend_Spark.dvfx.json",
         "secondaryFx": "",
         "handFx": "",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"
+      },
+      "snap": {
+        "stopDistance": 0.8,
+        "maxRange": 3.5,
+        "duration": 0.1,
+        "maxAngleDeg": 45
       },
       "params": {
         "duration": 0,
@@ -132,18 +262,26 @@
         "animations/SchoolGirl/SchoolGirl_Dash_8_02.danim"
       ],
       "hitBoxes": [],
+      "impactProfiles": [],
       "baseDamage": 0,
       "damageRates": [
         1
       ],
       "damageType": "physical",
       "hitstopDuration": 0,
+      "hitCameraShake": "",
       "vfx": {
         "primaryFx": "",
         "secondaryFx": "",
         "handFx": "",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"
+      },
+      "snap": {
+        "stopDistance": 0.8,
+        "maxRange": 3.5,
+        "duration": 0.1,
+        "maxAngleDeg": 45
       },
       "params": {
         "duration": 0.5778,
@@ -161,7 +299,7 @@
     },
     "EmptyHand_DragonKick": {
       "displayName": "毁灭龙腾踢",
-      "description": "Q键1技能：向光标方向突进回旋踢，对前方3米内敌人造成火焰伤害。",
+      "description": "Q键1技能：向光标方向突进回旋踢，脚部踢击判定命中敌人造成火焰伤害。",
       "slot": "Slot1",
       "manaCost": 5,
       "staminaCost": 0,
@@ -173,22 +311,8 @@
       "animations": [
         "animations/SchoolGirl/SchoolGirl_Skill_DragonKick.danim"
       ],
-      "hitBoxes": [
-        {
-          "shape": "box",
-          "offset": [
-            0,
-            0.9,
-            3
-          ],
-          "extent": [
-            0.5,
-            0.5,
-            3
-          ],
-          "degreeRange": 360
-        }
-      ],
+      "hitBoxes": [],
+      "impactProfiles": [],
       "baseDamage": 15,
       "damageRates": [
         1
@@ -202,6 +326,12 @@
         "handFx": "",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"
+      },
+      "snap": {
+        "stopDistance": 0.8,
+        "maxRange": 3.5,
+        "duration": 0.1,
+        "maxAngleDeg": 45
       },
       "params": {
         "duration": 1.933,
@@ -229,18 +359,26 @@
       ],
       "animations": [],
       "hitBoxes": [],
+      "impactProfiles": [],
       "baseDamage": 10,
       "damageRates": [
         1
       ],
       "damageType": "physical",
       "hitstopDuration": 0,
+      "hitCameraShake": "",
       "vfx": {
         "primaryFx": "vfx/VFX_QiBurst_Explode.dvfx.json",
         "secondaryFx": "",
         "handFx": "vfx/VFX_QiBurst_Hand.dvfx.json",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"
+      },
+      "snap": {
+        "stopDistance": 0.8,
+        "maxRange": 3.5,
+        "duration": 0.1,
+        "maxAngleDeg": 45
       },
       "params": {
         "duration": 0,
@@ -262,7 +400,7 @@
       "slot": "Slot_Ultimate",
       "manaCost": 10,
       "staminaCost": 0,
-      "cooldownSec": 6,
+      "cooldownSec": 1,
       "tags": [
         "LFP.Skill.Type.Ultimate"
       ],
@@ -270,18 +408,26 @@
         "animations/SchoolGirl/SchoolGirl_Skill_QiSuck.danim"
       ],
       "hitBoxes": [],
+      "impactProfiles": [],
       "baseDamage": 10,
       "damageRates": [
         1
       ],
       "damageType": "physical",
       "hitstopDuration": 0,
+      "hitCameraShake": "",
       "vfx": {
         "primaryFx": "vfx/VFX_BlackHole.dvfx.json",
         "secondaryFx": "vfx/VFX_Qi_Explosion.dvfx.json",
         "handFx": "",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"
+      },
+      "snap": {
+        "stopDistance": 0.8,
+        "maxRange": 3.5,
+        "duration": 0.1,
+        "maxAngleDeg": 45
       },
       "params": {
         "duration": 5,

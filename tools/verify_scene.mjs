@@ -320,14 +320,20 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   const sentCommands = [];
   const shakeCommands = () => sentCommands.filter(c => c.type === 'PlayPieCameraShake');
   const impactQueries = [];
-  const makeHost = () => {
+  const sweepQueries = [];
+  const makeHost = (commandSink = sentCommands) => {
     const host = new BrowserPieScripts(schoolGirlEntities, () => {}, {
       runId: 99,
-      sendCommand: (cmd) => sentCommands.push(cmd),
+      sendCommand: (cmd) => commandSink.push(cmd),
       queryPhysics: (req) => {
-        if (req.op === 'overlap') {
+        if (req.op === 'overlap' || req.op === 'shapeCastAll') {
           const dummy = host.byId.get('schoolgirl_npc_a');
-          if (req.filter?.excludeTags?.includes('ground') && !(req.shape.kind === 'sphere' && req.shape.radius > 1)) {
+          if (req.op === 'shapeCastAll') {
+            sweepQueries.push(req);
+          } else if (
+            req.filter?.excludeTags?.includes('ground') &&
+            !(req.shape.kind === 'sphere' && req.shape.radius > 1)
+          ) {
             impactQueries.push(req); // Skip the larger QiBurst splash, not part of the melee profiles.
           }
           const exclude = new Set(req.filter?.excludeEntityIds ?? []);
@@ -372,6 +378,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   let activeAction = null;
   let cancelledComboTime = 0;
   let sampleWindows = () => ({});
+  let sampleHitboxes = () => [];
   let impactPoints = [];
   const tick = (dt = 1 / 60, dynPos = null, playbackDt = dt) => {
     t += dt;
@@ -386,6 +393,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
         activeAction.finished = true;
       }
       activeAction.windows = activeAction.active ? sampleWindows(activeAction.time) : {};
+      activeAction.hitboxWindows = activeAction.active ? sampleHitboxes(activeAction.time) : [];
     } else if (activeAction?.moveCancelComboOpen) {
       cancelledComboTime += playbackDt;
       const windows = sampleWindows(cancelledComboTime);
@@ -423,7 +431,9 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     const plays = sentCommands.filter((c) => c.type === 'PlayPiePlayerAction');
     const last = plays[plays.length - 1];
     if (last) {
-      activeAction = { actionId: last.actionId, time: 0, duration: dur, active: true, finished: false };
+      activeAction = {
+        actionId: last.actionId, time: 0, duration: dur, active: true, finished: false, hitboxWindows: [],
+      };
       const { doc } = readDanim(last.clipPath);
       impactPoints = doc.notifies.filter((n) => n.type === 'HitDetection').flatMap((n) => {
         if (!last.segments?.length) return [{ time: n.time, ...n.payload }];
@@ -438,7 +448,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
         return [];
       });
       // Fake the kernel step's windows from the authored source-clip intervals (not TS ability timings).
-      sampleWindows = (time) => {
+      const toClipTime = (time) => {
         let clipTime = time;
         for (const seg of last.segments ?? []) {
           const end = Math.min(seg.endTime, doc.duration);
@@ -447,6 +457,10 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
           if (time <= span) break;
           time -= span;
         }
+        return clipTime;
+      };
+      sampleWindows = (time) => {
+        const clipTime = toClipTime(time);
         const flags = {};
         for (const w of doc.notifyStates) {
           if (clipTime < w.startTime || clipTime >= w.startTime + w.duration) continue;
@@ -460,6 +474,22 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
         }
         return flags;
       };
+      // Fake kernel HitboxWindow sampling: bone-attached sphere moving along the kick arc.
+      sampleHitboxes = (time) => {
+        const clipTime = toClipTime(time);
+        const windows = [];
+        for (const w of doc.notifyStates) {
+          if (w.type !== 'HitboxWindow') continue;
+          if (clipTime < w.startTime || clipTime >= w.startTime + w.duration) continue;
+          windows.push({
+            id: w.id,
+            bone: w.payload?.bone ?? w.payload?.socket ?? '',
+            radius: w.payload?.radius ?? 0.22,
+            center: { x: -1, y: 0.4, z: 2 + (clipTime - w.startTime) * 6 },
+          });
+        }
+        return windows;
+      };
     }
   };
 
@@ -467,7 +497,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     assert.equal(activeAction.windows.allowMoveCancel, true);
     cancelledComboTime = activeAction.time;
     Object.assign(activeAction, {
-      moveCancelled: true, active: false, finished: true, windows: {},
+      moveCancelled: true, active: false, finished: true, windows: {}, hitboxWindows: [],
       moveCancelComboOpen: activeAction.windows.allowNextAttackStage === true && !activeAction.windows.disableAttack,
     });
   };
@@ -540,9 +570,28 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     }
     assert.ok(queryHealth(dummyApi).current < hpBeforeStage, `Stage ${stage + 1} must damage the NPC`);
     const hits = impactPoints.filter(p => p.time <= activeAction.time).length;
-    assert.deepEqual(shakeCommands().slice(shakesBefore), Array.from({ length: hits }, () => ({
-      type: 'PlayPieCameraShake', runId: 99, preset: shakesTable.rows.AttackHit,
-    })), `Stage ${stage + 1}: one AttackHit preset per impact, not per shape`);
+    const scaledAttackShake = {
+      ...shakesTable.rows.AttackHit,
+      horizontalM: shakesTable.rows.AttackHit.horizontalM * 1.35,
+      verticalM: shakesTable.rows.AttackHit.verticalM * 1.35,
+      rollDeg: shakesTable.rows.AttackHit.rollDeg * 1.35,
+    };
+    assert.ok(scaledAttackShake.horizontalM > shakesTable.rows.AttackHit.horizontalM,
+      'QiBurst explosion shake must be stronger than the plain AttackHit preset');
+    const expectedStageShakes = [];
+    for (let i = 0; i < hits; i++) {
+      expectedStageShakes.push({ type: 'PlayPieCameraShake', runId: 99, preset: shakesTable.rows.AttackHit });
+      expectedStageShakes.push({ type: 'PlayPieCameraShake', runId: 99, preset: scaledAttackShake });
+    }
+    assert.deepEqual(shakeCommands().slice(shakesBefore), expectedStageShakes,
+      `Stage ${stage + 1}: QiBurst explosion adds a stronger shake after the base hit shake`);
+    assert.ok(
+      sentCommands.some((c) =>
+        c.type === 'SetPiePlayerActionRootMotion' &&
+        c.actionId === lastPlay.actionId &&
+        c.useRootMotion === false),
+      `Stage ${stage + 1} must stop montage root motion after snapping to the target`,
+    );
     assert.equal(impactQueries.length - queriesBefore, 2 + Number(stage === 3) - Number(stage === 2),
       'One overlap per configured shape, only on the notify frame');
   }
@@ -628,8 +677,16 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     ),
     'SchoolGirl_Skill_DragonKick.danim must carry TrailVFX notifyState attached to foot_l with -90 Y rotation',
   );
+  const kickHitboxWindow = dragonKickDanim.doc.notifyStates.find((ns) => ns.type === 'HitboxWindow');
+  assert.ok(
+    kickHitboxWindow &&
+      (kickHitboxWindow.payload?.bone ?? kickHitboxWindow.payload?.socket) === 'foot_l' &&
+      Math.abs((kickHitboxWindow.payload?.radius ?? 0) - 0.32) < 1e-6,
+    'SchoolGirl_Skill_DragonKick.danim must carry a foot_l HitboxWindow notifyState for sweep detection',
+  );
   const hpBeforeKick = queryHealth(dummyApi).current;
   const shakesBeforeKick = shakeCommands().length;
+  const sweepsBeforeKick = sweepQueries.length;
   host.setKey('KeyQ', true);
   tick(1 / 60);
   host.setKey('KeyQ', false);
@@ -643,9 +700,23 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     'DragonKick must trigger 5.0m CustomMove',
   );
   assert.ok(queryHealth(dummyApi).current < hpBeforeKick, 'DragonKick must deal fire damage');
+  assert.ok(
+    sweepQueries.length > sweepsBeforeKick &&
+      sweepQueries.slice(sweepsBeforeKick).every((q) =>
+        q.shape.kind === 'sphere' && Math.abs(q.shape.radius - 0.32) < 1e-6 && q.maxDistance > 0),
+    'DragonKick must sweep the foot_l HitboxWindow sphere between animated centers',
+  );
+  const scaledDragonKickShake = {
+    ...shakesTable.rows.DragonKickHit,
+    horizontalM: shakesTable.rows.DragonKickHit.horizontalM * 1.35,
+    verticalM: shakesTable.rows.DragonKickHit.verticalM * 1.35,
+    rollDeg: shakesTable.rows.DragonKickHit.rollDeg * 1.35,
+  };
   assert.deepEqual(shakeCommands().slice(shakesBeforeKick), [{
     type: 'PlayPieCameraShake', runId: 99, preset: shakesTable.rows.DragonKickHit,
-  }], 'Dragon Kick sweep must not shake again for a previously hit target');
+  }, {
+    type: 'PlayPieCameraShake', runId: 99, preset: scaledDragonKickShake,
+  }], 'Dragon Kick sweep plays its own hit shake once, then the stronger QiBurst explosion shake');
   assert.equal(activeAction.windows.allowMoveCancel, true, 'DragonKick recovery must allow locomotion before clip end');
   // Deliver the kernel move-cancel status while the outgoing visual pose is still blending.
   cancelIntoMovement();
@@ -677,16 +748,30 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   assert.equal(queryHealth(playerApi).isInvulnerable, false, 'Defending ends before the montage ends');
   for (let i = 0; i < 95; i++) tick(1 / 60);
 
-  // KeyR -> BlackHole (spawns dynamic sphere, pulls targets, ticks damage, and explodes with VFX_Qi_Explosion)
+  // KeyR -> BlackHole (spawns dynamic sphere, loops subtle rumble, pulls targets, ticks damage, and explodes)
+  const shakesBeforeBlackHole = shakeCommands().length;
+  const stopShakesBeforeBlackHole = sentCommands.filter((c) => c.type === 'StopPieCameraShake').length;
   host.setKey('KeyR', true);
   tick(1 / 60);
   host.setKey('KeyR', false);
   trackLatestAction(1.333);
   assert.equal(activated[activated.length - 1], 'EmptyHand_QiSuck');
   for (let i = 0; i < 45; i++) tick(1 / 60);
+  const spawnedBlackHole = sentCommands.findLast((c) => c.type === 'SpawnPieDynamicSphere');
   assert.ok(
-    sentCommands.some((c) => c.type === 'SpawnPieDynamicSphere'),
+    spawnedBlackHole,
     'BlackHole must spawn a dynamic physics sphere',
+  );
+  assert.deepEqual(
+    shakeCommands().slice(shakesBeforeBlackHole),
+    [{
+      type: 'PlayPieCameraShake',
+      runId: 99,
+      preset: shakesTable.rows.BlackHoleLoop,
+      id: spawnedBlackHole.entityId,
+      loop: true,
+    }],
+    'BlackHole must start a subtle looping camera shake on spawn',
   );
   for (let i = 0; i < 320; i++) tick(1 / 60, [dummyRec.position[0] + 1.5, 0.55, dummyRec.position[2]]);
   assert.ok(
@@ -696,6 +781,16 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   assert.ok(
     sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_Qi_Explosion.dvfx.json'),
     'BlackHole must detonate with VFX_Qi_Explosion',
+  );
+  assert.deepEqual(
+    sentCommands.filter((c) => c.type === 'StopPieCameraShake').slice(stopShakesBeforeBlackHole),
+    [{ type: 'StopPieCameraShake', runId: 99, id: spawnedBlackHole.entityId }],
+    'BlackHole must stop its looping camera shake on detonation',
+  );
+  assert.deepEqual(
+    shakeCommands().slice(shakesBeforeBlackHole + 1),
+    [{ type: 'PlayPieCameraShake', runId: 99, preset: shakesTable.rows.BlackHoleExplode }],
+    'BlackHole detonation must play BlackHoleExplode camera shake',
   );
   assert.ok(
     sentCommands.some((c) => c.type === 'DestroyPieDynamicEntity'),
@@ -791,6 +886,226 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   for (let i = 0; i < 40; i++) tick();
   assert.ok(impactQueries.length > queriesBeforeMiss, 'Miss test must reach the impact query');
   assert.equal(shakeCommands().length, shakesBeforeMiss);
+
+  // Baseline: without QiBurst active, a landed basic attack plays only the base AttackHit shake.
+  {
+    const baseCommands = [];
+    const baseHost = makeHost(baseCommands);
+    await baseHost.start();
+    const baseDummyRec = baseHost.byId.get('schoolgirl_npc_a');
+    let baseT = 0;
+    let baseAction = null;
+    let baseImpactPoints = [];
+    const baseTick = (dt = 1 / 60) => {
+      baseT += dt;
+      if (baseAction) {
+        baseAction.hitDetections = [];
+        if (baseAction.active) {
+          const prev = baseAction.time;
+          baseAction.time = Math.min(prev + dt, baseAction.duration);
+          baseAction.hitDetections = baseImpactPoints
+            .filter((p) => prev < p.time && p.time <= baseAction.time)
+            .map((p) => p.profileIndex);
+          if (baseAction.time >= baseAction.duration) {
+            baseAction.active = false;
+            baseAction.finished = true;
+          }
+        }
+      }
+      baseHost.step({
+        type: 'PieScriptStep',
+        runId: 99,
+        dt,
+        elapsedTime: baseT,
+        moveAxisX: 0,
+        moveAxisY: 0,
+        keysDownMask: 0,
+        keysPressedMask: 0,
+        player: {
+          entityId: 'player_spawn',
+          transform: { position: [-1, 0, 2], rotation: [0, 90, 0], scale: [1, 1, 1] },
+        },
+        triggers: [],
+        aimWorldPos: [baseDummyRec.position[0], 0, baseDummyRec.position[2] + 1],
+        cameraYaw: Math.PI,
+        actionState: baseAction ? { ...baseAction } : null,
+        dynamicEntities: [],
+      });
+    };
+    baseHost.setKey('MouseLeft', true);
+    baseTick();
+    baseHost.setKey('MouseLeft', false);
+    const basePlay = baseCommands.find((c) => c.type === 'PlayPiePlayerAction');
+    assert.ok(basePlay, 'Baseline attack must start');
+    baseAction = {
+      actionId: basePlay.actionId, time: 0, duration: 1, active: true, finished: false,
+      hitDetections: [], hitboxWindows: [],
+    };
+    const { doc } = readDanim(basePlay.clipPath);
+    baseImpactPoints = doc.notifies
+      .filter((n) => n.type === 'HitDetection')
+      .map((n) => ({ time: n.time, profileIndex: n.payload.profileIndex }));
+    for (let i = 0; i < 20; i++) baseTick();
+    assert.deepEqual(
+      baseCommands.filter((c) => c.type === 'PlayPieCameraShake').map((c) => c.preset),
+      [shakesTable.rows.AttackHit],
+      'Without QiBurst, an attack hit must play only the base AttackHit shake',
+    );
+    baseHost.dispose();
+  }
+
+  // Directional SnapToTarget regression suite: mouse aim direction must govern snapping.
+  {
+    const runAttackSnapCase = async ({ playerPos, aimWorldPos, setup }) => {
+      const cmds = [];
+      const caseHost = makeHost(cmds);
+      await caseHost.start();
+      setup?.(caseHost);
+      let caseT = 0;
+      let caseAction = null;
+      const caseTick = (dt = 1 / 60) => {
+        caseT += dt;
+        if (caseAction?.active) {
+          caseAction.time = Math.min(caseAction.time + dt, caseAction.duration);
+        }
+        caseHost.step({
+          type: 'PieScriptStep',
+          runId: 99,
+          dt,
+          elapsedTime: caseT,
+          moveAxisX: 0,
+          moveAxisY: 0,
+          keysDownMask: 0,
+          keysPressedMask: 0,
+          player: {
+            entityId: 'player_spawn',
+            transform: { position: playerPos, rotation: [0, 0, 0], scale: [1, 1, 1] },
+          },
+          triggers: [],
+          aimWorldPos,
+          cameraYaw: Math.PI,
+          actionState: caseAction ? { ...caseAction } : null,
+          dynamicEntities: [],
+        });
+      };
+      caseHost.setKey('MouseLeft', true);
+      caseTick();
+      caseHost.setKey('MouseLeft', false);
+      const play = cmds.find((c) => c.type === 'PlayPiePlayerAction');
+      assert.ok(play, 'Attack snap test must start an attack action');
+      caseAction = {
+        actionId: play.actionId, time: 0, duration: 1, active: true, finished: false,
+        hitDetections: [], hitboxWindows: [],
+      };
+      // Advance a few ticks so time=0.0 SnapToTarget fires.
+      for (let i = 0; i < 4; i++) caseTick();
+      caseHost.dispose();
+      return {
+        play,
+        customMoves: cmds.filter((c) => c.type === 'StartPiePlayerCustomMove'),
+        rootMotionStops: cmds.filter((c) => c.type === 'SetPiePlayerActionRootMotion' && c.useRootMotion === false),
+      };
+    };
+
+    // 1. Opposite direction (180 deg) while standing right next to NPC A (0.8m away): must NOT snap.
+    const opposite = await runAttackSnapCase({
+      playerPos: [0, 0, 1.2],
+      aimWorldPos: [0, 0, -2.0],
+    });
+    assert.equal(opposite.customMoves.length, 0, 'Aiming opposite to a close enemy must NOT snap toward it');
+    assert.equal(opposite.rootMotionStops.length, 0, 'Opposite-direction attack must keep montage root motion');
+    assert.ok(Math.cos(opposite.play.targetYawRad) < -0.999, 'Opposite-direction attack must face -Z');
+
+    // 2. Sideways (90 deg) while standing right next to NPC A (0.8m away, no enemy in aim cone): must NOT snap.
+    const sideways = await runAttackSnapCase({
+      playerPos: [0, 0, 1.2],
+      aimWorldPos: [3.0, 0, 1.2],
+      setup: (caseHost) => {
+        caseHost.byId.get('schoolgirl_npc_b').enabled = false;
+        caseHost.byId.get('schoolgirl_npc_c').enabled = false;
+      },
+    });
+    assert.equal(sideways.customMoves.length, 0, 'Aiming 90 deg away from a close enemy must NOT snap');
+    assert.equal(sideways.rootMotionStops.length, 0, 'Sideways attack must keep montage root motion');
+
+    // 2b. With NPC B in the +X aim cone (38.8 deg, 2.31m) and NPC A right next to player at 90 deg (0.8m):
+    // must ignore close off-angle NPC A and snap to NPC B instead.
+    const sidewaysWithForwardEnemy = await runAttackSnapCase({
+      playerPos: [0, 0, 1.2],
+      aimWorldPos: [3.0, 0, 1.2],
+    });
+    assert.equal(sidewaysWithForwardEnemy.customMoves.length, 1, 'In-cone NPC B must be snapped to');
+    const expectedYawBFromZ12 = Math.atan2(1.8, 2.65 - 1.2);
+    assert.ok(
+      Math.abs(sidewaysWithForwardEnemy.customMoves[0].yawRad - expectedYawBFromZ12) < 1e-4,
+      'Must snap to in-cone NPC B instead of closer 90-deg NPC A',
+    );
+
+    // 3. Multi-enemy selection: closer NPC A (2.0m) vs aimed NPC B (3.2m at [1.8, 0, 2.65]).
+    const aimedFarther = await runAttackSnapCase({
+      playerPos: [0, 0, 0],
+      aimWorldPos: [1.8, 0, 2.65],
+    });
+    assert.equal(aimedFarther.customMoves.length, 1, 'Aiming directly at NPC B must trigger a snap move');
+    assert.equal(aimedFarther.rootMotionStops.length, 1, 'Snapping to NPC B must disable montage root motion');
+    const expectedYawB = Math.atan2(1.8, 2.65);
+    assert.ok(
+      Math.abs(aimedFarther.customMoves[0].yawRad - expectedYawB) < 1e-4,
+      `Snap must target aimed NPC B (expected yaw ${expectedYawB}, got ${aimedFarther.customMoves[0].yawRad})`,
+    );
+    assert.ok(
+      Math.abs(aimedFarther.customMoves[0].distance - (Math.hypot(1.8, 2.65) - 0.8)) < 1e-4,
+      'Snap distance must stop at configured stopDistance (0.8m) in front of NPC B',
+    );
+    assert.equal(
+      aimedFarther.play.useRootMotion,
+      false,
+      'When an in-cone snap target is already acquired on activation, initial root motion must be disabled',
+    );
+
+    // 4. Close-range forward aim (0.65m < stopDistance 0.8m, slightly off-angle within cone): stay at origin (distance=0).
+    const closeForward = await runAttackSnapCase({
+      playerPos: [0, 0, 1.35],
+      aimWorldPos: [0.25, 0, 2.2],
+    });
+    assert.equal(closeForward.play.useRootMotion, false, 'Close-range target attack must suppress root motion from frame 0');
+    assert.equal(closeForward.customMoves.length, 1, 'Close-range forward snap must emit a facing-align command');
+    assert.equal(closeForward.customMoves[0].distance, 0, 'Already closer than stopDistance (0.8m) must stay at origin');
+    assert.ok(
+      Math.abs(closeForward.customMoves[0].yawRad) < 1e-4,
+      'Close-range forward snap must align yaw toward NPC A (0 rad)',
+    );
+    assert.equal(closeForward.rootMotionStops.length, 1, 'Close-range snap must stop root motion');
+
+    // 4b. Configurable stopDistance: changing row.snap.stopDistance in DataTable must immediately govern snap distance.
+    const customStop = await runAttackSnapCase({
+      playerPos: [0, 0, 0],
+      aimWorldPos: [0, 0, 2.0],
+      setup: (caseHost) => {
+        const customTable = structuredClone(abilitiesTable);
+        customTable.rows.EmptyHand_Attack.snap.stopDistance = 1.25;
+        caseHost.dataStore.setTable('data/SchoolGirlAbilities.dtable.json', customTable);
+      },
+    });
+    assert.equal(customStop.customMoves.length, 1);
+    assert.ok(
+      Math.abs(customStop.customMoves[0].distance - (2.0 - 1.25)) < 1e-4,
+      'Custom DataTable snap.stopDistance (1.25m) must take effect immediately',
+    );
+
+    // 5. Elevation guard: enemy far above player must NOT snap even along exact aim ray.
+    const elevated = await runAttackSnapCase({
+      playerPos: [0, 0, 0],
+      aimWorldPos: [0, 0, 2.0],
+      setup: (caseHost) => {
+        caseHost.byId.get('schoolgirl_npc_a').position = [0, 3.5, 2];
+        caseHost.byId.get('schoolgirl_npc_b').enabled = false;
+        caseHost.byId.get('schoolgirl_npc_c').enabled = false;
+      },
+    });
+    assert.equal(elevated.customMoves.length, 0, 'Unreachable elevated enemy must NOT trigger snap');
+    assert.equal(elevated.rootMotionStops.length, 0, 'Unreachable elevated enemy must keep root motion');
+  }
   host.dispose();
   console.log('PASS: SchoolGirl EmptyHand 6 abilities (Attack/Defend/Dash/DragonKick/QiBurst/BlackHole) verified.');
 }

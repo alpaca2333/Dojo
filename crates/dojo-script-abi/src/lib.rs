@@ -2,7 +2,10 @@
 
 pub mod host_js;
 
-use dojo_schema::{CameraShakePreset, EntityTransformDoc, PhysicsQueryRequest, PhysicsQueryResponse};
+use dojo_schema::{
+    CameraShakePreset, DamageTextStyleConfig, EntityTransformDoc, PhysicsQueryRequest,
+    PhysicsQueryResponse,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use thiserror::Error;
@@ -100,11 +103,35 @@ pub enum ScriptWorldMutation {
         name: Option<String>,
     },
     SetMeshOverlay { entity_id: String, selection: dojo_schema::overlay::MeshOverlayOverride },
-    PlayCameraShake { preset: CameraShakePreset },
+    PlayCameraShake {
+        preset: CameraShakePreset,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default, rename = "loop")]
+        looping: bool,
+    },
+    StopCameraShake { id: String },
     SetTimeScale { scale: f32 },
     SpawnVfx {
         asset_path: String,
         options: serde_json::Value,
+    },
+    SpawnDamageNumber {
+        world_pos: [f32; 3],
+        value: i32,
+        #[serde(default)]
+        fill_rgba: u32,
+        #[serde(default)]
+        outline_rgba: u32,
+        #[serde(default)]
+        scale: f32,
+        #[serde(default)]
+        duration: f32,
+        #[serde(default)]
+        flags: u32,
+    },
+    SetDamageTextStyle {
+        style: DamageTextStyleConfig,
     },
     Log(ScriptConsoleEntry),
 }
@@ -159,4 +186,69 @@ pub trait ScriptVm: Send {
         input: &ScriptInputSnapshot,
     ) -> Result<Vec<ScriptWorldMutation>, ScriptVmError>;
     fn dispose(&mut self);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_damage_number_mutation_round_trips_json() {
+        let mutation = ScriptWorldMutation::SpawnDamageNumber {
+            world_pos: [1.25, 2.5, -3.75],
+            value: 4200,
+            fill_rgba: 0xFFAA2BFF,
+            outline_rgba: 0x0A0A0FF2,
+            scale: 1.35,
+            duration: 1.05,
+            flags: 4,
+        };
+        let encoded = serde_json::to_string(&mutation).expect("serialize");
+        let decoded: ScriptWorldMutation = serde_json::from_str(&encoded).expect("deserialize");
+        match decoded {
+            ScriptWorldMutation::SpawnDamageNumber {
+                world_pos,
+                value,
+                fill_rgba,
+                outline_rgba,
+                scale,
+                duration,
+                flags,
+            } => {
+                assert_eq!(world_pos, [1.25, 2.5, -3.75]);
+                assert_eq!(value, 4200);
+                assert_eq!(fill_rgba, 0xFFAA2BFF);
+                assert_eq!(outline_rgba, 0x0A0A0FF2);
+                assert!((scale - 1.35).abs() < 1e-6);
+                assert!((duration - 1.05).abs() < 1e-6);
+                assert_eq!(flags, 4);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn set_damage_text_style_mutation_round_trips_json() {
+        let mutation = ScriptWorldMutation::SetDamageTextStyle {
+            style: DamageTextStyleConfig {
+                font_size_px: Some(32.0),
+                italic_shear: Some(0.12),
+                spread_x_px: Some(54.0),
+                spread_y_px: Some(26.0),
+                ..Default::default()
+            },
+        };
+        let encoded = serde_json::to_string(&mutation).expect("serialize");
+        let decoded: ScriptWorldMutation = serde_json::from_str(&encoded).expect("deserialize");
+        match decoded {
+            ScriptWorldMutation::SetDamageTextStyle { style } => {
+                assert_eq!(style.font_size_px, Some(32.0));
+                assert_eq!(style.italic_shear, Some(0.12));
+                assert_eq!(style.spread_x_px, Some(54.0));
+                assert_eq!(style.spread_y_px, Some(26.0));
+                assert_eq!(style.outline_width, None);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
 }

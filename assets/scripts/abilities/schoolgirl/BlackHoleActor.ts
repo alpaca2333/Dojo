@@ -120,6 +120,8 @@ export class BlackHoleActorManager {
       seed: (this.nextId * 7919) & 0xffff,
     });
 
+    ctx.world.playCameraShake('BlackHoleLoop', { id, loop: true });
+
     this.active.push({
       id,
       entity: sphere,
@@ -298,6 +300,7 @@ export class BlackHoleActorManager {
       intensity: 1.25,
       seed: Math.floor(ctx.world.elapsedTime * 1000) & 0xffff,
     });
+    ctx.world.stopCameraShake?.(bh.id);
     ctx.world.playCameraShake('BlackHoleExplode');
     this.dealDamageInRadius(ctx, bh, center, bh.params.explodeDamage);
     ctx.world.actions.destroyDynamicEntity(bh.id);
@@ -306,6 +309,7 @@ export class BlackHoleActorManager {
   public dispose(ctx?: ScriptContext): void {
     for (const bh of this.active) {
       bh.vfx.stop({ graceful: false });
+      ctx?.world.stopCameraShake?.(bh.id);
       ctx?.world.actions.destroyDynamicEntity(bh.id);
     }
     this.active.length = 0;

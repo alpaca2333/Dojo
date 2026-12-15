@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "name": "VFX_SharpBolt",
+  "description": "Directional lightning with an ice-white core, a splitting return stroke and needle-point forks. Endpoints are local to the effect.",
+  "duration": 2,
+  "loop": true,
+  "playbackSpeed": 1,
+  "steppedFps": 0,
+  "params": {
+    "start": { "type": "vec3", "default": [-1.8, 2.1, 0], "label": "Start (local m)" },
+    "end": { "type": "vec3", "default": [1.8, 0.45, 0], "label": "End (local m)" },
+    "accentColor": { "type": "color", "default": "#36cbff", "label": "Plasma Color" },
+    "intensity": { "type": "number", "default": 1, "min": 0, "max": 4, "step": 0.05, "label": "Intensity" },
+    "width": { "type": "number", "default": 1, "min": 0.1, "max": 4, "step": 0.05, "label": "Width" },
+    "jaggedness": { "type": "number", "default": 0.14, "min": 0, "max": 0.4, "step": 0.005, "label": "Jaggedness" },
+    "speed": { "type": "number", "default": 1.5, "min": 0.1, "max": 3, "step": 0.05, "label": "Strike Speed" }
+  },
+  "layers": [
+    {
+      "id": "sharp_bolt",
+      "name": "Sharp Bolt",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0, "duration": 2, "loop": true },
+      "proceduralType": "builtin/sharp_bolt",
+      "props": {
+        "start": "$param.start",
+        "end": "$param.end",
+        "accentColor": "$param.accentColor",
+        "intensity": "$param.intensity",
+        "width": "$param.width",
+        "jaggedness": "$param.jaggedness",
+        "speed": "$param.speed"
+      }
+    }
+  ]
+}

@@ -1,4 +1,33 @@
-import { defineScript, prop, signal, type ScriptEntityApi, type ScriptVec3 } from 'dojo/script';
+import {
+  DAMAGE_FLAG_CRIT_BANG,
+  DAMAGE_FLAG_SHOW_PLUS,
+  defineScript,
+  prop,
+  signal,
+  type ScriptEntityApi,
+  type ScriptVec3,
+} from 'dojo/script';
+
+const DMG_COLOR_PHYSICAL = 0xffffffff;
+const DMG_COLOR_FIRE = 0xffaa2bff;
+const DMG_COLOR_ICE_LIGHTNING = 0x4de1ffff;
+const DMG_COLOR_CRIT = 0xff3355ff;
+const DMG_COLOR_HEAL = 0x4dff88ff;
+
+function resolveDamageNumberColor(damageType: string): number {
+  if (damageType === 'fire' || damageType === 'skill' || damageType === 'hazard') {
+    return DMG_COLOR_FIRE;
+  }
+  if (
+    damageType === 'ice' ||
+    damageType === 'frost' ||
+    damageType === 'lightning' ||
+    damageType === 'electric'
+  ) {
+    return DMG_COLOR_ICE_LIGHTNING;
+  }
+  return DMG_COLOR_PHYSICAL;
+}
 
 // ---------------------------------------------------------------------------
 // Combat & Health Protocol (pure data, PIE-isolated, Browser + QuickJS safe)
@@ -35,6 +64,9 @@ export interface DamagePayload {
   ignoreArmor?: boolean;
   ignoreInvulnerability?: boolean;
   allowFriendlyFire?: boolean;
+  isCrit?: boolean;
+  colorRgba?: number;
+  outlineRgba?: number;
 }
 
 export type DamageBlockReason = 'dead' | 'invulnerable' | 'friendly_fire' | 'invalid_amount';
@@ -147,6 +179,9 @@ export function applyDamage(target: ScriptEntityApi, payload: DamagePayload): Da
     ignoreArmor: Boolean(payload.ignoreArmor),
     ignoreInvulnerability: Boolean(payload.ignoreInvulnerability),
     allowFriendlyFire: Boolean(payload.allowFriendlyFire),
+    isCrit: Boolean(payload.isCrit),
+    colorRgba: payload.colorRgba,
+    outlineRgba: payload.outlineRgba,
   };
   target.emit(COMBAT_APPLY_DAMAGE, clean);
   return (
@@ -272,6 +307,16 @@ export default defineScript({
     }),
     healthBarHeight: prop.number(0, {
       min: 0, max: 20, step: 0.05, unit: 'm', label: 'Health Bar Height (0 = Off)',
+    }),
+    showDamageNumbers: prop.boolean(true, {
+      label: 'Show Floating Damage Numbers',
+    }),
+    damageNumberOffsetY: prop.number(1.5, {
+      min: 0,
+      max: 20,
+      step: 0.05,
+      unit: 'm',
+      label: 'Damage Number Height Offset',
     }),
     logEvents: prop.boolean(false, {
       label: 'Log Damage & Death',
@@ -413,6 +458,29 @@ export default defineScript({
       const healed = state.current - prev;
       if (healed > 0) {
         state.totalHealingReceived += healed;
+        if (props.showDamageNumbers) {
+          const offsetY =
+            props.damageNumberOffsetY > 0
+              ? props.damageNumberOffsetY
+              : props.healthBarHeight > 0
+                ? props.healthBarHeight
+                : 1.5;
+          const pos =
+            entity.parentId === null
+              ? entity.transform.position
+              : entity.transform.getWorldPosition();
+          world.spawnDamageNumber(
+            Math.max(1, Math.round(healed)),
+            pos.x,
+            pos.y + offsetY,
+            pos.z,
+            DMG_COLOR_HEAL,
+            0,
+            1.0,
+            DAMAGE_FLAG_SHOW_PLUS,
+            0,
+          );
+        }
         emit('onHealed', {
           entityId: entity.id,
           amount: healed,
@@ -487,6 +555,45 @@ export default defineScript({
 
       const killed = state.current <= 0;
       const damageType = dmg.damageType || 'generic';
+
+      if (applied > 0 && props.showDamageNumbers) {
+        // Always anchor at the damaged entity's own world position (+ vertical offset),
+        // never `dmg.hitPoint`, because AOE skills pass the AOE center as `hitPoint`.
+        // Per-spawn 2D screen-space random offset is applied on the Rust renderer side.
+        const offsetY =
+          props.damageNumberOffsetY > 0
+            ? props.damageNumberOffsetY
+            : props.healthBarHeight > 0
+              ? props.healthBarHeight
+              : 1.5;
+        const pos =
+          entity.parentId === null
+            ? entity.transform.position
+            : entity.transform.getWorldPosition();
+        const isCrit =
+          Boolean(dmg.isCrit) ||
+          damageType === 'crit' ||
+          damageType === 'critical' ||
+          applied >= state.max * 0.35;
+        const fillRgba =
+          dmg.colorRgba && dmg.colorRgba !== 0
+            ? dmg.colorRgba
+            : isCrit
+              ? DMG_COLOR_CRIT
+              : resolveDamageNumberColor(damageType);
+        const outlineRgba = dmg.outlineRgba ? dmg.outlineRgba >>> 0 : 0;
+        world.spawnDamageNumber(
+          Math.max(1, Math.round(applied)),
+          pos.x,
+          pos.y + offsetY,
+          pos.z,
+          fillRgba,
+          outlineRgba,
+          isCrit ? 1.25 : 1.0,
+          isCrit ? DAMAGE_FLAG_CRIT_BANG : 0,
+          0,
+        );
+      }
 
       emit('onDamaged', {
         entityId: entity.id,

@@ -45,6 +45,18 @@ pub fn billboard_batch_mesh(capacity: usize) -> Mesh {
     .with_inserted_indices(Indices::U32(Vec::with_capacity(6 * capacity)))
 }
 
+/// Fixed topology for untextured, vertex-colored strips using the batch shader.
+pub fn colored_strip_mesh(vertices: usize, indices: Vec<u32>) -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0_f32; 3]; vertices])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 0., 1.]; vertices])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.5, 0.5]; vertices])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0_f32; 4]; vertices])
+        .with_inserted_attribute(PARTICLE_STYLE, vec![[1., 0., 0., 0.]; vertices])
+        .with_inserted_attribute(PARTICLE_UV, vec![[0_f32; 4]; vertices])
+        .with_inserted_indices(Indices::U32(indices))
+}
+
 pub struct BillboardBatchWriter<'a> {
     positions: &'a mut Vec<[f32; 3]>,
     normals: &'a mut Vec<[f32; 3]>,

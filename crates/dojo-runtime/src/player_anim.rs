@@ -47,7 +47,8 @@ use dojo_physics::{
 };
 use dojo_render::DebugDrawBuffer;
 use dojo_schema::{
-    PieActionSegmentDoc, PieActionWindows, PiePlayerActionStatus, ResolvedEntityDoc, RuntimeEvent,
+    PieActionSegmentDoc, PieActionWindows, PieHitboxWindowStatus, PiePlayerActionStatus,
+    ResolvedEntityDoc, RuntimeEvent, ScriptVec3Doc,
 };
 use glam::{Mat4 as GlamMat4, Quat as GlamQuat, Vec3 as GlamVec3};
 #[cfg(target_arch = "wasm32")]
@@ -1603,6 +1604,70 @@ fn sample_action_windows(
     windows
 }
 
+struct HitboxWindowSample {
+    id: String,
+    bone: String,
+    radius: f32,
+    offset: [f32; 3],
+}
+
+/// Samples active `HitboxWindow` NotifyStates in source-clip time. The volume is attached to
+/// a bone; world centers are resolved later from the final animated pose.
+fn active_hitbox_windows(
+    states: &[dojo_anim::danim::DanimNotifyState],
+    clip_time: f32,
+    weight: f32,
+) -> Vec<HitboxWindowSample> {
+    let mut out = Vec::new();
+    for state in states {
+        if state.kind != "HitboxWindow" {
+            continue;
+        }
+        if !(state.duration > 0.0
+            && clip_time >= state.start_time
+            && clip_time < state.start_time + state.duration
+            && weight >= state.min_weight)
+        {
+            continue;
+        }
+        let payload = &state.payload;
+        let Some(bone) = payload
+            .get("bone")
+            .or_else(|| payload.get("socket"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let radius = payload
+            .get("radius")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.22);
+        let offset = payload
+            .get("offset")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                [
+                    arr.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                    arr.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                    arr.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                ]
+            })
+            .unwrap_or([0.0, 0.0, 0.0]);
+        out.push(HitboxWindowSample {
+            id: state.id.clone(),
+            bone,
+            radius,
+            offset,
+        });
+    }
+    out
+}
+
 fn can_chain_attack(windows: PieActionWindows) -> bool {
     windows.allow_next_attack_stage && !windows.disable_attack
 }
@@ -1639,6 +1704,7 @@ pub struct PlayerMotionMatchingRuntime {
     action_override: Option<PiePlayerActionState>,
     move_cancel_combo: Option<MoveCancelCombo>,
     custom_move: Option<PieCustomMoveState>,
+    clear_horiz_vel_next_step: bool,
     last_action_status: Option<PiePlayerActionStatus>,
     action_bindings: HashMap<String, Arc<CompiledBinding>>,
     action_notify_runner: AnimNotifyRunner,
@@ -1721,6 +1787,7 @@ impl PlayerMotionMatchingRuntime {
             action_override: None,
             move_cancel_combo: None,
             custom_move: None,
+            clear_horiz_vel_next_step: false,
             last_action_status: None,
             action_bindings: HashMap::new(),
             action_notify_runner: AnimNotifyRunner::default(),
@@ -1807,6 +1874,7 @@ impl PlayerMotionMatchingRuntime {
         }
         self.move_cancel_combo = None;
         self.custom_move = None;
+        self.clear_horiz_vel_next_step = false;
         self.action_override = Some(PiePlayerActionState {
             action_id,
             clip_path: norm_path,
@@ -1850,6 +1918,19 @@ impl PlayerMotionMatchingRuntime {
         if duration <= 0.0 || !distance.is_finite() {
             return;
         }
+        if let Some(yaw) = yaw_rad.filter(|y| y.is_finite()) {
+            if let Some(ref mut ov) = self.action_override {
+                if !ov.move_cancelled {
+                    ov.target_yaw_rad = Some(yaw);
+                }
+            }
+        }
+        if distance.abs() <= 1e-5 {
+            self.custom_move = None;
+            self.clear_horiz_vel_next_step = true;
+            return;
+        }
+        self.clear_horiz_vel_next_step = false;
         self.custom_move = Some(PieCustomMoveState {
             distance,
             duration: duration.max(0.01),
@@ -2050,6 +2131,14 @@ impl PlayerMotionMatchingRuntime {
         }
     }
 
+    pub fn set_action_root_motion(&mut self, action_id: u32, use_root_motion: bool) {
+        if let Some(ref mut ov) = self.action_override {
+            if ov.action_id == action_id {
+                ov.use_root_motion = use_root_motion;
+            }
+        }
+    }
+
     pub fn set_action_rate(&mut self, action_id: u32, play_rate: f32) {
         if let Some(combo) = &mut self.move_cancel_combo {
             if combo.action_id == action_id {
@@ -2070,6 +2159,45 @@ impl PlayerMotionMatchingRuntime {
             hit_detections: points,
             ..status.clone()
         })
+    }
+
+    fn resolve_hitbox_windows(
+        &self,
+        samples: &[HitboxWindowSample],
+        char_pos: Vec3,
+        char_quat: Quat,
+    ) -> Vec<PieHitboxWindowStatus> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        let Some((skel, _)) = self.captured_skeleton.as_ref() else {
+            return Vec::new();
+        };
+        let char_mat = GlamMat4::from_rotation_translation(
+            GlamQuat::from_xyzw(char_quat.x, char_quat.y, char_quat.z, char_quat.w),
+            GlamVec3::new(char_pos.x, char_pos.y, char_pos.z),
+        );
+        let mut out = Vec::with_capacity(samples.len());
+        for sample in samples {
+            let Some(bi) = skel.find_bone_index(&sample.bone) else {
+                continue;
+            };
+            let Some(mat) = self.current_pose.component_matrices.get(bi) else {
+                continue;
+            };
+            let center = (char_mat * *mat).transform_point3(GlamVec3::from_array(sample.offset));
+            out.push(PieHitboxWindowStatus {
+                id: sample.id.clone(),
+                bone: sample.bone.clone(),
+                radius: sample.radius,
+                center: ScriptVec3Doc {
+                    x: center.x,
+                    y: center.y,
+                    z: center.z,
+                },
+            });
+        }
+        out
     }
 
     pub fn bone_world_position(
@@ -2377,6 +2505,7 @@ impl PlayerMotionMatchingRuntime {
             let mut clear_action = false;
             let mut cancelled_this_step = false;
             let mut notify_sample: Option<(String, f32, f32)> = None;
+            let mut action_hitbox_samples: Vec<HitboxWindowSample> = Vec::new();
             if self
                 .move_cancel_combo
                 .as_mut()
@@ -2571,6 +2700,15 @@ impl PlayerMotionMatchingRuntime {
                         action_lock_move = !clear_action
                             && !ov.move_cancelled
                             && (ov.lock_movement || windows.disable_move);
+                        action_hitbox_samples = if was_finished || ov.move_cancelled || ov.finished {
+                            Vec::new()
+                        } else {
+                            active_hitbox_windows(
+                                &clip.doc.notify_states,
+                                clip_curr,
+                                smooth_slot_weight,
+                            )
+                        };
                         if ov.use_root_motion && !ov.finished && smooth_slot_weight > 0.05 {
                             action_active_rm = Some(RootMotionDelta {
                                 delta_pos: ov.action_pose.root_motion_delta.delta_pos
@@ -2593,6 +2731,7 @@ impl PlayerMotionMatchingRuntime {
                                     clip, &ov.segments, clip_dur, ov.prev_time, ov.time,
                                 )
                             },
+                            hitbox_windows: Vec::new(),
                             move_cancelled: ov.move_cancelled,
                             move_cancel_combo_open: false,
                         });
@@ -2668,6 +2807,7 @@ impl PlayerMotionMatchingRuntime {
             }
             if cancelled_this_step {
                 self.custom_move = None;
+                self.clear_horiz_vel_next_step = false;
             }
             if clear_action {
                 self.action_override = None;
@@ -2676,8 +2816,15 @@ impl PlayerMotionMatchingRuntime {
                 self.reset_action_notifies();
             }
 
+            if self.clear_horiz_vel_next_step {
+                self.clear_horiz_vel_next_step = false;
+                cc.clear_horizontal_velocity();
+                self.steerer.sync_world_velocity(cc.velocity);
+            }
+
             // Physics & CharacterController step
             let mut custom_move_override: Option<CharacterControllerWorldMotionOverride> = None;
+            let mut custom_move_finished = false;
             if let Some(ref mut cm) = self.custom_move {
                 let dur = cm.duration.max(0.01);
                 let prev_a = if cm.use_ease_out_curve {
@@ -2711,6 +2858,7 @@ impl PlayerMotionMatchingRuntime {
                 });
                 if cm.elapsed >= dur - 1e-5 {
                     self.custom_move = None;
+                    custom_move_finished = true;
                 }
             }
 
@@ -2731,6 +2879,11 @@ impl PlayerMotionMatchingRuntime {
                     custom_move_override,
                     None,
                 );
+                if custom_move_finished {
+                    // Custom moves (e.g. linear SnapToTarget or Dash) own exact end displacement;
+                    // clear residual kinematic velocity so braking does not coast past the stop distance.
+                    cc.clear_horizontal_velocity();
+                }
                 self.steerer.sync_world_velocity(cc.velocity);
             } else if let Some(rm) = action_active_rm {
                 cc.update(
@@ -2976,6 +3129,14 @@ impl PlayerMotionMatchingRuntime {
                     }
                 }
                 self.current_pose.compute_component_space(skel);
+            }
+            let resolved_hitbox_windows = self.resolve_hitbox_windows(
+                &action_hitbox_samples,
+                cc.position,
+                cc.quaternion,
+            );
+            if let Some(status) = self.last_action_status.as_mut() {
+                status.hitbox_windows = resolved_hitbox_windows;
             }
             let wrote_pose = self.write_bone_transforms(bone_transforms);
 
@@ -3684,5 +3845,144 @@ mod action_motion_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn start_custom_move_syncs_action_target_yaw_including_zero_distance_snap() {
+        let mut anim = PlayerMotionMatchingRuntime::new(Entity::from_bits(1), 3.0, 6.0, 6.0);
+        anim.play_action(
+            7,
+            "animations/SchoolGirl/SchoolGirl_Attack_01.danim".into(),
+            1.0,
+            0.1,
+            0.25,
+            true,
+            true,
+            Some(0.2),
+            3000.0,
+            vec![],
+            None,
+        );
+
+        // Zero-distance snap should align the active action facing and flag horizontal velocity clear.
+        anim.start_custom_move(0.0, 0.1, Some(0.65), false);
+        assert!(anim.custom_move.is_none());
+        assert!(anim.clear_horiz_vel_next_step);
+        assert_eq!(
+            anim.action_override.as_ref().and_then(|ov| ov.target_yaw_rad),
+            Some(0.65)
+        );
+
+        // Non-zero snap should both schedule translation and persist target_yaw_rad past custom_move end.
+        anim.start_custom_move(1.25, 0.1, Some(-0.4), false);
+        assert!(anim.custom_move.is_some());
+        assert!(!anim.clear_horiz_vel_next_step);
+        assert_eq!(
+            anim.action_override.as_ref().and_then(|ov| ov.target_yaw_rad),
+            Some(-0.4)
+        );
+
+        // A move-cancelled action must not have its facing overwritten.
+        if let Some(ref mut ov) = anim.action_override {
+            ov.move_cancelled = true;
+        }
+        anim.start_custom_move(0.0, 0.1, Some(1.5), false);
+        assert_eq!(
+            anim.action_override.as_ref().and_then(|ov| ov.target_yaw_rad),
+            Some(-0.4)
+        );
+    }
+
+    #[test]
+    fn linear_snap_custom_move_stops_without_braking_overshoot() {
+        const BLUEPRINT: &str = "motion/ABP_SchoolGirl_EmptyHand.dabp.json";
+        const ATTACK: &str = "animations/SchoolGirl/SchoolGirl_Attack_01.danim";
+        const DT: f32 = 1.0 / 60.0;
+
+        let mut bank = MotionAssetBank::default();
+        bank.register_danim_bytes(
+            ATTACK,
+            include_bytes!("../../../assets/animations/SchoolGirl/SchoolGirl_Attack_01.danim"),
+        )
+        .unwrap();
+        bank.register_danim_bytes(
+            "animations/SchoolGirl/SchoolGirl_Fight_Idle_Root.danim",
+            include_bytes!("../../../assets/animations/SchoolGirl/SchoolGirl_Fight_Idle_Root.danim"),
+        )
+        .unwrap();
+        bank.register_anim_blueprint_json(
+            BLUEPRINT,
+            include_str!("../../../assets/motion/ABP_SchoolGirl_EmptyHand.dabp.json"),
+        )
+        .unwrap();
+        bank.commit_motion_source(BLUEPRINT);
+
+        let skeleton = Arc::new(DojoSkeleton::from_danim(&bank.clips[ATTACK]));
+        let mm_cache = MotionMatchingCacheRes::default();
+        let mut world = World::new();
+        let player = world.spawn_empty().id();
+        let bone_entities: Vec<_> = (0..skeleton.bone_count())
+            .map(|_| Some(world.spawn(Transform::default()).id()))
+            .collect();
+        let mut queries = SystemState::<(
+            Query<&Children>,
+            Query<&Name>,
+            Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
+        )>::new(&mut world);
+        let (children, names, mut transforms) = queries.get_mut(&mut world).unwrap();
+
+        let mut physics = PhysicsWorld::new([0.0, -9.81, 0.0]);
+        let mut anim = PlayerMotionMatchingRuntime::with_pipeline(
+            player,
+            3.0,
+            6.0,
+            6.0,
+            Some(BLUEPRINT.into()),
+            false,
+            false,
+            false,
+        );
+        anim.captured_skeleton = Some((skeleton, bone_entities));
+        let mut cc =
+            CharacterController::new(&mut physics, None, CharacterControllerConfig::default());
+
+        let mut triggers = Vec::new();
+        anim.play_action(
+            1,
+            ATTACK.into(),
+            1.0,
+            0.1,
+            0.25,
+            false,
+            true,
+            Some(0.0),
+            3000.0,
+            vec![],
+            None,
+        );
+        // Simulate snapping across 1.7m in 0.1s (17 m/s linear speed) toward an enemy at z = 2.5m
+        // so the character must stop at z = 1.7m (0.8m away from the enemy) with zero coasting.
+        anim.start_custom_move(1.7, 0.1, Some(0.0), false);
+        for _ in 0..30 {
+            anim.step_pie_character(
+                DT,
+                PlayerControlInput::default(),
+                &mut cc,
+                &mut physics,
+                &mut triggers,
+                &bank,
+                &mm_cache,
+                &children,
+                &names,
+                &mut transforms,
+                None,
+                &[],
+            );
+        }
+        assert!(
+            (cc.position.z - 1.7).abs() < 0.01,
+            "linear snap must stop at exact target distance without braking coast, got z={}",
+            cc.position.z
+        );
     }
 }

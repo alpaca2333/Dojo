@@ -105,6 +105,7 @@
 - **瞬时 `Notify`**：每帧检测时间区间 `(prevTime, currTime]`（含 `t=0` 起点与循环回绕 `[prevTime, duration] U [0, currTime]`），满足 `weight >= notify.minWeight` 时触发并写入环形日志缓冲。
 - **区间 `NotifyState`**：维护 `activeStates` 集合，进入 `[startTime, startTime + duration]` 触发 `onBegin`，期间每帧触发 `onTick(dt, progress)`，离开区间、切片段、暂停跳帧或被打断时保证触发 `onEnd(interrupted)`，杜绝 Hitbox / 无敌 / 霸体状态泄漏。
 - **暂停 Scrubbing**：调用 `syncForScrub()` 仅同步区间状态（例如让 `HitboxWindow` 判定球随时间轴拖拽实时显隐），不重复刷屏瞬时 `Notify`。
+- **PIE 的 `HitboxWindow`**：与预览共用同一区间与 payload（`bone`/`socket`、`radius`、`offset`）；PIE 每步将活动窗口的骨骼世界球心发布到 `actionState.hitboxWindows`，供脚本做球体 sweep／overlap 判定。
 
 ### 4.3 重导动画保留标注（Merge 机制）
 - `bakeDanimFromThreeClip(threeClip, options, existingMetaToMerge)` 支持传入已有 `DanimDocument`：重导同名 `.glb` 时仅替换骨骼轨道与 Binary Chunk，自动继承原有 `notifies / notifyStates / curves / syncMarkers / sections / blend / additive / editor`，并将时间字段 clamp 至新动画时长范围内。
@@ -146,3 +147,53 @@ npm run bake:danim -- .tmp/blender/hero/anims --out assets/animations/Hero --pre
 - `tools/verify_bake_danim.mjs`
 - `package.json`（`bake:danim`、`verify:bake-danim`）
 - 验证命令：`npm run verify:bake-danim`（覆盖单片段/多片段 `.glb`、自动骨骼匹配、重导保留标注与 `--no-merge`、目录批处理跳过静态模型、干跑 JSON 报告与无匹配骨骼拦截）。
+
+---
+
+## 6. 动画回导为标准 `.glb`（`.danim -> .glb`）
+
+### 背景 / 问题
+`.danim` 优化了引擎运行时加载与时间轴标注编辑，但美术或外部工具链（Blender 4.5、Unreal Engine、DCC 审阅或二次修帧）无法直接打开私有 `.danim` 容器。此前管线只有单向 `.glb -> .danim` 烘焙，缺少将 `.danim` 结合关联 Skeletal Mesh 还原为自包含 glTF 2.0 `.glb` 的回导通道。
+
+### 选定方案
+在纯 TypeScript 内核层新增零外部依赖导出器 `src/engine/anim/DanimGlbExporter.ts`（`exportDanimToGlb(danimInput, modelGlbInput, options?) => { glb, report }`），并在浏览器动画编辑器与无头命令行共享同一套实现：
+
+1. **双模式二进制输出（含网格 / 纯骨骼动画）**：
+   - **完整模型模式（默认 `includeMesh: true`）**：严格校验基础模型 `.glb` 容器后，完整原样保留既有 mesh / skin / material / image / bufferView / accessor 字节，在 `buffers[0]` 末尾按 4 字节对齐追加共享时间戳与 `translation / rotation / scale` Float32 通道。
+   - **纯骨骼动画模式（`includeMesh: false`，CLI `--anim-only` / `--skeleton-only` / `--no-mesh`）**：剥离原始几何、材质、贴图与图片，从零重建精简 `.glb`（单片段体积从约 `6.7 MB` 降至约 `100–350 KB`）；仅保留骨骼节点树（`skins[].joints` 及到场景根的祖先链与绑定态 TRS）、`skin` 与原始 `inverseBindMatrices` 字节，并挂载一个 `< 200 B` 的最小合法蒙皮占位三角形（绑定至 `joint 0`），以满足 glTF 2.0 规范并确保外部 DCC 正确构造骨架而非空节点。
+   - 两种模式均优先匹配 `skins[].joints` 骨名、对被动画驱动的 `matrix` 节点自动分解为 TRS，并对四元数执行归一化与相邻帧半球符号连续性修正。
+2. **Root Motion 回拼与剥离语义**：
+   - `.danim` 的 `rootMotion.posBuffer / rotBuffer` 存储的是根骨在局部空间中的**绝对采样轨迹**（非增量，且未从 `tracks[]` 扣除；`axes` 仅为运行时抽离掩码）。
+   - 默认 `includeRootMotion: true`：按与 `AnimClip.ts` / Rust 端一致的优先级覆盖写回根骨（`T_root = posBuffer ?? rootTrack.pos`、`R_root = normalize(rotBuffer ?? rootTrack.rot)`），即使根骨在 `tracks[]` 中被折叠为 `constant`、`omit` 或缺失也可完整还原，且绝不叠加导致双倍位移。
+   - `includeRootMotion: false`（CLI `--no-root-motion`）：省略根骨的 `translation` 与 `rotation` 轨道（保留 `scale`），使角色锁在模型 bind pose 原地播放，便于在外部软件查看纯动作姿态。
+3. **无头 CLI 与编辑器入口**：
+   - 编辑器：`AnimEditorView` 工具栏提供 **Export GLB** 按钮，拉取当前 `editor.previewModelPath` 对应的基础 `.glb` 后在浏览器端直接生成并触发 `.glb` 下载。
+   - 命令行：`tools/export_danim_glb.mjs`（`npm run export:danim`）通过 Vite SSR 直接加载 `DanimGlbExporter.ts` 与 `DanimFormat.ts`，保证 CLI 与浏览器导出产物字节级一致：
+
+```bash
+# 单文件回导（自动读取 doc.editor.previewModelPath 关联的 Skeletal Mesh）
+npm run export:danim -- assets/animations/SchoolGirl_Run_F_Root.danim --out .tmp/run.glb
+
+# 显式指定模型、自定义动画名并剥离 Root Motion
+npm run export:danim -- assets/animations/GASP/Crouch/M_Neutral_Crouch_Reface_Start_B_L_090.danim \
+  --mesh models/SKM_UEFN_Mannequin.glb --clip-name Turn_InPlace --no-root-motion --out .tmp/turn.glb
+
+# 目录批量回导纯骨骼动画（剥离网格与贴图，体积极小）并输出 JSON 报告
+npm run export:danim -- assets/animations/SchoolGirl --anim-only --out .tmp/exported_anim --json
+```
+
+常用参数：`--out <file.glb|dir>`、`--mesh <modelPath>`、`--assets <dir>`（默认 `assets`）、`--anim-only`（别名 `--skeleton-only`、`--no-mesh`）、`--no-root-motion`、`--keep-existing-animations`、`--clip-name <name>`、`--dry-run`、`--json`。未传 `--mesh` 且资产缺失 `editor.previewModelPath`（或模型文件不存在）时显式报错；写盘采用临时文件 + `rename` 原子落盘并在写前执行 glTF 容器结构校验。
+
+### 取舍与原因
+- **纯 TS 直接操作 GLB 块 vs 引入 Three.js `GLTFExporter`**：避免在引擎与无头 CLI 引入 Three.js 场景图重建开销与材质/自定义扩展丢失风险，确保基础模型二进制 100% 原样保留，且单次调用同时适配浏览器与 Node Vite SSR。
+- **纯动画模式保留最小蒙皮占位三角形 + `inverseBindMatrices`**：glTF 2.0 规定 `node.skin` 必须与 `node.mesh` 同时存在，且 Blender 4.5 的 glTF 导入器只有遇到真实 `skin` 时才会创建 `Armature` + `PoseBones` + `Action`（若仅导出关节节点树会被导入为一堆普通 `Empty`）。附加一个无材质的最小 3 顶点占位三角形成本不足 200 字节，即可兼顾极小体积、严格 glTF 2.0 合规与 Blender 4.5 骨架直出。
+- **不将 Dojo 私有元数据写入 glTF 扩展**：`notifies / notifyStates / curves / syncMarkers / sections` 仅属于 `.danim` 动作游戏编辑层，回导 `.glb` 聚焦骨骼动画互操作性；若需在 Blender 修帧后再回导引擎，通过 `npm run bake:danim` 的既有 Merge 机制（§4.3）即可自动保留原 `.danim` 上的全部标注。
+- **默认替换基础模型既有动画（`stripExistingAnimations: true`）**：避免外部 DCC 导入时混入底模自带的无关旧轨道；确需保留时可显式传入 `--keep-existing-animations`。
+
+### 影响范围
+- `src/engine/anim/DanimGlbExporter.ts`
+- `src/ui/editors/AnimEditorView.tsx`
+- `tools/export_danim_glb.mjs`
+- `tools/verify_export_danim_glb.mjs`
+- `package.json`（`export:danim`、`verify:export-danim`）
+- 验证命令：`npm run verify:export-danim`（覆盖真实标准片段、Root Motion 片段与 `--anim-only` 纯骨骼片段的 glTF 容器解析、`bakeDanimFromThreeClip` 往返精度与根位移校验、`--no-root-motion` 行为、CLI 单文件/批处理/干跑/错误拦截，以及本地 `.dojo/blender/` 就绪时的无头 Blender 4.5 完整与纯骨骼 `Armature` 导入与姿态/根位移断言）。

@@ -1,5 +1,6 @@
 //! Browser WASM entry point (`wasm-bindgen`) mounting Dojo's Rust/Bevy kernel into React `<canvas>`.
 
+mod damage_staging;
 #[cfg(target_arch = "wasm32")]
 mod diagnostics;
 #[cfg(target_arch = "wasm32")]
@@ -27,10 +28,11 @@ mod web_app {
     use dojo_anim::DanimClip;
     use dojo_physics::PhysicsWorld;
     use dojo_runtime::{
-        hit_test_gizmo, AssetPreviewWorld, DojoRuntimeConfig, DojoRuntimePlugin, GizmoHitSnapshot,
-        MotionAssetBank, PieWorldSlot, PrefabDocCache, RuntimeCommandQueue, RuntimeEventQueue,
-        RuntimeGizmoState, RuntimeModelAssetCache, TelemetryBuffer, VfxRenderSystemState,
-        WebInputState,
+        hit_test_gizmo, unpack_damage_staging_record, AssetPreviewWorld, DojoRuntimeConfig,
+        DojoRuntimePlugin, GizmoHitSnapshot, MotionAssetBank, PendingDamageNumberSpawns,
+        PieWorldSlot, PrefabDocCache, QueuedDamageNumberSpawn, RuntimeCommandQueue,
+        RuntimeEventQueue, RuntimeGizmoState, RuntimeModelAssetCache, TelemetryBuffer,
+        VfxRenderSystemState, WebInputState,
     };
     use dojo_schema::{
         PhysicsQueryRequest, PhysicsQueryResponse, RuntimeCommand, RuntimeEvent, SceneDocument,
@@ -55,6 +57,7 @@ mod web_app {
 
     struct WebBridgeState {
         inbound_commands: VecDeque<RuntimeCommand>,
+        inbound_damage_spawns: Vec<QueuedDamageNumberSpawn>,
         inbound_json_assets: Vec<InboundJsonAsset>,
         inbound_danim: Vec<(String, Arc<DanimClip>)>,
         inbound_mm_commits: Vec<String>,
@@ -73,6 +76,7 @@ mod web_app {
         fn default() -> Self {
             Self {
                 inbound_commands: VecDeque::new(),
+                inbound_damage_spawns: Vec::with_capacity(256),
                 inbound_json_assets: Vec::new(),
                 inbound_danim: Vec::new(),
                 inbound_mm_commits: Vec::new(),
@@ -272,11 +276,54 @@ mod web_app {
     }
 
     #[wasm_bindgen]
+    pub fn dojo_wasm_damage_staging_ptr() -> u32 {
+        crate::damage_staging::staging_ptr() as usize as u32
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_damage_staging_cap() -> u32 {
+        crate::damage_staging::staging_cap()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_damage_commit(run_id: u32, count: u32) {
+        if count == 0 {
+            return;
+        }
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let clamped = (count as usize).min(crate::damage_staging::DAMAGE_STAGING_CAPACITY);
+            state.inbound_damage_spawns.reserve(clamped);
+            crate::damage_staging::for_each_staged_record(count, |words| {
+                if let Some(spawn) = unpack_damage_staging_record(words) {
+                    state.inbound_damage_spawns.push(QueuedDamageNumberSpawn {
+                        run_id: Some(run_id),
+                        spawn,
+                    });
+                }
+            });
+        });
+    }
+
+    #[wasm_bindgen]
     pub fn dojo_wasm_send_command(cmd_json: &str) -> Result<(), JsValue> {
         let cmd: RuntimeCommand = serde_json::from_str(cmd_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid RuntimeCommand JSON: {e}")))?;
         BRIDGE.with(|cell| {
-            cell.borrow_mut().inbound_commands.push_back(cmd);
+            let mut state = cell.borrow_mut();
+            match &cmd {
+                RuntimeCommand::ExitPlayMode { .. } => {
+                    state.inbound_damage_spawns.clear();
+                }
+                RuntimeCommand::EnterPlayMode { script_run_id, .. } => match script_run_id {
+                    Some(expected) => state
+                        .inbound_damage_spawns
+                        .retain(|entry| entry.run_id == Some(*expected)),
+                    None => state.inbound_damage_spawns.clear(),
+                },
+                _ => {}
+            }
+            state.inbound_commands.push_back(cmd);
         });
         Ok(())
     }
@@ -463,6 +510,7 @@ mod web_app {
 
     fn pump_js_bridge_inbound(
         mut cmd_queue: ResMut<RuntimeCommandQueue>,
+        mut pending_damage: ResMut<PendingDamageNumberSpawns>,
         mut prefab_cache: ResMut<PrefabDocCache>,
         mut vfx_state: ResMut<VfxRenderSystemState>,
         mut preview_world: ResMut<AssetPreviewWorld>,
@@ -523,6 +571,11 @@ mod web_app {
             }
             while let Some(cmd) = state.inbound_commands.pop_front() {
                 cmd_queue.pending.push_back(cmd);
+            }
+            if !state.inbound_damage_spawns.is_empty() {
+                pending_damage
+                    .entries
+                    .extend(state.inbound_damage_spawns.drain(..));
             }
 
             if let Some((w, h)) = state.pending_resize.take() {

@@ -78,7 +78,29 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
     };
   }
 
-  global.__DOJO_SDK__ = { defineScript, defineDataSchema, isDataSchemaDefinition, prop, signal };
+  const DAMAGE_FLAG_SHOW_PLUS = 1;
+  const DAMAGE_FLAG_SHOW_MINUS = 2;
+  const DAMAGE_FLAG_CRIT_BANG = 4;
+
+  function packRgba(r, g, b, a) {
+    const rr = Math.max(0, Math.min(255, Math.round(r))) & 255;
+    const gg = Math.max(0, Math.min(255, Math.round(g))) & 255;
+    const bb = Math.max(0, Math.min(255, Math.round(b))) & 255;
+    const aa = a === undefined ? 255 : (Math.max(0, Math.min(255, Math.round(a))) & 255);
+    return (((rr << 24) | (gg << 16) | (bb << 8) | aa) >>> 0);
+  }
+
+  global.__DOJO_SDK__ = {
+    defineScript,
+    defineDataSchema,
+    isDataSchemaDefinition,
+    prop,
+    signal,
+    DAMAGE_FLAG_SHOW_PLUS,
+    DAMAGE_FLAG_SHOW_MINUS,
+    DAMAGE_FLAG_CRIT_BANG,
+    packRgba,
+  };
   global.__DOJO_SCRIPTS__ = global.__DOJO_SCRIPTS__ || Object.create(null);
   global.__DOJO_DATA_ASSETS__ = global.__DOJO_DATA_ASSETS__ || Object.create(null);
   global.__DOJO_DATA_TABLES__ = global.__DOJO_DATA_TABLES__ || Object.create(null);
@@ -405,17 +427,64 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
     setMeshOverlay(entity, selection) {
       if (entity?.id && selection) mutations.push({ op: 'SetMeshOverlay', entity_id: entity.id, selection });
     },
-    playCameraShake(rowName) {
+    playCameraShake(rowName, options) {
       const row = dataApi.getTableRow('data/CameraShakes.dtable.json', rowName);
       if (!row) return;
       const { durationSec, frequencyHz, horizontalM, verticalM, rollDeg } = row;
       if (![durationSec, frequencyHz, horizontalM, verticalM, rollDeg].every(Number.isFinite)) return;
-      mutations.push({ op: 'PlayCameraShake', preset: { durationSec, frequencyHz, horizontalM, verticalM, rollDeg } });
+      const requestedScale = options && options.strengthScale;
+      const scale = typeof requestedScale === 'number' && Number.isFinite(requestedScale) && requestedScale > 0
+        ? requestedScale : 1;
+      const preset = {
+        durationSec, frequencyHz,
+        horizontalM: horizontalM * scale,
+        verticalM: verticalM * scale,
+        rollDeg: rollDeg * scale,
+      };
+      if (options && options.loop) {
+        if (typeof options.id !== 'string' || options.id.length === 0) return;
+        mutations.push({ op: 'PlayCameraShake', preset, id: options.id, loop: true });
+      } else {
+        mutations.push({ op: 'PlayCameraShake', preset });
+      }
+    },
+    stopCameraShake(id) {
+      if (typeof id === 'string' && id.length > 0) {
+        mutations.push({ op: 'StopCameraShake', id });
+      }
+    },
+    spawnDamageNumber(value, x, y, z, colorRgba, outlineRgba, scale, flags, durationSec) {
+      if (!Number.isFinite(value) || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+      mutations.push({
+        op: 'SpawnDamageNumber',
+        world_pos: [x, y, z],
+        value: value | 0,
+        fill_rgba: typeof colorRgba === 'number' && Number.isFinite(colorRgba) ? (colorRgba >>> 0) : 0,
+        outline_rgba: typeof outlineRgba === 'number' && Number.isFinite(outlineRgba) ? (outlineRgba >>> 0) : 0,
+        scale: typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : 1.0,
+        duration: typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0.0,
+        flags: typeof flags === 'number' && Number.isFinite(flags) ? ((flags >>> 0) & 0xFFFF) : 0,
+      });
+    },
+    setDamageTextStyle(patch) {
+      if (!patch || typeof patch !== 'object') return;
+      const style = {};
+      if (typeof patch.fontSizePx === 'number' && Number.isFinite(patch.fontSizePx)) style.fontSizePx = patch.fontSizePx;
+      if (typeof patch.fontWeight === 'number' && Number.isFinite(patch.fontWeight)) style.fontWeight = patch.fontWeight;
+      if (typeof patch.italicShear === 'number' && Number.isFinite(patch.italicShear)) style.italicShear = patch.italicShear;
+      if (typeof patch.outlineWidth === 'number' && Number.isFinite(patch.outlineWidth)) style.outlineWidth = patch.outlineWidth;
+      if (typeof patch.defaultOutlineRgba === 'number' && Number.isFinite(patch.defaultOutlineRgba)) style.defaultOutlineRgba = patch.defaultOutlineRgba >>> 0;
+      if (typeof patch.letterSpacing === 'number' && Number.isFinite(patch.letterSpacing)) style.letterSpacing = patch.letterSpacing;
+      if (typeof patch.risePx === 'number' && Number.isFinite(patch.risePx)) style.risePx = patch.risePx;
+      if (typeof patch.spreadXPx === 'number' && Number.isFinite(patch.spreadXPx)) style.spreadXPx = patch.spreadXPx;
+      if (typeof patch.spreadYPx === 'number' && Number.isFinite(patch.spreadYPx)) style.spreadYPx = patch.spreadYPx;
+      mutations.push({ op: 'SetDamageTextStyle', style });
     },
     actions: {
       play() { return 0; },
       stop() {},
       setPlayRate() {},
+      setRootMotion() {},
       getStatus() { return null; },
       startCustomMove() {},
       setSpaceJumpEnabled() {},

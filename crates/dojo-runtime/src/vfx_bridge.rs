@@ -33,13 +33,15 @@ use dojo_schema::{
     TELEMETRY_VFX_ACTIVE_PARTICLES,
 };
 use dojo_vfx_sim::{
-    eval_scalar_expr, ParticlePoolSoA, VfxBurstDoc, VfxDocument, VfxInstanceSim, VfxLayerDoc,
-    VfxParamMap, VfxPrng, VfxSpawnDoc, VfxTimingDoc,
+    eval_scalar_expr, eval_vec3_expr, ParticlePoolSoA, VfxBurstDoc, VfxDocument, VfxInstanceSim,
+    VfxLayerDoc, VfxParamMap, VfxPrng, VfxSpawnDoc, VfxTimingDoc,
 };
 use glam::Vec3 as GlamVec3;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
+
+mod fulgur;
 
 pub fn norm_vfx_path(p: &str) -> String {
     let s = p.trim().replace('\\', "/");
@@ -726,6 +728,15 @@ struct ParticleVisualSlot {
 }
 
 enum LayerVisualKind {
+    Fulgur {
+        entity: Entity,
+        mesh: Handle<Mesh>,
+        last: Option<fulgur::Frame>,
+    },
+    SharpBolt {
+        arc: Box<LightningArcVisual>,
+        shader_clock: VfxShaderClockLatch,
+    },
     BillboardBatch {
         entity: Entity,
         render_mode: String,
@@ -1106,6 +1117,7 @@ struct LightningSparkParticle {
 }
 
 struct LightningArcVisual {
+    ribbon_ent: Entity,
     spec: LightningArcSpec,
     ribbon_mesh: Handle<Mesh>,
     ribbon_mat: Handle<LightningArcMaterial>,
@@ -1189,6 +1201,14 @@ impl LightningArcVisual {
                 )
             };
 
+            // A stepped, uneven channel reads as a fracture rather than a neon tube.
+            let width_scale = if core_sharpness == -1.0 {
+                let tooth = lightning_hash_signed(strand_seed + i as f32 * 7.17);
+                let end_pin = (t.min(1.0 - t) * 14.0).min(1.0);
+                (1.14 - 0.40 * t + tooth * 0.24) * (0.38 + 0.62 * end_pin)
+            } else {
+                width_scale
+            };
             let w = half_width * width_scale;
             let v0 = range.vertex_offset + i * 2;
             let v1 = v0 + 1;
@@ -1364,9 +1384,10 @@ impl LightningArcVisual {
                 let tooth = if i % 4 == 0 { 0.0 } else { 0.105 };
                 let u = self.kink_u_a[i] + lightning_hash_signed(salt) * tooth;
                 let v = self.kink_v_a[i] + lightning_hash_signed(salt + 7.2) * tooth;
-                let stagger = lightning_hash_signed(salt + 1.3) * 0.44 / self.spec.segments as f32;
+                // Constrain depth teeth so an oblique view still reads forward.
+                let stagger = lightning_hash_signed(salt + 1.3) * 0.32 / self.spec.segments as f32;
                 self.main_pts[i] =
-                    start + delta * (t + stagger) + (right * u + up * v) * disp_scale;
+                    start + delta * (t + stagger) + (right * (u * 0.52) + up * v) * disp_scale;
                 continue;
             }
             let sin_pi_t = (std::f32::consts::PI * t).sin();
@@ -1409,31 +1430,36 @@ impl LightningArcVisual {
         for ti in 0..self.spec.tendril_count {
             let t_seed = self.spec.seed + (ti + 1) as f32 * 19.37;
             if self.sharp {
-                // Keep the filament on one side for the whole fracture. Independent,
-                // staggered teeth stop it looking like a translated copy of the trunk.
+                // Split at a trunk vertex and rejoin downstream. The split shifts
+                // only with the large fracture, not with every fine tooth.
                 let seed = t_seed + (step_index / 3) as f32 * 2.73;
                 let side = lightning_hash_signed(seed).signum();
                 fill_midpoint_displacement(&mut self.kink_v_b[..tendril_pts_count], seed, 0.66);
-                self.scratch_pts[0] = start;
-                self.scratch_pts[self.tendril_segments] = end;
+                let from = 2 + (lightning_hash01(seed + 1.8) * 10.0) as usize;
+                let to = from + 11 + (lightning_hash01(seed + 4.2) * 8.0) as usize;
+                self.scratch_pts[0] = self.main_pts[from];
+                self.scratch_pts[self.tendril_segments] = self.main_pts[to];
                 for i in 1..self.tendril_segments {
                     let salt = step_index as f32 * 5.31 + i as f32 * 9.77;
-                    let t = (i as f32 + 0.3 * lightning_hash_signed(salt))
+                    let f = (i as f32 + 0.3 * lightning_hash_signed(salt))
                         / self.tendril_segments as f32;
-                    let taper = (t.min(1.0 - t) * 6.0).min(1.0);
+                    let t = (from as f32 + f * (to - from) as f32) / self.spec.segments as f32;
+                    let taper = (f.min(1.0 - f) * 4.5).min(1.0);
                     let gap =
                         (0.56 + self.kink_v_b[i] * 0.28 + lightning_hash_signed(salt + 2.7) * 0.16)
                             .clamp(0.29, 1.08);
-                    let depth = 0.21 + lightning_hash_signed(salt + 4.9) * 0.18;
-                    self.scratch_pts[i] = self.sample_main_point(t)
-                        + (up * (side * gap) + right * depth) * (disp_scale * taper);
+                    let depth = 0.12 + lightning_hash_signed(salt + 4.9) * 0.08;
+                    let chord = self.main_pts[from].lerp(self.main_pts[to], f);
+                    let spine = chord.lerp(self.sample_main_point(t), 0.48);
+                    self.scratch_pts[i] =
+                        spine + (up * (side * gap) + right * depth) * (disp_scale * taper);
                 }
                 Self::write_strand_into_arrays(
                     self.tendril_ranges[ti],
                     &self.scratch_pts[..tendril_pts_count],
-                    base_half_width * 0.51,
-                    [0.55, 0.78, 0.46][step_index as usize % 3],
-                    -1.0,
+                    base_half_width * 0.48,
+                    [0.82, 0.44, 0.62][step_index as usize % 3],
+                    -1.2,
                     t_seed,
                     false,
                     &mut self.ribbon_pos,
@@ -1495,7 +1521,11 @@ impl LightningArcVisual {
 
         // 3) Fading Acute-Angle Fork Branches (4..6 strands, 12 segments each)
         let branch_pts_count = self.branch_segments + 1;
-        let branch_time = elapsed_time * (self.spec.crackle_rate * 0.65) + self.spec.seed * 3.7;
+        let branch_time = if self.sharp {
+            step_index as f32 * 0.65
+        } else {
+            elapsed_time * (self.spec.crackle_rate * 0.65) + self.spec.seed * 3.7
+        };
         let branch_step = branch_time.floor();
         let branch_frac = branch_time - branch_step;
 
@@ -1515,9 +1545,24 @@ impl LightningArcVisual {
             let idx_b = (idx_a + 2).min(self.spec.segments);
             let local_tan = (self.main_pts[idx_b] - self.main_pts[idx_a]).normalize_or_zero();
 
-            let azimuth = lightning_hash01(b_seed + 2.7) * std::f32::consts::TAU;
+            let azimuth = if self.sharp {
+                // Alternate successive forks to keep them clear of the core.
+                let side = if (bi + branch_step as usize) % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                side * FRAC_PI_2 + lightning_hash_signed(b_seed + 2.7) * 0.55
+            } else {
+                lightning_hash01(b_seed + 2.7) * std::f32::consts::TAU
+            };
             let fork_spread = 0.48 + lightning_hash01(b_seed + 4.3) * 0.45;
-            let branch_dir = (local_tan
+            let branch_axis = if self.sharp {
+                forward * 0.72 + local_tan * 0.28
+            } else {
+                local_tan
+            };
+            let branch_dir = (branch_axis
                 + right * (azimuth.cos() * fork_spread)
                 + up * (azimuth.sin() * fork_spread))
                 .normalize_or_zero();
@@ -1536,7 +1581,7 @@ impl LightningArcVisual {
             for i in 0..branch_pts_count {
                 let bt = i as f32 / self.branch_segments as f32;
                 let b_env = (std::f32::consts::PI * bt * 0.85).sin();
-                let kink_scale = branch_len * 0.24 * b_env;
+                let kink_scale = branch_len * b_env * if self.sharp { 0.17 } else { 0.24 };
                 self.scratch_pts[i] = attach_p
                     + branch_dir * (bt * branch_len)
                     + branch_right * (self.branch_kink_u[i] * kink_scale)
@@ -1550,7 +1595,7 @@ impl LightningArcVisual {
             Self::write_strand_into_arrays(
                 self.branch_ranges[bi],
                 &self.scratch_pts[..branch_pts_count],
-                base_half_width * 0.42,
+                base_half_width * if self.sharp { 0.55 } else { 0.42 },
                 if self.sharp {
                     0.46 + lightning_hash01(b_seed) * 0.25
                 } else {
@@ -1963,17 +2008,22 @@ impl VfxRenderSystemState {
         position: Option<[f32; 3]>,
         scale: Option<f32>,
         intensity: Option<f32>,
+        params: Option<serde_json::Map<String, Value>>,
     ) {
-        if let Some(entry) = self
-            .pie_script_vfx
-            .iter_mut()
-            .find(|e| e.vfx_id == vfx_id)
-        {
+        if let Some(entry) = self.pie_script_vfx.iter_mut().find(|e| e.vfx_id == vfx_id) {
             if let Some(p) = position {
                 entry.player.sim.origin = GlamVec3::new(p[0], p[1], p[2]);
             }
             if let Some(s) = scale {
                 entry.player.sim.scale = s.max(0.05);
+            }
+            if let Some(params) = params {
+                for (key, value) in params {
+                    let sim = &mut entry.player.sim;
+                    if sim.doc.params.contains_key(&key) && sim.params.get(&key) != Some(&value) {
+                        sim.set_param_override(&key, value);
+                    }
+                }
             }
             if let Some(i) = intensity {
                 entry.player.sim.intensity = i.max(0.0);
@@ -2119,6 +2169,8 @@ fn ensure_player_visuals(
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
     vfx_mats: &mut Assets<VfxUberMaterial>,
+    arc_mats: &mut Assets<LightningArcMaterial>,
+    flare_mats: &mut Assets<LightningFlareMaterial>,
 ) {
     if entry.visuals.is_some() {
         return;
@@ -2141,7 +2193,48 @@ fn ensure_player_visuals(
             layer_visuals.push(None);
             continue;
         }
-        if ldoc.is_particle_kind() {
+        if ldoc.kind == "procedural" && ldoc.procedural_type.as_deref() == Some("builtin/fulgur") {
+            let mesh = meshes.add(fulgur::mesh());
+            let mut uniform = VfxUberUniform::default();
+            uniform.stylized.z = 2.0;
+            let material = vfx_mats.add(VfxUberMaterial {
+                uniform,
+                main_tex: white_tex.clone(),
+                dissolve_tex: white_tex.clone(),
+                distortion_tex: white_tex.clone(),
+                blend_mode: VfxBlendMode::Additive,
+                double_sided: true,
+                refraction_enabled: false,
+            });
+            let entity = commands.spawn((
+                Mesh3d(mesh.clone()), MeshMaterial3d(material), NotShadowCaster,
+                NoFrustumCulling, Transform::default(), Visibility::Hidden, layer.clone(),
+            )).id();
+            commands.entity(root).add_child(entity);
+            layer_visuals.push(Some(LayerVisualKind::Fulgur { entity, mesh, last: None }));
+            continue;
+        }
+        if ldoc.kind == "procedural"
+            && ldoc.procedural_type.as_deref() == Some("builtin/sharp_bolt")
+        {
+            let seed = (entry.sim.seed % 10007) as f32 * 0.01;
+            let arc = spawn_lightning_arc(
+                sharp_bolt_spec(Vec3::ZERO, Vec3::X, 1.5, seed),
+                true,
+                1.0,
+                0.0,
+                root,
+                &layer,
+                commands,
+                meshes,
+                arc_mats,
+                flare_mats,
+            );
+            layer_visuals.push(Some(LayerVisualKind::SharpBolt {
+                arc: Box::new(arc),
+                shader_clock: VfxShaderClockLatch::default(),
+            }));
+        } else if ldoc.is_particle_kind() {
             let parsed_mat = parse_layer_material(ldoc.effective_material(), &entry.sim.params);
             let render_mode = ldoc
                 .render
@@ -2507,11 +2600,15 @@ pub(crate) fn sync_player_visuals(
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
     vfx_mats: &mut Assets<VfxUberMaterial>,
+    arc_mats: &mut Assets<LightningArcMaterial>,
+    flare_mats: &mut Assets<LightningFlareMaterial>,
     point_lights: &mut Query<&mut PointLight>,
     visual_xforms: &mut Query<(&mut Transform, &mut Visibility)>,
     aabbs: &mut Query<&mut Aabb>,
 ) {
-    ensure_player_visuals(entry, commands, builtins, meshes, images, vfx_mats);
+    ensure_player_visuals(
+        entry, commands, builtins, meshes, images, vfx_mats, arc_mats, flare_mats,
+    );
     let Some(ref mut visuals) = entry.visuals else {
         return;
     };
@@ -2552,6 +2649,113 @@ pub(crate) fn sync_player_visuals(
         };
 
         match lvis {
+            LayerVisualKind::Fulgur { entity, mesh, last } => {
+                let frame = fulgur::Frame::resolve(sim, li, cam_rot);
+                let Some((frame, tr)) = frame else {
+                    set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
+                    continue;
+                };
+                if last.as_ref() != Some(&frame) {
+                    if let Some(mut data) = meshes.get_mut(&*mesh) {
+                        frame.write(&mut data);
+                        *last = Some(frame);
+                    }
+                }
+                set_vfx_xform_vis_diff(*entity, tr, Visibility::Inherited, visual_xforms, commands);
+            }
+            LayerVisualKind::SharpBolt { arc, shader_clock } => {
+                if !lstate.active {
+                    set_vfx_vis_diff(arc.ribbon_ent, Visibility::Hidden, visual_xforms, commands);
+                    continue;
+                }
+                let props = sim.doc.layers[li].props.as_ref().unwrap_or(&Value::Null);
+                let t = lstate.norm_time;
+                let mut endpoint = |name: &str, default: Vec3| {
+                    eval_vec3_expr(props.get(name), t, &sim.params, &mut dummy_rng, default)
+                };
+                let start = endpoint("start", Vec3::new(-1.8, 2.1, 0.0));
+                let end = endpoint("end", Vec3::new(1.8, 0.45, 0.0));
+                let mut scalar = |key: &str, default| {
+                    eval_scalar_expr(props.get(key), t, &sim.params, &mut dummy_rng, default)
+                };
+                let boost = (scalar("intensity", 1.0) * sim.intensity).clamp(0.0, 16.0);
+                let width = scalar("width", 1.0).clamp(0.0, 4.0);
+                let distance_sq = start.distance_squared(end);
+                if !distance_sq.is_finite() || distance_sq < 1e-8 || boost == 0.0 || width == 0.0 {
+                    set_vfx_vis_diff(arc.ribbon_ent, Visibility::Hidden, visual_xforms, commands);
+                    continue;
+                }
+                let tr = Transform {
+                    translation: sim_origin + sim_rot * (lstate.eval_pos * sim.scale),
+                    rotation: sim_rot * lstate.eval_rot,
+                    scale: lstate.eval_scale * sim.scale,
+                };
+                set_vfx_xform_vis_diff(
+                    arc.ribbon_ent,
+                    tr,
+                    Visibility::Inherited,
+                    visual_xforms,
+                    commands,
+                );
+                let speed = scalar("speed", 1.5).clamp(0.1, 3.0);
+                let jaggedness = scalar("jaggedness", 0.14).clamp(0.0, 0.4);
+                if arc.spec.start != start
+                    || arc.spec.end != end
+                    || arc.spec.jaggedness != jaggedness
+                {
+                    arc.spec.start = start;
+                    arc.spec.end = end;
+                    arc.spec.jaggedness = jaggedness;
+                    arc.cached_step_index = -999_999;
+                }
+                arc.spec.crackle_rate = speed * 12.0;
+                arc.spec.flow_speed = speed * 1.6;
+                let (gpu_time, time) =
+                    shader_clock.resolve(true, sim.doc.playback_speed, lstate.local_time, clock);
+                let color = srgb_hex_to_linear_vec4(
+                    props
+                        .get("accentColor")
+                        .and_then(Value::as_str)
+                        .unwrap_or("#36cbff"),
+                    &sim.params,
+                    [0.21, 0.8, 1.0],
+                )
+                .truncate();
+                let mid = color.extend(width);
+                // Shift blue discharges toward indigo without tinting warm overrides.
+                let violet = (color.z - color.x).max(0.0) * 0.13;
+                let outer = (color * color * Vec3::new(1.0, 0.13, 1.0) + Vec3::X * violet)
+                    .extend(LIGHTNING_HDR_SCALE);
+                let params = Vec4::new(
+                    time,
+                    arc.spec.flow_speed,
+                    if gpu_time { 0.42 } else { -1.0 },
+                    LIGHTNING_FOG_DENSITY,
+                );
+                if arc_mats.get(&arc.ribbon_mat).is_some_and(|m| {
+                    m.uniform.mid_color != mid
+                        || m.uniform.params != params
+                        || m.uniform.outer_color != outer
+                }) {
+                    if let Some(mut mat) = arc_mats.get_mut(&arc.ribbon_mat) {
+                        mat.uniform.mid_color = mid;
+                        mat.uniform.outer_color = outer;
+                        mat.uniform.params = params;
+                    }
+                }
+                arc.update_in_place(
+                    Vec3::ZERO,
+                    0.0,
+                    clock.raw_dt,
+                    lstate.local_time,
+                    boost,
+                    meshes,
+                    arc_mats,
+                    flare_mats,
+                    point_lights,
+                    visual_xforms,
+                );
+            }
             LayerVisualKind::BillboardBatch {
                 entity,
                 render_mode,
@@ -3160,6 +3364,28 @@ pub(crate) fn sync_player_visuals(
     }
 }
 
+fn sharp_bolt_spec(start: Vec3, end: Vec3, speed: f32, seed: f32) -> LightningArcSpec {
+    LightningArcSpec {
+        start,
+        end,
+        core_hex: 0xf3ffff,
+        mid_hex: 0x39caff,
+        outer_hex: 0x403aff,
+        light_hex: 0,
+        segments: 32,
+        tendril_count: 1,
+        branch_count: 3,
+        spark_count: 0,
+        jaggedness: 0.135,
+        arch_height: 0.0,
+        flow_speed: 1.6 * speed,
+        crackle_rate: 12.0 * speed,
+        seed,
+        point_light_intensity: 0.0,
+        point_light_distance: 0.0,
+    }
+}
+
 fn ensure_lightning_visuals(
     bolt: &mut SceneLightningEntry,
     commands: &mut Commands,
@@ -3184,25 +3410,12 @@ fn ensure_lightning_visuals(
     let specs = if sharp {
         // Local geometry follows the full entity transform without rebaking on movement.
         commands.entity(bolt.entity).add_child(root);
-        vec![LightningArcSpec {
-            start: bolt.start,
-            end: bolt.end,
-            core_hex: 0xf3ffff,
-            mid_hex: 0x39caff,
-            outer_hex: 0x403aff,
-            light_hex: 0,
-            segments: 32,
-            tendril_count: 1,
-            branch_count: 3,
-            spark_count: 0,
-            jaggedness: 0.135,
-            arch_height: 0.0,
-            flow_speed: 1.6 * bolt.sharp_speed,
-            crackle_rate: 12.0 * bolt.sharp_speed,
-            seed: bolt.seed as f32 * 0.01,
-            point_light_intensity: 0.0,
-            point_light_distance: 0.0,
-        }]
+        vec![sharp_bolt_spec(
+            bolt.start,
+            bolt.end,
+            bolt.sharp_speed,
+            bolt.seed as f32 * 0.01,
+        )]
     } else if bolt.preset == "dojo_showcase" {
         dojo_showcase_arc_specs()
     } else {
@@ -3239,37 +3452,85 @@ fn ensure_lightning_visuals(
     let mut arcs = Vec::with_capacity(specs.len());
 
     for (arc_idx, spec) in specs.into_iter().enumerate() {
-        let (
-            ribbon_mesh_data,
-            tendril_segments,
-            branch_segments,
-            main_range,
-            tendril_ranges,
-            branch_ranges,
-        ) = allocate_lightning_ribbon_mesh(&spec);
-        let ribbon_vert_count = (main_range.point_count
-            + tendril_ranges.iter().map(|r| r.point_count).sum::<usize>()
-            + branch_ranges.iter().map(|r| r.point_count).sum::<usize>())
-            * 2;
-        let ribbon_mesh = meshes.add(ribbon_mesh_data);
+        let stagger = arc_idx as f32 * (LIGHTNING_GEO_UPDATE_INTERVAL / arc_count as f32);
+        arcs.push(spawn_lightning_arc(
+            spec, sharp, boost, stagger, root, &layer, commands, meshes, arc_mats, flare_mats,
+        ));
+    }
+    bolt.visuals = Some(LightningVisualGroup { root, arcs });
+}
 
-        let core_lin = hex_to_linear_rgb(spec.core_hex);
-        let mid_lin = hex_to_linear_rgb(spec.mid_hex);
-        let outer_lin = hex_to_linear_rgb(spec.outer_hex);
+#[allow(clippy::too_many_arguments)]
+fn spawn_lightning_arc(
+    spec: LightningArcSpec,
+    sharp: bool,
+    boost: f32,
+    geo_accum_sec: f32,
+    root: Entity,
+    layer: &RenderLayers,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    arc_mats: &mut Assets<LightningArcMaterial>,
+    flare_mats: &mut Assets<LightningFlareMaterial>,
+) -> LightningArcVisual {
+    let (
+        ribbon_mesh_data,
+        tendril_segments,
+        branch_segments,
+        main_range,
+        tendril_ranges,
+        branch_ranges,
+    ) = allocate_lightning_ribbon_mesh(&spec);
+    let ribbon_vert_count = (main_range.point_count
+        + tendril_ranges.iter().map(|r| r.point_count).sum::<usize>()
+        + branch_ranges.iter().map(|r| r.point_count).sum::<usize>())
+        * 2;
+    let ribbon_mesh = meshes.add(ribbon_mesh_data);
 
-        let ribbon_mat = arc_mats.add(LightningArcMaterial {
-            uniform: LightningArcUniform {
+    let core_lin = hex_to_linear_rgb(spec.core_hex);
+    let mid_lin = hex_to_linear_rgb(spec.mid_hex);
+    let outer_lin = hex_to_linear_rgb(spec.outer_hex);
+
+    let ribbon_mat = arc_mats.add(LightningArcMaterial {
+        uniform: LightningArcUniform {
+            core_color: Vec4::new(core_lin.x, core_lin.y, core_lin.z, boost),
+            mid_color: Vec4::new(mid_lin.x, mid_lin.y, mid_lin.z, 1.0),
+            outer_color: Vec4::new(outer_lin.x, outer_lin.y, outer_lin.z, LIGHTNING_HDR_SCALE),
+            params: Vec4::new(0.0, spec.flow_speed, 0.42, LIGHTNING_FOG_DENSITY),
+        },
+    });
+
+    let ribbon_ent = commands
+        .spawn((
+            Mesh3d(ribbon_mesh.clone()),
+            MeshMaterial3d(ribbon_mat.clone()),
+            NotShadowCaster,
+            NoFrustumCulling,
+            Transform::default(),
+            Visibility::Visible,
+            layer.clone(),
+        ))
+        .id();
+
+    let total_quads = if sharp { 0 } else { 2 + spec.spark_count };
+    commands.entity(root).add_child(ribbon_ent);
+    let (flare, point_light) = if sharp {
+        (None, None)
+    } else {
+        let flare_mesh = meshes.add(allocate_lightning_flare_mesh(total_quads));
+        let flare_mat = flare_mats.add(LightningFlareMaterial {
+            uniform: LightningFlareUniform {
                 core_color: Vec4::new(core_lin.x, core_lin.y, core_lin.z, boost),
-                mid_color: Vec4::new(mid_lin.x, mid_lin.y, mid_lin.z, 1.0),
-                outer_color: Vec4::new(outer_lin.x, outer_lin.y, outer_lin.z, LIGHTNING_HDR_SCALE),
-                params: Vec4::new(0.0, spec.flow_speed, 0.42, LIGHTNING_FOG_DENSITY),
+                mid_color: Vec4::new(mid_lin.x, mid_lin.y, mid_lin.z, LIGHTNING_HDR_SCALE),
+                outer_color: Vec4::new(outer_lin.x, outer_lin.y, outer_lin.z, 0.0),
+                params: Vec4::new(0.0, LIGHTNING_FOG_DENSITY, 0.0, 0.0),
             },
         });
 
-        let ribbon_ent = commands
+        let flare_ent = commands
             .spawn((
-                Mesh3d(ribbon_mesh.clone()),
-                MeshMaterial3d(ribbon_mat.clone()),
+                Mesh3d(flare_mesh.clone()),
+                MeshMaterial3d(flare_mat.clone()),
                 NotShadowCaster,
                 NoFrustumCulling,
                 Transform::default(),
@@ -3278,109 +3539,80 @@ fn ensure_lightning_visuals(
             ))
             .id();
 
-        let total_quads = if sharp { 0 } else { 2 + spec.spark_count };
-        commands.entity(root).add_child(ribbon_ent);
-        let (flare, point_light) = if sharp {
-            (None, None)
-        } else {
-            let flare_mesh = meshes.add(allocate_lightning_flare_mesh(total_quads));
-            let flare_mat = flare_mats.add(LightningFlareMaterial {
-                uniform: LightningFlareUniform {
-                    core_color: Vec4::new(core_lin.x, core_lin.y, core_lin.z, boost),
-                    mid_color: Vec4::new(mid_lin.x, mid_lin.y, mid_lin.z, LIGHTNING_HDR_SCALE),
-                    outer_color: Vec4::new(outer_lin.x, outer_lin.y, outer_lin.z, 0.0),
-                    params: Vec4::new(0.0, LIGHTNING_FOG_DENSITY, 0.0, 0.0),
+        let mid_pos = (spec.start + spec.end) * 0.5 + Vec3::Y * (spec.arch_height * 0.5);
+        let l_lin = hex_to_linear_rgb(spec.light_hex);
+        let lumens_per_unit = 4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
+        let pl_ent = commands
+            .spawn((
+                PointLight {
+                    color: Color::linear_rgb(l_lin.x, l_lin.y, l_lin.z),
+                    intensity: spec.point_light_intensity * boost * lumens_per_unit * 2.2,
+                    range: spec.point_light_distance.max(7.5),
+                    shadow_maps_enabled: false,
+                    ..default()
                 },
-            });
+                Transform::from_translation(mid_pos),
+                layer.clone(),
+            ))
+            .id();
+        commands.entity(root).add_children(&[flare_ent, pl_ent]);
+        (Some((flare_mesh, flare_mat)), Some(pl_ent))
+    };
 
-            let flare_ent = commands
-                .spawn((
-                    Mesh3d(flare_mesh.clone()),
-                    MeshMaterial3d(flare_mat.clone()),
-                    NotShadowCaster,
-                    NoFrustumCulling,
-                    Transform::default(),
-                    Visibility::Visible,
-                    layer.clone(),
-                ))
-                .id();
-
-            let mid_pos = (spec.start + spec.end) * 0.5 + Vec3::Y * (spec.arch_height * 0.5);
-            let l_lin = hex_to_linear_rgb(spec.light_hex);
-            let lumens_per_unit = 4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
-            let pl_ent = commands
-                .spawn((
-                    PointLight {
-                        color: Color::linear_rgb(l_lin.x, l_lin.y, l_lin.z),
-                        intensity: spec.point_light_intensity * boost * lumens_per_unit * 2.2,
-                        range: spec.point_light_distance.max(7.5),
-                        shadow_maps_enabled: false,
-                        ..default()
-                    },
-                    Transform::from_translation(mid_pos),
-                    layer.clone(),
-                ))
-                .id();
-            commands.entity(root).add_children(&[flare_ent, pl_ent]);
-            (Some((flare_mesh, flare_mat)), Some(pl_ent))
-        };
-
-        let main_count = spec.segments + 1;
-        let max_scratch = (tendril_segments + 1).max(branch_segments + 1);
-        let mut sparks = Vec::with_capacity(spec.spark_count);
-        for i in 0..spec.spark_count {
-            let s = spec.seed * 17.0 + i as f32 * 3.19;
-            let lifetime = 0.45 + lightning_hash01(s + 1.1) * 0.65;
-            sparks.push(LightningSparkParticle {
-                t: 0.08 + lightning_hash01(s + 2.3) * 0.84,
-                age: lightning_hash01(s + 3.7) * lifetime,
-                lifetime,
-                offset: Vec3::ZERO,
-                vel: Vec3::new(
-                    lightning_hash_signed(s + 4.1) * 0.42,
-                    0.18 + lightning_hash01(s + 5.3) * 0.55,
-                    lightning_hash_signed(s + 6.7) * 0.42,
-                ),
-                size: 0.045 + lightning_hash01(s + 7.9) * 0.065,
-                seed: lightning_hash01(s + 9.2),
-            });
-        }
-
-        let flare_vert_count = total_quads * 4;
-        arcs.push(LightningArcVisual {
-            spec,
-            ribbon_mesh,
-            ribbon_mat,
-            sharp,
-            flare,
-            point_light,
-            tendril_segments,
-            branch_segments,
-            main_range,
-            tendril_ranges,
-            branch_ranges,
-            main_pts: vec![Vec3::ZERO; main_count],
-            scratch_pts: vec![Vec3::ZERO; max_scratch],
-            kink_u_a: vec![0.0; main_count],
-            kink_v_a: vec![0.0; main_count],
-            kink_u_b: vec![0.0; main_count],
-            kink_v_b: vec![0.0; main_count],
-            branch_kink_u: vec![0.0; branch_segments + 1],
-            branch_kink_v: vec![0.0; branch_segments + 1],
-            ribbon_pos: vec![[0.0; 3]; ribbon_vert_count],
-            ribbon_tan: vec![[0.0, 1.0, 0.0]; ribbon_vert_count],
-            ribbon_uv: vec![[0.0, 0.05]; ribbon_vert_count],
-            ribbon_meta: vec![[0.0; 4]; ribbon_vert_count],
-            flare_pos: vec![[0.0; 3]; flare_vert_count],
-            flare_meta: vec![[0.0; 4]; flare_vert_count],
-            cached_step_index: -999_999,
-            geo_accum_sec: arc_idx as f32 * (LIGHTNING_GEO_UPDATE_INTERVAL / arc_count as f32),
-            last_boost: boost,
-            sparks,
+    let main_count = spec.segments + 1;
+    let max_scratch = (tendril_segments + 1).max(branch_segments + 1);
+    let mut sparks = Vec::with_capacity(spec.spark_count);
+    for i in 0..spec.spark_count {
+        let s = spec.seed * 17.0 + i as f32 * 3.19;
+        let lifetime = 0.45 + lightning_hash01(s + 1.1) * 0.65;
+        sparks.push(LightningSparkParticle {
+            t: 0.08 + lightning_hash01(s + 2.3) * 0.84,
+            age: lightning_hash01(s + 3.7) * lifetime,
+            lifetime,
+            offset: Vec3::ZERO,
+            vel: Vec3::new(
+                lightning_hash_signed(s + 4.1) * 0.42,
+                0.18 + lightning_hash01(s + 5.3) * 0.55,
+                lightning_hash_signed(s + 6.7) * 0.42,
+            ),
+            size: 0.045 + lightning_hash01(s + 7.9) * 0.065,
+            seed: lightning_hash01(s + 9.2),
         });
     }
 
-    bolt.visuals = Some(LightningVisualGroup { root, arcs });
+    let flare_vert_count = total_quads * 4;
+    LightningArcVisual {
+        ribbon_ent,
+        spec,
+        ribbon_mesh,
+        ribbon_mat,
+        sharp,
+        flare,
+        point_light,
+        tendril_segments,
+        branch_segments,
+        main_range,
+        tendril_ranges,
+        branch_ranges,
+        main_pts: vec![Vec3::ZERO; main_count],
+        scratch_pts: vec![Vec3::ZERO; max_scratch],
+        kink_u_a: vec![0.0; main_count],
+        kink_v_a: vec![0.0; main_count],
+        kink_u_b: vec![0.0; main_count],
+        kink_v_b: vec![0.0; main_count],
+        branch_kink_u: vec![0.0; branch_segments + 1],
+        branch_kink_v: vec![0.0; branch_segments + 1],
+        ribbon_pos: vec![[0.0; 3]; ribbon_vert_count],
+        ribbon_tan: vec![[0.0, 1.0, 0.0]; ribbon_vert_count],
+        ribbon_uv: vec![[0.0, 0.05]; ribbon_vert_count],
+        ribbon_meta: vec![[0.0; 4]; ribbon_vert_count],
+        flare_pos: vec![[0.0; 3]; flare_vert_count],
+        flare_meta: vec![[0.0; 4]; flare_vert_count],
+        cached_step_index: -999_999,
+        geo_accum_sec,
+        last_boost: boost,
+        sparks,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3524,6 +3756,8 @@ pub fn step_vfx_render_system(
                     &mut assets.meshes,
                     &mut assets.images,
                     &mut assets.vfx_mats,
+                    &mut assets.lightning_arc_mats,
+                    &mut assets.lightning_flare_mats,
                     &mut point_lights,
                     &mut visual_xforms,
                     &mut aabbs,
@@ -3607,6 +3841,8 @@ pub fn step_vfx_render_system(
                     &mut assets.meshes,
                     &mut assets.images,
                     &mut assets.vfx_mats,
+                    &mut assets.lightning_arc_mats,
+                    &mut assets.lightning_flare_mats,
                     &mut point_lights,
                     &mut visual_xforms,
                     &mut aabbs,
@@ -3677,6 +3913,8 @@ pub fn step_vfx_render_system(
                             &mut assets.meshes,
                             &mut assets.images,
                             &mut assets.vfx_mats,
+                            &mut assets.lightning_arc_mats,
+                            &mut assets.lightning_flare_mats,
                             &mut point_lights,
                             &mut visual_xforms,
                             &mut aabbs,
@@ -3841,6 +4079,8 @@ pub fn step_vfx_render_system(
                         &mut assets.meshes,
                         &mut assets.images,
                         &mut assets.vfx_mats,
+                        &mut assets.lightning_arc_mats,
+                        &mut assets.lightning_flare_mats,
                         &mut point_lights,
                         &mut visual_xforms,
                         &mut aabbs,
@@ -4043,6 +4283,8 @@ pub fn step_vfx_render_system(
                                 &mut assets.meshes,
                                 &mut assets.images,
                                 &mut assets.vfx_mats,
+                                &mut assets.lightning_arc_mats,
+                                &mut assets.lightning_flare_mats,
                                 &mut point_lights,
                                 &mut visual_xforms,
                                 &mut aabbs,
@@ -4275,6 +4517,85 @@ mod tests {
     }
 
     #[test]
+    fn sharp_bolt_tracks_endpoints_even_when_time_is_frozen() {
+        let doc: VfxDocument =
+            serde_json::from_str(include_str!("../../../assets/vfx/VFX_SharpBolt.dvfx.json"))
+                .unwrap();
+        let mut state = VfxRenderSystemState::default();
+        state.register_vfx_doc("bolt".into(), doc);
+        state.spawn_pie_script_vfx(
+            1,
+            "bolt",
+            [0.0; 3],
+            [0.0; 3],
+            1.0,
+            1.0,
+            None,
+            1.0,
+            1337,
+            false,
+            None,
+            None,
+            [0.0; 3],
+            Some(json!({"start": [1, 2, 3]})),
+        );
+        state.update_pie_script_vfx(
+            1,
+            None,
+            None,
+            None,
+            Some(serde_json::from_value(json!({"end": [1, 5, 3]})).unwrap()),
+        );
+        let mut player = state.pie_script_vfx.pop().unwrap().player;
+        player.preview_in_edit = true;
+        player.auto_play = false;
+        player.sim.seek(0.25);
+        state.edit_players.push(player);
+        let mut world = World::new();
+        world.insert_resource(state);
+        world.init_resource::<Time<Real>>();
+        world.init_resource::<Time<()>>();
+        world.insert_resource(ActiveViewportState {
+            target: ViewportTargetKind::Edit,
+            id: "bolt".into(),
+        });
+        world.init_resource::<EditWorldState>();
+        world.init_resource::<AssetPreviewWorld>();
+        world.insert_resource(PieWorldSlot { active: None });
+        world.init_resource::<VfxBuiltinAssets>();
+        world.init_resource::<DebugDrawBuffer>();
+        world.init_resource::<TelemetryBuffer>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<VfxUberMaterial>>();
+        world.init_resource::<Assets<LightningArcMaterial>>();
+        world.init_resource::<Assets<LightningFlareMaterial>>();
+        let mut ribbon = None;
+        for end in [Vec3::new(1., 5., 3.), Vec3::new(1., 2., 3.), Vec3::X] {
+            if ribbon.is_some() {
+                world.resource_mut::<VfxRenderSystemState>().edit_players[0]
+                    .sim
+                    .set_param_override("end", json!(end.to_array()));
+            }
+            world.run_system_once(step_vfx_render_system).unwrap();
+            let player = &world.resource::<VfxRenderSystemState>().edit_players[0];
+            let layer = &player.visuals.as_ref().unwrap().layer_visuals[0];
+            let Some(LayerVisualKind::SharpBolt { arc, .. }) = layer else {
+                panic!("missing bolt")
+            };
+            assert_eq!(*ribbon.get_or_insert(arc.ribbon_ent), arc.ribbon_ent);
+            let start = Vec3::new(1., 2., 3.);
+            let hidden = world.get::<Visibility>(arc.ribbon_ent) == Some(&Visibility::Hidden);
+            assert_eq!(hidden, end == start);
+            if !hidden {
+                assert_eq!(arc.main_pts.first(), Some(&start));
+                assert_eq!(arc.main_pts.last(), Some(&end));
+                assert!(arc.main_pts.iter().all(|p| p.is_finite()));
+            }
+        }
+    }
+
+    #[test]
     fn pie_vfx_system_respects_time_scale_pause_and_script_readiness() {
         let mut world = World::new();
         world.insert_resource(Time::<Real>::default());
@@ -4392,16 +4713,18 @@ mod tests {
                 deferred_player_models: Vec::new(),
                 motion_trail: MotionTrail::default(),
                 script_vm: None,
+                script_run_id: Some(1),
                 browser_scripts: Some(BrowserPieScripts {
                     run_id: 1,
                     ready: true,
                 }),
                 health_bars: HashMap::new(),
-                camera_shake: None,
+                camera_shake: Default::default(),
                 trigger_events_scratch: Vec::new(),
                 space_jump_enabled: true,
                 dynamic_entities: Vec::new(),
                 active_impulses: Vec::new(),
+                pending_native_damage: Vec::new(),
                 elapsed_time: 0.0,
                 paused: false,
                 time_scale: 0.25,

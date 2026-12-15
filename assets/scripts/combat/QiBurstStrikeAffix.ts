@@ -4,6 +4,9 @@ import type { AffixDefinition, AffixInstance, AffixRuntimeContext, ApplyAttackEv
 
 export const AFFIX_QI_BURST_STRIKE_ID = 'Affix_QiBurstAttack';
 
+/** Explosion feedback reuses the triggering hit's shake preset but amplifies it. */
+const QI_BURST_EXPLODE_SHAKE_SCALE = 1.35;
+
 interface QiBurstHandState {
   leftFx: VfxHandle | null;
   rightFx: VfxHandle | null;
@@ -105,6 +108,13 @@ export function createQiBurstStrikeAffix(config?: {
           scale: Math.max(0.6, radius * 0.5),
           seed: Math.floor(now * 1000) & 0xffff,
         });
+
+        // Requested after the ability's base hit feedback, so the stronger explosion shake wins.
+        if (payload.hitCameraShake) {
+          rt.ctx.world.playCameraShake(payload.hitCameraShake, {
+            strengthScale: QI_BURST_EXPLODE_SHAKE_SCALE,
+          });
+        }
 
         if (radius > 0 && damage > 0 && rt.ctx.world.physics) {
           const hits = rt.ctx.world.physics.overlapSphere(origin, radius, {

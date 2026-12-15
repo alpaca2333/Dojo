@@ -93,7 +93,8 @@ fn fragment(in: LightningVertexOutput) -> @location(0) vec4<f32> {
     let sharpness = in.strand_meta.z;
     let seed = in.strand_meta.w;
 
-    let u_time = globals.time + arc.params.x;
+    // Negative pulse slot on a sharp bolt denotes explicit layer time (seek/pause).
+    let u_time = select(globals.time + arc.params.x, arc.params.x, arc.params.z < 0.0);
     let u_flow_speed = arc.params.y;
     let u_pulse_strength = arc.params.z;
     let u_fog_density = arc.params.w;
@@ -105,16 +106,19 @@ fn fragment(in: LightningVertexOutput) -> @location(0) vec4<f32> {
     let aa = clamp(fwidth(cross_coord) * 0.5, 0.006, 0.5);
     if (sharpness < 0.0) {
         let d = abs(cross_coord);
-        let front = abs(t - (fract(u_time * u_flow_speed * 2.0) * 1.5 - 0.25));
-        let surge = max(0.0, 1.0 - front * 5.0);
-        let radius = 0.104 + surge * 0.044;
+        // Short bright return stroke with an asymmetric tail, never displace the axis.
+        let front = fract(u_time * u_flow_speed * 1.7) * 1.48 - 0.12 - t;
+        let surge = max(0.0, 1.0 - abs(front) * select(17.0, 3.3, front > 0.0));
+        let main = sharpness > -1.1;
+        let radius = select(0.085, 0.073, main) + surge * 0.046;
         let core = 1.0 - smoothstep(radius - aa, radius + aa, d);
-        let edge = max(0.0, 1.0 - d * 3.6);
+        let edge = max(0.0, 1.0 - d * 3.25);
         let falloff = max(0.0, 1.0 - d);
-        let rgb = arc.core_color.rgb * (core * 2.9) + arc.mid_color.rgb * (edge * 1.45)
-            + arc.outer_color.rgb * (falloff * falloff * 0.42);
+        let hot = select(1.35, 3.4, main) * core;
+        let rgb = arc.core_color.rgb * hot + arc.mid_color.rgb * (edge * edge * 1.35)
+            + arc.outer_color.rgb * (falloff * falloff * 0.32);
         let fog = exp(-u_fog_density * u_fog_density * in.cam_dist * in.cam_dist);
-        return vec4<f32>(rgb * (intensity_weight * u_intensity * hdr_scale * fog * (0.84 + surge)), 1.0);
+        return vec4<f32>(rgb * (intensity_weight * u_intensity * hdr_scale * fog * (0.77 + surge * 1.26)), 1.0);
     }
 
     // High-frequency lateral plasma shimmer flowing along the strand

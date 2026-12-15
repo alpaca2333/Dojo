@@ -6,6 +6,7 @@
   "rowOrder": [
     "AttackHit",
     "DragonKickHit",
+    "BlackHoleLoop",
     "BlackHoleExplode"
   ],
   "rows": {
@@ -22,6 +23,13 @@
       "horizontalM": 0.19,
       "verticalM": 0.14,
       "rollDeg": 1.7
+    },
+    "BlackHoleLoop": {
+      "durationSec": 0.25,
+      "frequencyHz": 15,
+      "horizontalM": 0.014,
+      "verticalM": 0.01,
+      "rollDeg": 0.15
     },
     "BlackHoleExplode": {
       "durationSec": 0.42,

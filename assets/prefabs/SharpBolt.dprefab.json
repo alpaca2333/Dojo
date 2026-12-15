@@ -17,14 +17,14 @@
       },
       "components": [
         {
-          "type": "lightningVfx",
+          "type": "vfxPlayer",
           "enabled": true,
           "props": {
-            "enabled": true,
-            "preset": "sharp_bolt",
-            "sharpSpeed": 1.5,
-            "start": [-1.8, 2.1, 0],
-            "end": [1.8, 0.45, 0],
+            "vfx": "vfx/VFX_SharpBolt.dvfx.json",
+            "autoPlay": true,
+            "previewInEdit": true,
+            "loop": true,
+            "seed": 1337,
             "intensity": 1.0
           }
         }

@@ -1242,6 +1242,104 @@ body,
   white-space: nowrap;
 }
 
+.dojo-dmg-style-popover {
+  position: fixed;
+  z-index: 9000;
+  width: 268px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--gray-tabwell);
+  box-shadow: var(--shadow-float);
+  color: var(--text-primary);
+  font-size: 11px;
+  user-select: none;
+}
+
+.dojo-dmg-style-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dojo-dmg-style-sub {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.dojo-dmg-style-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dojo-dmg-style-row {
+  display: grid;
+  grid-template-columns: 64px 1fr 44px;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.dojo-dmg-style-label {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.dojo-dmg-style-slider {
+  width: 100%;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent, #2f81f7);
+  cursor: pointer;
+}
+
+.dojo-dmg-style-val {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.dojo-dmg-style-color-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dojo-dmg-style-color {
+  width: 24px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: var(--gray-sunken);
+  cursor: pointer;
+}
+
+.dojo-dmg-style-hex {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.dojo-dmg-style-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 6px;
+  background: transparent;
+}
+
 .dojo-render-performance {
   height: 100%;
   overflow: auto;
@@ -3573,17 +3671,22 @@ body,
 .dojo-tl-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
   background: var(--gray-gutter);
 }
 
 .dojo-tl-grid {
   display: grid;
+  min-width: 100%;
   min-height: 100%;
   gap: 2px;
 }
 
 .dojo-tl-labels {
+  position: sticky;
+  left: 0;
+  z-index: 12;
   background: var(--gray-tabwell);
   display: flex;
   flex-direction: column;
@@ -3602,6 +3705,9 @@ body,
 }
 
 .dojo-tl-label-cell.ruler {
+  position: sticky;
+  top: 0;
+  z-index: 13;
   height: 24px;
   background: var(--gray-elevated-1);
 }
@@ -3649,22 +3755,20 @@ body,
   flex-shrink: 0;
 }
 
-.dojo-tl-lanes-scroll {
-  overflow-x: auto;
-  position: relative;
-  background: var(--gray-sunken);
-}
-
 .dojo-tl-lanes {
   position: relative;
-  min-width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
+  background: var(--gray-sunken);
+  overflow: clip;
 }
 
 .dojo-tl-ruler {
-  position: relative;
+  position: sticky;
+  top: 0;
+  z-index: 10;
   height: 24px;
   background: var(--gray-elevated-1);
   cursor: ew-resize;
@@ -3895,13 +3999,13 @@ body,
   width: 1.5px;
   background: var(--status-red);
   pointer-events: none;
-  z-index: 8;
+  z-index: 11;
 }
 
 .dojo-tl-playhead-head {
-  position: absolute;
+  position: sticky;
   top: 0;
-  left: -6px;
+  margin-left: -6px;
   width: 13px;
   height: 13px;
   background: var(--status-red);

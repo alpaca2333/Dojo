@@ -51,10 +51,14 @@ import {
 } from './render/LFPStyleSettings';
 import {
   AnimationPreviewClipDoc,
+  type DamageTextStyle,
+  type DamageTextStylePatch,
+  DEFAULT_DAMAGE_TEXT_STYLE,
   InputKeyMask,
   PickCandidate,
   PreviewActorClipDoc,
   RuntimeEvent,
+  sanitizeDamageTextStyle,
   TelemetrySlot,
 } from './runtime/RuntimeProtocol';
 import { PieScriptCoordinator } from './runtime/BrowserPieScripts';
@@ -598,8 +602,12 @@ export class DojoEngine {
   private readonly motionLoader: WasmMotionLoader;
   private readonly pieScripts: PieScriptCoordinator;
   private unsubscribeWasmEvents: (() => void) | null = null;
+  private unsubscribeWasmMounted: (() => void) | null = null;
   private unsubscribeMotionProgress: (() => void) | null = null;
   private unsubscribeAssetChanges: (() => void) | null = null;
+  private damageTextStyle: DamageTextStyle = { ...DEFAULT_DAMAGE_TEXT_STYLE };
+  private damageTextStyleCustomized = false;
+  private readonly damageTextStyleListeners = new Set<() => void>();
   private pollRafId = 0;
   private lastPollTimeMs = 0;
   private isDisposed = false;
@@ -724,6 +732,14 @@ export class DojoEngine {
     this.unsubscribeWasmEvents = this.kernel.onEvent((ev) => {
       this.handleWasmEvent(ev);
     });
+    this.unsubscribeWasmMounted = this.kernel.onMounted(() => {
+      if (this.damageTextStyleCustomized) {
+        this.kernel.sendCommand({
+          type: 'SetDamageTextStyle',
+          style: { ...this.damageTextStyle },
+        });
+      }
+    });
     this.unsubscribeMotionProgress = this.motionLoader.onProgress((ev) => {
       this.handleWasmEvent(ev);
     });
@@ -806,6 +822,9 @@ export class DojoEngine {
     }
     this.unsubscribeWasmEvents?.();
     this.unsubscribeWasmEvents = null;
+    this.unsubscribeWasmMounted?.();
+    this.unsubscribeWasmMounted = null;
+    this.damageTextStyleListeners.clear();
     this.unsubscribeMotionProgress?.();
     this.unsubscribeMotionProgress = null;
     this.unsubscribeAssetChanges?.();
@@ -1380,10 +1399,88 @@ export class DojoEngine {
     session.pieElapsedTime = 0;
     this.paused = false;
     this.pieScripts.endSession(id);
+    this.kernel.clearStagedDamageNumbers?.();
     this.kernel.sendCommand({ type: 'ExitPlayMode', sessionId: id });
     this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'edit', id });
     this.kernel.sendCommand({ type: 'SetPaused', paused: false });
     this.rebuildAndNotifySnapshot();
+  }
+
+  /**
+   * Zero-GC pass-through for spawning a floating damage number in the active PIE run.
+   * Stores no mutable PIE state on `DojoEngine` and does not trigger React snapshot notifications.
+   */
+  public spawnDamageNumber(
+    value: number,
+    x: number,
+    y: number,
+    z: number,
+    colorRgba = 0,
+    outlineRgba = 0,
+    scale = 1,
+    flags = 0,
+    durationSec = 0,
+  ): boolean {
+    const runId = this.pieScripts.getActiveRunId(this.activeSceneSessionId ?? undefined);
+    if (runId === null) return false;
+    this.kernel.stageDamageNumber(
+      runId,
+      value,
+      x,
+      y,
+      z,
+      colorRgba,
+      outlineRgba,
+      scale,
+      flags,
+      durationSec,
+    );
+    return true;
+  }
+
+  public flushDamageNumbers(): void {
+    const runId = this.pieScripts.getActiveRunId(this.activeSceneSessionId ?? undefined);
+    if (runId === null) return;
+    this.kernel.flushDamageNumbers(runId);
+  }
+
+  public getDamageTextStyle = (): Readonly<DamageTextStyle> => {
+    return this.damageTextStyle;
+  };
+
+  public subscribeDamageTextStyle = (listener: () => void): (() => void) => {
+    this.damageTextStyleListeners.add(listener);
+    return () => {
+      this.damageTextStyleListeners.delete(listener);
+    };
+  };
+
+  public setDamageTextStyle(patch: DamageTextStylePatch): void {
+    const prev = this.damageTextStyle;
+    const next = sanitizeDamageTextStyle(prev, patch);
+    if (
+      next.fontSizePx === prev.fontSizePx &&
+      next.fontWeight === prev.fontWeight &&
+      next.italicShear === prev.italicShear &&
+      next.outlineWidth === prev.outlineWidth &&
+      next.defaultOutlineRgba === prev.defaultOutlineRgba &&
+      next.letterSpacing === prev.letterSpacing &&
+      next.risePx === prev.risePx &&
+      next.spreadXPx === prev.spreadXPx &&
+      next.spreadYPx === prev.spreadYPx
+    ) {
+      return;
+    }
+    this.damageTextStyle = next;
+    this.damageTextStyleCustomized = true;
+    this.kernel.sendCommand({ type: 'SetDamageTextStyle', style: { ...next } });
+    for (const listener of this.damageTextStyleListeners) {
+      listener();
+    }
+  }
+
+  public resetDamageTextStyle(): void {
+    this.setDamageTextStyle(DEFAULT_DAMAGE_TEXT_STYLE);
   }
 
   // ==================== Asset Preview Sessions ====================

@@ -3,6 +3,7 @@
 //! VFX render system, and CommandBus consumer.
 
 mod cloth;
+pub mod damage_numbers;
 mod mesh_overlay;
 pub mod data_bank;
 mod camera_shake;
@@ -13,7 +14,17 @@ pub mod preview;
 mod preview_animation;
 pub mod vfx_bridge;
 
+pub use damage_numbers::{
+    apply_damage_text_style_patch, unpack_damage_staging_record, PendingDamageNumberSpawns,
+    QueuedDamageNumberSpawn, DAMAGE_STAGING_CAPACITY, DAMAGE_STAGING_TOTAL_WORDS,
+    DAMAGE_STAGING_WORDS_PER_RECORD,
+};
 pub use data_bank::DataAssetBank;
+pub use dojo_render::damage_text::{
+    DamageNumberSpawn, DamageTextCamera, DamageTextRing, DamageTextStyle, DAMAGE_FLAG_CRIT_BANG,
+    DAMAGE_FLAG_SHOW_MINUS, DAMAGE_FLAG_SHOW_PLUS, DEFAULT_DAMAGE_DURATION_SECS,
+    DEFAULT_DAMAGE_FILL_RGBA, DEFAULT_DAMAGE_OUTLINE_RGBA,
+};
 
 use bevy::{
     camera::{
@@ -269,13 +280,15 @@ pub struct PieRuntimeState {
     deferred_player_models: Vec<Entity>,
     motion_trail: MotionTrail,
     pub script_vm: Option<Mutex<Box<dyn ScriptVm>>>,
+    pub script_run_id: Option<u32>,
     pub(crate) browser_scripts: Option<BrowserPieScripts>,
     health_bars: HashMap<Entity, health_bar::HealthBar>,
-    camera_shake: Option<camera_shake::CameraShake>,
+    camera_shake: camera_shake::CameraShakeState,
     pub trigger_events_scratch: Vec<TriggerOverlapEvent>,
     pub space_jump_enabled: bool,
     pub dynamic_entities: Vec<String>,
     pub active_impulses: Vec<PieTimedImpulse>,
+    pub(crate) pending_native_damage: Vec<damage_numbers::NativeDamageOp>,
     pub elapsed_time: f32,
     pub paused: bool,
     pub time_scale: f32,
@@ -284,6 +297,16 @@ pub struct PieRuntimeState {
 impl PieRuntimeState {
     pub fn is_movable(&self, entity_id: &str) -> bool {
         self.entity_mobility.get(entity_id).copied() == Some(EntityMobility::Movable)
+    }
+
+    pub fn accepts_damage_run_id(&self, run_id: Option<u32>) -> bool {
+        match run_id {
+            None => true,
+            Some(id) => match self.script_run_id {
+                Some(expected) => expected == id,
+                None => id == 0,
+            },
+        }
     }
 
     fn warn_static_move_once(&mut self, entity_id: &str, op: &str) {
@@ -380,6 +403,7 @@ impl Plugin for DojoRuntimePlugin {
             .init_resource::<MotionLoadJobs>()
             .init_resource::<DataAssetBank>()
             .init_resource::<VfxRenderSystemState>()
+            .init_resource::<PendingDamageNumberSpawns>()
             .add_plugins(DojoRenderPlugin)
             .add_systems(Startup, setup_initial_world)
             .add_systems(
@@ -390,6 +414,7 @@ impl Plugin for DojoRuntimePlugin {
                     step_editor_camera_movement,
                     step_motion_bank_build_system,
                     step_pie_world,
+                    damage_numbers::sync_pie_damage_numbers,
                     draw_pie_debug,
                     preview_animation::step_skeletal_preview,
                     step_vfx_render_system,
@@ -790,6 +815,8 @@ struct SceneSpawnAssets<'w> {
     data_bank: Res<'w, DataAssetBank>,
     vfx_state: ResMut<'w, VfxRenderSystemState>,
     vfx_gizmos: Res<'w, VfxGizmoAssets>,
+    damage_ring: ResMut<'w, DamageTextRing>,
+    pending_damage: ResMut<'w, PendingDamageNumberSpawns>,
 }
 
 #[derive(SystemParam)]
@@ -1002,6 +1029,9 @@ fn process_runtime_commands(
                     }
                 }
                 assets.vfx_state.clear_pie_vfx();
+                assets.damage_ring.clear();
+                assets.damage_ring.set_sim_time(0.0);
+                assets.pending_damage.retain_for_run(script_run_id);
                 web_input.clear();
 
                 let Some(doc) = edit_world.source_doc.clone() else {
@@ -1117,8 +1147,9 @@ fn process_runtime_commands(
                 // Spin up embedded native ScriptVm if bundle & factory are provided
                 let physics = Arc::new(RwLock::new(physics));
                 let mut script_vm = None;
-                let mut camera_shake = None;
+                let mut camera_shake = camera_shake::CameraShakeState::default();
                 let mut initial_overlays = Vec::new();
+                let mut initial_damage_spawns = Vec::new();
                 let mut initial_time_scale = 1.0_f32;
                 if let (Some(ref factory), Some(ref bundle)) = (
                     &assets.config.script_vm_factory,
@@ -1144,10 +1175,11 @@ fn process_runtime_commands(
                             if let Ok(mutations) = vm.start_all() {
                                 for mutation in mutations {
                                     match mutation {
-                                        ScriptWorldMutation::PlayCameraShake { preset } => {
-                                            if let Some(shake) = camera_shake::CameraShake::new(preset) {
-                                                camera_shake = Some(shake);
-                                            }
+                                        ScriptWorldMutation::PlayCameraShake { preset, id, looping } => {
+                                            camera_shake.play(preset, id, looping);
+                                        }
+                                        ScriptWorldMutation::StopCameraShake { id } => {
+                                            camera_shake.stop_sustained(&id);
                                         }
                                         ScriptWorldMutation::SetMeshOverlay { entity_id, selection } => {
                                             initial_overlays.push((entity_id, selection));
@@ -1156,6 +1188,34 @@ fn process_runtime_commands(
                                             if scale.is_finite() {
                                                 initial_time_scale = scale.clamp(0.0, 4.0);
                                             }
+                                        }
+                                        ScriptWorldMutation::SpawnDamageNumber {
+                                            world_pos,
+                                            value,
+                                            fill_rgba,
+                                            outline_rgba,
+                                            scale,
+                                            duration,
+                                            flags,
+                                        } => {
+                                            initial_damage_spawns.push(
+                                                damage_numbers::NativeDamageOp::Spawn(
+                                                    DamageNumberSpawn {
+                                                        world_pos: Vec3::from_array(world_pos),
+                                                        value,
+                                                        fill_rgba,
+                                                        outline_rgba,
+                                                        scale,
+                                                        duration,
+                                                        flags,
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                        ScriptWorldMutation::SetDamageTextStyle { style } => {
+                                            initial_damage_spawns.push(
+                                                damage_numbers::NativeDamageOp::Style(style),
+                                            );
                                         }
                                         _ => {}
                                     }
@@ -1242,6 +1302,7 @@ fn process_runtime_commands(
                     },
                 );
                 apply_world_fog_to_camera(&mut commands, pie_cam, &ws);
+                commands.entity(pie_cam).insert(DamageTextCamera);
 
                 let player_anim = player_entity_id.as_ref().and_then(|pid| {
                     let &ent = summary.entity_map.get(pid)?;
@@ -1311,6 +1372,7 @@ fn process_runtime_commands(
                     deferred_player_models: summary.deferred_models,
                     motion_trail: MotionTrail::default(),
                     script_vm,
+                    script_run_id,
                     browser_scripts,
                     health_bars: HashMap::new(),
                     camera_shake,
@@ -1318,6 +1380,7 @@ fn process_runtime_commands(
                     space_jump_enabled: true,
                     dynamic_entities,
                     active_impulses: Vec::new(),
+                    pending_native_damage: initial_damage_spawns,
                     elapsed_time: 0.0,
                     paused: false,
                     time_scale: initial_time_scale,
@@ -1341,6 +1404,8 @@ fn process_runtime_commands(
                     }
                 }
                 assets.vfx_state.clear_pie_vfx();
+                assets.damage_ring.clear();
+                assets.pending_damage.clear();
                 web_input.clear();
                 if let Some(edit_cam) = edit_world.camera_entity {
                     if let Ok((mut cam, _, _)) = cameras.get_mut(edit_cam) {
@@ -1531,6 +1596,22 @@ fn process_runtime_commands(
                     anim.set_action_rate(action_id, play_rate);
                 }
             }
+            RuntimeCommand::SetPiePlayerActionRootMotion {
+                run_id,
+                action_id,
+                use_root_motion,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Some(ref mut anim) = pie.player_anim {
+                    anim.set_action_root_motion(action_id, use_root_motion);
+                }
+            }
             RuntimeCommand::SetPieHealthBar {
                 run_id,
                 entity_id,
@@ -1670,13 +1751,18 @@ fn process_runtime_commands(
                     mesh_overlay::set_override(&mut commands, *entity, selection);
                 }
             }
-            RuntimeCommand::PlayPieCameraShake { run_id, preset } => {
+            RuntimeCommand::PlayPieCameraShake { run_id, preset, id, looping } => {
                 if let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
                     pie.browser_scripts.as_ref().is_some_and(|host| host.run_id == run_id)
                 }) {
-                    if let Some(shake) = camera_shake::CameraShake::new(preset) {
-                        pie.camera_shake = Some(shake);
-                    }
+                    pie.camera_shake.play(preset, id, looping);
+                }
+            }
+            RuntimeCommand::StopPieCameraShake { run_id, id } => {
+                if let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts.as_ref().is_some_and(|host| host.run_id == run_id)
+                }) {
+                    pie.camera_shake.stop_sustained(&id);
                 }
             }
             RuntimeCommand::SpawnPieVfx {
@@ -1726,6 +1812,7 @@ fn process_runtime_commands(
                 position,
                 scale,
                 intensity,
+                params,
             } => {
                 let Some(_) = pie_slot.active.as_ref().filter(|pie| {
                     pie.browser_scripts
@@ -1736,7 +1823,7 @@ fn process_runtime_commands(
                 };
                 assets
                     .vfx_state
-                    .update_pie_script_vfx(vfx_id, position, scale, intensity);
+                    .update_pie_script_vfx(vfx_id, position, scale, intensity, params);
             }
             RuntimeCommand::StopPieVfx {
                 run_id,
@@ -1892,6 +1979,9 @@ fn process_runtime_commands(
                 let features = features.validated();
                 commands.insert_resource(dojo_render::render_features::RenderFeatureSettings(features.clone()));
                 ev_queue.outgoing.push_back(RuntimeEvent::RenderFeaturesChanged { features });
+            }
+            RuntimeCommand::SetDamageTextStyle { style } => {
+                apply_damage_text_style_patch(&mut assets.damage_ring, &style);
             }
             RuntimeCommand::SetLfpStyle { settings } => {
                 assets.lfp_global.settings = settings;
@@ -3193,10 +3283,11 @@ fn step_pie_world(
                         mesh_overlay::set_override(&mut commands, entity, selection);
                     }
                 }
-                ScriptWorldMutation::PlayCameraShake { preset } => {
-                    if let Some(shake) = camera_shake::CameraShake::new(preset) {
-                        pie.camera_shake = Some(shake);
-                    }
+                ScriptWorldMutation::PlayCameraShake { preset, id, looping } => {
+                    pie.camera_shake.play(preset, id, looping);
+                }
+                ScriptWorldMutation::StopCameraShake { id } => {
+                    pie.camera_shake.stop_sustained(&id);
                 }
                 ScriptWorldMutation::SetEnabled { entity_id, enabled } => {
                     enabled_changes.push((entity_id, enabled));
@@ -3205,6 +3296,30 @@ fn step_pie_world(
                     if scale.is_finite() {
                         pie.time_scale = scale.clamp(0.0, 4.0);
                     }
+                }
+                ScriptWorldMutation::SpawnDamageNumber {
+                    world_pos,
+                    value,
+                    fill_rgba,
+                    outline_rgba,
+                    scale,
+                    duration,
+                    flags,
+                } => {
+                    pie.pending_native_damage
+                        .push(damage_numbers::NativeDamageOp::Spawn(DamageNumberSpawn {
+                            world_pos: Vec3::from_array(world_pos),
+                            value,
+                            fill_rgba,
+                            outline_rgba,
+                            scale,
+                            duration,
+                            flags,
+                        }));
+                }
+                ScriptWorldMutation::SetDamageTextStyle { style } => {
+                    pie.pending_native_damage
+                        .push(damage_numbers::NativeDamageOp::Style(style));
                 }
                 _ => {}
             }
@@ -4268,12 +4383,13 @@ mod tests {
             deferred_player_models: Vec::new(),
             motion_trail: MotionTrail::default(),
             script_vm: None,
+            script_run_id: Some(7),
             browser_scripts: Some(BrowserPieScripts {
                 run_id: 7,
                 ready: true,
             }),
             health_bars: HashMap::new(),
-            camera_shake: None,
+            camera_shake: Default::default(),
             trigger_events_scratch: Vec::new(),
             space_jump_enabled: true,
             dynamic_entities,
@@ -4294,6 +4410,7 @@ mod tests {
                     remaining: 0.2,
                 },
             ],
+            pending_native_damage: Vec::new(),
             elapsed_time: 0.0,
             paused: false,
             time_scale: 1.0,
@@ -4426,13 +4543,15 @@ mod tests {
             deferred_player_models: Vec::new(),
             motion_trail: MotionTrail::default(),
             script_vm: None,
+            script_run_id: None,
             browser_scripts: None,
             health_bars: HashMap::new(),
-            camera_shake: None,
+            camera_shake: Default::default(),
             trigger_events_scratch: Vec::new(),
             space_jump_enabled: true,
             dynamic_entities: Vec::new(),
             active_impulses: Vec::new(),
+            pending_native_damage: Vec::new(),
             elapsed_time: 0.0,
             paused: false,
             time_scale: 1.0,
@@ -4549,16 +4668,18 @@ mod tests {
                 deferred_player_models: Vec::new(),
                 motion_trail: MotionTrail::default(),
                 script_vm: None,
+                script_run_id: Some(1),
                 browser_scripts: Some(BrowserPieScripts {
                     run_id: 1,
                     ready: true,
                 }),
                 health_bars: HashMap::new(),
-                camera_shake: None,
+                camera_shake: Default::default(),
                 trigger_events_scratch: Vec::new(),
                 space_jump_enabled: true,
                 dynamic_entities: Vec::new(),
                 active_impulses: Vec::new(),
+                pending_native_damage: Vec::new(),
                 elapsed_time: 0.0,
                 paused: false,
                 time_scale: 0.35,

@@ -3,12 +3,13 @@ import {
   type ScriptActionSegment,
   type ScriptContext,
   type ScriptEntityApi,
+  type ScriptHitboxWindowStatus,
   type ScriptQuat,
   type ScriptVec3,
   type VfxHandle,
 } from 'dojo/script';
 import { applyDamage, queryHealth } from '../Health';
-import { AffixManager } from './AffixSystem';
+import { AffixManager, type ApplyAttackEventPayload } from './AffixSystem';
 import { CharacterActionState, CharacterStateMachine } from './CharacterStateMachine';
 
 export type SkillSlot =
@@ -58,6 +59,12 @@ export interface AbilityConfigRow {
     leftHandBone: string;
     rightHandBone: string;
   };
+  snap?: {
+    stopDistance: number;
+    maxRange: number;
+    duration: number;
+    maxAngleDeg: number;
+  };
   params: {
     duration: number;
     offsetForward: number;
@@ -85,9 +92,33 @@ export interface SkillTimelineEvent {
   action: () => void;
 }
 
+export interface SnapTargetOptions {
+  maxDistance?: number;
+  maxAngleDeg?: number;
+  maxHeightDiff?: number;
+  aimYawRad?: number | null;
+  aimTarget?: ScriptVec3 | null;
+  tag?: string;
+}
+
+export interface SnapTargetMatch {
+  entity: ScriptEntityApi;
+  position: ScriptVec3;
+  distance: number;
+  angleRad: number;
+  yawRad: number;
+}
+
 /** Scripted montage events. Gameplay windows are authored as .danim NotifyStates. */
 export type SkillNotifySpec =
-  | { kind: 'SnapToTarget'; time: number; snapDistance: number; snapThreshold: number; snapTime: number }
+  | {
+      kind: 'SnapToTarget';
+      time: number;
+      snapDistance: number;
+      snapThreshold: number;
+      snapTime: number;
+      maxAngleDeg?: number;
+    }
   | { kind: 'CustomMove'; time: number; distance: number; duration: number; useEaseOutCurve?: boolean }
   | { kind: 'HitDetection'; time: number; index?: number }
   | { kind: 'Script'; time: number; tag?: string }
@@ -121,6 +152,7 @@ export interface AbilityInstance {
   onCancel?(comp: SkillComponent): void;
   onActionFinished?(comp: SkillComponent, actionId: number): void;
   onHitDetection?(comp: SkillComponent, profileIndex: number): void;
+  onHitboxWindow?(comp: SkillComponent, window: ScriptHitboxWindowStatus): void;
   onDefended?(comp: SkillComponent, attacker: ScriptEntityApi | null): void;
 }
 
@@ -169,6 +201,7 @@ export class SkillComponent {
   private readonly bufferedInputs = new Map<SkillSlot, BufferedCombatInput>();
   private readonly timelineEvents: SkillTimelineEvent[] = [];
   private readonly timedVfxHandles: VfxHandle[] = [];
+  private readonly pendingAttackEvents: ApplyAttackEventPayload[] = [];
   private continueAttackStage = false;
 
   private ctx!: ScriptContext;
@@ -401,35 +434,145 @@ export class SkillComponent {
     });
   }
 
-  public snapToNearestTarget(
-    snapDistance = 1.0,
-    snapThreshold = 3.5,
-    snapTime = 0.1,
-  ): boolean {
-    const enemies = this.ctx.world.findEntitiesByTag('enemy');
-    const pos = this.ctx.entity.transform.position;
-    let bestTarget: ScriptEntityApi | null = null;
-    let bestDist = snapThreshold;
+  private resolveAimDirection(
+    origin: ScriptVec3,
+    aimYawRad?: number | null,
+    aimTarget?: ScriptVec3 | null,
+  ): { dirX: number; dirZ: number; yawRad: number; aimPoint: ScriptVec3 | null } {
+    const resolvedAimTarget =
+      aimTarget !== undefined
+        ? aimTarget
+        : aimYawRad == null
+          ? this.ctx.input.getAimWorldPosition()
+          : null;
+
+    if (aimYawRad != null && Number.isFinite(aimYawRad)) {
+      return {
+        dirX: Math.sin(aimYawRad),
+        dirZ: Math.cos(aimYawRad),
+        yawRad: aimYawRad,
+        aimPoint: resolvedAimTarget ?? null,
+      };
+    }
+
+    if (resolvedAimTarget) {
+      const dx = resolvedAimTarget.x - origin.x;
+      const dz = resolvedAimTarget.z - origin.z;
+      const lenSq = dx * dx + dz * dz;
+      if (lenSq > 1e-5) {
+        const len = Math.sqrt(lenSq);
+        return {
+          dirX: dx / len,
+          dirZ: dz / len,
+          yawRad: getYawFromVector(dx, dz),
+          aimPoint: resolvedAimTarget,
+        };
+      }
+    }
+
+    const fwd = getForwardFromQuat(this.ctx.entity.transform.getWorldQuaternion());
+    const fLenSq = fwd.x * fwd.x + fwd.z * fwd.z;
+    if (fLenSq > 1e-5) {
+      const fLen = Math.sqrt(fLenSq);
+      return {
+        dirX: fwd.x / fLen,
+        dirZ: fwd.z / fLen,
+        yawRad: getYawFromVector(fwd.x, fwd.z),
+        aimPoint: null,
+      };
+    }
+
+    return { dirX: 0, dirZ: 1, yawRad: 0, aimPoint: null };
+  }
+
+  public findSnapTarget(options: SnapTargetOptions = {}): SnapTargetMatch | null {
+    const maxDistance = options.maxDistance ?? 3.5;
+    const maxAngleDeg = options.maxAngleDeg ?? 45;
+    const maxHeightDiff = options.maxHeightDiff ?? 2.0;
+    const tag = options.tag ?? 'enemy';
+    if (maxDistance <= 0 || maxAngleDeg <= 0) return null;
+
+    const enemies = this.ctx.world.findEntitiesByTag(tag);
+    if (enemies.length === 0) return null;
+
+    const pos = this.ctx.entity.transform.getWorldPosition();
+    const aim = this.resolveAimDirection(pos, options.aimYawRad, options.aimTarget);
+    const maxAngleRad = (Math.min(180, maxAngleDeg) * Math.PI) / 180;
+    const minCos = Math.cos(maxAngleRad);
+
+    let aimPointInZone: ScriptVec3 | null = null;
+    if (aim.aimPoint) {
+      const adx = aim.aimPoint.x - pos.x;
+      const adz = aim.aimPoint.z - pos.z;
+      if (Math.hypot(adx, adz) <= maxDistance + 1.0) {
+        aimPointInZone = aim.aimPoint;
+      }
+    }
+
+    let bestMatch: SnapTargetMatch | null = null;
+    let bestScore = Number.POSITIVE_INFINITY;
 
     for (const e of enemies) {
       if (!e.enabled || e.id === this.ctx.entity.id) continue;
       const hp = queryHealth(e);
       if (hp?.isDead) continue;
-      const ep = e.transform.position;
-      const d = Math.hypot(ep.x - pos.x, ep.z - pos.z);
-      if (d <= bestDist) {
-        bestDist = d;
-        bestTarget = e;
+
+      const ep = e.transform.getWorldPosition();
+      if (Math.abs(ep.y - pos.y) > maxHeightDiff) continue;
+
+      const dx = ep.x - pos.x;
+      const dz = ep.z - pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 1e-4 || dist > maxDistance) continue;
+
+      const cosTheta = Math.max(-1, Math.min(1, (dx * aim.dirX + dz * aim.dirZ) / dist));
+      if (cosTheta < minCos - 1e-5) continue;
+
+      const angleRad = Math.acos(cosTheta);
+      const normAngle = maxAngleRad > 1e-5 ? angleRad / maxAngleRad : 0;
+      const normDist = dist / maxDistance;
+      let score = normAngle * 0.72 + normDist * 0.28;
+
+      if (aimPointInZone) {
+        const cursorDist = Math.hypot(ep.x - aimPointInZone.x, ep.z - aimPointInZone.z);
+        const normCursorDist = Math.min(1, cursorDist / maxDistance);
+        score = normAngle * 0.55 + normCursorDist * 0.30 + normDist * 0.15;
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestMatch = {
+          entity: e,
+          position: ep,
+          distance: dist,
+          angleRad,
+          yawRad: getYawFromVector(dx, dz),
+        };
       }
     }
-    if (!bestTarget) return false;
-    const ep = bestTarget.transform.position;
-    const dx = ep.x - pos.x;
-    const dz = ep.z - pos.z;
-    const yaw = getYawFromVector(dx, dz);
-    const moveDist = Math.max(0, bestDist - snapDistance);
-    if (moveDist > 0.05) {
-      this.startCustomMove(moveDist, Math.max(0.03, snapTime), yaw, false);
+
+    return bestMatch;
+  }
+
+  public snapToNearestTarget(
+    snapDistance = 0.8,
+    snapThreshold = 3.5,
+    snapTime = 0.1,
+    options?: SnapTargetOptions,
+  ): boolean {
+    const match = this.findSnapTarget({
+      ...options,
+      maxDistance: options?.maxDistance ?? snapThreshold,
+    });
+    if (!match) return false;
+
+    const stopDistance = Math.max(0, snapDistance);
+    const moveDist = Math.max(0, match.distance - stopDistance);
+    // Keep position at origin when already within stopDistance; only move when farther than stopDistance.
+    this.startCustomMove(moveDist > 1e-3 ? moveDist : 0, Math.max(0.03, snapTime), match.yawRad, false);
+    // Once snapped next to the target, the montage's own root displacement must not push past it.
+    if (this.activeActionId > 0) {
+      this.ctx.world.actions.setRootMotion(this.activeActionId, false);
     }
     return true;
   }
@@ -438,6 +581,7 @@ export class SkillComponent {
     notifies: readonly SkillNotifySpec[],
     handlers: {
       yawRad?: number;
+      aimTarget?: ScriptVec3 | null;
       onHitDetection?: (index: number) => void;
       onScript?: (tag?: string) => void;
     } = {},
@@ -446,7 +590,11 @@ export class SkillComponent {
       switch (n.kind) {
         case 'SnapToTarget':
           this.scheduleTimelineEvent(n.time, () => {
-            this.snapToNearestTarget(n.snapDistance, n.snapThreshold, n.snapTime);
+            this.snapToNearestTarget(n.snapDistance, n.snapThreshold, n.snapTime, {
+              aimYawRad: handlers.yawRad,
+              aimTarget: handlers.aimTarget,
+              maxAngleDeg: n.maxAngleDeg,
+            });
           });
           break;
         case 'CustomMove':
@@ -510,6 +658,16 @@ export class SkillComponent {
   public triggerHitFeedback(row: AbilityConfigRow): void {
     if (row.hitCameraShake) this.ctx.world.playCameraShake(row.hitCameraShake);
     if (row.hitstopDuration > 0) this.triggerHitstop(row.hitstopDuration, 0.02);
+    // Affix explosions run after base feedback so their stronger feedback is not overwritten.
+    this.flushAttackEvents();
+  }
+
+  private flushAttackEvents(): void {
+    if (this.pendingAttackEvents.length === 0) return;
+    const events = this.pendingAttackEvents.splice(0, this.pendingAttackEvents.length);
+    for (const payload of events) {
+      this.affixes.broadcast('onApplyAttack', payload);
+    }
   }
 
   public triggerHitstop(durationSec = 0.05, slowRate = 0.02): void {
@@ -543,6 +701,7 @@ export class SkillComponent {
     }
     this.timelineEvents.length = 0;
     this.stopTimedVfx();
+    this.pendingAttackEvents.length = 0;
     this.activeAbility = null;
     this.activeActionId = 0;
     this.stateMachine.finish(ownerRowName);
@@ -551,8 +710,8 @@ export class SkillComponent {
   public getAimTargetLocation(): ScriptVec3 {
     const aim = this.ctx.input.getAimWorldPosition();
     if (aim) return aim;
-    const pos = this.ctx.entity.transform.position;
-    const fwd = getForwardFromQuat(this.ctx.entity.transform.quaternion);
+    const pos = this.ctx.entity.transform.getWorldPosition();
+    const fwd = getForwardFromQuat(this.ctx.entity.transform.getWorldQuaternion());
     return {
       x: pos.x + fwd.x * 4.0,
       y: pos.y,
@@ -561,12 +720,12 @@ export class SkillComponent {
   }
 
   public getAimYawRad(): number {
-    const pos = this.ctx.entity.transform.position;
+    const pos = this.ctx.entity.transform.getWorldPosition();
     const target = this.getAimTargetLocation();
     const dx = target.x - pos.x;
     const dz = target.z - pos.z;
     if (dx * dx + dz * dz < 1e-5) {
-      const fwd = getForwardFromQuat(this.ctx.entity.transform.quaternion);
+      const fwd = getForwardFromQuat(this.ctx.entity.transform.getWorldQuaternion());
       return getYawFromVector(fwd.x, fwd.z);
     }
     return getYawFromVector(dx, dz);
@@ -661,13 +820,14 @@ export class SkillComponent {
       knockback,
     });
     if (res.applied) {
-      this.affixes.broadcast('onApplyAttack', {
+      this.pendingAttackEvents.push({
         target,
         impactPoint,
         impactNormal,
         damage: res.damageDealt,
         damageType,
         sourceSkillRow,
+        hitCameraShake: this.getAbilityConfig(sourceSkillRow)?.hitCameraShake || undefined,
       });
     }
     return res.applied;
@@ -738,7 +898,13 @@ export class SkillComponent {
           this.activeAbility.onHitDetection?.(this, profileIndex);
         }
       }
+      if (actionStatus?.hitboxWindows) {
+        for (const window of actionStatus.hitboxWindows) {
+          this.activeAbility.onHitboxWindow?.(this, window);
+        }
+      }
       this.activeAbility.onUpdate?.(this, dt);
+      this.flushAttackEvents();
 
       if (actionStatus && (actionStatus.finished || !actionStatus.active)) {
         const finishedId = this.activeActionId;
@@ -755,6 +921,7 @@ export class SkillComponent {
     }
     this.timelineEvents.length = 0;
     this.stopTimedVfx();
+    this.pendingAttackEvents.length = 0;
     this.activeAbility = null;
     this.activeActionId = 0;
     this.moveCancelledAttackId = 0;

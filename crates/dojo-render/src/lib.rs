@@ -4,6 +4,7 @@
 //! ray picking, and scene spawner.
 
 pub mod camera;
+pub mod damage_text;
 pub mod debug_draw;
 pub mod fire_magic_flame_mask;
 pub mod gizmo;
@@ -43,6 +44,13 @@ pub use camera::{
     apply_world_fog_to_camera, spawn_dojo_camera, spawn_dojo_camera_with_projection,
     spawn_dojo_overlay_camera, srgb_to_aces_pre_exposed_color, DojoCameraPlugin, DojoOrbitCamera,
     DOJO_ACES_PRE_EXPOSURE,
+};
+pub use damage_text::{
+    evaluate_damage_curve, DamageNumberSpawn, DamageTextCamera, DamageTextPlugin, DamageTextRing,
+    DamageTextStyle, DAMAGE_FLAG_CRIT_BANG, DAMAGE_FLAG_SHOW_MINUS, DAMAGE_FLAG_SHOW_PLUS,
+    DAMAGE_MAX_GLYPHS, DAMAGE_RING_CAPACITY, DEFAULT_DAMAGE_CELL_PX, DEFAULT_DAMAGE_DURATION_SECS,
+    DEFAULT_DAMAGE_FILL_RGBA, DEFAULT_DAMAGE_OUTLINE_RGBA, DEFAULT_DAMAGE_RISE_PX,
+    DEFAULT_DAMAGE_SPREAD_X_PX, DEFAULT_DAMAGE_SPREAD_Y_PX,
 };
 pub use debug_draw::{DebugDrawBuffer, DebugDrawPlugin, PreviewDebugDrawBuffer};
 pub use gizmo::{
@@ -94,6 +102,7 @@ impl Plugin for DojoRenderPlugin {
                 DebugDrawPlugin,
                 DojoGizmoPlugin,
                 selection_outline::SelectionOutlinePlugin,
+                damage_text::DamageTextPlugin,
                 VfxUberPlugin,
                 LightningMaterialPlugin,
             ))

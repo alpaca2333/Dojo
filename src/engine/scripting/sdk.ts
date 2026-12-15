@@ -37,6 +37,38 @@ export type {
 export type { SignalListener } from './SignalBus';
 
 // ---------------------------------------------------------------------------
+// Floating damage number flags & RGBA packing (zero-GC, backend-agnostic)
+// ---------------------------------------------------------------------------
+
+export const DAMAGE_FLAG_SHOW_PLUS = 1;
+export const DAMAGE_FLAG_SHOW_MINUS = 2;
+export const DAMAGE_FLAG_CRIT_BANG = 4;
+
+export interface DamageTextStylePatch {
+  fontSizePx?: number;
+  fontWeight?: number;
+  italicShear?: number;
+  outlineWidth?: number;
+  defaultOutlineRgba?: number;
+  letterSpacing?: number;
+  risePx?: number;
+  spreadXPx?: number;
+  spreadYPx?: number;
+}
+
+/**
+ * Pack 8-bit RGBA channels (0..255) into a `0xRRGGBBAA` unsigned 32-bit integer
+ * for zero-GC floating damage number fill/outline styling.
+ */
+export function packRgba(r: number, g: number, b: number, a = 255): number {
+  const cr = r < 0 ? 0 : r > 255 ? 255 : r | 0;
+  const cg = g < 0 ? 0 : g > 255 ? 255 : g | 0;
+  const cb = b < 0 ? 0 : b > 255 ? 255 : b | 0;
+  const ca = a < 0 ? 0 : a > 255 ? 255 : a | 0;
+  return (((cr << 24) | (cg << 16) | (cb << 8) | ca) >>> 0);
+}
+
+// ---------------------------------------------------------------------------
 // Backend-agnostic math & value types (dojo/script v2 — zero Three.js types)
 // ---------------------------------------------------------------------------
 
@@ -151,6 +183,16 @@ export interface ScriptActionWindows {
   readonly allowMoveCancel: boolean;
 }
 
+export interface ScriptHitboxWindowStatus {
+  /** NotifyState id from the `.danim` clip; stable while the window stays active. */
+  readonly id: string;
+  /** Bone hosting the hitbox volume. */
+  readonly bone: string;
+  readonly radius: number;
+  /** World-space sphere center of the volume in the final animated pose. */
+  readonly center: ScriptVec3;
+}
+
 export interface ScriptPlayerActionStatus {
   readonly actionId: number;
   /** Montage time, before mapping to the source clip's timeline for NotifyStates. */
@@ -161,6 +203,8 @@ export interface ScriptPlayerActionStatus {
   readonly windows?: ScriptActionWindows;
   /** HitDetection profile indices crossed by this action during this step. */
   readonly hitDetections?: readonly number[];
+  /** Active bone-attached `HitboxWindow` NotifyState volumes sampled this step. */
+  readonly hitboxWindows?: readonly ScriptHitboxWindowStatus[];
   readonly moveCancelled?: boolean;
   /** The move-cancelled action can still hand off to the next attack stage. */
   readonly moveCancelComboOpen?: boolean;
@@ -185,6 +229,8 @@ export interface ScriptPlayerActionApi {
   play(options: ScriptPlayActionOptions): number;
   stop(actionId?: number, blendOut?: number): void;
   setPlayRate(actionId: number, playRate: number): void;
+  /** Toggle root-motion displacement for the playing action (movement remains pose-only when false). */
+  setRootMotion(actionId: number, enabled: boolean): void;
   getStatus(): ScriptPlayerActionStatus | null;
   startCustomMove(options: ScriptCustomMoveOptions): void;
   setSpaceJumpEnabled(enabled: boolean): void;
@@ -352,9 +398,29 @@ export interface ScriptWorldApi {
   /** Set, suppress, or restore the model's overlay on this entity for the current play session. */
   setMeshOverlay(entity: ScriptEntityApi, selection: import('../assets/MeshOverlay').MeshOverlayOverride): void;
   /** Play a preset from data/CameraShakes.dtable.json. Unknown row names are ignored. */
-  playCameraShake(rowName: string): void;
+  playCameraShake(rowName: string, options?: { strengthScale?: number; id?: string; loop?: boolean }): void;
+  /** Stop a looping camera shake started with `playCameraShake(..., { id, loop: true })`. */
+  stopCameraShake?(id: string): void;
   /** Publish an opt-in viewport health bar, anchored height metres above the entity origin. */
   setHealthBar?(entityId: string, fraction: number, height: number): void;
+  /**
+   * Spawn a GPU-instanced floating damage number at world position `(x, y, z)`.
+   * Zero-GC primitive signature: `colorRgba`/`outlineRgba` are packed `0xRRGGBBAA` (`0` = default),
+   * `scale <= 0` defaults to `1.0`, `durationSec <= 0` defaults to `0.95s`.
+   */
+  spawnDamageNumber(
+    value: number,
+    x: number,
+    y: number,
+    z: number,
+    colorRgba?: number,
+    outlineRgba?: number,
+    scale?: number,
+    flags?: number,
+    durationSec?: number,
+  ): void;
+  /** Live-update floating damage text style (font size, weight, italic shear, outline, rise, spread). */
+  setDamageTextStyle(patch: DamageTextStylePatch): void;
   getEntity(entityId: string | null | undefined): ScriptEntityApi | undefined;
   getEntities(): readonly ScriptEntityApi[];
   findEntitiesByTag(tag: string): ScriptEntityApi[];

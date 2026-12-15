@@ -158,6 +158,40 @@ export const AbilityConfigSchema = defineDataSchema({
       },
       { label: 'VFX Config' },
     ),
+    snap: prop.struct(
+      {
+        stopDistance: prop.number(0.8, {
+          label: 'Snap Stop Distance (m)',
+          description: 'Desired standoff distance from enemy center; if already closer, stay in place.',
+          min: 0,
+          max: 10,
+          step: 0.05,
+          unit: 'm',
+        }),
+        maxRange: prop.number(3.5, {
+          label: 'Snap Max Range (m)',
+          min: 0,
+          max: 20,
+          step: 0.1,
+          unit: 'm',
+        }),
+        duration: prop.number(0.1, {
+          label: 'Snap Duration (s)',
+          min: 0.01,
+          max: 1,
+          step: 0.01,
+          unit: 's',
+        }),
+        maxAngleDeg: prop.number(45, {
+          label: 'Snap Max Angle (°)',
+          min: 5,
+          max: 180,
+          step: 5,
+          unit: '°',
+        }),
+      },
+      { label: 'Target Snap' },
+    ),
     params: prop.struct(
       {
         duration: prop.number(0.5, { label: 'Duration (s)', min: 0, max: 60, step: 0.05 }),

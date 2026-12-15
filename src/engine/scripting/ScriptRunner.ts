@@ -5,6 +5,7 @@ import { buildDefaultProps, PropSchemaMap } from '../scene/PropSchema';
 import type { ComponentDoc, EntityMobility, EntityTransformDoc } from '../scene/SceneTypes';
 import { SignalBus, type SignalListener } from './SignalBus';
 import {
+  DamageTextStylePatch,
   ScriptContext,
   ScriptDataApi,
   ScriptDefinition,
@@ -49,9 +50,22 @@ export interface PureScriptWorldHost {
   readonly vfx?: ScriptVfxApi;
   readonly physics?: ScriptPhysicsApi | null;
   readonly data?: ScriptDataApi;
-  playCameraShake?(rowName: string): void;
+  playCameraShake?(rowName: string, options?: { strengthScale?: number; id?: string; loop?: boolean }): void;
+  stopCameraShake?(id: string): void;
   readonly actions?: ScriptPlayerActionApi;
   readonly setHealthBar?: ScriptWorldApi['setHealthBar'];
+  spawnDamageNumber?(
+    value: number,
+    x: number,
+    y: number,
+    z: number,
+    colorRgba?: number,
+    outlineRgba?: number,
+    scale?: number,
+    flags?: number,
+    durationSec?: number,
+  ): void;
+  setDamageTextStyle?(patch: DamageTextStylePatch): void;
   setMeshOverlay?(entityId: string, selection: import('../assets/MeshOverlay').MeshOverlayOverride): void;
   getEntity(entityId: string | null | undefined): PureScriptEntityRecord | undefined;
   getEntities(): readonly PureScriptEntityRecord[];
@@ -422,6 +436,7 @@ export class ScriptRunner {
       },
       stop() {},
       setPlayRate() {},
+      setRootMotion() {},
       getStatus() {
         return null;
       },
@@ -449,8 +464,35 @@ export class ScriptRunner {
       get data() {
         return world.data ?? EMPTY_SCRIPT_DATA_API;
       },
-      playCameraShake: rowName => world.playCameraShake?.(rowName),
+      playCameraShake: (rowName, options) => world.playCameraShake?.(rowName, options),
+      stopCameraShake: (id) => world.stopCameraShake?.(id),
       setHealthBar: world.setHealthBar,
+      spawnDamageNumber: (
+        value,
+        x,
+        y,
+        z,
+        colorRgba = 0,
+        outlineRgba = 0,
+        scale = 1,
+        flags = 0,
+        durationSec = 0,
+      ) => {
+        world.spawnDamageNumber?.(
+          value,
+          x,
+          y,
+          z,
+          colorRgba,
+          outlineRgba,
+          scale,
+          flags,
+          durationSec,
+        );
+      },
+      setDamageTextStyle: (patch) => {
+        world.setDamageTextStyle?.(patch);
+      },
       setMeshOverlay: (entity, selection) => world.setMeshOverlay?.(entity.id, selection),
       get actions() {
         return world.actions ?? fallbackActionsApi;

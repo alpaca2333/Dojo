@@ -418,6 +418,18 @@ mod tests {
         );
         let sweep_ids: Vec<_> = sweep_hits.iter().filter_map(|h| h.entity_id.as_deref()).collect();
         assert_eq!(sweep_ids, vec!["enemy_front", "enemy_back"]);
+        // Contact points and outward normals must be in world space on the hit colliders,
+        // not in the cast shape's local space around the world origin.
+        let front = &sweep_hits[0];
+        assert!((front.point.x - 0.0).abs() < 0.02);
+        assert!((front.point.y - 1.0).abs() < 0.02);
+        assert!((front.point.z - 3.5).abs() < 0.02);
+        assert!(front.normal.z < -0.95, "expected outward -Z normal, got {:?}", front.normal);
+        let back = &sweep_hits[1];
+        assert!((back.point.x - 0.0).abs() < 0.02);
+        assert!((back.point.y - 1.0).abs() < 0.02);
+        assert!((back.point.z - 6.4).abs() < 0.02);
+        assert!(back.normal.z < -0.95, "expected outward -Z normal, got {:?}", back.normal);
 
         // 5. Overlap sphere around (0, 1, 4.5) radius 2.5 hits both enemy_front and enemy_back
         let overlap_res = physics.execute_query(&PhysicsQueryRequest::Overlap {
@@ -651,5 +663,53 @@ mod tests {
             "expected trigger Exit from static parentless trigger, got {:?}",
             events
         );
+    }
+
+    #[test]
+    fn verify_shape_cast_returns_world_space_contact_point_and_normal() {
+        use dojo_schema::{PhysicsQueryFilter, PhysicsQueryShape};
+        use glam::Quat;
+
+        let mut physics = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "far_dummy".into(),
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(12.0, 1.5, -8.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.4,
+            height: 1.0,
+            ..Default::default()
+        });
+        physics.flush_query_pipeline();
+
+        let origin = Vec3::new(9.0, 1.5, -8.0);
+        let dir = Vec3::X;
+        let shape = PhysicsQueryShape::Sphere { radius: 0.32 };
+        let filter = PhysicsQueryFilter::default();
+
+        let single = physics
+            .query_shape_cast(&shape, origin, dir, 5.0, Quat::IDENTITY, &filter)
+            .expect("shape cast must hit far_dummy");
+        assert_eq!(single.entity_id.as_deref(), Some("far_dummy"));
+        assert!((single.point.x - 11.6).abs() < 0.02, "got {:?}", single.point);
+        assert!((single.point.y - 1.5).abs() < 0.02, "got {:?}", single.point);
+        assert!((single.point.z - (-8.0)).abs() < 0.02, "got {:?}", single.point);
+        assert!(single.normal.x < -0.95, "expected outward -X normal, got {:?}", single.normal);
+
+        let all = physics.query_shape_cast_all(&shape, origin, dir, 5.0, Quat::IDENTITY, &filter);
+        assert_eq!(all.len(), 1);
+        assert!((all[0].point.x - 11.6).abs() < 0.02, "got {:?}", all[0].point);
+        assert!((all[0].point.y - 1.5).abs() < 0.02, "got {:?}", all[0].point);
+        assert!((all[0].point.z - (-8.0)).abs() < 0.02, "got {:?}", all[0].point);
+        assert!(all[0].normal.x < -0.95, "expected outward -X normal, got {:?}", all[0].normal);
+
+        // Initial penetration fallback also returns a world-space point on the collider.
+        let pen_origin = Vec3::new(11.4, 1.5, -8.0);
+        let pen = physics
+            .query_shape_cast(&shape, pen_origin, dir, 2.0, Quat::IDENTITY, &filter)
+            .expect("penetrating shape cast must hit far_dummy");
+        assert!((pen.point.x - 11.6).abs() < 0.02, "got {:?}", pen.point);
+        assert!((pen.point.y - 1.5).abs() < 0.02, "got {:?}", pen.point);
+        assert!((pen.point.z - (-8.0)).abs() < 0.02, "got {:?}", pen.point);
     }
 }
