@@ -244,6 +244,9 @@ mod tests {
             player_entity_id: None,
             player_cc: None,
             player_anim: None,
+            entity_anims: HashMap::new(),
+            bone_poses: Arc::new(RwLock::new(crate::entity_anim::PieBonePoseCache::default())),
+            entity_anim_events_scratch: Vec::new(),
             deferred_player_models: Vec::new(),
             motion_trail: MotionTrail::default(),
             script_vm: None,
@@ -262,6 +265,8 @@ mod tests {
             elapsed_time,
             paused: false,
             time_scale: 1.0,
+            pending_step_dt: None,
+            active_step_dt: None,
         }
     }
 

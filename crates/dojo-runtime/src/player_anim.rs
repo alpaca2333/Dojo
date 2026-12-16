@@ -2218,6 +2218,25 @@ impl PlayerMotionMatchingRuntime {
         Some(Vec3::new(wp.x, wp.y, wp.z))
     }
 
+    pub fn publish_to_bone_cache(
+        &self,
+        entity_id: &str,
+        cc: &CharacterController,
+        cache: &mut crate::entity_anim::PieBonePoseCache,
+    ) {
+        if let Some((ref skel, _)) = self.captured_skeleton {
+            cache.upsert_pose(
+                entity_id,
+                skel,
+                GlamMat4::IDENTITY,
+                cc.position,
+                cc.quaternion,
+                GlamVec3::ONE,
+                &self.current_pose,
+            );
+        }
+    }
+
     fn ensure_bound(
         &mut self,
         cc: &CharacterController,

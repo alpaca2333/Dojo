@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "name": "M_Robot_Grenadier_Emissive",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [1.0, 0.20, 0.02, 1.0],
+      "metallicFactor": 0.0,
+      "roughnessFactor": 0.18
+    },
+    "emissiveFactor": [1.0, 0.22, 0.02],
+    "extensions": {
+      "KHR_materials_emissive_strength": { "emissiveStrength": 4.6 }
+    }
+  }
+}

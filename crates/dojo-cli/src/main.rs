@@ -420,7 +420,10 @@ fn bundle_ts_scripts_with_esbuild(
          export const defineDataSchema = globalThis.__DOJO_SDK__.defineDataSchema;\n\
          export const isDataSchemaDefinition = globalThis.__DOJO_SDK__.isDataSchemaDefinition;\n\
          export const prop = globalThis.__DOJO_SDK__.prop;\n\
-         export const signal = globalThis.__DOJO_SDK__.signal;\n",
+         export const signal = globalThis.__DOJO_SDK__.signal;\n\
+         export const DAMAGE_FLAG_SHOW_PLUS = globalThis.__DOJO_SDK__.DAMAGE_FLAG_SHOW_PLUS;\n\
+         export const DAMAGE_FLAG_SHOW_MINUS = globalThis.__DOJO_SDK__.DAMAGE_FLAG_SHOW_MINUS;\n\
+         export const DAMAGE_FLAG_CRIT_BANG = globalThis.__DOJO_SDK__.DAMAGE_FLAG_CRIT_BANG;\n",
     )?;
 
     let mut entry_src = String::new();
@@ -726,9 +729,15 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
     if (beacon_deg - 300.0).abs() > 2.0 {
         bail!("Expected beacon ~300 deg after 4s, got {beacon_deg:.2}");
     }
-    if peak_door_y < initial_door_y + 2.0 {
+    let final_door_y = entity_snaps[door_idx].position[1];
+    if peak_door_y < initial_door_y + 2.4 {
         bail!(
-            "SlidingDoor.ts did not open on real Rapier trigger overlap (peak_y={peak_door_y:.2})"
+            "SlidingDoor.ts did not open past self-overlap threshold on real Rapier trigger overlap (peak_y={peak_door_y:.2})"
+        );
+    }
+    if (final_door_y - initial_door_y).abs() > 0.05 {
+        bail!(
+            "SlidingDoor.ts failed to close back to baseY={initial_door_y:.2} after player exited trigger (final_y={final_door_y:.2})"
         );
     }
     if cc.position.z < -1.0 {
@@ -738,7 +747,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
         );
     }
     println!(
-        "PASS: Real TS scripts (Rotator.ts + SlidingDoor.ts) ran in embedded QuickJS-NG: beacon={beacon_deg:.1} deg, door peak Y={peak_door_y:.2}m, player crossed to z={:.2}m!",
+        "PASS: Real TS scripts (Rotator.ts + SlidingDoor.ts) ran in embedded QuickJS-NG: beacon={beacon_deg:.1} deg, door peak Y={peak_door_y:.2}m -> closed Y={final_door_y:.2}m, player crossed to z={:.2}m!",
         cc.position.z
     );
     vm.dispose();

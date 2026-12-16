@@ -7,7 +7,12 @@
     "AttackHit",
     "DragonKickHit",
     "BlackHoleLoop",
-    "BlackHoleExplode"
+    "BlackHoleExplode",
+    "JumpSlamImpact",
+    "RobotSlamHit",
+    "RobotPlasmaHit",
+    "RobotMolotovBurst",
+    "RobotSelfDestruct"
   ],
   "rows": {
     "AttackHit": {
@@ -37,6 +42,41 @@
       "horizontalM": 0.24,
       "verticalM": 0.18,
       "rollDeg": 2.2
+    },
+    "JumpSlamImpact": {
+      "durationSec": 0.38,
+      "frequencyHz": 13,
+      "horizontalM": 0.22,
+      "verticalM": 0.26,
+      "rollDeg": 1.9
+    },
+    "RobotSlamHit": {
+      "durationSec": 0.28,
+      "frequencyHz": 14,
+      "horizontalM": 0.14,
+      "verticalM": 0.18,
+      "rollDeg": 1.25
+    },
+    "RobotPlasmaHit": {
+      "durationSec": 0.14,
+      "frequencyHz": 16,
+      "horizontalM": 0.06,
+      "verticalM": 0.04,
+      "rollDeg": 0.45
+    },
+    "RobotMolotovBurst": {
+      "durationSec": 0.32,
+      "frequencyHz": 12,
+      "horizontalM": 0.16,
+      "verticalM": 0.14,
+      "rollDeg": 1.4
+    },
+    "RobotSelfDestruct": {
+      "durationSec": 0.52,
+      "frequencyHz": 16,
+      "horizontalM": 0.32,
+      "verticalM": 0.28,
+      "rollDeg": 2.8
     }
   }
 }

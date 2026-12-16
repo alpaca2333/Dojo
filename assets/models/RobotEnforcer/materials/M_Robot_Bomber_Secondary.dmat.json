@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "name": "M_Robot_Bomber_Secondary",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [0.822, 0.451, 0.008, 1.0],
+      "metallicFactor": 0.24,
+      "roughnessFactor": 0.56
+    }
+  }
+}

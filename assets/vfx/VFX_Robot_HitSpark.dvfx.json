@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_HitSpark",
+  "description": "Metallic armor impact feedback: bright golden-white contact star and showering sparks.",
+  "duration": 0.34,
+  "loop": false,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#ffbe42", "label": "Spark Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 4.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.15, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "hit_glint",
+      "name": "Contact Glint",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 1,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.16 },
+      "spawn": { "bursts": [{ "time": 0, "count": 1 }] },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0, 0] },
+        { "type": "lifetime", "value": 0.1 },
+        { "type": "size", "value": 1.1 },
+        { "type": "rotation", "angleDeg": { "range": [0, 360] }, "angularVelDeg": 60 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0, 0.3], [0.25, 1.05], [1, 0]] },
+        { "type": "colorOverLife", "gradient": [[0, "#ffffff", 1, 3.6], [0.45, "#ffd066", 0.9, 2.4], [1, "#ff6600", 0, 0.4]] }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/star4", "cameraOffset": 0.12 }
+      }
+    },
+    {
+      "id": "metal_sparks",
+      "name": "Armor Sparks",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 20,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.34 },
+      "spawn": { "bursts": [{ "time": 0, "count": 16 }] },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.1, "surfaceOnly": true },
+        { "type": "velocityRadial", "speed": { "range": [3.5, 8.5] }, "upwardBias": 0.4 },
+        { "type": "lifetime", "value": { "range": [0.14, 0.3] } },
+        { "type": "size", "value": { "range": [0.04, 0.095] } }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 4.5 },
+        { "type": "gravity", "value": [0, -13, 0] },
+        { "type": "sizeOverLife", "curve": [[0, 1], [1, 0.1]] },
+        { "type": "colorOverLife", "gradient": [[0, "#ffffff", 1, 3.4], [0.35, "#ffbe42", 0.95, 2.4], [1, "#ff3300", 0, 0.4]] }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 0.35,
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/sparkDiamond", "cameraOffset": 0.06 }
+      }
+    }
+  ]
+}

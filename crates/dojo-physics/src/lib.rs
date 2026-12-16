@@ -525,7 +525,7 @@ mod tests {
             position: Vec3::new(0.9, 0.5, 0.0),
             shape: ColliderShapeKind::Sphere,
             radius: 0.25,
-            world_only_collision: true,
+            collision_preset: dojo_schema::CollisionPreset::WorldOnlyPhysics,
             ..Default::default()
         });
         physics.flush_query_pipeline();
@@ -711,5 +711,206 @@ mod tests {
         assert!((pen.point.x - 11.6).abs() < 0.02, "got {:?}", pen.point);
         assert!((pen.point.y - 1.5).abs() < 0.02, "got {:?}", pen.point);
         assert!((pen.point.z - (-8.0)).abs() < 0.02, "got {:?}", pen.point);
+    }
+
+    #[test]
+    fn verify_collision_channels_presets_and_query_filtering() {
+        use dojo_schema::{
+            CollisionChannel, CollisionPreset, EntityMobility, PhysicsQueryFilter,
+            PhysicsQueryShape,
+        };
+        use glam::Quat;
+
+        let mut physics = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        // Floor (WorldStatic)
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "floor".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, -0.25, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [40.0, 0.5, 40.0],
+            collision_preset: CollisionPreset::WorldStatic,
+            ..Default::default()
+        });
+        // Door panel (WorldDynamic) overlapping pawn-only trigger zone
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "door_panel".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(0.0, 1.4, 4.0),
+            shape: ColliderShapeKind::Box,
+            size: [2.8, 2.8, 0.28],
+            collision_preset: CollisionPreset::WorldDynamic,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "pawn_trigger".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, 1.0, 4.0),
+            shape: ColliderShapeKind::Box,
+            size: [3.2, 2.0, 3.6],
+            is_trigger: true,
+            collision_preset: CollisionPreset::TriggerPawnOnly,
+            ..Default::default()
+        });
+        // WorldOnlyPhysics orb placed right in front of player (should NOT block KCC or floor probe)
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "blackhole_orb".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Dynamic,
+            position: Vec3::new(0.0, 0.5, 1.2),
+            shape: ColliderShapeKind::Sphere,
+            radius: 0.45,
+            collision_preset: CollisionPreset::WorldOnlyPhysics,
+            ..Default::default()
+        });
+        // NPC on Pawn channel
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "npc".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(3.0, 0.9, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.32,
+            height: 1.16,
+            collision_preset: CollisionPreset::Pawn,
+            ..Default::default()
+        });
+        // NoCollision ghost box
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "ghost".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(-3.0, 1.0, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [1.5, 2.0, 1.5],
+            collision_preset: CollisionPreset::NoCollision,
+            ..Default::default()
+        });
+        // Custom projectile collider
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "bolt".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(0.0, 1.0, -3.0),
+            shape: ColliderShapeKind::Sphere,
+            radius: 0.3,
+            collision_preset: CollisionPreset::Custom,
+            collision_channel: Some(CollisionChannel::Projectile),
+            collision_mask: Some(vec![CollisionChannel::WorldStatic, CollisionChannel::Pawn]),
+            ..Default::default()
+        });
+        physics.flush_query_pipeline();
+
+        let mut cc = CharacterController::new(
+            &mut physics,
+            Some("player".into()),
+            CharacterControllerConfig::default(),
+        );
+        cc.teleport(&mut physics, 0.0, 0.0, 0.0);
+
+        let mut events = Vec::new();
+        let mut saw_door_trigger = false;
+        let mut saw_player_enter = false;
+        let dt = 1.0 / 60.0;
+        for f in 0..90 {
+            if f == 10 {
+                // Lift door panel out of trigger_zone; must STILL emit zero trigger events for door_panel.
+                physics.set_kinematic_target("door_panel", Vec3::new(0.0, 4.3, 4.0), Quat::IDENTITY);
+            }
+            cc.update(
+                &mut physics,
+                dt,
+                Vec3::Z,
+                true,
+                false,
+                false,
+                RootMotionDelta::default(),
+                false,
+                None,
+                None,
+                None,
+                None,
+            );
+            events.clear();
+            physics.step(dt, Some(&mut events));
+            for ev in &events {
+                if ev.trigger_entity_id == "pawn_trigger" && ev.other_entity_id == "door_panel" {
+                    saw_door_trigger = true;
+                }
+                if ev.trigger_entity_id == "pawn_trigger"
+                    && ev.other_entity_id == "player"
+                    && ev.kind == TriggerEventKind::Enter
+                {
+                    saw_player_enter = true;
+                }
+            }
+        }
+        assert!(
+            !saw_door_trigger,
+            "TriggerPawnOnly must never emit Enter/Exit for WorldDynamic door_panel"
+        );
+        assert!(
+            saw_player_enter,
+            "TriggerPawnOnly must detect Pawn player entering"
+        );
+        assert!(
+            cc.position.z > 2.2,
+            "Player KCC must pass cleanly through WorldOnlyPhysics orb at z=1.2 (z={:.2})",
+            cc.position.z
+        );
+
+        // Channel query filtering: Pawn-only overlap excludes floor, door_panel, orb, bolt, ghost.
+        let pawn_hits = physics.query_overlap(
+            &PhysicsQueryShape::Sphere { radius: 10.0 },
+            Vec3::new(0.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            &PhysicsQueryFilter {
+                channels: vec![CollisionChannel::Pawn],
+                ..Default::default()
+            },
+        );
+        let pawn_ids: Vec<_> = pawn_hits
+            .iter()
+            .filter_map(|h| h.entity_id.as_deref())
+            .collect();
+        assert!(pawn_ids.contains(&"npc"));
+        assert!(pawn_ids.contains(&"player"));
+        assert!(!pawn_ids.contains(&"floor"));
+        assert!(!pawn_ids.contains(&"door_panel"));
+        assert!(!pawn_ids.contains(&"blackhole_orb"));
+        assert!(!pawn_ids.contains(&"bolt"));
+        assert!(!pawn_ids.contains(&"ghost"));
+
+        // Projectile channel filter returns only the custom bolt.
+        let proj_hits = physics.query_overlap(
+            &PhysicsQueryShape::Sphere { radius: 10.0 },
+            Vec3::new(0.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            &PhysicsQueryFilter {
+                channels: vec![CollisionChannel::Projectile],
+                ..Default::default()
+            },
+        );
+        let proj_ids: Vec<_> = proj_hits
+            .iter()
+            .filter_map(|h| h.entity_id.as_deref())
+            .collect();
+        assert_eq!(proj_ids, vec!["bolt"]);
+
+        // NoCollision entity is excluded even from default all-channel queries.
+        let ghost_hit = physics.query_raycast(
+            Vec3::new(-6.0, 1.0, 0.0),
+            Vec3::X,
+            6.0,
+            &PhysicsQueryFilter::default(),
+        );
+        assert_ne!(
+            ghost_hit.as_ref().and_then(|h| h.entity_id.as_deref()),
+            Some("ghost"),
+            "NoCollision collider must never be hit by queries"
+        );
     }
 }

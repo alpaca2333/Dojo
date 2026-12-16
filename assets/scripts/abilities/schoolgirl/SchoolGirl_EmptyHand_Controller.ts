@@ -8,6 +8,10 @@ import { createSchoolGirlBlackHoleAbility } from './SchoolGirl_EmptyHand_BlackHo
 import { createSchoolGirlDashAbility } from './SchoolGirl_EmptyHand_DashAbility';
 import { createSchoolGirlDefendAbility } from './SchoolGirl_EmptyHand_DefendAbility';
 import { createSchoolGirlDragonKickAbility } from './SchoolGirl_EmptyHand_DragonKickAbility';
+import {
+  createSchoolGirlJumpSlamAbility,
+  DEFAULT_JUMP_SLAM_SPEED_SCALE,
+} from './SchoolGirl_EmptyHand_JumpSlamAbility';
 import { createSchoolGirlQiBurstAttackAbility } from './SchoolGirl_EmptyHand_QiBurstAttackAbility';
 
 // First executable command wins; unready buffered commands don't block lower-priority slots.
@@ -32,13 +36,13 @@ interface SchoolGirlRuntimeState {
  * Unified player combat controller for SchoolGirl EmptyHand:
  * - Binds LMB -> Attack, RMB -> Defend, Space -> Dash,
  *   Q -> Skill 1 (DragonKick), E -> Skill 2 (QiBurstAttack),
- *   F -> Skill 3 (Reserved empty slot), R -> Ultimate (BlackHole).
+ *   F -> Skill 3 (JumpSlam), R -> Ultimate (BlackHole).
  * - All ability stats & VFX/animation paths are read from `data/SchoolGirlAbilities.dtable.json`.
  */
 export default defineScript({
   displayName: 'SchoolGirl EmptyHand Controller',
   description:
-    'Player combat controller for SchoolGirl EmptyHand (LMB Attack, RMB Defend, Space Dash, Q DragonKick, E QiBurstAttack, F Skill3, R BlackHole).',
+    'Player combat controller for SchoolGirl EmptyHand (LMB Attack, RMB Defend, Space Dash, Q DragonKick, E QiBurstAttack, F JumpSlam, R BlackHole).',
 
   props: {
     abilityTable: prop.asset('data_table', {
@@ -49,6 +53,12 @@ export default defineScript({
     manaRegenPerSec: prop.number(4, { min: 0, max: 100, step: 0.5, label: 'Mana Regen / s' }),
     maxStamina: prop.number(100, { min: 1, max: 1000, step: 5, label: 'Max Stamina' }),
     staminaRegenPerSec: prop.number(18, { min: 0, max: 100, step: 1, label: 'Stamina Regen / s' }),
+    jumpSlamSpeedScale: prop.number(DEFAULT_JUMP_SLAM_SPEED_SCALE, {
+      min: 0.25,
+      max: 3.0,
+      step: 0.05,
+      label: 'JumpSlam Speed Scale',
+    }),
     logSkillEvents: prop.boolean(false, { label: 'Log Skill Activations' }),
   },
 
@@ -81,12 +91,19 @@ export default defineScript({
     skillComp.bindContext(ctx);
     skillComp.affixes.registerDefinition(createQiBurstStrikeAffix());
 
-    // Bind all SchoolGirl EmptyHand slots (Slot3 / KeyF reserved empty)
+    // Bind all SchoolGirl EmptyHand slots
     skillComp.setSlot('Slot_Attack', 'EmptyHand_Attack', createSchoolGirlAttackAbility());
     skillComp.setSlot('Slot_Defend', 'EmptyHand_Defend', createSchoolGirlDefendAbility());
     skillComp.setSlot('Slot_Dash', 'EmptyHand_Dash', createSchoolGirlDashAbility());
     skillComp.setSlot('Slot1', 'EmptyHand_DragonKick', createSchoolGirlDragonKickAbility());
     skillComp.setSlot('Slot2', 'EmptyHand_QiBurstAttack', createSchoolGirlQiBurstAttackAbility());
+    skillComp.setSlot(
+      'Slot3',
+      'EmptyHand_JumpSlam',
+      createSchoolGirlJumpSlamAbility({
+        getSpeedScale: () => ctx.props.jumpSlamSpeedScale,
+      }),
+    );
     skillComp.setSlot('Slot_Ultimate', 'EmptyHand_QiSuck', createSchoolGirlBlackHoleAbility(blackHoles));
 
     // Space is bound to Dash for SchoolGirl

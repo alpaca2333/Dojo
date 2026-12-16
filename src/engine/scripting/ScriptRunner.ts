@@ -10,6 +10,7 @@ import {
   ScriptDataApi,
   ScriptDefinition,
   ScriptDynamicSphereOptions,
+  ScriptEntityAnimApi,
   ScriptEntityApi,
   ScriptInputAPI,
   ScriptPhysicsApi,
@@ -53,6 +54,7 @@ export interface PureScriptWorldHost {
   playCameraShake?(rowName: string, options?: { strengthScale?: number; id?: string; loop?: boolean }): void;
   stopCameraShake?(id: string): void;
   readonly actions?: ScriptPlayerActionApi;
+  readonly anim?: ScriptEntityAnimApi;
   readonly setHealthBar?: ScriptWorldApi['setHealthBar'];
   spawnDamageNumber?(
     value: number,
@@ -198,6 +200,7 @@ function createNoopVfxHandle(id: number, assetPath: string): VfxHandle {
     setIntensity() {},
     setScale() {},
     setPosition() {},
+    setRotationDeg() {},
     stop() {},
     dispose() {},
   };
@@ -450,6 +453,17 @@ export class ScriptRunner {
       setTimeScale() {},
     };
 
+    const fallbackAnimApi: ScriptEntityAnimApi = {
+      play() {
+        return self.nextFallbackActionId++;
+      },
+      stop() {},
+      setPlayRate() {},
+      getBoneWorldPosition() {
+        return null;
+      },
+    };
+
     return {
       get elapsedTime() {
         return world.elapsedTime;
@@ -496,6 +510,9 @@ export class ScriptRunner {
       setMeshOverlay: (entity, selection) => world.setMeshOverlay?.(entity.id, selection),
       get actions() {
         return world.actions ?? fallbackActionsApi;
+      },
+      get anim() {
+        return world.anim ?? fallbackAnimApi;
       },
       getEntity(entityId: string | null | undefined) {
         const ent = world.getEntity(entityId);

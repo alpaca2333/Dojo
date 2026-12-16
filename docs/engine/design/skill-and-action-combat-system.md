@@ -88,7 +88,7 @@ SchoolGirl 控制器按闪避 → 大招 → Q/E/F → 格挡 → 普攻的顺�
 | **ARPG 光标瞄准** | `PieScriptStep.aimWorldPos` / `cameraYaw` | `step_pie_world` 每帧用 PIE 相机与 NDC 指针射线求交角色水平面；`WasmRuntimeKernel.setInput` 合并指针与键盘状态避免互相覆盖 |
 | **动作窗口状态** | `PieScriptStep.actionState.windows` / `hitboxWindows` / `moveCancelled` / `moveCancelComboOpen` | `PlayerMotionMatchingRuntime` 按当前动作采样普通窗口与 `HitboxWindow` 骨骼世界球心；移动取消时清理动作位移、轨道 VFX 和未触发的脚本点事件，只通过 `moveCancelComboOpen` 发布剩余的连段资格。`SkillComponent` 按 action ID 匹配消费。 |
 | **脚本与动画 NotifyState 3D VFX** | `SpawnPieVfx` / `UpdatePieVfx` / `StopPieVfx` 及 `.danim` `TrailVFX` NotifyState（`AnimNotifyRunner` -> `AnimVfxCommand`） | `VfxRenderSystemState.pie_script_vfx`；支持脚本生成与 `.danim` 动画轨道上的 `TrailVFX`（如 `SchoolGirl_Skill_DragonKick.danim` 挂接 `foot_l`），跟随父实体旋转并在 `ExitPlayMode` 自动清空 despawn |
-| **动态物理球与受击位移** | `SpawnPieDynamicSphere` / `DestroyPieDynamicEntity` / `ApplyPieEntityImpulse` | 在 `PieRuntimeState` 与 Rapier `PhysicsWorld` 创建仅与静态世界碰撞（`GROUP_3 -> GROUP_1`）的动态球并每帧同步位姿给脚本（供 `BlackHoleActor` 吸附、伤害与爆炸） |
+| **动态物理球与受击位移** | `SpawnPieDynamicSphere` / `DestroyPieDynamicEntity` / `ApplyPieEntityImpulse` | 在 `PieRuntimeState` 与 Rapier `PhysicsWorld` 创建 `worldOnlyPhysics` 预设（`physicsBody -> worldStatic`）的动态球并每帧同步位姿给脚本（供 `BlackHoleActor` 吸附、伤害与爆炸） |
 
 ### 动作根位移由控制器统一应用
 

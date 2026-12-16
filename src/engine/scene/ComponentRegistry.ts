@@ -1,4 +1,10 @@
 import {
+  COLLISION_CHANNEL_OPTIONS,
+  COLLISION_PRESET_OPTIONS,
+  type CollisionChannel,
+  type CollisionPreset,
+} from './SceneTypes';
+import {
   PropSchemaMap,
   SerializedPropMeta,
   buildDefaultProps,
@@ -252,6 +258,24 @@ export function ensureBuiltInComponentsRegistered(): void {
         step: 0.05,
       }),
       isTrigger: prop.boolean(false, { label: 'Is Trigger (Sensor)' }),
+      collisionPreset: prop.enum<CollisionPreset>('auto', COLLISION_PRESET_OPTIONS, {
+        label: 'Collision Preset',
+        description:
+          'Semantic collision channel & interaction mask preset. "auto" derives from mobility/bodyType/isTrigger.',
+      }),
+      collisionChannel: prop.enum<CollisionChannel>('worldDynamic', COLLISION_CHANNEL_OPTIONS, {
+        label: 'Collision Channel',
+        description: 'Own collision channel (used only when Collision Preset is "custom").',
+      }),
+      collisionMask: prop.array(
+        prop.enum<CollisionChannel>('worldStatic', COLLISION_CHANNEL_OPTIONS),
+        {
+          label: 'Collides With',
+          description:
+            'Interacted collision channels (used only when Collision Preset is "custom").',
+          default: ['worldStatic', 'worldDynamic', 'pawn', 'physicsBody', 'projectile', 'trigger'],
+        },
+      ),
     },
   });
 
@@ -626,6 +650,19 @@ export function ensureBuiltInComponentsRegistered(): void {
     allowMultiple: true,
     props: {
       script: prop.asset('script', { label: 'Script Asset' }),
+    },
+  });
+
+  defineComponent({
+    type: 'boneAttach',
+    label: 'Bone Attach',
+    category: 'Animation',
+    description:
+      'Attaches this child entity to a named skeleton bone on its parent entity in Edit and Play modes.',
+    props: {
+      boneName: prop.string('weapon_r', { label: 'Bone Name' }),
+      offset: prop.vec3([0, 0, 0], { label: 'Local Offset (m)', step: 0.01, unit: 'm' }),
+      rotationDeg: prop.vec3([0, 0, 0], { label: 'Local Rotation', step: 1, unit: '°' }),
     },
   });
 }

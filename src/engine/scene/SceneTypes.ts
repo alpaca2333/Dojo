@@ -7,6 +7,50 @@ export type SceneKind = 'scene' | 'prefab';
 
 export type EntityMobility = 'static' | 'movable';
 
+export type CollisionChannel =
+  | 'worldStatic'
+  | 'worldDynamic'
+  | 'pawn'
+  | 'physicsBody'
+  | 'projectile'
+  | 'trigger';
+
+export type CollisionPreset =
+  | 'auto'
+  | 'worldStatic'
+  | 'worldDynamic'
+  | 'pawn'
+  | 'physicsBody'
+  | 'worldOnlyPhysics'
+  | 'projectile'
+  | 'triggerPawnOnly'
+  | 'triggerAll'
+  | 'noCollision'
+  | 'custom';
+
+export const COLLISION_CHANNEL_OPTIONS: ReadonlyArray<{ value: CollisionChannel; label: string }> = [
+  { value: 'worldStatic', label: 'World Static' },
+  { value: 'worldDynamic', label: 'World Dynamic' },
+  { value: 'pawn', label: 'Pawn' },
+  { value: 'physicsBody', label: 'Physics Body' },
+  { value: 'projectile', label: 'Projectile' },
+  { value: 'trigger', label: 'Trigger' },
+];
+
+export const COLLISION_PRESET_OPTIONS: ReadonlyArray<{ value: CollisionPreset; label: string }> = [
+  { value: 'auto', label: 'Auto (From Mobility / Trigger)' },
+  { value: 'worldStatic', label: 'World Static' },
+  { value: 'worldDynamic', label: 'World Dynamic' },
+  { value: 'pawn', label: 'Pawn' },
+  { value: 'physicsBody', label: 'Physics Body' },
+  { value: 'worldOnlyPhysics', label: 'World-Only Physics' },
+  { value: 'projectile', label: 'Projectile' },
+  { value: 'triggerPawnOnly', label: 'Trigger (Pawn Only)' },
+  { value: 'triggerAll', label: 'Trigger (All Movable)' },
+  { value: 'noCollision', label: 'No Collision' },
+  { value: 'custom', label: 'Custom' },
+];
+
 export type Vec3Tuple = [number, number, number];
 
 export interface EntityTransformDoc {

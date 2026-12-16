@@ -3,7 +3,11 @@ import { MeshComponentMaterials } from './MeshComponentMaterials';
 import type { AssetCatalog, AssetEntry } from '../../../engine/assets/DojoAssetManager';
 import type { SceneCommand } from '../../../engine/commands/CommandBus';
 import { getComponentDef } from '../../../engine/scene/ComponentRegistry';
-import type { ComponentDoc } from '../../../engine/scene/SceneTypes';
+import {
+  COLLISION_CHANNEL_OPTIONS,
+  type CollisionChannel,
+  type ComponentDoc,
+} from '../../../engine/scene/SceneTypes';
 import { scriptRegistry } from '../../../engine/scripting/ScriptRegistry';
 import { IconCode, IconTrash } from '../../icons/DojoIcons';
 import {
@@ -30,7 +34,7 @@ interface WorldComponentDetailsProps {
   onSelectEntity: (id: string) => void;
 }
 
-const EMPTY_PROPS = {};
+const EMPTY_PROPS: Record<string, unknown> = {};
 const NO_OVERRIDES = new Set<string>();
 
 export function WorldComponentDetails({
@@ -47,11 +51,33 @@ export function WorldComponentDetails({
   const schema = isScript ? record?.definition?.props : getComponentDef(component.type)?.props;
   const props = component.props ?? EMPTY_PROPS;
   const isMesh = component.type === 'modelMesh';
+  const isCollider = component.type === 'collider';
+  const isCustomCollider = isCollider && props.collisionPreset === 'custom';
   const visibleSchema = useMemo(() => {
-    if (!isMesh || !schema) return schema;
-    const { materialOverrides, overlayExcludedSlots, ...visible } = schema;
-    return visible;
-  }, [schema, isMesh]);
+    if (!schema) return schema;
+    if (isMesh) {
+      const { materialOverrides, overlayExcludedSlots, ...visible } = schema;
+      return visible;
+    }
+    if (isCollider) {
+      if (isCustomCollider) {
+        const { collisionMask: _mask, ...visible } = schema;
+        return visible;
+      }
+      const { collisionChannel: _ch, collisionMask: _mask, ...visible } = schema;
+      return visible;
+    }
+    return schema;
+  }, [schema, isMesh, isCollider, isCustomCollider]);
+
+  const colliderMaskSet = useMemo(() => {
+    if (!isCustomCollider) return undefined;
+    const raw = props.collisionMask;
+    const list = Array.isArray(raw)
+      ? raw.filter((v): v is CollisionChannel => typeof v === 'string')
+      : COLLISION_CHANNEL_OPTIONS.map((o) => o.value);
+    return new Set<CollisionChannel>(list);
+  }, [isCustomCollider, props.collisionMask]);
 
   useEffect(() => {
     if (isScript && scriptPath && !record) void scriptRegistry.load(scriptPath, false);
@@ -159,6 +185,49 @@ export function WorldComponentDetails({
         />
       ) : Object.keys(props).length > 0 && (
         <pre className="dojo-world-component-properties">{JSON.stringify(props, null, 2)}</pre>
+      )}
+      {isCustomCollider && colliderMaskSet && (
+        <PropertyRow
+          label="Collides With"
+          description="Channels this collider interacts with (block when solid, overlap when trigger)."
+          isModified={overriddenKeys ? overriddenKeys.has('collisionMask') : Array.isArray(props.collisionMask)}
+          onReset={
+            isPlaying || (inherited && !prefabTarget)
+              ? undefined
+              : prefabTarget
+                ? overriddenKeys?.has('collisionMask')
+                  ? () => executeCommand({ type: 'prefab.revertComponentProp', ...prefabTarget, propKey: 'collisionMask' })
+                  : undefined
+                : () => setProp('collisionMask', COLLISION_CHANNEL_OPTIONS.map((o) => o.value))
+          }
+          resetLabel={prefabTarget ? 'Reset to Prefab Default' : undefined}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {COLLISION_CHANNEL_OPTIONS.map((opt) => {
+              const active = colliderMaskSet.has(opt.value);
+              const disabled = isPlaying || (inherited && !prefabTarget);
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={disabled}
+                  className={`dojo-btn compact${active ? ' active' : ''}`}
+                  onClick={() => {
+                    const next = new Set(colliderMaskSet);
+                    if (active) next.delete(opt.value);
+                    else next.add(opt.value);
+                    const ordered = COLLISION_CHANNEL_OPTIONS
+                      .map((o) => o.value)
+                      .filter((v) => next.has(v));
+                    setProp('collisionMask', ordered);
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </PropertyRow>
       )}
       {isMesh && <MeshComponentMaterials values={props} catalog={catalog} byPath={catalogByPath} open={onOpenAsset}
         readOnly={isPlaying || (inherited && !prefabTarget)} setProp={setProp} overrides={overriddenKeys ?? NO_OVERRIDES}

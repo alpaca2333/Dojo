@@ -36,12 +36,14 @@ export default defineScript({
     baseY: 0,
     targetOpen: false,
     wasOpen: false,
+    occupants: new Set<string>(),
   }),
 
   onStart({ entity, props, state, world, log }) {
     state.baseY = entity.transform.position.y;
     state.targetOpen = props.startOpen;
     state.wasOpen = props.startOpen;
+    state.occupants.clear();
 
     if (props.startOpen) {
       entity.transform.setPositionY(state.baseY + props.openHeight);
@@ -49,14 +51,28 @@ export default defineScript({
 
     const trigger = world.getEntity(props.triggerEntity);
     if (trigger) {
-      trigger.on('onTriggerEnter', () => {
+      trigger.on<{ otherEntityId?: string }>('onTriggerEnter', (payload) => {
+        const otherId = payload?.otherEntityId;
+        if (otherId === entity.id) {
+          return;
+        }
+        if (otherId) {
+          state.occupants.add(otherId);
+        }
         if (!state.targetOpen) {
           log.info(`Opening "${entity.name}"`);
         }
         state.targetOpen = true;
       });
-      trigger.on('onTriggerExit', () => {
-        if (props.autoClose) {
+      trigger.on<{ otherEntityId?: string }>('onTriggerExit', (payload) => {
+        const otherId = payload?.otherEntityId;
+        if (otherId === entity.id) {
+          return;
+        }
+        if (otherId) {
+          state.occupants.delete(otherId);
+        }
+        if (props.autoClose && state.occupants.size === 0) {
           state.targetOpen = false;
         }
       });

@@ -56,6 +56,15 @@ pub struct WindZoneComponent {
     pub turbulence_frequency: f32,
 }
 
+/// Attaches a child entity to a named skeleton bone on its parent entity in both Edit and PIE worlds.
+#[derive(Component, Debug, Clone)]
+pub struct BoneAttachComponent {
+    pub bone_name: String,
+    pub offset: Vec3,
+    pub rotation: Quat,
+    pub cached_bone_entity: Option<Entity>,
+}
+
 /// Retains strong `Handle<WorldAsset>` references for loaded glTF/GLB models across scene loads,
 /// Edit <-> PIE transitions, and preview tab switches so Bevy's `AssetServer` never drops and
 /// re-decodes already-loaded models (and their embedded PNG textures / GPU resources).
@@ -1071,6 +1080,29 @@ pub fn spawn_resolved_scene(
                             turbulence,
                             &render_layers,
                         );
+                    }
+                }
+                "boneAttach" => {
+                    let bone_name = comp
+                        .prop_str("boneName")
+                        .unwrap_or("weapon_r")
+                        .trim()
+                        .to_string();
+                    if !bone_name.is_empty() {
+                        let offset = Vec3::from_array(comp.prop_vec3("offset", [0.0, 0.0, 0.0]));
+                        let rot_deg = comp.prop_vec3("rotationDeg", [0.0, 0.0, 0.0]);
+                        let rotation = Quat::from_euler(
+                            EulerRot::XYZ,
+                            rot_deg[0].to_radians(),
+                            rot_deg[1].to_radians(),
+                            rot_deg[2].to_radians(),
+                        );
+                        commands.entity(entity).insert(BoneAttachComponent {
+                            bone_name,
+                            offset,
+                            rotation,
+                            cached_bone_entity: None,
+                        });
                     }
                 }
                 _ => {}

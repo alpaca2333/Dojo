@@ -24,6 +24,13 @@ interface DojoWasmExports {
   dojo_wasm_set_error_reporter?: (report?: (source: string, message: string) => void) => void;
   dojo_wasm_gizmo_hit_test?: (ndcX: number, ndcY: number) => string;
   dojo_wasm_physics_query?: (queryJson: string) => string;
+  dojo_wasm_query_bone_pose?: (
+    entityId: string,
+    boneName: string,
+    ox: number,
+    oy: number,
+    oz: number,
+  ) => string;
   dojo_wasm_preload_asset_bytes?: (relPath: string, bytes: Uint8Array) => void;
   dojo_wasm_evict_preloaded_asset?: (relPath: string) => void;
   dojo_wasm_register_json_asset?: (kind: string, relPath: string, json: string) => void;
@@ -710,6 +717,33 @@ export class WasmRuntimeKernel {
       return Array.isArray(parsed?.hits) ? parsed : { hits: [] };
     } catch {
       return { hits: [] };
+    }
+  }
+
+  public queryBoneWorldPosition(
+    entityId: string,
+    boneName: string,
+    offset?: { x: number; y: number; z: number },
+  ): { x: number; y: number; z: number } | null {
+    if (this.disposed || !this.wasm?.dojo_wasm_query_bone_pose || !this.started) {
+      return null;
+    }
+    try {
+      const raw = this.wasm.dojo_wasm_query_bone_pose(
+        entityId,
+        boneName,
+        offset?.x ?? 0,
+        offset?.y ?? 0,
+        offset?.z ?? 0,
+      );
+      if (!raw || raw === 'null') return null;
+      const arr = JSON.parse(raw) as number[];
+      if (Array.isArray(arr) && arr.length >= 3) {
+        return { x: Number(arr[0]) || 0, y: Number(arr[1]) || 0, z: Number(arr[2]) || 0 };
+      }
+      return null;
+    } catch {
+      return null;
     }
   }
 

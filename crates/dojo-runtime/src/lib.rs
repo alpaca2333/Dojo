@@ -3,7 +3,9 @@
 //! VFX render system, and CommandBus consumer.
 
 mod cloth;
+pub mod bone_attach;
 pub mod damage_numbers;
+pub mod entity_anim;
 mod mesh_overlay;
 pub mod data_bank;
 mod camera_shake;
@@ -62,9 +64,9 @@ pub use dojo_render::{
 };
 use dojo_schema::{
     parse_hex_color_srgb, resolve_entity_mobilities, resolve_scene_prefabs, EntityMobility,
-    PhysicsQueryResponse, PieScriptTransform, PieScriptTrigger, RuntimeCommand, RuntimeEvent,
-    SceneDocument, ViewportInputFrame, ViewportTargetKind, WorldSettingsDoc, INPUT_KEY_CROUCH,
-    INPUT_KEY_JUMP, INPUT_KEY_SPRINT, INPUT_KEY_STRAFE_TOGGLE, INPUT_KEY_WALK,
+    PhysicsQueryResponse, PieEntityAnimEvent, PieScriptTransform, PieScriptTrigger, RuntimeCommand,
+    RuntimeEvent, SceneDocument, ViewportInputFrame, ViewportTargetKind, WorldSettingsDoc,
+    INPUT_KEY_CROUCH, INPUT_KEY_JUMP, INPUT_KEY_SPRINT, INPUT_KEY_STRAFE_TOGGLE, INPUT_KEY_WALK,
     TELEMETRY_ACTIVE_CLIP_DURATION,
     TELEMETRY_ACTIVE_CLIP_TIME, TELEMETRY_ENTITY_COUNT, TELEMETRY_FPS, TELEMETRY_FRAME_TIME_MS,
     TELEMETRY_MM_BEST_COST, TELEMETRY_MM_POSE_INDEX, TELEMETRY_MM_SEARCH_TIME_US,
@@ -73,6 +75,7 @@ use dojo_schema::{
     TELEMETRY_PLAYER_SCREEN_X, TELEMETRY_PLAYER_SCREEN_Y, TELEMETRY_PLAYER_SPEED_H,
     TELEMETRY_SLOT_COUNT,
 };
+pub use entity_anim::{EntityAnimPlayer, PieBonePoseCache};
 use dojo_script_abi::{
     MountedScriptSpec, PhysicsQueryHandler, ScriptEntitySnapshot, ScriptInputSnapshot,
     ScriptTriggerEvent, ScriptVm, ScriptWorldMutation,
@@ -277,6 +280,9 @@ pub struct PieRuntimeState {
     pub player_entity_id: Option<String>,
     pub player_cc: Option<CharacterController>,
     pub player_anim: Option<PlayerMotionMatchingRuntime>,
+    pub entity_anims: HashMap<String, EntityAnimPlayer>,
+    pub bone_poses: Arc<RwLock<PieBonePoseCache>>,
+    pub entity_anim_events_scratch: Vec<PieEntityAnimEvent>,
     deferred_player_models: Vec<Entity>,
     motion_trail: MotionTrail,
     pub script_vm: Option<Mutex<Box<dyn ScriptVm>>>,
@@ -292,6 +298,8 @@ pub struct PieRuntimeState {
     pub elapsed_time: f32,
     pub paused: bool,
     pub time_scale: f32,
+    pub(crate) pending_step_dt: Option<f32>,
+    pub(crate) active_step_dt: Option<f32>,
 }
 
 impl PieRuntimeState {
@@ -414,6 +422,7 @@ impl Plugin for DojoRuntimePlugin {
                     step_editor_camera_movement,
                     step_motion_bank_build_system,
                     step_pie_world,
+                    bone_attach::sync_bone_attachments,
                     damage_numbers::sync_pie_damage_numbers,
                     draw_pie_debug,
                     preview_animation::step_skeletal_preview,
@@ -555,6 +564,7 @@ pub(crate) fn sync_simulation_clock(
     pie_slot: Res<PieWorldSlot>,
     preview_world: Res<AssetPreviewWorld>,
     mut virtual_time: ResMut<Time<Virtual>>,
+    mut generic_time: Option<ResMut<Time<()>>>,
 ) {
     let (paused, scale) = compute_active_sim_clock(&active_viewport, &pie_slot, &preview_world);
     if paused {
@@ -566,6 +576,15 @@ pub(crate) fn sync_simulation_clock(
     }
     if (virtual_time.relative_speed() - scale).abs() > 1e-6 {
         virtual_time.set_relative_speed(scale);
+    }
+    if active_viewport.target == ViewportTargetKind::Pie {
+        if let Some(step_dt) = pie_slot.active.as_ref().and_then(|p| p.active_step_dt) {
+            let dur = std::time::Duration::from_secs_f32(step_dt);
+            virtual_time.advance_by(dur);
+            if let Some(ref mut gt) = generic_time {
+                gt.advance_by(dur);
+            }
+        }
     }
 }
 
@@ -1369,6 +1388,9 @@ fn process_runtime_commands(
                     player_entity_id,
                     player_cc,
                     player_anim,
+                    entity_anims: HashMap::new(),
+                    bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+                    entity_anim_events_scratch: Vec::with_capacity(16),
                     deferred_player_models: summary.deferred_models,
                     motion_trail: MotionTrail::default(),
                     script_vm,
@@ -1384,6 +1406,8 @@ fn process_runtime_commands(
                     elapsed_time: 0.0,
                     paused: false,
                     time_scale: initial_time_scale,
+                    pending_step_dt: None,
+                    active_step_dt: None,
                 });
 
                 *assets.editor_camera_movement = Default::default();
@@ -1612,6 +1636,72 @@ fn process_runtime_commands(
                     anim.set_action_root_motion(action_id, use_root_motion);
                 }
             }
+            RuntimeCommand::PlayPieEntityAnim {
+                run_id,
+                entity_id,
+                play_id,
+                clip_path,
+                looping,
+                play_rate,
+                blend_in,
+                start_time,
+                hold_end,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Some(&root_ent) = pie.entity_map.get(&entity_id) {
+                    let anim = pie
+                        .entity_anims
+                        .entry(entity_id.clone())
+                        .or_insert_with(|| EntityAnimPlayer::new(entity_id, root_ent));
+                    anim.play(
+                        play_id,
+                        clip_path,
+                        looping,
+                        play_rate,
+                        blend_in,
+                        start_time,
+                        hold_end,
+                    );
+                }
+            }
+            RuntimeCommand::StopPieEntityAnim {
+                run_id,
+                entity_id,
+                blend_out,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Some(anim) = pie.entity_anims.get_mut(&entity_id) {
+                    anim.stop(blend_out);
+                }
+            }
+            RuntimeCommand::SetPieEntityAnimRate {
+                run_id,
+                entity_id,
+                play_rate,
+            } => {
+                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
+                    pie.browser_scripts
+                        .as_ref()
+                        .is_some_and(|host| host.run_id == run_id)
+                }) else {
+                    continue;
+                };
+                if let Some(anim) = pie.entity_anims.get_mut(&entity_id) {
+                    anim.set_play_rate(play_rate);
+                }
+            }
             RuntimeCommand::SetPieHealthBar {
                 run_id,
                 entity_id,
@@ -1810,6 +1900,7 @@ fn process_runtime_commands(
                 run_id,
                 vfx_id,
                 position,
+                rotation_deg,
                 scale,
                 intensity,
                 params,
@@ -1823,7 +1914,7 @@ fn process_runtime_commands(
                 };
                 assets
                     .vfx_state
-                    .update_pie_script_vfx(vfx_id, position, scale, intensity, params);
+                    .update_pie_script_vfx(vfx_id, position, rotation_deg, scale, intensity, params);
             }
             RuntimeCommand::StopPieVfx {
                 run_id,
@@ -1886,7 +1977,9 @@ fn process_runtime_commands(
                         gravity_scale: Some(gravity_scale),
                         lock_rotations,
                         is_trigger: false,
-                        world_only_collision: true,
+                        collision_preset: dojo_schema::CollisionPreset::WorldOnlyPhysics,
+                        collision_channel: None,
+                        collision_mask: None,
                     });
                     phys.set_linear_velocity(&entity_id, vel);
                     phys.flush_query_pipeline_incremental(&[handle.collider_handle], &[]);
@@ -1965,8 +2058,23 @@ fn process_runtime_commands(
             RuntimeCommand::SetPaused { paused } => {
                 if let Some(ref mut pie) = pie_slot.active {
                     pie.paused = paused;
+                    if !paused {
+                        pie.pending_step_dt = None;
+                        pie.active_step_dt = None;
+                    }
                 }
                 assets.preview_world.paused = paused;
+            }
+            RuntimeCommand::StepPieFrame { dt } => {
+                if let Some(ref mut pie) = pie_slot.active {
+                    pie.paused = true;
+                    let clamped = if dt.is_finite() && dt > 0.0 {
+                        dt.clamp(1.0 / 240.0, 1.0 / 15.0)
+                    } else {
+                        1.0 / 60.0
+                    };
+                    pie.pending_step_dt = Some(clamped);
+                }
             }
             RuntimeCommand::SetTimeScale { scale } => {
                 let clamped = scale.clamp(0.0, 4.0);
@@ -3068,11 +3176,60 @@ fn step_pie_world(
     let Some(ref mut pie) = pie_slot.active else {
         return;
     };
-    if pie.paused || pie.browser_scripts.as_ref().is_some_and(|host| !host.ready) {
+    pie.active_step_dt = None;
+    if pie.browser_scripts.as_ref().is_some_and(|host| !host.ready) {
         return;
     }
 
-    let dt = (time.delta_secs() * pie.time_scale).min(1.0 / 20.0);
+    let dt = if let Some(step_dt) = pie.pending_step_dt.take() {
+        pie.active_step_dt = Some(step_dt);
+        step_dt
+    } else if pie.paused {
+        // Apply immediate first-frame bone poses if a clip was started/stopped while paused.
+        if !pie.entity_anims.is_empty()
+            && pie.entity_anims.values().any(|anim| anim.needs_pose_sync)
+        {
+            let mut bone_cache_guard = pie.bone_poses.write().ok();
+            let mut discarded_events = Vec::new();
+            for anim in pie.entity_anims.values_mut() {
+                if !anim.needs_pose_sync {
+                    continue;
+                }
+                let world_tr = compute_pie_world_transform(
+                    anim.root_entity,
+                    &transforms,
+                    &dyn_inputs.parents,
+                )
+                .unwrap_or_default();
+                anim.step(
+                    0.0,
+                    glam::Vec3::new(
+                        world_tr.translation.x,
+                        world_tr.translation.y,
+                        world_tr.translation.z,
+                    ),
+                    glam::Quat::from_xyzw(
+                        world_tr.rotation.x,
+                        world_tr.rotation.y,
+                        world_tr.rotation.z,
+                        world_tr.rotation.w,
+                    ),
+                    glam::Vec3::new(world_tr.scale.x, world_tr.scale.y, world_tr.scale.z),
+                    &motion_bank,
+                    &children_q,
+                    &names_q,
+                    &dyn_inputs.parents,
+                    &mut bone_transforms,
+                    &transforms,
+                    &mut discarded_events,
+                    bone_cache_guard.as_deref_mut(),
+                );
+            }
+        }
+        return;
+    } else {
+        (time.delta_secs() * pie.time_scale).min(1.0 / 20.0)
+    };
     if dt <= 0.0 {
         return;
     }
@@ -3577,6 +3734,9 @@ fn step_pie_world(
         telemetry.slots[TELEMETRY_PLAYER_GROUNDED] = if cc.is_grounded { 1.0 } else { 0.0 };
 
         if let Some(ref player_id) = pie.player_entity_id {
+            if let (Some(anim), Ok(mut bone_cache)) = (&pie.player_anim, pie.bone_poses.write()) {
+                anim.publish_to_bone_cache(player_id, cc, &mut bone_cache);
+            }
             if let Some(&ent) = pie.entity_map.get(player_id) {
                 let changed = if let Ok(mut tr) = transforms.get_mut(ent) {
                     if tr.translation.distance_squared(p) > 1e-10
@@ -3702,6 +3862,42 @@ fn step_pie_world(
         }
     }
 
+    if !pie.entity_anims.is_empty() {
+        pie.entity_anim_events_scratch.clear();
+        let mut bone_cache_guard = pie.bone_poses.write().ok();
+        for anim in pie.entity_anims.values_mut() {
+            let world_tr = compute_pie_world_transform(
+                anim.root_entity,
+                &transforms,
+                &dyn_inputs.parents,
+            )
+            .unwrap_or_default();
+            anim.step(
+                dt,
+                glam::Vec3::new(
+                    world_tr.translation.x,
+                    world_tr.translation.y,
+                    world_tr.translation.z,
+                ),
+                glam::Quat::from_xyzw(
+                    world_tr.rotation.x,
+                    world_tr.rotation.y,
+                    world_tr.rotation.z,
+                    world_tr.rotation.w,
+                ),
+                glam::Vec3::new(world_tr.scale.x, world_tr.scale.y, world_tr.scale.z),
+                &motion_bank,
+                &children_q,
+                &names_q,
+                &dyn_inputs.parents,
+                &mut bone_transforms,
+                &transforms,
+                &mut pie.entity_anim_events_scratch,
+                bone_cache_guard.as_deref_mut(),
+            );
+        }
+    }
+
     if let Some(host) = &pie.browser_scripts {
         let player = pie.player_entity_id.as_ref().and_then(|id| {
             let transform = transforms.get(*pie.entity_map.get(id)?).ok()?;
@@ -3762,6 +3958,7 @@ fn step_pie_world(
             camera_yaw: cam_yaw,
             action_state,
             dynamic_entities,
+            entity_anim_events: std::mem::take(&mut pie.entity_anim_events_scratch),
         });
     }
 }
@@ -4380,6 +4577,9 @@ mod tests {
             player_entity_id: None,
             player_cc: None,
             player_anim: None,
+            entity_anims: HashMap::new(),
+            bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+            entity_anim_events_scratch: Vec::new(),
             deferred_player_models: Vec::new(),
             motion_trail: MotionTrail::default(),
             script_vm: None,
@@ -4414,6 +4614,8 @@ mod tests {
             elapsed_time: 0.0,
             paused: false,
             time_scale: 1.0,
+            pending_step_dt: None,
+            active_step_dt: None,
         });
 
         world.run_system_once(step_pie_world).unwrap();
@@ -4540,6 +4742,9 @@ mod tests {
             player_entity_id: None,
             player_cc: None,
             player_anim: None,
+            entity_anims: HashMap::new(),
+            bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+            entity_anim_events_scratch: Vec::new(),
             deferred_player_models: Vec::new(),
             motion_trail: MotionTrail::default(),
             script_vm: None,
@@ -4555,6 +4760,8 @@ mod tests {
             elapsed_time: 0.0,
             paused: false,
             time_scale: 1.0,
+            pending_step_dt: None,
+            active_step_dt: None,
         });
 
         // Move & rotate parent (+90 deg around Y -> +X local becomes -Z world), and scale child Y by 2.
@@ -4665,6 +4872,9 @@ mod tests {
                 player_entity_id: None,
                 player_cc: None,
                 player_anim: None,
+                entity_anims: HashMap::new(),
+                bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+                entity_anim_events_scratch: Vec::new(),
                 deferred_player_models: Vec::new(),
                 motion_trail: MotionTrail::default(),
                 script_vm: None,
@@ -4683,6 +4893,8 @@ mod tests {
                 elapsed_time: 0.0,
                 paused: false,
                 time_scale: 0.35,
+                pending_step_dt: None,
+                active_step_dt: None,
             }),
         });
 
@@ -4741,6 +4953,108 @@ mod tests {
             let vt = world.resource::<Time<Virtual>>();
             assert!(!vt.is_paused());
             assert!((vt.relative_speed() - 0.25).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn step_pie_frame_advances_pie_and_clocks_by_exact_dt_once() {
+        use bevy::ecs::system::RunSystemOnce;
+        use std::time::Duration;
+
+        let cmd = serde_json::from_str::<RuntimeCommand>(r#"{"type":"StepPieFrame","dt":0.016666668}"#).unwrap();
+        assert!(matches!(cmd, RuntimeCommand::StepPieFrame { .. }));
+
+        let mut world = World::new();
+        let mut real_time = Time::<Real>::default();
+        real_time.advance_by(Duration::from_millis(250)); // Intentionally large real frame dt to verify step clamps/uses exact pending_step_dt
+        world.insert_resource(real_time);
+        world.insert_resource(Time::<Virtual>::default());
+        world.insert_resource(Time::<()>::default());
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<MotionAssetBank>();
+        world.init_resource::<MotionMatchingCacheRes>();
+        world.init_resource::<WebInputState>();
+        world.init_resource::<RuntimeEventQueue>();
+        world.init_resource::<TelemetryBuffer>();
+        world.init_resource::<VfxRenderSystemState>();
+        world.init_resource::<AssetPreviewWorld>();
+        world.insert_resource(ActiveViewportState {
+            target: ViewportTargetKind::Pie,
+            id: "pie".into(),
+        });
+        world.insert_resource(Assets::<cloth::ModelSidecar>::default());
+        world.insert_resource(Assets::<cloth::ClothAsset>::default());
+        world.insert_resource(Assets::<cloth::PhysicsBodyAsset>::default());
+
+        let root_entity = world.spawn(Transform::default()).id();
+        let camera_entity = world.spawn((Camera::default(), DojoOrbitCamera::default())).id();
+        let step_dt = 1.0_f32 / 60.0;
+        world.insert_resource(PieWorldSlot {
+            active: Some(PieRuntimeState {
+                session_id: "pie".into(),
+                root_entity,
+                camera_entity,
+                entity_map: HashMap::new(),
+                entity_meta: Vec::new(),
+                entity_mobility: HashMap::new(),
+                movable_meta_indices: Vec::new(),
+                dirty_physics_transforms: HashSet::new(),
+                runtime_moved_entities: HashSet::new(),
+                static_move_warned: HashSet::new(),
+                physics: Arc::new(RwLock::new(PhysicsWorld::new([0.0, -9.81, 0.0]))),
+                player_entity_id: None,
+                player_cc: None,
+                player_anim: None,
+                entity_anims: HashMap::new(),
+                bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+                entity_anim_events_scratch: Vec::new(),
+                deferred_player_models: Vec::new(),
+                motion_trail: MotionTrail::default(),
+                script_vm: None,
+                script_run_id: Some(1),
+                browser_scripts: Some(BrowserPieScripts {
+                    run_id: 1,
+                    ready: true,
+                }),
+                health_bars: HashMap::new(),
+                camera_shake: Default::default(),
+                trigger_events_scratch: Vec::new(),
+                space_jump_enabled: true,
+                dynamic_entities: Vec::new(),
+                active_impulses: Vec::new(),
+                pending_native_damage: Vec::new(),
+                elapsed_time: 0.0,
+                paused: true,
+                time_scale: 1.0,
+                pending_step_dt: Some(step_dt),
+                active_step_dt: None,
+            }),
+        });
+
+        world.run_system_once(step_pie_world).unwrap();
+        world.run_system_once(sync_simulation_clock).unwrap();
+
+        {
+            let pie = world.resource::<PieWorldSlot>().active.as_ref().unwrap();
+            assert!(pie.paused);
+            assert!((pie.elapsed_time - step_dt).abs() < 1e-6);
+            assert!(pie.pending_step_dt.is_none());
+            assert!(pie.active_step_dt.is_some());
+            let vt = world.resource::<Time<Virtual>>();
+            assert!(vt.is_paused());
+            assert!((vt.elapsed_secs() - step_dt).abs() < 1e-5);
+            let gt = world.resource::<Time<()>>();
+            assert!((gt.elapsed_secs() - step_dt).abs() < 1e-5);
+        }
+
+        // Next idle frame without StepPieFrame must freeze simulation clocks completely.
+        world.run_system_once(step_pie_world).unwrap();
+        world.run_system_once(sync_simulation_clock).unwrap();
+        {
+            let pie = world.resource::<PieWorldSlot>().active.as_ref().unwrap();
+            assert!((pie.elapsed_time - step_dt).abs() < 1e-6);
+            assert!(pie.active_step_dt.is_none());
+            assert!((world.resource::<Time<Virtual>>().elapsed_secs() - step_dt).abs() < 1e-5);
         }
     }
 }

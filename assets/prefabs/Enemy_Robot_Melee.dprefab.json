@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "kind": "prefab",
+  "name": "Enemy_Robot_Melee",
+  "entities": [
+    {
+      "id": "robot_root",
+      "name": "ARC-01 Stun Enforcer",
+      "parentId": null,
+      "enabled": true,
+      "mobility": "movable",
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "tags": ["enemy", "robot", "robot_melee"],
+      "components": [
+        {
+          "type": "modelMesh",
+          "enabled": true,
+          "props": {
+            "asset": "models/RobotEnforcer/SK_RobotEnforcer.glb",
+            "materialOverrides": [
+              { "slot": "M_Robot_Armor", "material": "models/RobotEnforcer/materials/M_Robot_Melee_Armor.dmat.json" },
+              { "slot": "M_Robot_ArmorSecondary", "material": "models/RobotEnforcer/materials/M_Robot_Melee_Secondary.dmat.json" },
+              { "slot": "M_Robot_Emissive", "material": "models/RobotEnforcer/materials/M_Robot_Melee_Emissive.dmat.json" }
+            ],
+            "castShadow": true,
+            "receiveShadow": true,
+            "visible": true
+          }
+        },
+        { "type": "rigidBody", "enabled": true, "props": { "bodyType": "kinematic" } },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "capsule",
+            "radius": 0.34,
+            "height": 1.12,
+            "offset": [0, 0.9, 0],
+            "collisionPreset": "pawn"
+          }
+        },
+        {
+          "type": "script",
+          "id": "robot_health",
+          "enabled": true,
+          "script": "scripts/Health.ts",
+          "props": {
+            "maxHealth": 150,
+            "armor": 4,
+            "team": "enemy",
+            "invulnerableDuration": 0.08,
+            "healthBarHeight": 2.05,
+            "respawnDelay": 6
+          }
+        },
+        {
+          "type": "script",
+          "id": "robot_ai",
+          "enabled": true,
+          "script": "scripts/enemies/robot/RobotEnforcerAI.ts",
+          "props": {
+            "configTable": "data/RobotEnforcerVariants.dtable.json",
+            "variantRow": "Melee_Arc",
+            "aggroRadiusOverride": -1,
+            "logEvents": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "weapon_baton",
+      "name": "Stun Baton",
+      "parentId": "robot_root",
+      "enabled": true,
+      "mobility": "movable",
+      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+      "components": [
+        {
+          "type": "modelMesh",
+          "enabled": true,
+          "props": {
+            "asset": "models/RobotEnforcer/SM_Robot_StunBaton.glb",
+            "materialOverrides": [
+              { "slot": "M_Robot_Armor", "material": "models/RobotEnforcer/materials/M_Robot_Melee_Armor.dmat.json" },
+              { "slot": "M_Robot_ArmorSecondary", "material": "models/RobotEnforcer/materials/M_Robot_Melee_Secondary.dmat.json" },
+              { "slot": "M_Robot_Emissive", "material": "models/RobotEnforcer/materials/M_Robot_Melee_Emissive.dmat.json" }
+            ],
+            "castShadow": true,
+            "receiveShadow": true,
+            "visible": true
+          }
+        },
+        {
+          "type": "boneAttach",
+          "enabled": true,
+          "props": {
+            "boneName": "weapon_r",
+            "offset": [0, 0, 0],
+            "rotationDeg": [0, 0, 0]
+          }
+        }
+      ]
+    }
+  ]
+}

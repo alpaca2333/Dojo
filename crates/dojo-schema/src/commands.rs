@@ -183,6 +183,10 @@ fn default_angular_damping() -> f32 {
     8.0
 }
 
+fn default_step_pie_dt() -> f32 {
+    1.0 / 60.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PieActionSegmentDoc {
@@ -315,6 +319,36 @@ pub enum RuntimeCommand {
         use_root_motion: bool,
     },
     #[serde(rename_all = "camelCase")]
+    PlayPieEntityAnim {
+        run_id: u32,
+        entity_id: String,
+        play_id: u32,
+        clip_path: String,
+        #[serde(default = "default_true")]
+        looping: bool,
+        #[serde(default = "default_one")]
+        play_rate: f32,
+        #[serde(default = "default_blend_in")]
+        blend_in: f32,
+        #[serde(default)]
+        start_time: f32,
+        #[serde(default)]
+        hold_end: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    StopPieEntityAnim {
+        run_id: u32,
+        entity_id: String,
+        #[serde(default = "default_blend_out")]
+        blend_out: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPieEntityAnimRate {
+        run_id: u32,
+        entity_id: String,
+        play_rate: f32,
+    },
+    #[serde(rename_all = "camelCase")]
     SetPieHealthBar {
         run_id: u32,
         entity_id: String,
@@ -389,6 +423,8 @@ pub enum RuntimeCommand {
         #[serde(default)]
         position: Option<Vec3Tuple>,
         #[serde(default)]
+        rotation_deg: Option<Vec3Tuple>,
+        #[serde(default)]
         scale: Option<f32>,
         #[serde(default)]
         intensity: Option<f32>,
@@ -430,6 +466,11 @@ pub enum RuntimeCommand {
     },
     #[serde(rename_all = "camelCase")]
     SetPaused { paused: bool },
+    #[serde(rename_all = "camelCase")]
+    StepPieFrame {
+        #[serde(default = "default_step_pie_dt")]
+        dt: f32,
+    },
     #[serde(rename_all = "camelCase")]
     SetTimeScale { scale: f32 },
     #[serde(rename_all = "camelCase")]
@@ -641,6 +682,22 @@ pub struct PiePlayerActionStatus {
     pub move_cancel_combo_open: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieEntityAnimEvent {
+    pub entity_id: String,
+    pub play_id: u32,
+    /// `"finished"` or `"notify"`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<serde_json::Value>,
+    pub time: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RuntimeEvent {
@@ -727,6 +784,8 @@ pub enum RuntimeEvent {
         action_state: Option<PiePlayerActionStatus>,
         #[serde(default)]
         dynamic_entities: Vec<PieScriptTransform>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        entity_anim_events: Vec<PieEntityAnimEvent>,
     },
     #[serde(rename_all = "camelCase")]
     MotionMatchingSnapshot { snapshot: serde_json::Value },

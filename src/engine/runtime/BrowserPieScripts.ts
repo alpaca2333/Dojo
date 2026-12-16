@@ -5,6 +5,8 @@ import { ScriptDataStore } from '../data/ScriptDataStore';
 import { resolveEntityMobilities, type EntityDoc } from '../scene/SceneTypes';
 import type {
   ScriptDynamicSphereOptions,
+  ScriptEntityAnimApi,
+  ScriptEntityAnimPlayOptions,
   ScriptOverlapHit,
   ScriptPhysicsApi,
   ScriptPhysicsQueryFilter,
@@ -53,6 +55,7 @@ function normalizeFilter(filter?: ScriptPhysicsQueryFilter): PhysicsQueryFilterD
     requiredTags: filter.requiredTags ? [...filter.requiredTags] : undefined,
     anyTags: filter.anyTags ? [...filter.anyTags] : undefined,
     excludeTags: filter.excludeTags ? [...filter.excludeTags] : undefined,
+    channels: filter.channels ? [...filter.channels] : undefined,
     includeTriggers: filter.includeTriggers,
     includeSolid: filter.includeSolid,
     includeStatic: filter.includeStatic !== false,
@@ -197,6 +200,11 @@ export interface BrowserPieScriptsOptions {
   runId?: number;
   writeEnabled?: (changes: PieScriptEnabledChange[]) => void;
   queryPhysics?: (req: PhysicsQueryRequest) => PhysicsQueryResponse;
+  queryBonePose?: (
+    entityId: string,
+    boneName: string,
+    offset?: { x: number; y: number; z: number },
+  ) => { x: number; y: number; z: number } | null;
   sendCommand?: (cmd: RuntimeCommand) => void;
   stageDamageNumber?: (
     runId: number,
@@ -231,6 +239,7 @@ export class BrowserPieScripts {
   private readonly moveAxis = { x: 0, y: 0 };
   private readonly runner: ScriptRunner;
   private readonly physicsApi: ScriptPhysicsApi | null;
+  private readonly queryBonePoseFn?: BrowserPieScriptsOptions['queryBonePose'];
   private readonly writeEnabled?: (changes: PieScriptEnabledChange[]) => void;
   private readonly sendCommand?: (cmd: RuntimeCommand) => void;
   private readonly stageDamageNumberFn?: BrowserPieScriptsOptions['stageDamageNumber'];
@@ -248,6 +257,7 @@ export class BrowserPieScripts {
   private actionState: ScriptPlayerActionStatus | null = null;
   private nextVfxId = 1;
   private nextActionId = 1;
+  private nextEntityAnimPlayId = 1;
   private nextDynamicEntityId = 1;
   private activeVfxCount = 0;
   private disposed = false;
@@ -260,6 +270,7 @@ export class BrowserPieScripts {
   ) {
     this.runId = options?.runId ?? 1;
     this.writeEnabled = options?.writeEnabled;
+    this.queryBonePoseFn = options?.queryBonePose;
     this.sendCommand = options?.sendCommand;
     this.stageDamageNumberFn = options?.stageDamageNumber;
     this.flushDamageNumbersFn = options?.flushDamageNumbers;
@@ -366,6 +377,15 @@ export class BrowserPieScripts {
               runId: host.runId,
               vfxId,
               position: [x, y, z],
+            });
+          },
+          setRotationDeg(x: number, y: number, z: number) {
+            if (!alive) return;
+            host.sendCommand?.({
+              type: 'UpdatePieVfx',
+              runId: host.runId,
+              vfxId,
+              rotationDeg: [x, y, z],
             });
           },
           stop(stopOpts) {
@@ -536,6 +556,58 @@ export class BrowserPieScripts {
       },
     };
 
+    const animApi: ScriptEntityAnimApi = {
+      play(entityId: string, opts: ScriptEntityAnimPlayOptions): number {
+        const playId = host.nextEntityAnimPlayId++;
+        const cleanClip = normalizeAssetRelPath(opts.clipPath);
+        if (!entityId || !cleanClip || host.disposed) return playId;
+        host.sendCommand?.({
+          type: 'PlayPieEntityAnim',
+          runId: host.runId,
+          entityId,
+          playId,
+          clipPath: cleanClip,
+          looping: opts.loop ?? true,
+          playRate: opts.playRate ?? 1,
+          blendIn: opts.blendIn ?? 0.12,
+          startTime: opts.startTime ?? 0,
+          holdEnd: opts.holdEnd ?? false,
+        });
+        return playId;
+      },
+      stop(entityId: string, blendOut = 0.15) {
+        if (!entityId || host.disposed) return;
+        host.sendCommand?.({
+          type: 'StopPieEntityAnim',
+          runId: host.runId,
+          entityId,
+          blendOut,
+        });
+      },
+      setPlayRate(entityId: string, playRate: number) {
+        if (!entityId || host.disposed) return;
+        host.sendCommand?.({
+          type: 'SetPieEntityAnimRate',
+          runId: host.runId,
+          entityId,
+          playRate,
+        });
+      },
+      getBoneWorldPosition(entityId, boneName, offset) {
+        if (!entityId || !boneName || host.disposed) return null;
+        if (host.queryBonePoseFn) {
+          const tuple = toVec3Tuple(offset);
+          const pos = host.queryBonePoseFn(entityId, boneName, {
+            x: tuple[0],
+            y: tuple[1],
+            z: tuple[2],
+          });
+          if (pos) return pos;
+        }
+        return null;
+      },
+    };
+
     this.runner = new ScriptRunner({
       get elapsedTime() { return host.elapsed; },
       signals: this.signals,
@@ -543,6 +615,7 @@ export class BrowserPieScripts {
       physics: this.physicsApi,
       data: this.dataStore.api,
       actions: actionsApi,
+      anim: animApi,
       playCameraShake: (rowName, options) => {
         if (host.disposed) return;
         const row = host.dataStore.api.getTableRow('data/CameraShakes.dtable.json', rowName);
@@ -651,6 +724,12 @@ export class BrowserPieScripts {
       );
       const danimRefs = new Set<string>();
       const vfxRefs = new Set<string>();
+      for (const ent of this.entities) {
+        for (const comp of ent.components) {
+          if (comp.enabled === false) continue;
+          collectReferencedMediaPaths(comp.props, danimRefs, vfxRefs);
+        }
+      }
       for (const entry of catalog.entries) {
         if (entry.kind === 'vfx') {
           const clean = normalizeAssetRelPath(entry.path);
@@ -748,6 +827,30 @@ export class BrowserPieScripts {
           ent.position = dyn.transform.position;
           ent.rotationDeg = dyn.transform.rotation;
           ent.scale = dyn.transform.scale;
+        }
+      }
+    }
+    if (event.entityAnimEvents?.length) {
+      for (const animEv of event.entityAnimEvents) {
+        const ent = this.byId.get(animEv.entityId);
+        if (!ent?.enabled) continue;
+        try {
+          if (animEv.kind === 'finished') {
+            ent.signals.emit('anim:finished', {
+              playId: animEv.playId,
+              time: animEv.time,
+            });
+          } else if (animEv.kind === 'notify') {
+            ent.signals.emit('anim:notify', {
+              playId: animEv.playId,
+              notifyType: animEv.notifyType ?? '',
+              label: animEv.label,
+              payload: animEv.payload,
+              time: animEv.time,
+            });
+          }
+        } catch (error) {
+          dojoConsole.error('script-runtime', 'BrowserPieScripts', String(error), { entityId: ent.id });
         }
       }
     }
@@ -896,6 +999,8 @@ export class PieScriptCoordinator {
           }
         },
         queryPhysics: (req) => this.kernel.queryPhysics(req),
+        queryBonePose: (entityId, boneName, offset) =>
+          this.kernel.queryBoneWorldPosition(entityId, boneName, offset),
         sendCommand: (cmd) => {
           if (this.activeRun === run) {
             this.kernel.sendCommand(cmd);

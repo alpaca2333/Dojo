@@ -9,6 +9,7 @@
     "EmptyHand_Dash",
     "EmptyHand_DragonKick",
     "EmptyHand_QiBurstAttack",
+    "EmptyHand_JumpSlam",
     "EmptyHand_QiSuck"
   ],
   "rows": {
@@ -392,6 +393,57 @@
         "explodeDamage": 10,
         "stackCount": 10,
         "radius": 2
+      }
+    },
+    "EmptyHand_JumpSlam": {
+      "displayName": "真气裂地跃击",
+      "description": "F键3技能：向前跃起并蓄力重砸地面，引爆3.5米范围真气冲击波，造成范围伤害与径向击退。",
+      "slot": "Slot3",
+      "manaCost": 12,
+      "staminaCost": 0,
+      "cooldownSec": 1,
+      "tags": [
+        "LFP.Skill.Type.Dash",
+        "LFP.Skill.Type.Melee",
+        "LFP.Skill.Type.AoE"
+      ],
+      "animations": [
+        "animations/SchoolGirl/SchoolGirl_Skill_JumpSlam.danim"
+      ],
+      "hitBoxes": [],
+      "impactProfiles": [],
+      "baseDamage": 30,
+      "damageRates": [
+        1
+      ],
+      "damageType": "lightning",
+      "hitstopDuration": 0.06,
+      "hitCameraShake": "JumpSlamImpact",
+      "vfx": {
+        "primaryFx": "vfx/VFX_Qi_JumpSlam_Impact.dvfx.json",
+        "secondaryFx": "vfx/VFX_Qi_JumpSlam_Trail.dvfx.json",
+        "handFx": "",
+        "leftHandBone": "hand_l",
+        "rightHandBone": "hand_r"
+      },
+      "snap": {
+        "stopDistance": 0.8,
+        "maxRange": 3.5,
+        "duration": 0.1,
+        "maxAngleDeg": 45
+      },
+      "params": {
+        "duration": 1.84,
+        "offsetForward": 0.55,
+        "pullSpeed": 0,
+        "launchSpeed": 0,
+        "pullRadius": 0,
+        "pullInterval": 0.5,
+        "damageInterval": 0.2,
+        "tickDamage": 0,
+        "explodeDamage": 0,
+        "stackCount": 0,
+        "radius": 3.5
       }
     },
     "EmptyHand_QiSuck": {

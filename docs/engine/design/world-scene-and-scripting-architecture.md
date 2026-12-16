@@ -127,9 +127,10 @@ Scene / Prefab 编辑视口在 WASM 中使用与资产 Preview 相同的飞行�
 - **显式 `mobility` 语义与层级传播（`static` | `movable`，默认 `static`）**：
   - Schema 层（`crates/dojo-schema`、`src/engine/scene/SceneTypes.ts`）为实体与 Prefab 覆盖引入可选 `mobility` 字段，提供 `resolve_entity_mobilities` / `resolveEntityMobilities`：挂载启用的 `characterController` 强制为 `movable`；未显式声明时按 `dynamic`/`kinematic` `rigidBody` 自动推断为 `movable`；`movable` 父实体的所有后代自动提升为 `movable`。
   - 编辑器 Transform 面板提供 `Mobility` 分段开关与 `scene.setEntityMobility` 命令（带 Undo/Redo、启用动态/运动学刚体或 `characterController` 时自动提升、`static` 降级动态/运动学刚体为 `fixed`）。
-- **静态物理与渲染分层优化**：
-  - `PhysicsWorld` 中 `Static`（`BodyKind::Fixed`）实体仅创建无父刚体的 Rapier `Collider` 并划分到静态碰撞组 `Group::GROUP_1`（仅与 `Group::GROUP_2` 普通可移动体及 `Group::GROUP_3` 仅碰世界体交互），跳过静静碰撞检测与不必要的碰撞事件；仅保留 `isTrigger: true` 的触发事件。
-  - `PhysicsQueryFilter` 新增 `includeStatic` / `includeMovable`，直接映射 Rapier `QueryFilterFlags::EXCLUDE_FIXED` / `ONLY_FIXED`，在空间查询阶段直接剪枝。
+- **静态物理、语义化碰撞通道（Collision Channel & Preset）与渲染分层优化**：
+  - `PhysicsWorld` 中 `Static`（`BodyKind::Fixed`）实体仅创建无父刚体的 Rapier `Collider`；碰撞滤波从旧的硬编码 `GROUP_1/2/3` + `world_only_collision` 特判升级为 6 个语义化通道（`worldStatic`、`worldDynamic`、`pawn`、`physicsBody`、`projectile`、`trigger`，占 `u32` 低 6 位，预留高 26 位）+ `collisionPreset`（`auto` / `worldStatic` / `worldDynamic` / `pawn` / `physicsBody` / `worldOnlyPhysics` / `projectile` / `triggerPawnOnly` / `triggerAll` / `noCollision` / `custom`）。
+  - 所有预设在 `crates/dojo-schema` 单点解析为 Rapier 原生 `InteractionGroups(memberships, filter)`，阻挡（Block）与重叠（Overlap）语义继续由 `isTrigger` 决定，无需额外 `PhysicsHooks` 或 `solver_groups` 拆分：`worldStatic` 跳过静静检测，`triggerPawnOnly` 仅与 `pawn` 交互（从物理宽相根治门板等 `worldDynamic` 触发自身触发区的问题），`worldOnlyPhysics` 替代黑洞球的仅碰静态世界特判，`CharacterController` 及其 `cast_solid_ray`/`cast_solid_shape` 统一携带 `pawn` 碰撞组。
+  - `PhysicsQueryFilter` 新增 `includeStatic` / `includeMovable`（映射 `QueryFilterFlags`）与可选 `channels`（映射 `QueryFilter::groups`），在 BVH 阶段 `O(1)` 剪枝并自动排除 `noCollision`。
   - 静态 `primitiveMesh` 实体按场景构建共享几何体与材质/网格纹理缓存，并附加 `DojoEntityMobility` 标记。
 - **视觉与碰撞严格同步链路**：
   - 运行时（`crates/dojo-runtime`、`ScriptRunner.ts`、`host_js.rs`）对 `static` 实体的脚本变换与 PIE 冲量做统一保护并仅告警一次；JS 向 Rust 同步 `PieScriptTransform` 时携带位掩码 `mask`（位置/旋转/缩放独立合批），只读回/写入真实变更的字段以避免触发无效 GPU 变更检测。

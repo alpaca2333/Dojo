@@ -2006,6 +2006,7 @@ impl VfxRenderSystemState {
         &mut self,
         vfx_id: u32,
         position: Option<[f32; 3]>,
+        rotation_deg: Option<[f32; 3]>,
         scale: Option<f32>,
         intensity: Option<f32>,
         params: Option<serde_json::Map<String, Value>>,
@@ -2013,6 +2014,18 @@ impl VfxRenderSystemState {
         if let Some(entry) = self.pie_script_vfx.iter_mut().find(|e| e.vfx_id == vfx_id) {
             if let Some(p) = position {
                 entry.player.sim.origin = GlamVec3::new(p[0], p[1], p[2]);
+            }
+            if let Some(r) = rotation_deg {
+                let rot = Quat::from_euler(
+                    EulerRot::XYZ,
+                    r[0].to_radians(),
+                    r[1].to_radians(),
+                    r[2].to_radians(),
+                );
+                entry.base_rotation = glam::Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w);
+                if entry.parent_entity_id.is_none() {
+                    entry.player.sim.rotation = entry.base_rotation;
+                }
             }
             if let Some(s) = scale {
                 entry.player.sim.scale = s.max(0.05);
@@ -3790,7 +3803,7 @@ pub fn step_vfx_render_system(
             }
         }
         ViewportTargetKind::Pie => {
-            let (pie_paused, pie_time_scale) = match pie_slot.active.as_ref() {
+            let (pie_paused, pie_time_scale, manual_step_dt) = match pie_slot.active.as_ref() {
                 Some(pie) => (
                     pie.paused
                         || pie
@@ -3802,14 +3815,19 @@ pub fn step_vfx_render_system(
                     } else {
                         1.0
                     },
+                    pie.active_step_dt,
                 ),
-                None => (true, 0.0),
+                None => (true, 0.0, None),
             };
-            let pie_dt = if pie_paused {
+            let pie_dt = if let Some(step_dt) = manual_step_dt {
+                step_dt
+            } else if pie_paused {
                 0.0
             } else {
                 (real_time.delta_secs() * pie_time_scale).min(1.0 / 20.0)
             };
+            let eff_raw_dt = manual_step_dt.unwrap_or(raw_dt);
+            let force_exact_pie = manual_step_dt.is_some() || pie_paused;
 
             let (bridge_inst, bridge_parts) = vfx_state.bridge.step_all(pie_dt);
             for sim in vfx_state.bridge.active_instances.values() {
@@ -3830,9 +3848,9 @@ pub fn step_vfx_render_system(
                 sync_player_visuals(
                     entry,
                     VfxSyncClock {
-                        raw_dt,
+                        raw_dt: eff_raw_dt,
                         globals_time,
-                        force_exact_time: !entry.auto_play,
+                        force_exact_time: force_exact_pie || !entry.auto_play,
                     },
                     cam_pos,
                     cam_rot,
@@ -3859,22 +3877,39 @@ pub fn step_vfx_render_system(
                         if let (Some(pie), Some(ref pid)) = (pie_ref, &entry.parent_entity_id) {
                             let mut attached_pos = None;
                             let mut attached_rot: Option<glam::Quat> = None;
-                            if let (Some(ref bone_name), Some(ref anim), Some(ref cc)) =
-                                (&entry.bone_name, &pie.player_anim, &pie.player_cc)
-                            {
+                            if let Some(ref bone_name) = entry.bone_name {
                                 if pie.player_entity_id.as_deref() == Some(pid.as_str()) {
-                                    let cq = glam::Quat::from_xyzw(
-                                        cc.quaternion.x,
-                                        cc.quaternion.y,
-                                        cc.quaternion.z,
-                                        cc.quaternion.w,
-                                    );
-                                    attached_rot = Some(cq);
-                                    attached_pos = anim
-                                        .bone_world_position(bone_name, cc.position, cc.quaternion)
-                                        .map(|p| {
-                                            GlamVec3::new(p.x, p.y, p.z) + cq * entry.offset
-                                        });
+                                    if let (Some(ref anim), Some(ref cc)) =
+                                        (&pie.player_anim, &pie.player_cc)
+                                    {
+                                        let cq = glam::Quat::from_xyzw(
+                                            cc.quaternion.x,
+                                            cc.quaternion.y,
+                                            cc.quaternion.z,
+                                            cc.quaternion.w,
+                                        );
+                                        attached_rot = Some(cq);
+                                        attached_pos = anim
+                                            .bone_world_position(bone_name, cc.position, cc.quaternion)
+                                            .map(|p| {
+                                                GlamVec3::new(p.x, p.y, p.z) + cq * entry.offset
+                                            });
+                                    }
+                                } else if let (Some(anim), Some(&ent)) =
+                                    (pie.entity_anims.get(pid), pie.entity_map.get(pid))
+                                {
+                                    if let Ok(gtr) = globals.get(ent) {
+                                        let (sc, rot, p) = gtr.to_scale_rotation_translation();
+                                        let gp = GlamVec3::new(p.x, p.y, p.z);
+                                        let gq = glam::Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w);
+                                        let gs = GlamVec3::new(sc.x, sc.y, sc.z);
+                                        if let Some((bpos, brot)) =
+                                            anim.bone_world_pose(bone_name, gp, gq, gs)
+                                        {
+                                            attached_rot = Some(brot);
+                                            attached_pos = Some(bpos + brot * entry.offset);
+                                        }
+                                    }
                                 }
                             }
                             if attached_pos.is_none() {
@@ -3902,9 +3937,9 @@ pub fn step_vfx_render_system(
                         sync_player_visuals(
                             &mut entry.player,
                             VfxSyncClock {
-                                raw_dt,
+                                raw_dt: eff_raw_dt,
                                 globals_time,
-                                force_exact_time: false,
+                                force_exact_time: force_exact_pie,
                             },
                             cam_pos,
                             cam_rot,
@@ -4544,6 +4579,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Some(serde_json::from_value(json!({"end": [1, 5, 3]})).unwrap()),
         );
         let mut player = state.pie_script_vfx.pop().unwrap().player;
@@ -4710,6 +4746,9 @@ mod tests {
                 player_entity_id: None,
                 player_cc: None,
                 player_anim: None,
+                entity_anims: HashMap::new(),
+                bone_poses: Arc::new(RwLock::new(crate::entity_anim::PieBonePoseCache::default())),
+                entity_anim_events_scratch: Vec::new(),
                 deferred_player_models: Vec::new(),
                 motion_trail: MotionTrail::default(),
                 script_vm: None,
@@ -4728,6 +4767,8 @@ mod tests {
                 elapsed_time: 0.0,
                 paused: false,
                 time_scale: 0.25,
+                pending_step_dt: None,
+                active_step_dt: None,
             }),
         });
 

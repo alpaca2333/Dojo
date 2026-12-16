@@ -21,7 +21,13 @@
         {
           "type": "collider",
           "enabled": true,
-          "props": { "shape": "capsule", "radius": 0.32, "height": 1.16, "offset": [0, 0.9, 0] }
+          "props": {
+            "shape": "capsule",
+            "radius": 0.32,
+            "height": 1.16,
+            "offset": [0, 0.9, 0],
+            "collisionPreset": "pawn"
+          }
         },
         {
           "type": "script",

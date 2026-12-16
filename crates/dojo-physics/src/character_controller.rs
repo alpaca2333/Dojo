@@ -131,9 +131,20 @@ impl CharacterController {
             .build();
         let rigid_body = physics.rigid_body_set.insert(rb);
 
+        let pawn_profile = dojo_schema::resolve_collision_profile(
+            dojo_schema::CollisionPreset::Pawn,
+            dojo_schema::EntityMobility::Movable,
+            false,
+            false,
+            None,
+            None,
+        );
         let col = ColliderBuilder::capsule_y(config.capsule_half_height, config.capsule_radius)
             .friction(0.0)
-            .collision_groups(InteractionGroups::new(Group::GROUP_2, Group::ALL))
+            .collision_groups(InteractionGroups::new(
+                Group::from_bits_truncate(pawn_profile.memberships),
+                Group::from_bits_truncate(pawn_profile.filter),
+            ))
             .active_collision_types(
                 ActiveCollisionTypes::default()
                     | ActiveCollisionTypes::KINEMATIC_FIXED

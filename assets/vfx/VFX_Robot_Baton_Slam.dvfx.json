@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_Baton_Slam",
+  "description": "4-beat heavy electric ground slam: blinding cyan starburst, ground shockwave ring with center erode, 4 radial lightning bolts, refraction pulse, and spark fountain.",
+  "duration": 0.65,
+  "loop": false,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#2de2ff", "label": "Shock Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 5.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.3, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "slam_flash",
+      "name": "Impact Flash Core",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 2,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.25 },
+      "spawn": { "bursts": [{ "time": 0, "count": 1 }] },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0.2, 0] },
+        { "type": "lifetime", "value": 0.14 },
+        { "type": "size", "value": 3.4 },
+        { "type": "rotation", "angleDeg": { "range": [0, 360] }, "angularVelDeg": 25 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0, 0.25], [0.22, 1.05], [1, 0]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [[0, "#ffffff", 1, 3.8], [0.3, "#9cf6ff", 0.95, 2.8], [1, "#0066ff", 0, 0.5]]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/radialBurstRays", "cameraOffset": 0.2 }
+      }
+    },
+    {
+      "id": "shockwave_ring",
+      "name": "Ground Electric Ring",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 0.42 },
+      "mesh": "builtin://mesh/ringFlat",
+      "transform": {
+        "position": [0, 0.06, 0],
+        "scale": { "curve": [[0, 0.25], [0.18, 1.55], [0.65, 2.35], [1, 2.75]], "interp": "smooth" }
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "premultiplied",
+        "doubleSided": true,
+        "depthWrite": false,
+        "mainTex": "builtin://mask/ring",
+        "dissolveTex": "builtin://noise/voronoi",
+        "dissolveTiling": [3.0, 3.0],
+        "dissolve": {
+          "progress": { "curve": [[0, 0], [0.32, 0.1], [1, 1.1]] },
+          "sharpness": 0.92,
+          "edgeWidth": 0.12,
+          "edgeColor": "#dffeff",
+          "edgeHdr": 3.5
+        },
+        "colorRamp": { "outer": "#061b47", "mid": "$param.accentColor", "core": "#ffffff", "hdrBoost": 2.5 },
+        "opacity": { "curve": [[0, 0], [0.08, 1], [0.65, 0.85], [1, 0]] }
+      }
+    },
+    {
+      "id": "refraction_ring",
+      "name": "Air Shockwave Refraction",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 1,
+      "space": "local",
+      "timing": { "delay": 0.01, "duration": 0.32 },
+      "spawn": { "bursts": [{ "time": 0, "count": 1 }] },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0.15, 0] },
+        { "type": "lifetime", "value": 0.28 },
+        { "type": "size", "value": 4.4 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0, 0.2], [0.3, 0.78], [1, 1.25]] },
+        { "type": "colorOverLife", "gradient": [[0, "#ffffff", 0.9, 1], [1, "#ffffff", 0, 1]] }
+      ],
+      "render": {
+        "mode": "horizontalBillboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "alpha",
+          "mainTex": "builtin://mask/ring",
+          "refraction": { "enabled": true, "mode": "shockwave", "strength": 0.065, "chromaticAberration": 0.018 },
+          "opacity": 0.8
+        }
+      }
+    },
+    {
+      "id": "radial_bolt_ne",
+      "name": "Radial Fulgur NE",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 0.26, "loop": false },
+      "proceduralType": "builtin/fulgur",
+      "props": { "start": [0, 0.22, 0], "end": [1.8, 0.08, 1.5], "width": 0.018 }
+    },
+    {
+      "id": "radial_bolt_nw",
+      "name": "Radial Fulgur NW",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.02, "duration": 0.26, "loop": false },
+      "proceduralType": "builtin/fulgur",
+      "props": { "start": [0, 0.22, 0], "end": [-1.7, 0.08, 1.6], "width": 0.018 }
+    },
+    {
+      "id": "radial_bolt_s",
+      "name": "Radial Fulgur S",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.03, "duration": 0.26, "loop": false },
+      "proceduralType": "builtin/fulgur",
+      "props": { "start": [0, 0.22, 0], "end": [0.25, 0.08, -2.0], "width": 0.016 }
+    },
+    {
+      "id": "spark_fountain",
+      "name": "Electric Spark Fountain",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 32,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.6 },
+      "spawn": { "bursts": [{ "time": 0, "count": 28 }] },
+      "init": [
+        { "type": "shapeRing", "radius": 0.35, "thickness": 0.15, "offset": [0, 0.1, 0] },
+        { "type": "velocityRadial", "speed": { "range": [5.5, 11.5] }, "upwardBias": 0.55 },
+        { "type": "lifetime", "value": { "range": [0.24, 0.52] } },
+        { "type": "size", "value": { "range": [0.06, 0.13] } }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 4.2 },
+        { "type": "gravity", "value": [0, -14.0, 0] },
+        { "type": "sizeOverLife", "curve": [[0, 1.0], [1, 0.1]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [[0, "#ffffff", 1, 3.6], [0.35, "#2de2ff", 0.95, 2.5], [1, "#0033cc", 0, 0.5]]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 0.4,
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/sparkDiamond", "cameraOffset": 0.06 }
+      }
+    }
+  ]
+}

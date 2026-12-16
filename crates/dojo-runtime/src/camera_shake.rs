@@ -190,7 +190,12 @@ pub(crate) fn apply_pie_camera_shake(
     // Rebuild from orbit (not last frame's shaken transform) to prevent drift.
     // Orbit stays authoritative for movement, camera controls and gameplay aim.
     let base = orbit.compute_transform();
-    if let Some(next_pose) = pie.camera_shake.sample_and_step(base, time.delta_secs(), pie.paused) {
+    let (step_dt, paused) = if let Some(sdt) = pie.active_step_dt {
+        (sdt, false)
+    } else {
+        (time.delta_secs() * pie.time_scale, pie.paused)
+    };
+    if let Some(next_pose) = pie.camera_shake.sample_and_step(base, step_dt, paused) {
         pose.set_if_neq(next_pose);
     }
 }

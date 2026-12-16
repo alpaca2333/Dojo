@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_Molotov_Trail",
+  "description": "Spinning incendiary Molotov canister in flight: glowing molten core, distance-spaced flame tail, and dark-orange smoke trail.",
+  "duration": 1.2,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#ff5a14", "label": "Fire Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 4.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.2, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "molotov_core",
+      "name": "Molotov Core Glow",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 1.2 },
+      "mesh": "builtin://mesh/icosphere",
+      "transform": { "position": [0, 0, 0], "scale": 0.22 },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "mainTex": "builtin://mask/radialSoft",
+        "colorRamp": { "outer": "#c41200", "mid": "$param.accentColor", "core": "#fff4ad", "hdrBoost": 3.0 },
+        "opacity": 0.92
+      }
+    },
+    {
+      "id": "flame_wake",
+      "name": "Flame Wake",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 96,
+      "space": "world",
+      "timing": { "delay": 0.0, "duration": 1.2 },
+      "spawn": { "rate": 36, "spacing": 0.09 },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.08 },
+        { "type": "velocityDirectional", "direction": [0, 1, 0], "speed": { "range": [0.6, 1.8] }, "spreadDeg": 35 },
+        { "type": "lifetime", "value": { "range": [0.18, 0.34] } },
+        { "type": "size", "value": { "range": [0.22, 0.42] } },
+        { "type": "rotation", "angleDeg": { "range": [0, 360] }, "angularVelDeg": { "range": [-90, 90] } },
+        { "type": "uvFlip", "randomU": true, "randomV": true }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 3.5 },
+        { "type": "gravity", "value": [0, 3.2, 0] },
+        { "type": "sizeOverLife", "curve": [[0, 0.65], [0.3, 1.05], [1, 0.2]] },
+        { "type": "customDataOverLife", "slot": "custom1.x", "curve": [[0, 0.1], [0.5, 0.4], [1, 1.7]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [[0, "#fff29c", 0.95, 2.8], [0.35, "#ff7714", 0.95, 2.2], [0.8, "#d41400", 0.6, 1.2], [1, "#400500", 0, 0.3]]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "mainTex": "builtin://mask/fireBlob",
+          "subtractMask": { "gain": 2.0, "useCustomData1X": true },
+          "stylizedOpacity": { "steps": 5, "contrast": 1.8, "softness": 0.05 }
+        }
+      }
+    }
+  ]
+}

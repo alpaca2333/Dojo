@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_FirePool",
+  "description": "Sustained stylized incendiary fire pool: glowing molten ground core, crisp perimeter ring, multi-layered rising anime flames, ascending embers, and dark combustion smoke.",
+  "duration": 2.0,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#ff5500", "label": "Fire Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 6.0, "step": 0.05, "label": "Radius Scale" },
+    "intensity": { "type": "number", "default": 1.1, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "molten_puddle",
+      "name": "Molten Ground Glow",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 2.0 },
+      "mesh": "builtin://mesh/ringFlat",
+      "transform": {
+        "position": [0, 0.035, 0],
+        "rotationDeg": { "curve": [[0, [0, 0, 0]], [1, [0, 60, 0]]] },
+        "scale": 1.0
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "depthWrite": false,
+        "mainTex": "builtin://mask/radialSoft",
+        "distortionTex": "builtin://noise/perlin",
+        "distortionScroll": [0.25, -0.35],
+        "distortionStrength": 0.05,
+        "colorRamp": { "outer": "#5a0600", "mid": "$param.accentColor", "core": "#ffca5c", "hdrBoost": 1.85 },
+        "opacity": { "curve": [[0, 0.65], [0.5, 0.85], [1, 0.65]] }
+      }
+    },
+    {
+      "id": "pool_flames",
+      "name": "Rising Stylized Flames",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 48,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 2.0 },
+      "spawn": { "rate": 32 },
+      "init": [
+        { "type": "shapeRing", "radius": 0.95, "thickness": 0.95, "offset": [0, 0.12, 0] },
+        { "type": "velocityDirectional", "direction": [0, 1, 0], "speed": { "range": [1.4, 3.0] }, "spreadDeg": 16 },
+        { "type": "lifetime", "value": { "range": [0.42, 0.72] } },
+        { "type": "size", "value": { "range": [0.65, 1.25] } },
+        { "type": "rotation", "angleDeg": { "range": [-18, 18] }, "angularVelDeg": { "range": [-25, 25] } },
+        { "type": "uvFlip", "randomU": true, "randomV": false }
+      ],
+      "update": [
+        { "type": "curlNoise", "strength": 2.2, "frequency": 1.8, "scrollSpeed": 1.8 },
+        { "type": "sizeOverLife", "curve": [[0, 0.35], [0.25, 1.05], [1, 0.55]] },
+        { "type": "customDataOverLife", "slot": "custom1.x", "curve": [[0, 0.35], [0.22, 0.1], [0.68, 0.65], [1, 1.9]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [[0, "#fff4a3", 0.85, 2.5], [0.25, "#ff9114", 0.96, 2.1], [0.65, "#f02200", 0.8, 1.4], [1, "#6b0014", 0, 0.4]]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "doubleSided": true,
+          "depthWrite": false,
+          "mainTex": "builtin://mask/fireBlob",
+          "subtractMask": { "gain": 2.0, "useCustomData1X": true },
+          "stylizedOpacity": { "steps": 6, "contrast": 1.9, "softness": 0.05 },
+          "distortionTex": "builtin://noise/perlin",
+          "distortionScroll": [0.1, -1.2],
+          "distortionStrength": 0.05
+        }
+      }
+    },
+    {
+      "id": "rising_embers",
+      "name": "Ascending Embers",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 32,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 2.0 },
+      "spawn": { "rate": 22 },
+      "init": [
+        { "type": "shapeRing", "radius": 1.15, "thickness": 1.1, "offset": [0, 0.1, 0] },
+        { "type": "velocityDirectional", "direction": [0, 1, 0], "speed": { "range": [1.8, 3.8] }, "spreadDeg": 24 },
+        { "type": "lifetime", "value": { "range": [0.5, 1.0] } },
+        { "type": "size", "value": { "range": [0.04, 0.09] } }
+      ],
+      "update": [
+        { "type": "curlNoise", "strength": 3.4, "frequency": 2.4, "scrollSpeed": 1.6 },
+        { "type": "sizeOverLife", "curve": [[0, 0.4], [0.25, 1], [1, 0]] },
+        { "type": "colorOverLife", "gradient": [[0, "#fff5ad", 1, 3.0], [0.5, "#ff6a00", 0.9, 2.2], [1, "#aa0000", 0, 0.3]] }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/sparkDiamond" }
+      }
+    }
+  ]
+}

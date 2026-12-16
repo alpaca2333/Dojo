@@ -30,9 +30,9 @@ mod web_app {
     use dojo_runtime::{
         hit_test_gizmo, unpack_damage_staging_record, AssetPreviewWorld, DojoRuntimeConfig,
         DojoRuntimePlugin, GizmoHitSnapshot, MotionAssetBank, PendingDamageNumberSpawns,
-        PieWorldSlot, PrefabDocCache, QueuedDamageNumberSpawn, RuntimeCommandQueue,
-        RuntimeEventQueue, RuntimeGizmoState, RuntimeModelAssetCache, TelemetryBuffer,
-        VfxRenderSystemState, WebInputState,
+        PieBonePoseCache, PieWorldSlot, PrefabDocCache, QueuedDamageNumberSpawn,
+        RuntimeCommandQueue, RuntimeEventQueue, RuntimeGizmoState, RuntimeModelAssetCache,
+        TelemetryBuffer, VfxRenderSystemState, WebInputState,
     };
     use dojo_schema::{
         PhysicsQueryRequest, PhysicsQueryResponse, RuntimeCommand, RuntimeEvent, SceneDocument,
@@ -68,6 +68,7 @@ mod web_app {
         shared_telemetry: [f32; TELEMETRY_SLOT_COUNT],
         shared_gizmo_snapshot: GizmoHitSnapshot,
         pie_physics: Option<Weak<RwLock<PhysicsWorld>>>,
+        pie_bone_poses: Option<Weak<RwLock<PieBonePoseCache>>>,
         pending_resize: Option<(f32, f32)>,
         viewport_css_size: Option<(f32, f32)>,
     }
@@ -87,6 +88,7 @@ mod web_app {
                 shared_telemetry: [0.0; TELEMETRY_SLOT_COUNT],
                 shared_gizmo_snapshot: GizmoHitSnapshot::default(),
                 pie_physics: None,
+                pie_bone_poses: None,
                 pending_resize: None,
                 viewport_css_size: None,
             }
@@ -126,6 +128,28 @@ mod web_app {
             Err(_) => PhysicsQueryResponse::default(),
         };
         serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"hits":[]}"#.to_string())
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_query_bone_pose(
+        entity_id: &str,
+        bone_name: &str,
+        ox: f32,
+        oy: f32,
+        oz: f32,
+    ) -> String {
+        let weak = BRIDGE.with(|cell| cell.borrow().pie_bone_poses.clone());
+        let Some(cache_arc) = weak.and_then(|w| w.upgrade()) else {
+            return "null".to_string();
+        };
+        let pos_opt = match cache_arc.try_read() {
+            Ok(cache) => cache.query_bone_world_pos(entity_id, bone_name, [ox, oy, oz]),
+            Err(_) => None,
+        };
+        match pos_opt {
+            Some(p) => serde_json::to_string(&p).unwrap_or_else(|_| "null".to_string()),
+            None => "null".to_string(),
+        }
     }
 
     fn normalize_preloaded_key(raw: &str) -> String {
@@ -657,6 +681,10 @@ mod web_app {
                 .active
                 .as_ref()
                 .map(|pie| Arc::downgrade(&pie.physics));
+            state.pie_bone_poses = pie_slot
+                .active
+                .as_ref()
+                .map(|pie| Arc::downgrade(&pie.bone_poses));
         });
     }
 }

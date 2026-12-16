@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "name": "SK_RobotEnforcer",
+  "rootBone": "root",
+  "pelvisBone": "pelvis",
+  "sockets": [
+    {
+      "id": "sock_weapon_r",
+      "name": "weapon_r",
+      "boneName": "weapon_r",
+      "position": [0, 0, 0],
+      "rotationEulerDeg": [0, 0, 0],
+      "scale": [1, 1, 1]
+    },
+    {
+      "id": "sock_weapon_l",
+      "name": "weapon_l",
+      "boneName": "weapon_l",
+      "position": [0, 0, 0],
+      "rotationEulerDeg": [0, 0, 0],
+      "scale": [1, 1, 1]
+    },
+    {
+      "id": "sock_back_mount",
+      "name": "back_mount",
+      "boneName": "back_mount",
+      "position": [0, 0, 0],
+      "rotationEulerDeg": [0, 0, 0],
+      "scale": [1, 1, 1]
+    },
+    {
+      "id": "sock_head_accent",
+      "name": "head_accent",
+      "boneName": "head_accent",
+      "position": [0, 0, 0],
+      "rotationEulerDeg": [0, 0, 0],
+      "scale": [1, 1, 1]
+    }
+  ],
+  "materialSlots": {
+    "M_Robot_Armor": "models/RobotEnforcer/materials/M_Robot_Armor.dmat.json",
+    "M_Robot_ArmorSecondary": "models/RobotEnforcer/materials/M_Robot_ArmorSecondary.dmat.json",
+    "M_Robot_Frame": "models/RobotEnforcer/materials/M_Robot_Frame.dmat.json",
+    "M_Robot_Emissive": "models/RobotEnforcer/materials/M_Robot_Emissive.dmat.json"
+  }
+}

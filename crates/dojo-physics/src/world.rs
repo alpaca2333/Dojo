@@ -1,6 +1,7 @@
 use dojo_schema::{
-    resolve_entity_mobilities, ComponentDoc, EntityMobility, PhysicsQueryFilter, PhysicsQueryHit,
-    PhysicsQueryRequest, PhysicsQueryResponse, PhysicsQueryShape, ResolvedEntityDoc, ScriptVec3Doc,
+    resolve_collision_profile, resolve_entity_mobilities, CollisionChannel, CollisionPreset,
+    ComponentDoc, EntityMobility, PhysicsQueryFilter, PhysicsQueryHit, PhysicsQueryRequest,
+    PhysicsQueryResponse, PhysicsQueryShape, ResolvedEntityDoc, ScriptVec3Doc,
 };
 use glam::{Quat, Vec3};
 use rapier3d::{
@@ -46,7 +47,9 @@ pub struct EntityPhysicsParams {
     pub gravity_scale: Option<f32>,
     pub lock_rotations: bool,
     pub is_trigger: bool,
-    pub world_only_collision: bool,
+    pub collision_preset: CollisionPreset,
+    pub collision_channel: Option<CollisionChannel>,
+    pub collision_mask: Option<Vec<CollisionChannel>>,
 }
 
 impl Default for EntityPhysicsParams {
@@ -71,7 +74,9 @@ impl Default for EntityPhysicsParams {
             gravity_scale: None,
             lock_rotations: false,
             is_trigger: false,
-            world_only_collision: false,
+            collision_preset: CollisionPreset::Auto,
+            collision_channel: None,
+            collision_mask: None,
         }
     }
 }
@@ -279,13 +284,18 @@ impl PhysicsWorld {
                         | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
                 );
         }
-        let groups = if params.world_only_collision {
-            InteractionGroups::new(Group::GROUP_3, Group::GROUP_1)
-        } else if params.body_type == BodyKind::Fixed {
-            InteractionGroups::new(Group::GROUP_1, Group::GROUP_2 | Group::GROUP_3)
-        } else {
-            InteractionGroups::new(Group::GROUP_2, Group::ALL)
-        };
+        let profile = resolve_collision_profile(
+            params.collision_preset,
+            effective_mobility,
+            params.body_type == BodyKind::Dynamic,
+            params.is_trigger,
+            params.collision_channel,
+            params.collision_mask.as_deref(),
+        );
+        let groups = InteractionGroups::new(
+            Group::from_bits_truncate(profile.memberships),
+            Group::from_bits_truncate(profile.filter),
+        );
         col_builder = col_builder.collision_groups(groups);
 
         let (body_handle, collider_handle) = if params.body_type == BodyKind::Fixed {
@@ -700,6 +710,13 @@ impl PhysicsWorld {
         let mut filter = QueryFilter::default().exclude_sensors();
         if let Some(ex) = exclude {
             filter = filter.exclude_collider(ex);
+            if let Some(ex_col) = self.collider_set.get(ex) {
+                filter = filter.groups(ex_col.collision_groups());
+            } else {
+                filter = filter.groups(InteractionGroups::all());
+            }
+        } else {
+            filter = filter.groups(InteractionGroups::all());
         }
         let (handle, inter) = self.query_pipeline.cast_ray_and_get_normal(
             &self.rigid_body_set,
@@ -736,6 +753,13 @@ impl PhysicsWorld {
         let mut filter = QueryFilter::default().exclude_sensors();
         if let Some(ex) = exclude {
             filter = filter.exclude_collider(ex);
+            if let Some(ex_col) = self.collider_set.get(ex) {
+                filter = filter.groups(ex_col.collision_groups());
+            } else {
+                filter = filter.groups(InteractionGroups::all());
+            }
+        } else {
+            filter = filter.groups(InteractionGroups::all());
         }
         let options = ShapeCastOptions {
             max_time_of_impact: max_toi,
@@ -771,6 +795,7 @@ impl PhysicsWorld {
             return Vec3::ZERO;
         };
         let filter = QueryFilter::default()
+            .groups(collider.collision_groups())
             .exclude_sensors()
             .exclude_collider(collider_handle);
         let eff = kcc.move_shape(
@@ -925,12 +950,36 @@ impl PhysicsWorld {
                     .map(|c| c.prop_bool("lockRotations", false))
                     .unwrap_or(false),
                 is_trigger: col_comp.prop_bool("isTrigger", false),
-                world_only_collision: false,
+                collision_preset: col_comp
+                    .prop_str("collisionPreset")
+                    .and_then(CollisionPreset::from_str_name)
+                    .unwrap_or(CollisionPreset::Auto),
+                collision_channel: col_comp
+                    .prop_str("collisionChannel")
+                    .and_then(CollisionChannel::from_str_name),
+                collision_mask: col_comp
+                    .props
+                    .get("collisionMask")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().and_then(CollisionChannel::from_str_name))
+                            .collect()
+                    }),
             };
             self.create_entity_physics(params);
         }
 
         self.flush_query_pipeline();
+    }
+
+    fn build_query_filter_groups(filter: &PhysicsQueryFilter) -> InteractionGroups {
+        if filter.channels.is_empty() {
+            InteractionGroups::all()
+        } else {
+            let mask = CollisionChannel::mask_from_slice(&filter.channels);
+            InteractionGroups::new(Group::ALL, Group::from_bits_truncate(mask))
+        }
     }
 
     fn build_query_filter_flags(filter: &PhysicsQueryFilter) -> QueryFilterFlags {
@@ -1115,8 +1164,9 @@ impl PhysicsWorld {
             vector![dir_unit.x, dir_unit.y, dir_unit.z],
         );
         let flags = Self::build_query_filter_flags(filter);
+        let groups = Self::build_query_filter_groups(filter);
         let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
-        let qfilter = QueryFilter::from(flags).predicate(&pred);
+        let qfilter = QueryFilter::from(flags).groups(groups).predicate(&pred);
         let (handle, inter) = self.query_pipeline.cast_ray_and_get_normal(
             &self.rigid_body_set,
             &self.collider_set,
@@ -1168,8 +1218,9 @@ impl PhysicsWorld {
             vector![dir_unit.x, dir_unit.y, dir_unit.z],
         );
         let flags = Self::build_query_filter_flags(filter);
+        let groups = Self::build_query_filter_groups(filter);
         let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
-        let qfilter = QueryFilter::from(flags).predicate(&pred);
+        let qfilter = QueryFilter::from(flags).groups(groups).predicate(&pred);
         let mut hits = Vec::new();
         self.query_pipeline.intersections_with_ray(
             &self.rigid_body_set,
@@ -1276,8 +1327,9 @@ impl PhysicsWorld {
             compute_impact_geometry_on_penetration: true,
         };
         let flags = Self::build_query_filter_flags(filter);
+        let groups = Self::build_query_filter_groups(filter);
         let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
-        let qfilter = QueryFilter::from(flags).predicate(&pred);
+        let qfilter = QueryFilter::from(flags).groups(groups).predicate(&pred);
         let (handle, hit) = self.query_pipeline.cast_shape(
             &self.rigid_body_set,
             &self.collider_set,
@@ -1323,6 +1375,7 @@ impl PhysicsWorld {
         };
         let limit = filter.max_hits.clamp(1, 256);
         let flags = Self::build_query_filter_flags(filter);
+        let groups = Self::build_query_filter_groups(filter);
         let mut excluded = HashSet::new();
         let mut hits = Vec::new();
 
@@ -1330,7 +1383,7 @@ impl PhysicsWorld {
             let pred = |h: ColliderHandle, col: &Collider| {
                 self.matches_query_filter(h, col, filter, Some(&excluded))
             };
-            let qfilter = QueryFilter::from(flags).predicate(&pred);
+            let qfilter = QueryFilter::from(flags).groups(groups).predicate(&pred);
             let Some((handle, hit)) = self.query_pipeline.cast_shape(
                 &self.rigid_body_set,
                 &self.collider_set,
@@ -1369,8 +1422,9 @@ impl PhysicsWorld {
         };
         let iso = Self::make_isometry(pos, rot);
         let flags = Self::build_query_filter_flags(filter);
+        let groups = Self::build_query_filter_groups(filter);
         let pred = |h: ColliderHandle, col: &Collider| self.matches_query_filter(h, col, filter, None);
-        let qfilter = QueryFilter::from(flags).predicate(&pred);
+        let qfilter = QueryFilter::from(flags).groups(groups).predicate(&pred);
         let center_pt = point![pos.x, pos.y, pos.z];
         let limit = filter.max_hits.clamp(1, 256);
         let mut hits = Vec::new();

@@ -18,11 +18,19 @@ import {
   type DefineDataSchemaOptions,
   type InferDataSchema,
 } from '../data/DataSchema';
-import type { ComponentDoc, EntityMobility, EntityTransformDoc } from '../scene/SceneTypes';
+import type {
+  CollisionChannel,
+  CollisionPreset,
+  ComponentDoc,
+  EntityMobility,
+  EntityTransformDoc,
+} from '../scene/SceneTypes';
 import type { SignalListener } from './SignalBus';
 
 export { prop, defineDataSchema, isDataSchemaDefinition };
 export type {
+  CollisionChannel,
+  CollisionPreset,
   EntityMobility,
   PropDef,
   PropSchemaMap,
@@ -248,8 +256,29 @@ export interface VfxHandle {
   setIntensity(intensity: number): void;
   setScale(scale: number): void;
   setPosition(x: number, y: number, z: number): void;
+  setRotationDeg(x: number, y: number, z: number): void;
   stop(options?: { graceful?: boolean }): void;
   dispose(): void;
+}
+
+export interface ScriptEntityAnimPlayOptions {
+  clipPath: string;
+  loop?: boolean;
+  playRate?: number;
+  blendIn?: number;
+  startTime?: number;
+  holdEnd?: boolean;
+}
+
+export interface ScriptEntityAnimApi {
+  play(entityId: string, options: ScriptEntityAnimPlayOptions): number;
+  stop(entityId: string, blendOut?: number): void;
+  setPlayRate(entityId: string, playRate: number): void;
+  getBoneWorldPosition(
+    entityId: string,
+    boneName: string,
+    offset?: ScriptVec3 | readonly [number, number, number],
+  ): ScriptVec3 | null;
 }
 
 export interface ScriptVfxApi {
@@ -268,6 +297,8 @@ export interface ScriptPhysicsQueryFilter {
   readonly anyTags?: readonly string[];
   /** Entity must possess none of these tags to match. */
   readonly excludeTags?: readonly string[];
+  /** Optional collision channel allowlist (BVH-pruned). Empty means all channels (excluding `noCollision`). */
+  readonly channels?: readonly CollisionChannel[];
   /** Include sensor/trigger colliders (`isTrigger: true`). Default: false. */
   readonly includeTriggers?: boolean;
   /** Include solid non-trigger colliders. Default: true. */
@@ -395,6 +426,7 @@ export interface ScriptWorldApi {
   readonly physics: ScriptPhysicsApi | null;
   readonly data: ScriptDataApi;
   readonly actions: ScriptPlayerActionApi;
+  readonly anim: ScriptEntityAnimApi;
   /** Set, suppress, or restore the model's overlay on this entity for the current play session. */
   setMeshOverlay(entity: ScriptEntityApi, selection: import('../assets/MeshOverlay').MeshOverlayOverride): void;
   /** Play a preset from data/CameraShakes.dtable.json. Unknown row names are ignored. */

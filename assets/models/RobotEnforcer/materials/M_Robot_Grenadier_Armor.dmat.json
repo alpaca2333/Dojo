@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "name": "M_Robot_Grenadier_Armor",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [0.694, 0.165, 0.018, 1.0],
+      "metallicFactor": 0.28,
+      "roughnessFactor": 0.58
+    }
+  }
+}

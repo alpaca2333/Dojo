@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "shader": "materials/Energy.wesl",
+  "vertexShader": "materials/Energy.wesl",
+  "textures": [],
+  "parameters": { "intensity": 6.5, "rimPower": 1.2, "amplitude": 0.0, "frequency": 12, "speed": 4 },
+  "material": {
+    "alphaMode": "BLEND",
+    "pbrMetallicRoughness": { "baseColorFactor": [0.75, 0.94, 1.0, 0.95] }
+  }
+}

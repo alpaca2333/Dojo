@@ -1451,6 +1451,169 @@
           }
         }
       }
+    },
+    {
+      "id": "robot_melee_01",
+      "name": "ARC-01 Stun Enforcer",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          -8.5,
+          0,
+          -9.5
+        ],
+        "rotation": [
+          0,
+          28,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": "prefabs/Enemy_Robot_Melee.dprefab.json"
+    },
+    {
+      "id": "robot_bomber_01",
+      "name": "KMK-04 Volatile Bomber",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          -5.0,
+          0,
+          -11.5
+        ],
+        "rotation": [
+          0,
+          15,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": "prefabs/Enemy_Robot_Bomber.dprefab.json"
+    },
+    {
+      "id": "robot_ranged_01",
+      "name": "SNI-02 Pulse Marksman",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          -10.5,
+          0,
+          -13.5
+        ],
+        "rotation": [
+          0,
+          24,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": "prefabs/Enemy_Robot_Ranged.dprefab.json"
+    },
+    {
+      "id": "robot_grenadier_01",
+      "name": "PYR-03 Incendiary Grenadier",
+      "parentId": null,
+      "enabled": true,
+      "transform": {
+        "position": [
+          -6.5,
+          0,
+          -14.5
+        ],
+        "rotation": [
+          0,
+          10,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": "prefabs/Enemy_Robot_Grenadier.dprefab.json"
+    },
+    {
+      "id": "robot_cover_wall",
+      "name": "Tactical Barricade",
+      "parentId": null,
+      "enabled": true,
+      "mobility": "static",
+      "transform": {
+        "position": [
+          -12.2,
+          0.75,
+          -10.5
+        ],
+        "rotation": [
+          0,
+          18,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "primitiveMesh",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              1.5,
+              0.6
+            ],
+            "color": "#3a414d",
+            "roughness": 0.55,
+            "metalness": 0.35,
+            "castShadow": true,
+            "receiveShadow": true
+          }
+        },
+        {
+          "type": "rigidBody",
+          "enabled": true,
+          "props": {
+            "bodyType": "fixed"
+          }
+        },
+        {
+          "type": "collider",
+          "enabled": true,
+          "props": {
+            "shape": "box",
+            "size": [
+              2.8,
+              1.5,
+              0.6
+            ],
+            "friction": 0.8
+          }
+        }
+      ]
     }
   ],
   "worldSettings": {

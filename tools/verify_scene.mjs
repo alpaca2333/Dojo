@@ -100,10 +100,10 @@ async function verifyBrowserPieScripts(vite, entities) {
     for (const { entityId, transform } of batch) outputs.set(entityId, structuredClone(transform));
   });
   let elapsedTime = 0;
-  const step = (host, entered) => host.step({
+  const step = (host, entered, actorId = otherEntityId) => host.step({
     type: 'PieScriptStep', runId: 1, dt: 1 / 60, elapsedTime: elapsedTime += 1 / 60,
     moveAxisX: 0, moveAxisY: 0, keysDownMask: 0, keysPressedMask: 0, player: null,
-    triggers: entered === undefined ? [] : [{ entered, triggerEntityId, otherEntityId }],
+    triggers: entered === undefined ? [] : [{ entered, triggerEntityId, otherEntityId: actorId }],
   });
 
   const first = makeHost();
@@ -111,12 +111,27 @@ async function verifyBrowserPieScripts(vite, entities) {
   step(first);
   assert.ok(outputs.get('demo_beacon')?.rotation.some((v) => v !== 0), 'Rotator.ts must run even without a trigger');
   assert.ok(!outputs.has(doorId), 'A stationary door must not submit a transform');
-  step(first, true);
+  // Door panel overlapping its own trigger zone must not open itself
+  step(first, true, doorId);
+  for (let i = 0; i < 15; i++) step(first);
+  assert.ok(!outputs.has(doorId), 'SlidingDoor.ts must ignore onTriggerEnter from itself');
+  // Player enters -> door opens; door exiting its own trigger zone must not close or oscillate it
+  step(first, true, otherEntityId);
+  for (let i = 0; i < 30; i++) step(first);
+  step(first, false, doorId);
+  for (let i = 0; i < 60; i++) step(first);
+  assert.ok(outputs.get(doorId).position[1] > baseY + 2.5, 'SlidingDoor.ts must open fully and ignore self exit');
+  // Second occupant enters -> first exits -> door stays open until all occupants exit
+  step(first, true, 'npc_companion');
+  step(first, false, otherEntityId);
+  for (let i = 0; i < 30; i++) step(first);
+  assert.ok(outputs.get(doorId).position[1] > baseY + 2.5, 'SlidingDoor.ts must stay open while another occupant remains');
+  step(first, false, 'npc_companion');
+  // Door re-entering its own trigger zone while closing must not reopen it
+  for (let i = 0; i < 20; i++) step(first);
+  step(first, true, doorId);
   for (let i = 0; i < 90; i++) step(first);
-  assert.ok(outputs.get(doorId).position[1] > baseY + 2.5, 'SlidingDoor.ts must open on enter');
-  step(first, false);
-  for (let i = 0; i < 90; i++) step(first);
-  assert.ok(Math.abs(outputs.get(doorId).position[1] - baseY) < 0.05, 'SlidingDoor.ts must close on exit');
+  assert.ok(Math.abs(outputs.get(doorId).position[1] - baseY) < 0.05, 'SlidingDoor.ts must close cleanly on exit');
   assert.equal(door.transform.position[1], baseY, 'PIE must not mutate the edit document');
   first.dispose();
 
@@ -309,7 +324,7 @@ async function verifyPieMotionSourceAfterPrefabReload(vite, sceneDoc, prefabLook
 
 async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   const { BrowserPieScripts } = await vite.ssrLoadModule('/src/engine/runtime/BrowserPieScripts.ts');
-  const { queryHealth, applyDamage } = await vite.ssrLoadModule('/assets/scripts/Health.ts');
+  const { queryHealth, applyDamage, reviveEntity } = await vite.ssrLoadModule('/assets/scripts/Health.ts');
   const { decodeDanim } = await vite.ssrLoadModule('/src/engine/anim/DanimFormat.ts');
   const readDanim = (rel) => decodeDanim(new Uint8Array(fs.readFileSync(path.join(ASSETS_DIR, rel))));
   const abilitiesTable = JSON.parse(
@@ -320,11 +335,16 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   const sentCommands = [];
   const shakeCommands = () => sentCommands.filter(c => c.type === 'PlayPieCameraShake');
   const impactQueries = [];
+  const aoeSphereQueries = [];
   const sweepQueries = [];
+  const stagedDamageNumbers = [];
   const makeHost = (commandSink = sentCommands) => {
     const host = new BrowserPieScripts(schoolGirlEntities, () => {}, {
       runId: 99,
       sendCommand: (cmd) => commandSink.push(cmd),
+      stageDamageNumber: (runId, value, x, y, z, colorRgba, outlineRgba, scale, flags, durationSec) => {
+        stagedDamageNumbers.push({ runId, value, x, y, z, colorRgba, outlineRgba, scale, flags, durationSec });
+      },
       queryPhysics: (req) => {
         if (req.op === 'overlap' || req.op === 'shapeCastAll') {
           const dummy = host.byId.get('schoolgirl_npc_a');
@@ -335,6 +355,8 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
             !(req.shape.kind === 'sphere' && req.shape.radius > 1)
           ) {
             impactQueries.push(req); // Skip the larger QiBurst splash, not part of the melee profiles.
+          } else if (req.shape.kind === 'sphere' && req.shape.radius > 1) {
+            aoeSphereQueries.push(req);
           }
           const exclude = new Set(req.filter?.excludeEntityIds ?? []);
           if (dummy && dummy.enabled && !exclude.has(dummy.id)) {
@@ -796,6 +818,111 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     sentCommands.some((c) => c.type === 'DestroyPieDynamicEntity'),
     'BlackHole must destroy its dynamic sphere after detonation',
   );
+
+  // KeyF -> JumpSlam (4.5m ballistic CustomMove + hand_r TrailVFX + world-space Qi ground slam + AoE + radial knockback + JumpSlamImpact shake)
+  const jumpSlamDanim = readDanim('animations/SchoolGirl/SchoolGirl_Skill_JumpSlam.danim');
+  assert.ok(
+    jumpSlamDanim.doc.notifyStates.some(
+      (ns) =>
+        ns.type === 'TrailVFX' &&
+        ns.payload?.vfx === 'vfx/VFX_Qi_JumpSlam_Trail.dvfx.json' &&
+        ns.payload?.bone === 'hand_r',
+    ) &&
+      jumpSlamDanim.doc.notifyStates.some((ns) => ns.type === 'ForbidInterrupt') &&
+      jumpSlamDanim.doc.notifyStates.some((ns) => ns.type === 'DisableInputs') &&
+      jumpSlamDanim.doc.notifyStates.some((ns) => ns.type === 'AllowMoveCancel'),
+    'SchoolGirl_Skill_JumpSlam.danim must carry hand_r TrailVFX (VFX_Qi_JumpSlam_Trail) and combat action windows',
+  );
+  reviveEntity(dummyApi, 120);
+  const cmdsBeforeSlam = sentCommands.length;
+  const shakesBeforeSlam = shakeCommands().length;
+  const aoeBeforeSlam = aoeSphereQueries.length;
+  const dmgNumsBeforeSlam = stagedDamageNumbers.length;
+  const hpBeforeSlam = queryHealth(dummyApi).current;
+  host.setKey('KeyF', true);
+  tick(1 / 60);
+  host.setKey('KeyF', false);
+  trackLatestAction(1.836);
+  assert.equal(activated[activated.length - 1], 'EmptyHand_JumpSlam', 'KeyF must activate EmptyHand_JumpSlam');
+  const slamPlay = sentCommands.slice(cmdsBeforeSlam).find((c) => c.type === 'PlayPiePlayerAction');
+  assert.ok(
+    slamPlay &&
+      slamPlay.clipPath === 'animations/SchoolGirl/SchoolGirl_Skill_JumpSlam.danim' &&
+      slamPlay.useRootMotion === false &&
+      Math.abs((slamPlay.playRate ?? 1) - 1.2) < 1e-5 &&
+      Array.isArray(slamPlay.segments) &&
+      slamPlay.segments.length === 5,
+    'JumpSlam must play SchoolGirl_Skill_JumpSlam.danim at 1.2x speedScale with useRootMotion=false and 5 retiming segments',
+  );
+  // Advance past F25 takeoff (0.278s montage) -> ballistic CustomMove scaled by 1.2x
+  for (let i = 0; i < 18; i++) tick(1 / 60);
+  const slamMove = sentCommands
+    .slice(cmdsBeforeSlam)
+    .find((c) => c.type === 'StartPiePlayerCustomMove');
+  assert.ok(
+    slamMove &&
+      Math.abs(slamMove.distance - 4.5) < 1e-5 &&
+      Math.abs(slamMove.duration - 0.503 / 1.2) < 1e-5 &&
+      slamMove.useEaseOutCurve === false,
+    'JumpSlam must trigger 4.5m / (0.503 / 1.2)s linear CustomMove at F25 takeoff',
+  );
+  assert.notEqual(
+    activeAction.windows.allowMoveCancel,
+    true,
+    'JumpSlam midair phase must not allow movement cancel',
+  );
+  // Advance past F68 fist slam impact (0.791s montage)
+  for (let i = 0; i < 34; i++) tick(1 / 60);
+  const slamCmds = sentCommands.slice(cmdsBeforeSlam);
+  const slamVfx = slamCmds.find(
+    (c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_Qi_JumpSlam_Impact.dvfx.json',
+  );
+  assert.ok(
+    slamVfx && !slamVfx.parentEntityId && Math.abs((slamVfx.position?.[1] ?? -1) - 0) < 1e-5,
+    'JumpSlam impact must spawn world-space VFX_Qi_JumpSlam_Impact at ground height',
+  );
+  assert.ok(
+    aoeSphereQueries.slice(aoeBeforeSlam).some((q) => Math.abs(q.shape.radius - 3.5) < 1e-5),
+    'JumpSlam impact must query a 3.5m overlap sphere',
+  );
+  assert.equal(
+    hpBeforeSlam - queryHealth(dummyApi).current,
+    30,
+    'JumpSlam must deal 30 AoE damage to enemies in radius',
+  );
+  assert.ok(
+    stagedDamageNumbers
+      .slice(dmgNumsBeforeSlam)
+      .some((n) => n.value === 30 && n.colorRgba === 0x4de1ffff),
+    'JumpSlam damage must stage a vivid electric-cyan floating damage number',
+  );
+  const slamImpulse = slamCmds.find(
+    (c) => c.type === 'ApplyPieEntityImpulse' && c.entityId === dummyRec.id,
+  );
+  assert.ok(
+    slamImpulse &&
+      Math.abs(slamImpulse.duration - 0.18) < 1e-5 &&
+      Math.hypot(slamImpulse.displacement[0], slamImpulse.displacement[2]) > 2.5,
+    'JumpSlam must apply outward radial physics knockback impulse to hit enemies',
+  );
+  assert.ok(
+    slamCmds.some((c) => c.type === 'SetPiePlayerActionRate' && Math.abs(c.playRate - 0.02) < 1e-5),
+    'JumpSlam hit must trigger hitstop',
+  );
+  assert.ok(
+    shakeCommands()
+      .slice(shakesBeforeSlam)
+      .some((c) => JSON.stringify(c.preset) === JSON.stringify(shakesTable.rows.JumpSlamImpact)),
+    'JumpSlam impact must play JumpSlamImpact camera shake',
+  );
+  // Advance past hitstop & into AllowMoveCancel recovery window (1.132s montage)
+  for (let i = 0; i < 30; i++) tick(1 / 60);
+  assert.equal(
+    activeAction.windows.allowMoveCancel,
+    true,
+    'JumpSlam recovery must open AllowMoveCancel window before clip end',
+  );
+  for (let i = 0; i < 60; i++) tick(1 / 60);
 
   // The move-cancel handoff expires with the original combo window, not the 2s stage timer.
   const pressAttack = () => {

@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_DangerZone",
+  "description": "High-contrast tactical ground hazard telegraph: crisp outer ring boundary and pulsing inner fill disc.",
+  "duration": 1.2,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#ff2e1a", "label": "Danger Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 8.0, "step": 0.05, "label": "Radius Scale" },
+    "intensity": { "type": "number", "default": 1.1, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "outer_ring",
+      "name": "Hazard Boundary Ring",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 1.2 },
+      "mesh": "builtin://mesh/ringFlat",
+      "transform": {
+        "position": [0, 0.04, 0],
+        "rotationDeg": { "curve": [[0, [0, 0, 0]], [1, [0, 90, 0]]] },
+        "scale": 1.0
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "depthWrite": false,
+        "mainTex": "builtin://mask/ring",
+        "colorRamp": { "outer": "#7a0000", "mid": "$param.accentColor", "core": "#ffaa66", "hdrBoost": 2.4 },
+        "opacity": { "curve": [[0, 0.72], [0.5, 1.0], [1, 0.72]] }
+      }
+    },
+    {
+      "id": "inner_pulse_disc",
+      "name": "Inner Warning Pulse",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 2,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 1.2 },
+      "spawn": { "rate": 2.2, "bursts": [{ "time": 0, "count": 1 }] },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0.03, 0] },
+        { "type": "lifetime", "value": 0.48 },
+        { "type": "size", "value": 2.05 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0, 0.15], [0.85, 0.96], [1, 1.0]] },
+        { "type": "colorOverLife", "gradient": [[0, "#ff9944", 0.25, 1.8], [0.55, "#ff2211", 0.45, 2.2], [1, "#ff0000", 0, 0.6]] }
+      ],
+      "render": {
+        "mode": "horizontalBillboard",
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/radialSoft" }
+      }
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_PlasmaBolt",
+  "description": "High-speed emerald plasma projectile with bright HDR core mesh and distance-spaced stretched wake.",
+  "duration": 1.0,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#4dff91", "label": "Plasma Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 4.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.3, "min": 0.0, "max": 4.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "bolt_mesh",
+      "name": "Plasma Bolt Core",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 1.0 },
+      "mesh": "builtin://mesh/projectileBullet",
+      "transform": { "position": [0, 0, 0], "rotationDeg": [0, -90, 0], "scale": [0.42, 0.28, 0.28] },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "doubleSided": true,
+        "depthWrite": false,
+        "mainTex": "builtin://mask/axialRamp",
+        "colorRamp": { "outer": "#009944", "mid": "$param.accentColor", "core": "#ffffff", "hdrBoost": 3.4 },
+        "opacity": 0.95
+      }
+    },
+    {
+      "id": "bolt_wake",
+      "name": "Plasma Wake",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 48,
+      "space": "world",
+      "timing": { "delay": 0.0, "duration": 1.0 },
+      "spawn": { "rate": 40, "spacing": 0.08 },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0, 0] },
+        { "type": "lifetime", "value": { "range": [0.08, 0.14] } },
+        { "type": "size", "value": { "range": [0.14, 0.24] } }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0, 1.0], [1, 0.0]] },
+        { "type": "colorOverLife", "gradient": [[0, "#ffffff", 0.95, 2.8], [0.4, "#4dff91", 0.75, 2.0], [1, "#005522", 0, 0.3]] }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": { "preset": "anime_uber", "blend": "additive", "mainTex": "builtin://mask/radialGlowStepped", "cameraOffset": 0.04 }
+      }
+    }
+  ]
+}

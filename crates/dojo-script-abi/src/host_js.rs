@@ -324,6 +324,7 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
       requiredTags: Array.isArray(f.requiredTags) ? f.requiredTags : [],
       anyTags: Array.isArray(f.anyTags) ? f.anyTags : [],
       excludeTags: Array.isArray(f.excludeTags) ? f.excludeTags : [],
+      channels: Array.isArray(f.channels) ? f.channels : [],
       includeTriggers: !!f.includeTriggers,
       includeSolid: f.includeSolid !== false,
       includeStatic: f.includeStatic !== false,
@@ -414,8 +415,14 @@ pub const DOJO_SCRIPT_HOST_JS: &str = r#"
       activeCount: 0,
       spawn(assetPath, options) {
         mutations.push({ op: 'SpawnVfx', asset_path: assetPath, options: options || {} });
-        return { id: 0, assetPath, isAlive: true, setParam(){}, setIntensity(){}, setScale(){}, setPosition(){}, stop(){}, dispose(){} };
+        return { id: 0, assetPath, isAlive: true, setParam(){}, setIntensity(){}, setScale(){}, setPosition(){}, setRotationDeg(){}, stop(){}, dispose(){} };
       }
+    },
+    anim: {
+      play() { return 0; },
+      stop() {},
+      setPlayRate() {},
+      getBoneWorldPosition() { return null; },
     },
     get physics() {
       if (typeof global.__dojoHasPhysics === 'function') {

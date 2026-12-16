@@ -1378,15 +1378,16 @@ export class DojoEngine {
     this.rebuildAndNotifySnapshot();
   }
 
-  public stepPlayFrame(sessionId?: string): void {
+  public stepPlayFrame(sessionId?: string, dt = 1 / 60): void {
     const id = sessionId ?? this.activeSceneSessionId;
     if (!id) return;
     const session = this.sceneSessions.get(id);
     if (!session || session.playState === 'edit') return;
+    const clampedDt = Number.isFinite(dt) && dt > 0 ? Math.min(Math.max(dt, 1 / 240), 1 / 15) : 1 / 60;
     session.playState = 'paused';
-    session.pieElapsedTime += 1 / 60;
+    session.pieElapsedTime += clampedDt;
     this.paused = true;
-    this.kernel.sendCommand({ type: 'SetPaused', paused: true });
+    this.kernel.sendCommand({ type: 'StepPieFrame', dt: clampedDt });
     this.rebuildAndNotifySnapshot();
   }
 

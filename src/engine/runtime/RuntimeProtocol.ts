@@ -3,7 +3,7 @@ import type { DebugFlags, PlayState } from '../DojoEngine';
 import type { MotionMatchingDebugSnapshot } from '../motionmatching/schema';
 import type { LFPStyleSettings } from '../render/LFPStyleSettings';
 import type { RenderFeatures } from '../render/RenderFeatures';
-import type { EntityDoc, EntityTransformDoc, SceneDocument, Vec3Tuple } from '../scene/SceneTypes';
+import type { CollisionChannel, EntityDoc, EntityTransformDoc, SceneDocument, Vec3Tuple } from '../scene/SceneTypes';
 import type { ScriptPlayerActionStatus } from '../scripting/sdk';
 import type { GizmoMode, GizmoSpace, TouchGizmoDrag } from '../world/ViewportToolTypes';
 
@@ -162,6 +162,7 @@ export interface PhysicsQueryFilterDoc {
   requiredTags?: readonly string[];
   anyTags?: readonly string[];
   excludeTags?: readonly string[];
+  channels?: readonly CollisionChannel[];
   includeTriggers?: boolean;
   includeSolid?: boolean;
   includeStatic?: boolean;
@@ -214,6 +215,16 @@ export interface PieActionSegmentDoc {
 
 export type PiePlayerActionStatus = ScriptPlayerActionStatus;
 
+export interface PieEntityAnimEvent {
+  entityId: string;
+  playId: number;
+  kind: 'finished' | 'notify';
+  notifyType?: string;
+  label?: string;
+  payload?: Record<string, unknown>;
+  time: number;
+}
+
 export interface PieScriptStep {
   type: 'PieScriptStep';
   runId: number;
@@ -229,6 +240,7 @@ export interface PieScriptStep {
   cameraYaw?: number;
   actionState?: PiePlayerActionStatus | null;
   dynamicEntities?: PieScriptTransform[];
+  entityAnimEvents?: PieEntityAnimEvent[];
 }
 
 export interface MotionMatchingProgressEvent {
@@ -335,6 +347,20 @@ export type RuntimeCommand =
   | { type: 'StopPiePlayerAction'; runId: number; actionId?: number | null; blendOut?: number }
   | { type: 'SetPiePlayerActionRate'; runId: number; actionId: number; playRate: number }
   | { type: 'SetPiePlayerActionRootMotion'; runId: number; actionId: number; useRootMotion: boolean }
+  | {
+      type: 'PlayPieEntityAnim';
+      runId: number;
+      entityId: string;
+      playId: number;
+      clipPath: string;
+      looping?: boolean;
+      playRate?: number;
+      blendIn?: number;
+      startTime?: number;
+      holdEnd?: boolean;
+    }
+  | { type: 'StopPieEntityAnim'; runId: number; entityId: string; blendOut?: number }
+  | { type: 'SetPieEntityAnimRate'; runId: number; entityId: string; playRate: number }
   | { type: 'SetPieHealthBar'; runId: number; entityId: string; fraction: number; height: number }
   | { type: 'SetPieSpaceJumpEnabled'; runId: number; enabled: boolean }
   | { type: 'ApplyPieEntityImpulse'; runId: number; entityId: string; displacement: Vec3Tuple; duration: number }
@@ -369,6 +395,7 @@ export type RuntimeCommand =
       runId: number;
       vfxId: number;
       position?: Vec3Tuple;
+      rotationDeg?: Vec3Tuple;
       scale?: number;
       intensity?: number;
       params?: Record<string, unknown>;
@@ -390,6 +417,7 @@ export type RuntimeCommand =
     }
   | { type: 'DestroyPieDynamicEntity'; runId: number; entityId: string }
   | { type: 'SetPaused'; paused: boolean }
+  | { type: 'StepPieFrame'; dt?: number }
   | { type: 'SetTimeScale'; scale: number }
   | { type: 'SelectEntity'; sessionId: string; entityId: string | null }
   | { type: 'ApplyEntityTransform'; sessionId: string; entityId: string; transform: EntityTransformDoc }
