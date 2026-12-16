@@ -253,6 +253,7 @@ pub(crate) fn dojo_bloom() -> Bloom {
         high_pass_frequency: 1.0,
         prefilter: BloomPrefilter { threshold: 2.35, threshold_softness: 0.35 },
         composite_mode: BloomCompositeMode::Additive,
+        max_mip_dimension: 256,
         ..default()
     }
 }

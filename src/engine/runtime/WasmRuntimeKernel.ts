@@ -48,6 +48,10 @@ interface DojoWasmExports {
   dojo_wasm_read_stat_unit?: (out: Float32Array) => void;
   dojo_wasm_read_render_performance?: (out: Float32Array) => void;
   dojo_wasm_reset_render_performance?: () => void;
+  dojo_wasm_perf_trace_supported?: () => boolean;
+  dojo_wasm_perf_trace_is_recording?: () => boolean;
+  dojo_wasm_perf_trace_start?: (maxEvents: number, minSpanUs: number) => boolean;
+  dojo_wasm_perf_trace_stop?: () => string;
   dojo_wasm_read_startup?: (out: Uint32Array) => void;
   dojo_wasm_startup_error?: () => string;
   dojo_wasm_set_pipeline_paused?: (paused: boolean) => void;
@@ -770,6 +774,26 @@ export class WasmRuntimeKernel {
 
   public resetRenderPerformance(): void {
     if (this.isStarted) this.wasm?.dojo_wasm_reset_render_performance?.();
+  }
+
+  public isPerfTraceSupported(): boolean {
+    if (!this.isStarted || !this.wasm?.dojo_wasm_perf_trace_supported) return false;
+    return this.wasm.dojo_wasm_perf_trace_supported();
+  }
+
+  public isPerfTraceRecording(): boolean {
+    if (!this.isStarted || !this.wasm?.dojo_wasm_perf_trace_is_recording) return false;
+    return this.wasm.dojo_wasm_perf_trace_is_recording();
+  }
+
+  public startPerfTrace(maxEvents = 200_000, minSpanUs = 5): boolean {
+    if (!this.isStarted || !this.wasm?.dojo_wasm_perf_trace_start) return false;
+    return this.wasm.dojo_wasm_perf_trace_start(maxEvents, minSpanUs);
+  }
+
+  public stopPerfTrace(): string | null {
+    if (!this.isStarted || !this.wasm?.dojo_wasm_perf_trace_stop) return null;
+    return this.wasm.dojo_wasm_perf_trace_stop();
   }
 
   public registerJsonAsset(kind: JsonAssetKind, relPath: string, json: string): boolean {

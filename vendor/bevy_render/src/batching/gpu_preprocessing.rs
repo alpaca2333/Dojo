@@ -104,6 +104,14 @@ impl Plugin for BatchingPlugin {
     }
 }
 
+/// Opt-in marker inserted into `RenderApp` to force CPU mesh preprocessing (`GpuPreprocessingMode::None`).
+///
+/// Useful on WebGPU/WASM hosts where Bevy 0.20's per-phase GPU preprocessing bind-group churn
+/// (dozens of `createBindGroup` calls + compute passes per frame) outweighs GPU culling savings
+/// for small-to-medium scene draw counts.
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub struct DisableGpuPreprocessing;
+
 /// Records whether GPU preprocessing and/or GPU culling are supported on the
 /// device.
 ///
@@ -1544,6 +1552,16 @@ where
 
 impl FromWorld for GpuPreprocessingSupport {
     fn from_world(world: &mut World) -> Self {
+        if world.contains_resource::<DisableGpuPreprocessing>() {
+            info_once!(
+                "GPU preprocessing disabled by host configuration (DisableGpuPreprocessing). \
+                Falling back to CPU preprocessing.",
+            );
+            return GpuPreprocessingSupport {
+                max_supported_mode: GpuPreprocessingMode::None,
+            };
+        }
+
         let adapter = world.resource::<RenderAdapter>();
         let device = world.resource::<RenderDevice>();
 

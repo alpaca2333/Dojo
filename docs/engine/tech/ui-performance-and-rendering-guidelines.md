@@ -146,6 +146,30 @@
 - **GPU 口径**：仅在既有 WebGPU 设备启用 `timestamp-query` 时，于渲染图的命令前后插入标准 pass 时间戳，默认每 8 帧至多测一次、异步读取且最多一笔在途。只测该图的 GPU 时间区间，不含浏览器合成或屏幕呈现；无特性显示 `N/A`，不拿提交等待时间或 FPS 冒充 GPU 耗时。CPU、GPU 和帧间隔不能相加。浏览器探测不更改设备能力请求或画质。
 - **验收**：同机、同场景和视口对比冷机与热机的帧间隔尾部和各阶段计时；实机需单独确认 GPU 时间戳支持状况。当前实现只接入浏览器 WASM 宿主。
 
+### 2.18 Bevy 0.20 WebGPU 浏览器 CPU 治理（关闭 GPU Clustering / GPU Mesh Preprocessing + VfxUberMaterial 原地更新 + Bloom Mip + WASM SIMD128）
+
+- **背景/定位**：Windows Edge 真机（`2661×1285`, 160 Hz, PIE）通过 `build:wasm:trace` + `npm run perf:capture` 抓取 Bevy 内部火焰图与 WebGPU 账单，发现 `GPU Graph` 仅 `0.56 ms`，但 `Bevy CPU (engine)` 达 `6.98 ms`（p99 `8.90 ms`），刚好越过 160 Hz 的 `6.25 ms` VSync 红线，导致帧间隔掉到 `mean 8.44 ms / p99 12.70 ms`。拆解定位出 5 项叠加开销：
+  1. Bevy 0.20 默认开启 GPU Clustering（`bevy_pbr::cluster::gpu::prepare_clusters_for_gpu_clustering`），每帧新建 5 个 Storage/Metadata Buffer、4 个 BindGroup、3 个 ComputePass、2 个 RenderPass 与额外提交（max 尖刺 2.2 ms）。
+  2. Bevy 0.20 GPU Mesh Preprocessing 每帧对 7 个 phase 无条件 `groups.reset()`，产生 21 个 `*_mesh_bind_group` + 8 个 `preprocess_direct_bind_group` + 2 个 ComputePass（占全部 `createBindGroup` 的 57%）。
+  3. `VFX_Qi_Explosion` 含 6 个带曲线动画的 `LayerVisualKind::Mesh` 层，每帧触发 `vfx_mats.get_mut()`，导致 `VfxUberMaterial` 的 `createBuffer` / `createBindGroup` 回归至 `5.59 次/帧`。
+  4. `BillboardBatch` / `MeshBatch` 每帧无条件覆盖 `Aabb` 且对相机后方已被视锥裁剪的粒子仍重写顶点；Bloom 默认 `max_mip_dimension: 512` 产生 16 个 RenderPass/帧。
+  5. WASM 未开启 `simd128`，且发布/追踪包使用 `wasm-opt -Oz` 牺牲运行时 CPU 速度。
+- **选定方案与取舍**：
+  - **关闭 GPU Clustering**（`crates/dojo-render/src/lib.rs` `DojoRenderPlugin::finish`）：将 `GlobalClusterSettings.gpu_clustering` 设为 `None`，切回 CPU 聚类（Dojo 场景仅 0–8 个点光源）。
+  - **WebGPU 禁用 GPU Mesh Preprocessing**（`vendor/bevy_render/src/batching/gpu_preprocessing.rs` 新增 opt-in `DisableGpuPreprocessing`，仅在 `crates/dojo-web/src/lib.rs` 注入 `RenderApp`）：保留原生 `dojo-player` 的 GPU 预处理，WebGPU 端切回单套 CPU preprocessing 绑定组。
+  - **`VfxUberMaterial` 原地 `write_buffer` 更新**（`crates/dojo-render/src/vfx_material.rs` + `crates/dojo-runtime/src/vfx_bridge.rs`）：通过 `VfxLiveUniformSlot`（`Arc<RwLock<...>>`）持有 GPU `Buffer` 句柄，由 `VfxPendingUniformWrites` 在 `RenderSystems::PrepareResources` 原地 `RenderQueue::write_buffer`，仅更新 uniform 时不再调用 `vfx_mats.get_mut()`（不触发 `AssetEvent::Modified` 与 BindGroup 重建），且保留无插件单测回退路径。
+  - **VFX Aabb 迟滞与后方裁剪跳过上传**（`crates/dojo-runtime/src/vfx_bridge.rs`）：粒子批处理 `Aabb` 仅在越界或缩小 >2× 时带 15% 余量更新；处于相机后方 `> 4 m` 且 `ViewVisibility == false` 时跳过顶点重写（模拟照常推进）。
+  - **Bloom 收缩与 WASM SIMD128 / `-O2`**（`crates/dojo-render/src/camera.rs`、`.cargo/config.toml`、`crates/dojo-web/Cargo.toml`）：`dojo_bloom()` 设 `max_mip_dimension: 256`（16 → 14 Pass）；启用 `-C target-feature=+simd128` 并将 `wasm-opt` 从 `-Oz` 调为 `-O2 --enable-simd`（包体 46 → 53.4 MB，仍远轻于 70 MB dev 包）。
+- **验证（Windows Edge 158，Playground PIE，`2661×1285`，同口径 `build:wasm:trace` 3 秒录制对比）**：
+  - `Page Frame`：`mean 8.44 ms (118 FPS) → 6.93 ms (144 FPS)`；
+  - `Bevy CPU (engine)`：`mean 6.98 → 5.81 ms (-16.8%)`，`p99 8.90 → 7.30 ms (-18.0%)`，`max 9.40 → 7.50 ms`（`game 2.31 → 1.91 ms`，`render 3.52 → 2.86 ms`，`rhi 1.08 → 0.97 ms`）；
+  - `createBindGroup/frame`：`51.16 → 16.03 (-68.7%)`；`createBuffer/frame`：`12.28 (512.9 KB) → 3.05 (135.2 KB) (-75.2%)`；`writeBuffer/frame`：`81.70 → 46.05 (-43.6%)`；`beginComputePass/frame`：`5.25 → 0.25 (-95%)`；`VfxUberMaterial` 重建：`5.59 → 0.08/f (-98.6%)`；
+  - `step_vfx_render_system`：`0.327 → 0.213 ms/f (-34.9%)`；`step_pie_world`：`0.280 → 0.202 ms/f (-27.9%)`；`allocate_and_free_meshes`：`0.253 → 0.196 ms/f (-22.5%)`。
+  - **切换无 `perf-trace` 的 `build:wasm:release`（50 MB，`2662×1287` 满分辨率 100%，558 帧实测）**：
+    - `Page Frame`：**`mean 6.25 ms / p95 6.40 ms / p99 6.40 ms / max 6.70 ms`**（160.0 FPS 满帧锁死，0 掉帧尖刺）；
+    - `Bevy CPU (engine)`：**`mean 3.37 ms / p99 4.10 ms / max 4.40 ms`**（相较最初 `7.58 ms` 下降 **55.5%**；`game 1.07 ms`、`render 1.65 ms`、`rhi 0.61 ms`、`gpu 0.46 ms`）；
+    - WebGPU 账单：`createBindGroup 15.03/f`、`createBuffer 2.03/f`、`writeBuffer 40.58/f`。
+
 ## 3. 取舍与原因
 
 | 决策点 | 选定方案 | 放弃方案 | 原因 |

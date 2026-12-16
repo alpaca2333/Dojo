@@ -22,10 +22,11 @@ use dojo_render::vfx_particle_batch::{
 };
 use dojo_render::{
     DebugDrawBuffer, LightningArcMaterial, LightningArcUniform, LightningFlareMaterial,
-    LightningFlareUniform, VfxBlendMode, VfxBuiltinAssets, VfxUberMaterial, VfxUberUniform,
-    VFX_FLAG_DISTORTION, VFX_FLAG_REFRACTION, VFX_FLAG_REFRACTION_GRAVITY,
-    VFX_FLAG_STYLIZED_OPACITY, VFX_FLAG_SUBTRACT_MASK, VFX_FLAG_USE_COLOR_RAMP,
-    VFX_FLAG_USE_DISSOLVE, VFX_FLAG_USE_SHADER_CLOCK,
+    LightningFlareUniform, VfxBlendMode, VfxBuiltinAssets, VfxLiveUniformSlot,
+    VfxPendingUniformWrites, VfxUberMaterial, VfxUberUniform, VFX_FLAG_DISTORTION,
+    VFX_FLAG_REFRACTION, VFX_FLAG_REFRACTION_GRAVITY, VFX_FLAG_STYLIZED_OPACITY,
+    VFX_FLAG_SUBTRACT_MASK, VFX_FLAG_USE_COLOR_RAMP, VFX_FLAG_USE_DISSOLVE,
+    VFX_FLAG_USE_SHADER_CLOCK,
 };
 use dojo_schema::{
     parse_hex_color_srgb, PreviewVfxNotifyDoc, ResolvedEntityDoc, ViewportTargetKind,
@@ -723,6 +724,7 @@ fn shader_clock_mode_changed(last_uniform: &Option<VfxUberUniform>, use_shader_c
 struct ParticleVisualSlot {
     entity: Entity,
     material: Handle<VfxUberMaterial>,
+    live_uniform: VfxLiveUniformSlot,
     last_uniform: Option<VfxUberUniform>,
     mat_accum_sec: f32,
 }
@@ -744,6 +746,7 @@ enum LayerVisualKind {
         length_scale: f32,
         mesh: Handle<Mesh>,
         material: Handle<VfxUberMaterial>,
+        live_uniform: VfxLiveUniformSlot,
         parsed_mat: ParsedLayerMaterial,
         visible: bool,
         last_uniform: Option<VfxUberUniform>,
@@ -756,6 +759,7 @@ enum LayerVisualKind {
         template: ParticleMeshTemplate,
         mesh: Handle<Mesh>,
         material: Handle<VfxUberMaterial>,
+        live_uniform: VfxLiveUniformSlot,
         parsed_mat: ParsedLayerMaterial,
         visible: bool,
         last_uniform: Option<VfxUberUniform>,
@@ -778,6 +782,7 @@ enum LayerVisualKind {
     Mesh {
         entity: Entity,
         material: Handle<VfxUberMaterial>,
+        live_uniform: VfxLiveUniformSlot,
         parsed_mat: ParsedLayerMaterial,
         last_uniform: Option<VfxUberUniform>,
         mat_accum_sec: f32,
@@ -787,6 +792,7 @@ enum LayerVisualKind {
         entity: Entity,
         mesh: Handle<Mesh>,
         material: Handle<VfxUberMaterial>,
+        live_uniform: VfxLiveUniformSlot,
         parsed_mat: ParsedLayerMaterial,
         last_uniform: Option<VfxUberUniform>,
         mat_accum_sec: f32,
@@ -2218,6 +2224,7 @@ fn ensure_player_visuals(
                 blend_mode: VfxBlendMode::Additive,
                 double_sided: true,
                 refraction_enabled: false,
+                live_uniform: None,
             });
             let entity = commands.spawn((
                 Mesh3d(mesh.clone()), MeshMaterial3d(material), NotShadowCaster,
@@ -2295,6 +2302,7 @@ fn ensure_player_visuals(
                 || render_mode == "stretchedBillboard"
             {
                 let mesh = meshes.add(billboard_batch_mesh(capacity));
+                let live_uniform = VfxLiveUniformSlot::new();
                 let material = vfx_mats.add(VfxUberMaterial {
                     uniform: parsed_mat.base_uniform,
                     main_tex,
@@ -2303,6 +2311,7 @@ fn ensure_player_visuals(
                     blend_mode: parsed_mat.blend_mode,
                     double_sided: parsed_mat.double_sided,
                     refraction_enabled: parsed_mat.refraction_enabled,
+                    live_uniform: Some(live_uniform.clone()),
                 });
                 let entity = commands
                     .spawn((
@@ -2322,6 +2331,7 @@ fn ensure_player_visuals(
                     length_scale,
                     mesh,
                     material,
+                    live_uniform,
                     parsed_mat,
                     visible: false,
                     last_uniform: None,
@@ -2342,6 +2352,7 @@ fn ensure_player_visuals(
                     .and_then(|m| ParticleMeshTemplate::from_mesh(m, 512))
                 {
                     let mesh = meshes.add(mesh_batch_mesh(&template, capacity));
+                    let live_uniform = VfxLiveUniformSlot::new();
                     let material = vfx_mats.add(VfxUberMaterial {
                         uniform: parsed_mat.base_uniform,
                         main_tex,
@@ -2350,6 +2361,7 @@ fn ensure_player_visuals(
                         blend_mode: parsed_mat.blend_mode,
                         double_sided: parsed_mat.double_sided,
                         refraction_enabled: parsed_mat.refraction_enabled,
+                        live_uniform: Some(live_uniform.clone()),
                     });
                     let entity = commands
                         .spawn((
@@ -2367,6 +2379,7 @@ fn ensure_player_visuals(
                         template,
                         mesh,
                         material,
+                        live_uniform,
                         parsed_mat,
                         visible: false,
                         last_uniform: None,
@@ -2407,6 +2420,7 @@ fn ensure_player_visuals(
                 .as_deref()
                 .map(|u| builtins.get_texture(u, images))
                 .unwrap_or_else(|| white_tex.clone());
+            let live_uniform = VfxLiveUniformSlot::new();
             let mat_handle = vfx_mats.add(VfxUberMaterial {
                 uniform: parsed_mat.base_uniform,
                 main_tex,
@@ -2415,6 +2429,7 @@ fn ensure_player_visuals(
                 blend_mode: parsed_mat.blend_mode,
                 double_sided: parsed_mat.double_sided,
                 refraction_enabled: parsed_mat.refraction_enabled,
+                live_uniform: Some(live_uniform.clone()),
             });
             let ent = commands
                 .spawn((
@@ -2430,6 +2445,7 @@ fn ensure_player_visuals(
             layer_visuals.push(Some(LayerVisualKind::Mesh {
                 entity: ent,
                 material: mat_handle,
+                live_uniform,
                 parsed_mat,
                 last_uniform: None,
                 mat_accum_sec: VFX_MAT_UPDATE_INTERVAL,
@@ -2449,6 +2465,7 @@ fn ensure_player_visuals(
                 .as_deref()
                 .map(|u| builtins.get_texture(u, images))
                 .unwrap_or_else(|| white_tex.clone());
+            let live_uniform = VfxLiveUniformSlot::new();
             let mat_handle = vfx_mats.add(VfxUberMaterial {
                 uniform: parsed_mat.base_uniform,
                 main_tex,
@@ -2457,6 +2474,7 @@ fn ensure_player_visuals(
                 blend_mode: parsed_mat.blend_mode,
                 double_sided: true,
                 refraction_enabled: parsed_mat.refraction_enabled,
+                live_uniform: Some(live_uniform.clone()),
             });
             let ent = commands
                 .spawn((
@@ -2473,6 +2491,7 @@ fn ensure_player_visuals(
                 entity: ent,
                 mesh: mesh_handle,
                 material: mat_handle,
+                live_uniform,
                 parsed_mat,
                 last_uniform: None,
                 mat_accum_sec: VFX_MAT_UPDATE_INTERVAL,
@@ -2602,6 +2621,66 @@ fn particle_uniform(
     u
 }
 
+fn write_vfx_material_uniform(
+    material: &Handle<VfxUberMaterial>,
+    live_uniform: &VfxLiveUniformSlot,
+    uniform: VfxUberUniform,
+    vfx_mats: &mut Assets<VfxUberMaterial>,
+    pending_uniforms: &mut Option<&mut VfxPendingUniformWrites>,
+) {
+    if let Some(pending) = pending_uniforms.as_deref_mut() {
+        pending.push(live_uniform, uniform);
+    } else if let Some(mut mat) = vfx_mats.get_mut(material) {
+        mat.uniform = uniform;
+    }
+}
+
+fn update_batch_aabb_hysteresis(
+    entity: Entity,
+    next_bounds: Aabb,
+    aabbs: &mut Query<&mut Aabb>,
+    commands: &mut Commands,
+) {
+    if let Ok(mut aabb) = aabbs.get_mut(entity) {
+        let cur_min = aabb.min();
+        let cur_max = aabb.max();
+        let next_min = next_bounds.min();
+        let next_max = next_bounds.max();
+        let outside = next_min.cmplt(cur_min).any() || next_max.cmpgt(cur_max).any();
+        let cur_ext = (cur_max - cur_min).max(Vec3A::splat(0.01));
+        let next_ext = (next_max - next_min).max(Vec3A::splat(0.01));
+        let shrunk = cur_ext.x > next_ext.x * 2.0
+            || cur_ext.y > next_ext.y * 2.0
+            || cur_ext.z > next_ext.z * 2.0;
+        if outside || shrunk {
+            let pad = next_ext * 0.15 + Vec3A::splat(0.05);
+            *aabb = Aabb::from_min_max(Vec3::from(next_min - pad), Vec3::from(next_max + pad));
+        }
+    } else if let Ok(mut ec) = commands.get_entity(entity) {
+        ec.insert(next_bounds);
+    }
+}
+
+#[inline]
+fn is_vfx_batch_culled_behind_camera(
+    entity: Entity,
+    visible: bool,
+    force_exact_time: bool,
+    sim_origin: Vec3,
+    cam_pos: Vec3,
+    cam_rot: Quat,
+    view_vis: &Query<&ViewVisibility>,
+) -> bool {
+    if !visible || force_exact_time {
+        return false;
+    }
+    if !view_vis.get(entity).is_ok_and(|v| !v.get()) {
+        return false;
+    }
+    let cam_forward = cam_rot * Vec3::NEG_Z;
+    (sim_origin - cam_pos).dot(cam_forward) < -4.0
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_player_visuals(
     entry: &mut SceneVfxPlayerEntry,
@@ -2613,11 +2692,13 @@ pub(crate) fn sync_player_visuals(
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
     vfx_mats: &mut Assets<VfxUberMaterial>,
+    mut pending_uniforms: Option<&mut VfxPendingUniformWrites>,
     arc_mats: &mut Assets<LightningArcMaterial>,
     flare_mats: &mut Assets<LightningFlareMaterial>,
     point_lights: &mut Query<&mut PointLight>,
     visual_xforms: &mut Query<(&mut Transform, &mut Visibility)>,
     aabbs: &mut Query<&mut Aabb>,
+    view_vis: &Query<&ViewVisibility>,
 ) {
     ensure_player_visuals(
         entry, commands, builtins, meshes, images, vfx_mats, arc_mats, flare_mats,
@@ -2776,6 +2857,7 @@ pub(crate) fn sync_player_visuals(
                 length_scale,
                 mesh,
                 material,
+                live_uniform,
                 parsed_mat,
                 visible,
                 last_uniform,
@@ -2792,6 +2874,17 @@ pub(crate) fn sync_player_visuals(
                         set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
                         *visible = false;
                     }
+                    continue;
+                }
+                if is_vfx_batch_culled_behind_camera(
+                    *entity,
+                    *visible,
+                    clock.force_exact_time,
+                    sim_origin,
+                    cam_pos,
+                    cam_rot,
+                    view_vis,
+                ) {
                     continue;
                 }
                 let Some(mesh) = meshes.get_mut(mesh) else {
@@ -2820,9 +2913,13 @@ pub(crate) fn sync_player_visuals(
                     };
                     if mat_changed {
                         *last_uniform = Some(common);
-                        if let Some(mut mat) = vfx_mats.get_mut(material) {
-                            mat.uniform = common;
-                        }
+                        write_vfx_material_uniform(
+                            material,
+                            live_uniform,
+                            common,
+                            vfx_mats,
+                            &mut pending_uniforms,
+                        );
                     }
                 }
                 let needs_sort = parsed_mat.blend_mode != VfxBlendMode::Additive && count > 1;
@@ -2899,11 +2996,7 @@ pub(crate) fn sync_player_visuals(
                     visual_xforms,
                     commands,
                 );
-                if let Ok(mut aabb) = aabbs.get_mut(*entity) {
-                    *aabb = next_bounds;
-                } else if let Ok(mut ec) = commands.get_entity(*entity) {
-                    ec.insert(next_bounds);
-                }
+                update_batch_aabb_hysteresis(*entity, next_bounds, aabbs, commands);
                 *visible = true;
             }
             LayerVisualKind::MeshBatch {
@@ -2911,6 +3004,7 @@ pub(crate) fn sync_player_visuals(
                 template,
                 mesh,
                 material,
+                live_uniform,
                 parsed_mat,
                 visible,
                 last_uniform,
@@ -2927,6 +3021,17 @@ pub(crate) fn sync_player_visuals(
                         set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
                         *visible = false;
                     }
+                    continue;
+                }
+                if is_vfx_batch_culled_behind_camera(
+                    *entity,
+                    *visible,
+                    clock.force_exact_time,
+                    sim_origin,
+                    cam_pos,
+                    cam_rot,
+                    view_vis,
+                ) {
                     continue;
                 }
                 let Some(mesh) = meshes.get_mut(mesh) else {
@@ -2955,9 +3060,13 @@ pub(crate) fn sync_player_visuals(
                     };
                     if mat_changed {
                         *last_uniform = Some(common);
-                        if let Some(mut mat) = vfx_mats.get_mut(material) {
-                            mat.uniform = common;
-                        }
+                        write_vfx_material_uniform(
+                            material,
+                            live_uniform,
+                            common,
+                            vfx_mats,
+                            &mut pending_uniforms,
+                        );
                     }
                 }
                 let needs_sort = parsed_mat.blend_mode != VfxBlendMode::Additive && count > 1;
@@ -3018,11 +3127,7 @@ pub(crate) fn sync_player_visuals(
                     visual_xforms,
                     commands,
                 );
-                if let Ok(mut aabb) = aabbs.get_mut(*entity) {
-                    *aabb = next_bounds;
-                } else if let Ok(mut ec) = commands.get_entity(*entity) {
-                    ec.insert(next_bounds);
-                }
+                update_batch_aabb_hysteresis(*entity, next_bounds, aabbs, commands);
                 *visible = true;
             }
             LayerVisualKind::Particles {
@@ -3043,6 +3148,7 @@ pub(crate) fn sync_player_visuals(
                 let needed = pool.alive.min(pool.capacity.min(512));
                 while slots.len() < needed {
                     let slot_idx = slots.len();
+                    let live_uniform = VfxLiveUniformSlot::new();
                     let mat_handle = vfx_mats.add(VfxUberMaterial {
                         uniform: parsed_mat.base_uniform,
                         main_tex: main_tex.clone(),
@@ -3051,6 +3157,7 @@ pub(crate) fn sync_player_visuals(
                         blend_mode: parsed_mat.blend_mode,
                         double_sided: parsed_mat.double_sided,
                         refraction_enabled: parsed_mat.refraction_enabled,
+                        live_uniform: Some(live_uniform.clone()),
                     });
                     let ent = commands
                         .spawn((
@@ -3066,6 +3173,7 @@ pub(crate) fn sync_player_visuals(
                     slots.push(ParticleVisualSlot {
                         entity: ent,
                         material: mat_handle,
+                        live_uniform,
                         last_uniform: None,
                         mat_accum_sec: VFX_MAT_UPDATE_INTERVAL
                             + (slot_idx % 4) as f32 * (VFX_MAT_UPDATE_INTERVAL * 0.25),
@@ -3171,14 +3279,19 @@ pub(crate) fn sync_player_visuals(
                         }
                     }
                     slot.last_uniform = Some(u);
-                    if let Some(mut mat) = vfx_mats.get_mut(&slot.material) {
-                        mat.uniform = u;
-                    }
+                    write_vfx_material_uniform(
+                        &slot.material,
+                        &slot.live_uniform,
+                        u,
+                        vfx_mats,
+                        &mut pending_uniforms,
+                    );
                 }
             }
             LayerVisualKind::Mesh {
                 entity,
                 material,
+                live_uniform,
                 parsed_mat,
                 last_uniform,
                 mat_accum_sec,
@@ -3261,14 +3374,19 @@ pub(crate) fn sync_player_visuals(
                     }
                 }
                 *last_uniform = Some(u);
-                if let Some(mut mat) = vfx_mats.get_mut(material) {
-                    mat.uniform = u;
-                }
+                write_vfx_material_uniform(
+                    material,
+                    live_uniform,
+                    u,
+                    vfx_mats,
+                    &mut pending_uniforms,
+                );
             }
             LayerVisualKind::Ribbon {
                 entity,
                 mesh,
                 material,
+                live_uniform,
                 parsed_mat,
                 last_uniform,
                 mat_accum_sec,
@@ -3343,9 +3461,13 @@ pub(crate) fn sync_player_visuals(
                     }
                 }
                 *last_uniform = Some(u);
-                if let Some(mut mat) = vfx_mats.get_mut(material) {
-                    mat.uniform = u;
-                }
+                write_vfx_material_uniform(
+                    material,
+                    live_uniform,
+                    u,
+                    vfx_mats,
+                    &mut pending_uniforms,
+                );
             }
             LayerVisualKind::Light { entity, distance } => {
                 if lstate.eval_light_intensity > 0.01 {
@@ -3683,6 +3805,7 @@ pub struct VfxRenderAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     images: ResMut<'w, Assets<Image>>,
     vfx_mats: ResMut<'w, Assets<VfxUberMaterial>>,
+    pending_vfx_uniforms: Option<ResMut<'w, VfxPendingUniformWrites>>,
     lightning_arc_mats: ResMut<'w, Assets<LightningArcMaterial>>,
     lightning_flare_mats: ResMut<'w, Assets<LightningFlareMaterial>>,
 }
@@ -3707,6 +3830,7 @@ pub fn step_vfx_render_system(
     mut point_lights: Query<&mut PointLight>,
     mut visual_xforms: Query<(&mut Transform, &mut Visibility)>,
     mut aabbs: Query<&mut Aabb>,
+    view_vis: Query<&ViewVisibility>,
 ) {
     // Clean up any stale visual roots queued on scene reload / PIE exit / hot-doc upgrade / preview reload
     for old_root in vfx_state
@@ -3769,11 +3893,13 @@ pub fn step_vfx_render_system(
                     &mut assets.meshes,
                     &mut assets.images,
                     &mut assets.vfx_mats,
+                    assets.pending_vfx_uniforms.as_deref_mut(),
                     &mut assets.lightning_arc_mats,
                     &mut assets.lightning_flare_mats,
                     &mut point_lights,
                     &mut visual_xforms,
                     &mut aabbs,
+                    &view_vis,
                 );
                 active_instances += 1;
                 active_particles += entry.sim.total_alive_particles();
@@ -3859,11 +3985,13 @@ pub fn step_vfx_render_system(
                     &mut assets.meshes,
                     &mut assets.images,
                     &mut assets.vfx_mats,
+                    assets.pending_vfx_uniforms.as_deref_mut(),
                     &mut assets.lightning_arc_mats,
                     &mut assets.lightning_flare_mats,
                     &mut point_lights,
                     &mut visual_xforms,
                     &mut aabbs,
+                    &view_vis,
                 );
                 active_instances += 1;
                 active_particles += entry.sim.total_alive_particles();
@@ -3948,11 +4076,13 @@ pub fn step_vfx_render_system(
                             &mut assets.meshes,
                             &mut assets.images,
                             &mut assets.vfx_mats,
+                            assets.pending_vfx_uniforms.as_deref_mut(),
                             &mut assets.lightning_arc_mats,
                             &mut assets.lightning_flare_mats,
                             &mut point_lights,
                             &mut visual_xforms,
                             &mut aabbs,
+                            &view_vis,
                         );
                         active_instances += 1;
                         active_particles += entry.player.sim.total_alive_particles();
@@ -4114,11 +4244,13 @@ pub fn step_vfx_render_system(
                         &mut assets.meshes,
                         &mut assets.images,
                         &mut assets.vfx_mats,
+                        assets.pending_vfx_uniforms.as_deref_mut(),
                         &mut assets.lightning_arc_mats,
                         &mut assets.lightning_flare_mats,
                         &mut point_lights,
                         &mut visual_xforms,
                         &mut aabbs,
+                        &view_vis,
                     );
                     entry.set_visuals_visibility(&mut visual_xforms, &mut commands, true);
                     active_instances += 1;
@@ -4318,11 +4450,13 @@ pub fn step_vfx_render_system(
                                 &mut assets.meshes,
                                 &mut assets.images,
                                 &mut assets.vfx_mats,
+                                assets.pending_vfx_uniforms.as_deref_mut(),
                                 &mut assets.lightning_arc_mats,
                                 &mut assets.lightning_flare_mats,
                                 &mut point_lights,
                                 &mut visual_xforms,
                                 &mut aabbs,
+                                &view_vis,
                             );
                             anim_vfx.player.set_visuals_visibility(
                                 &mut visual_xforms,

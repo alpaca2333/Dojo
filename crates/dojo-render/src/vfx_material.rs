@@ -11,17 +11,18 @@ use bevy::{
             binding_types::{sampler, texture_2d, uniform_buffer},
             encase, AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout,
             BindGroupLayoutEntries, BindGroupLayoutEntry, BlendComponent, BlendFactor,
-            BlendOperation, BlendState, BufferInitDescriptor, BufferUsages,
+            BlendOperation, BlendState, Buffer, BufferInitDescriptor, BufferUsages,
             RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
             SpecializedMeshPipelineError, TextureSampleType, TextureViewDimension,
             UnpreparedBindingResource, WgpuFeatures,
         },
-        renderer::RenderDevice,
+        renderer::{RenderDevice, RenderQueue},
         texture::GpuImage,
-        GpuResourceAppExt, RenderApp,
+        Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
     },
     shader::{Shader, ShaderRef},
 };
+use std::sync::{Arc, RwLock};
 
 use crate::vfx_particle_batch::{PARTICLE_STYLE, PARTICLE_UV};
 
@@ -103,6 +104,102 @@ impl Default for VfxUberUniform {
     }
 }
 
+#[derive(Default, Debug)]
+struct VfxLiveUniformInner {
+    buffer: Option<Buffer>,
+    latest_uniform: Option<VfxUberUniform>,
+}
+
+/// Shared handle linking a `VfxUberMaterial` instance in the Main World to its GPU uniform
+/// `Buffer` in the Render World, allowing per-frame uniform updates via `RenderQueue::write_buffer`
+/// without triggering `AssetEvent::Modified` or WebGPU buffer/bind-group recreation.
+#[derive(Clone, Default, Debug)]
+pub struct VfxLiveUniformSlot(Arc<RwLock<VfxLiveUniformInner>>);
+
+impl VfxLiveUniformSlot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn stage(&self, uniform: VfxUberUniform) {
+        if let Ok(mut inner) = self.0.write() {
+            inner.latest_uniform = Some(uniform);
+        }
+    }
+
+    pub fn latest_uniform(&self) -> Option<VfxUberUniform> {
+        self.0.read().ok().and_then(|inner| inner.latest_uniform)
+    }
+
+    fn bind_buffer(&self, buffer: Buffer) {
+        if let Ok(mut inner) = self.0.write() {
+            inner.buffer = Some(buffer);
+        }
+    }
+
+    fn buffer(&self) -> Option<Buffer> {
+        self.0.read().ok().and_then(|inner| inner.buffer.clone())
+    }
+}
+
+/// Per-frame queue of in-place `VfxUberUniform` GPU writes collected in the Main World and
+/// flushed via `RenderQueue::write_buffer` in `RenderSystems::PrepareResources`.
+#[derive(Resource, Default)]
+pub struct VfxPendingUniformWrites {
+    updates: Vec<(VfxLiveUniformSlot, VfxUberUniform)>,
+}
+
+impl VfxPendingUniformWrites {
+    pub fn push(&mut self, slot: &VfxLiveUniformSlot, uniform: VfxUberUniform) {
+        slot.stage(uniform);
+        self.updates.push((slot.clone(), uniform));
+    }
+
+    pub fn clear(&mut self) {
+        self.updates.clear();
+    }
+}
+
+#[derive(Resource, Default)]
+struct ExtractedVfxUniformWrites {
+    updates: Vec<(VfxLiveUniformSlot, VfxUberUniform)>,
+}
+
+fn clear_vfx_pending_uniform_writes(mut pending: ResMut<VfxPendingUniformWrites>) {
+    pending.clear();
+}
+
+fn extract_vfx_live_uniforms(
+    pending: Extract<Option<Res<VfxPendingUniformWrites>>>,
+    mut extracted: ResMut<ExtractedVfxUniformWrites>,
+) {
+    extracted.updates.clear();
+    if let Some(pending) = pending.as_ref() {
+        extracted.updates.extend(pending.updates.iter().cloned());
+    }
+}
+
+fn flush_vfx_live_uniforms(
+    extracted: Res<ExtractedVfxUniformWrites>,
+    queue: Res<RenderQueue>,
+    mut scratch: Local<Vec<u8>>,
+) {
+    for (slot, uniform) in &extracted.updates {
+        let Some(buffer) = slot.buffer() else {
+            // Material textures have not finished preparing yet; `build_bind_group` will read
+            // `slot.latest_uniform()` on the frame it succeeds.
+            continue;
+        };
+        scratch.clear();
+        let mut writer = encase::UniformBuffer::new(std::mem::take(&mut *scratch));
+        if writer.write(uniform).is_ok() {
+            let bytes = writer.into_inner();
+            queue.write_buffer(&buffer, 0, &bytes);
+            *scratch = bytes;
+        }
+    }
+}
+
 #[derive(Asset, TypePath, Debug, Clone)]
 pub struct VfxUberMaterial {
     pub uniform: VfxUberUniform,
@@ -114,6 +211,8 @@ pub struct VfxUberMaterial {
     /// When true, renders in Bevy's `Transmissive3d` phase so `view_transmission_texture`
     /// captures the opaque scene color for real screen-space heat/energy refraction.
     pub refraction_enabled: bool,
+    /// Optional live uniform slot enabling zero-allocation in-place GPU uniform updates.
+    pub live_uniform: Option<VfxLiveUniformSlot>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -199,13 +298,21 @@ impl AsBindGroup for VfxUberMaterial {
                 ),
             ));
         }
+        let initial_uniform = self
+            .live_uniform
+            .as_ref()
+            .and_then(VfxLiveUniformSlot::latest_uniform)
+            .unwrap_or(self.uniform);
         let mut uniform = encase::UniformBuffer::new(Vec::new());
-        uniform.write(&self.uniform).unwrap();
+        uniform.write(&initial_uniform).unwrap();
         let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
             label: None,
             usage: BufferUsages::COPY_DST | BufferUsages::UNIFORM,
             contents: uniform.as_ref(),
         });
+        if let Some(slot) = &self.live_uniform {
+            slot.bind_buffer(buffer.clone());
+        }
         bindings.push((0, UnpreparedBindingResource::Buffer(buffer)));
         Ok(())
     }
@@ -348,10 +455,19 @@ impl Plugin for VfxUberPlugin {
                 ),
             )
             .expect("UUID shader handle");
-        app.add_plugins(MaterialPlugin::<VfxUberMaterial>::default());
+        app.init_resource::<VfxPendingUniformWrites>()
+            .add_plugins(MaterialPlugin::<VfxUberMaterial>::default())
+            .add_systems(First, clear_vfx_pending_uniform_writes);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             // Read JS device features once per render device, not per sampler per material.
-            render_app.init_gpu_resource::<VfxDeviceFeatures>();
+            render_app
+                .init_gpu_resource::<VfxDeviceFeatures>()
+                .init_resource::<ExtractedVfxUniformWrites>()
+                .add_systems(ExtractSchedule, extract_vfx_live_uniforms)
+                .add_systems(
+                    Render,
+                    flush_vfx_live_uniforms.in_set(RenderSystems::PrepareResources),
+                );
         }
     }
 }

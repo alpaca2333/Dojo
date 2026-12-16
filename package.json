@@ -39,7 +39,10 @@
     "build:player": "cargo build -p dojo-player --release",
     "pack:native": "cargo run -p dojo-cli -- pack --entry scenes/Playground.dscene.json --out dist-native --name DojoGame",
     "build:wasm": "node tools/build_wasm.mjs --dev",
+    "build:wasm:trace": "node tools/build_wasm.mjs --release -- --features perf-trace",
+    "build:wasm:profile": "node tools/build_wasm.mjs --profiling -- --features perf-trace",
     "build:wasm:release": "node tools/build_wasm.mjs --release",
+    "perf:capture": "node tools/perf_capture.mjs",
     "mcp": "node tools/dojo-mcp-server.mjs"
   },
   "dependencies": {

@@ -1,5 +1,5 @@
 [target.wasm32-unknown-unknown]
-rustflags = ["--cfg=web_sys_unstable_apis"]
+rustflags = ["--cfg=web_sys_unstable_apis", "-C", "target-feature=+simd128"]
 
 [alias]
 verify = "run -p dojo-cli -- verify"

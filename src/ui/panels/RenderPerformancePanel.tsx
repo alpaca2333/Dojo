@@ -1,5 +1,6 @@
 import { memo, useState, useSyncExternalStore } from 'react';
 import { renderPerformance, type RenderPerformanceSnapshot, type TimingSummary } from '../../engine/render/RenderPerformance';
+import { perfStream } from '../../engine/render/PerfStreamClient';
 import { DEFAULT_RENDER_FEATURES, effectiveRenderFeatures, type RenderFeatureToggle, type RenderFeatures } from '../../engine/render/RenderFeatures';
 import { useTabActivity } from '../editors/useAssetEditorLifecycle';
 import { useDockPanelVisible } from '../dock/DojoDockWorkspace';
@@ -125,11 +126,98 @@ function Timings() {
   </section>;
 }
 
+const BevyFlamegraphSection = memo(function BevyFlamegraphSection() {
+  const ps = useSyncExternalStore(perfStream.subscribe, perfStream.getSnapshot);
+  const [durationMs, setDurationMs] = useState(3000);
+  const [copyStatus, setCopyStatus] = useState('Copy Summary');
+  const last = ps.lastCapture;
+
+  const copySummary = async () => {
+    if (!last) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(last, null, 2));
+      setCopyStatus('Copied');
+      window.setTimeout(() => setCopyStatus('Copy Summary'), 1500);
+    } catch {
+      setCopyStatus('Clipboard unavailable');
+    }
+  };
+
+  return <section className="dojo-perf-trace" aria-label="Bevy flamegraph and live stream">
+    <div className="dojo-perf-toolbar">
+      <strong>Bevy Flamegraph</strong>
+      <span className="dojo-perf-badge" title={`Client ID: ${ps.clientId}`}>
+        {ps.device} · {ps.devServerAvailable ? (ps.connected ? 'Server Connected' : 'Connecting…') : 'Standalone'}
+      </span>
+    </div>
+    {ps.devServerAvailable && (
+      <label className="dojo-perf-feature" title="实时把当前设备的帧耗时流式回传到服务器 .tmp/perf/latest.json，方便跨端调试（Windows / iPad）。">
+        <span>Stream Timings to Server</span>
+        <input type="checkbox" checked={ps.streaming} onChange={e => perfStream.setStreaming(e.target.checked)} />
+      </label>
+    )}
+    <div className="dojo-perf-toolbar">
+      <select aria-label="Capture Duration" className="dojo-field-select" style={{ width: 88 }} value={durationMs}
+        disabled={ps.recording} onChange={e => setDurationMs(Number(e.target.value))}>
+        <option value={1000}>1.0 s</option>
+        <option value={3000}>3.0 s</option>
+        <option value={5000}>5.0 s</option>
+      </select>
+      <button className="dojo-btn" disabled={ps.recording}
+        onClick={() => void perfStream.capture({ durationMs, reason: `Recording ${(durationMs / 1000).toFixed(1)}s…` })}>
+        {ps.recording ? (ps.recordingReason || 'Recording…') : 'Record Trace'}
+      </button>
+      {last && last.traceEventCount > 0 && (
+        <button className="dojo-btn subtle" onClick={perfStream.downloadLastTrace}>Download .trace.json</button>
+      )}
+      {last && (
+        <button className="dojo-btn subtle" onClick={() => void copySummary()}>{copyStatus}</button>
+      )}
+    </div>
+    {!ps.perfTraceSupported && (
+      <p className="dojo-perf-note">
+        当前 WASM 未开启 Bevy span 追踪（仅统计 WebGPU 调用）；运行 <code>npm run build:wasm:profile</code> 可启用完整 Bevy 内部火焰图。
+      </p>
+    )}
+    {ps.lastError && <p className="dojo-perf-note" style={{ color: '#ff7b72' }}>{ps.lastError}</p>}
+    {last && (
+      <div className="dojo-perf-capture-meta">
+        <div className="dojo-perf-resolution">
+          {last.bevyTraceMeta ? `${last.bevyTraceMeta.frames}f · ${last.traceEventCount} spans · timer ${last.bevyTraceMeta.timerResolutionUs.toFixed(1)} µs` : 'No Bevy spans'}
+          {last.gpuCalls?.supported ? ` · BG ${last.gpuCalls.countsPerFrame.createBindGroup ?? 0}/f · Buf ${last.gpuCalls.countsPerFrame.createBuffer ?? 0}/f · RP ${last.gpuCalls.countsPerFrame.beginRenderPass ?? 0}/f` : ''}
+        </div>
+        {last.savedFiles && (
+          <div className="dojo-perf-note">Saved to server: <code>{last.savedFiles.trace}</code></div>
+        )}
+        {last.summary.length > 0 && (
+          <div className="dojo-perf-table-scroll">
+            <table className="dojo-perf-table">
+              <thead><tr><th>Top Bevy Span (ms/frame)</th><th>Self/f</th><th>Total/f</th><th>Max</th><th>Calls</th></tr></thead>
+              <tbody>
+                {last.summary.slice(0, 15).map(row => (
+                  <tr key={row.name} title={`${row.name} (${row.cat})`}>
+                    <th scope="row" className="dojo-perf-span-name">{row.name}</th>
+                    <td>{row.selfPerFrameMs.toFixed(3)}</td>
+                    <td>{row.meanPerFrameMs.toFixed(3)}</td>
+                    <td>{row.maxMs.toFixed(2)}</td>
+                    <td>{row.calls}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    )}
+  </section>;
+});
+
 export const RenderPerformancePanel = memo(function RenderPerformancePanel() {
   const active = useTabActivity();
   const visible = useDockPanelVisible();
   return <div className="dojo-render-performance">
     {active && visible && <Timings />}
+    {active && visible && <BevyFlamegraphSection />}
     <FeatureControls />
   </div>;
 });

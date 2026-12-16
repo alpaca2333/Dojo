@@ -98,7 +98,7 @@ export function stripWasmNameSection(wasm) {
   return Buffer.concat(kept);
 }
 
-function prepareStagedArtifacts(stagingDir) {
+function prepareStagedArtifacts(stagingDir, { keepNameSection = false } = {}) {
   const artifacts = new Map(fs.readdirSync(stagingDir, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map(({ name }) => [name, fs.readFileSync(path.join(stagingDir, name))]));
@@ -112,8 +112,10 @@ function prepareStagedArtifacts(stagingDir) {
   if (!rawWasm.subarray(0, WASM_MAGIC.length).equals(WASM_MAGIC)) {
     throw new Error('Staged dojo_web_bg.wasm does not start with valid WebAssembly magic bytes.');
   }
-  const wasm = stripWasmNameSection(rawWasm);
-  if (wasm.length !== rawWasm.length) {
+  const wasm = keepNameSection ? rawWasm : stripWasmNameSection(rawWasm);
+  if (keepNameSection) {
+    console.log(`Preserved WASM name section for profiling: ${(wasm.length / 1048576).toFixed(1)}MB`);
+  } else if (wasm.length !== rawWasm.length) {
     console.log(`Stripped WASM name section: ${(rawWasm.length / 1048576).toFixed(1)}MB -> ${(wasm.length / 1048576).toFixed(1)}MB`);
     artifacts.set('dojo_web_bg.wasm', wasm);
   }
@@ -254,6 +256,7 @@ function publishStagedArtifacts(artifacts, pkgDir) {
 
 function main() {
   const extraArgs = process.argv.slice(2);
+  const isProfiling = extraArgs.includes('--profiling');
   const hasProfileFlag = extraArgs.some((arg) =>
     arg === '--dev' || arg === '--release' || arg === '--profiling',
   );
@@ -276,14 +279,21 @@ function main() {
       ...extraArgs,
     ];
 
+    const buildEnv = withCargoPath(diskCache ? {
+      ...process.env,
+      CARGO_TARGET_DIR: path.join(diskCache, 'wasm'),
+      CARGO_BUILD_BUILD_DIR: path.join(diskCache, 'wasm'),
+    } : { ...process.env });
+    if (isProfiling) {
+      // `[profile.release]` enables `strip = true`; preserve the WASM `name` section so
+      // Chrome DevTools / Safari Timelines resolve Rust symbols in sampling flamegraphs.
+      buildEnv.CARGO_PROFILE_RELEASE_STRIP = 'none';
+    }
+
     const res = spawnSync('wasm-pack', wasmPackArgs, {
       cwd: REPO_ROOT,
       stdio: 'inherit',
-      env: withCargoPath(diskCache ? {
-        ...process.env,
-        CARGO_TARGET_DIR: path.join(diskCache, 'wasm'),
-        CARGO_BUILD_BUILD_DIR: path.join(diskCache, 'wasm'),
-      } : process.env),
+      env: buildEnv,
     });
 
     if (res.error) {
@@ -296,7 +306,7 @@ function main() {
       return;
     }
 
-    const artifacts = prepareStagedArtifacts(stagingDir);
+    const artifacts = prepareStagedArtifacts(stagingDir, { keepNameSection: isProfiling });
     withWasmPublishLock(PKG_DIR, () => {
       publishStagedArtifacts(artifacts, PKG_DIR);
       publishDevBundle(artifacts, PKG_DIR);

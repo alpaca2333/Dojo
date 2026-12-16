@@ -1368,6 +1368,9 @@ body,
 .dojo-perf-feature small { display: block; color: var(--text-muted); }
 .dojo-perf-feature input { width: 16px; height: 16px; accent-color: var(--accent, #2f81f7); cursor: pointer; }
 .dojo-perf-feature select { width: 128px; flex-shrink: 0; }
+.dojo-perf-trace { border-top: 1px solid var(--border-subtle, rgba(255,255,255,0.08)); padding-top: 8px; margin: 8px 0; }
+.dojo-perf-badge { font: 10px/1.4 var(--font-mono); color: var(--text-secondary); background: var(--gray-elevated-2); padding: 2px 6px; border-radius: 4px; }
+.dojo-perf-span-name { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 
 /* Keep interactive diagnostics outside the canvas host's picking, wheel and touch guards. */
 .dojo-viewport-stage {

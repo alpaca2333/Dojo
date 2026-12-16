@@ -3,10 +3,17 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { dojoAssetsPlugin } from './tools/vite/dojoAssetsPlugin';
 import { dojoMcpBridgePlugin } from './tools/vite/dojoMcpBridgePlugin';
+import { dojoPerfStreamPlugin } from './tools/vite/dojoPerfStreamPlugin';
 import { dojoWasmHmrPlugin } from './tools/vite/dojoWasmHmrPlugin';
 
 export default defineConfig({
-  plugins: [react(), dojoAssetsPlugin('assets'), dojoMcpBridgePlugin(), dojoWasmHmrPlugin()],
+  plugins: [
+    react(),
+    dojoAssetsPlugin('assets'),
+    dojoMcpBridgePlugin(),
+    dojoPerfStreamPlugin(),
+    dojoWasmHmrPlugin(),
+  ],
   resolve: {
     alias: {
       'dojo/script': path.resolve(__dirname, 'src/engine/scripting/sdk.ts'),

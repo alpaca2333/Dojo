@@ -7,8 +7,37 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+# Enable Bevy internal schedule/system/render tracing spans for flamegraph capture.
+# Activates sub-crate `trace` features already present in Cargo.lock without pulling `tracing-error`.
+perf-trace = [
+  "bevy/debug",
+  "dep:bevy_app",
+  "dep:bevy_asset",
+  "dep:bevy_core_pipeline",
+  "dep:bevy_ecs",
+  "dep:bevy_pbr",
+  "dep:bevy_render",
+  "dep:bevy_transform",
+  "bevy_app/trace",
+  "bevy_asset/trace",
+  "bevy_core_pipeline/trace",
+  "bevy_ecs/trace",
+  "bevy_pbr/trace",
+  "bevy_render/trace",
+  "bevy_transform/trace",
+]
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { workspace = true, features = ["webgpu"] }
+bevy_app = { version = "0.20.1", default-features = false, optional = true }
+bevy_asset = { version = "0.20.1", default-features = false, optional = true }
+bevy_core_pipeline = { version = "0.20.1", default-features = false, optional = true }
+bevy_ecs = { version = "0.20.1", default-features = false, optional = true }
+bevy_pbr = { version = "0.20.1", default-features = false, optional = true }
+bevy_render = { version = "0.20.1", default-features = false, optional = true }
+bevy_transform = { version = "0.20.1", default-features = false, optional = true }
 wgpu = { version = "30.0.2", default-features = false }
 dojo-anim.workspace = true
 dojo-physics.workspace = true
@@ -16,6 +45,7 @@ dojo-schema.workspace = true
 dojo-runtime.workspace = true
 dojo-render.workspace = true
 dojo-vfx-sim.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 wesl = { version = "0.6", default-features = false }
 wasm-bindgen.workspace = true
@@ -23,4 +53,7 @@ js-sys = "0.3"
 console_error_panic_hook.workspace = true
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"]
+wasm-opt = ["-O2", "--enable-simd", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"]
+
+[package.metadata.wasm-pack.profile.profiling]
+wasm-opt = false

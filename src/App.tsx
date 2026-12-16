@@ -58,6 +58,7 @@ import { RichTooltip } from './ui/primitives/RichTooltip';
 import { useAnimationImportMesh } from './ui/browser/useAnimationImportMesh';
 import { mouseNavInterceptor } from './ui/navigation/mouseNavInterceptor';
 import { attachDojoMcpBridgeClient } from './engine/mcp/DojoMcpBridgeClient';
+import { initPerfStreamBridge } from './engine/render/PerfStreamClient';
 
 const selectSnapshot = (snap: EngineSnapshot) => snap;
 const selectPlayingSession = (snap: EngineSnapshot) =>
@@ -405,6 +406,7 @@ export function App() {
     });
     void refreshCatalog();
     const detachMcp = attachDojoMcpBridgeClient(instance);
+    initPerfStreamBridge();
 
     return () => {
       active = false;

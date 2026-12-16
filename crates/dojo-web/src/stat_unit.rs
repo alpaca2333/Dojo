@@ -144,6 +144,7 @@ pub fn dojo_wasm_read_render_performance(out: &mut [f32]) {
 }
 
 fn begin_frame() {
+    crate::perf_trace::mark_frame_begin();
     TIMING.with_borrow_mut(|state| {
         if !state.enabled {
             return;
@@ -168,6 +169,7 @@ fn finish_frame() {
             state.completed = state.completed.wrapping_add(1);
         }
     });
+    crate::perf_trace::mark_frame_end();
 }
 
 // ABI shared with WasmRuntimeKernel.ts. NaN denotes a measurement not available yet.

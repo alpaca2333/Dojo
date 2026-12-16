@@ -4,6 +4,8 @@ mod damage_staging;
 #[cfg(target_arch = "wasm32")]
 mod diagnostics;
 #[cfg(target_arch = "wasm32")]
+mod perf_trace;
+#[cfg(target_arch = "wasm32")]
 mod pipeline_budget;
 #[cfg(target_arch = "wasm32")]
 mod stat_unit;
@@ -438,6 +440,7 @@ mod web_app {
         max_device_scale: Option<f32>,
     ) {
         crate::diagnostics::install_panic_hook();
+        crate::diagnostics::install_web_tracing();
 
         let selector = canvas_selector.to_string();
         let trimmed_root = assets_base_url.trim().trim_end_matches('/');
@@ -479,10 +482,8 @@ mod web_app {
         });
         app.add_plugins(
             DefaultPlugins
-                .set(bevy::log::LogPlugin {
-                    custom_layer: crate::diagnostics::log_layer,
-                    ..default()
-                })
+                .build()
+                .disable::<bevy::log::LogPlugin>()
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         canvas: Some(selector),
@@ -521,6 +522,11 @@ mod web_app {
         crate::pipeline_budget::install(&mut app);
         crate::stat_unit::install(&mut app);
         crate::startup::install(&mut app);
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render_app.insert_resource(
+                bevy::render::batching::gpu_preprocessing::DisableGpuPreprocessing,
+            );
+        }
 
         BRIDGE.with(|cell| {
             cell.borrow_mut().outbound_events.push_back(RuntimeEvent::Ready {

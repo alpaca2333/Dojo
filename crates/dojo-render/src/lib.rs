@@ -78,10 +78,10 @@ pub use scene_spawner::{
 pub use selection_outline::SelectionOutline;
 pub use vfx_builtins::VfxBuiltinAssets;
 pub use vfx_material::{
-    VfxBlendMode, VfxUberMaterial, VfxUberPlugin, VfxUberUniform, VFX_FLAG_DISTORTION,
-    VFX_FLAG_REFRACTION, VFX_FLAG_REFRACTION_GRAVITY, VFX_FLAG_STYLIZED_OPACITY,
-    VFX_FLAG_SUBTRACT_MASK, VFX_FLAG_USE_COLOR_RAMP, VFX_FLAG_USE_DISSOLVE,
-    VFX_FLAG_USE_SHADER_CLOCK,
+    VfxBlendMode, VfxLiveUniformSlot, VfxPendingUniformWrites, VfxUberMaterial, VfxUberPlugin,
+    VfxUberUniform, VFX_FLAG_DISTORTION, VFX_FLAG_REFRACTION, VFX_FLAG_REFRACTION_GRAVITY,
+    VFX_FLAG_STYLIZED_OPACITY, VFX_FLAG_SUBTRACT_MASK, VFX_FLAG_USE_COLOR_RAMP,
+    VFX_FLAG_USE_DISSOLVE, VFX_FLAG_USE_SHADER_CLOCK,
 };
 
 /// Shared directional-shadow budget for scene/PIE and asset-preview lights.
@@ -113,5 +113,17 @@ impl Plugin for DojoRenderPlugin {
                     scene_spawner::normalize_skinned_mesh_weights,
                 ),
             );
+    }
+
+    fn finish(&self, app: &mut App) {
+        // Bevy 0.20's GPU clustering recreates 5 storage/metadata buffers, 4 bind groups,
+        // 3 compute passes, and 2 render passes every frame. Dojo scenes use only a handful
+        // of point/spot lights where CPU clustering avoids per-frame WebGPU allocations.
+        if let Some(mut cluster_settings) = app
+            .world_mut()
+            .get_resource_mut::<bevy::light::cluster::GlobalClusterSettings>()
+        {
+            cluster_settings.gpu_clustering = None;
+        }
     }
 }
