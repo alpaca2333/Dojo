@@ -4,8 +4,12 @@ import {
   type ScriptVec3,
   type VfxHandle,
 } from 'dojo/script';
-import { applyDamage } from '../../Health';
+import { applyDamage, queryInvulnerability } from '../../Health';
 import { solveProjectileLaunchVelocity } from '../../abilities/schoolgirl/BlackHoleActor';
+import {
+  paintElementalCircle,
+  paintElementalRing,
+} from '../../combat/elemental/ElementalSurfaceManager';
 
 export interface PlasmaBoltSpawnOptions {
   sourceId: string;
@@ -71,40 +75,37 @@ interface ActiveMolotov {
   aoeRadius: number;
   damageType: string;
   firePoolDuration: number;
-  firePoolTickDamage: number;
-  firePoolTickInterval: number;
   burstFx: string;
-  firePoolFx: string;
   cameraShakeRow: string;
   trailVfx: VfxHandle | null;
   dangerVfx: VfxHandle | null;
 }
 
-interface ActiveFirePool {
+interface ExpandingFirePool {
   sourceId: string;
-  x: number;
-  y: number;
-  z: number;
-  radius: number;
-  damage: number;
-  damageType: string;
-  interval: number;
-  timer: number;
-  remaining: number;
-  vfx: VfxHandle | null;
+  center: ScriptVec3;
+  startRadius: number;
+  targetRadius: number;
+  paintedRadius: number;
+  totalDurationSec: number;
+  elapsed: number;
+  expandDurationSec: number;
 }
 
 const RAD_TO_DEG = 180 / Math.PI;
 const BOLT_DAMAGE_RADIUS = 0.42;
+const MOLOTOV_CORE_RADIUS_M = 0.55;
+const MOLOTOV_EXPAND_DURATION_SEC = 0.34;
+const MOLOTOV_EXPAND_STEP_M = 0.28;
 
 /**
  * PIE-scoped manager for Robot Plasma Bolts, ballistic Molotov / Grenade arcs,
- * ground danger rings, and persistent burning fire pools. Zero module-level state.
+ * ground danger rings, and elemental fire surfaces. Zero module-level state.
  */
 export class RobotProjectileManager {
   private readonly bolts: ActivePlasmaBolt[] = [];
   private readonly molotovs: ActiveMolotov[] = [];
-  private readonly pools: ActiveFirePool[] = [];
+  private readonly expandingPools: ExpandingFirePool[] = [];
   private seedCounter = 1;
 
   public spawnPlasmaBolt(ctx: ScriptContext, opts: PlasmaBoltSpawnOptions): void {
@@ -203,10 +204,7 @@ export class RobotProjectileManager {
       aoeRadius: opts.aoeRadius,
       damageType: opts.damageType,
       firePoolDuration: opts.firePoolDuration,
-      firePoolTickDamage: opts.firePoolTickDamage,
-      firePoolTickInterval: Math.max(0.15, opts.firePoolTickInterval),
       burstFx: opts.burstFx,
-      firePoolFx: opts.firePoolFx,
       cameraShakeRow: opts.cameraShakeRow,
       trailVfx,
       dangerVfx,
@@ -217,7 +215,7 @@ export class RobotProjectileManager {
     if (dt <= 0) return;
     this.stepBolts(ctx, dt);
     this.stepMolotovs(ctx, dt);
-    this.stepFirePools(ctx, dt);
+    this.stepExpandingPools(ctx, dt);
   }
 
   private stepBolts(ctx: ScriptContext, dt: number): void {
@@ -258,9 +256,12 @@ export class RobotProjectileManager {
           },
         );
         if (hit) {
-          hitPoint = hit.point;
-          hitNormal = hit.normal;
-          hitEntityId = hit.entityId;
+          const hitTarget = hit.entityId ? ctx.world.getEntity(hit.entityId) : null;
+          if (!hitTarget || !queryInvulnerability(hitTarget).unselectable) {
+            hitPoint = hit.point;
+            hitNormal = hit.normal;
+            hitEntityId = hit.entityId;
+          }
         }
       }
 
@@ -270,6 +271,7 @@ export class RobotProjectileManager {
         for (let p = 0; p < players.length; p++) {
           const pl = players[p];
           if (!pl || !pl.enabled) continue;
+          if (queryInvulnerability(pl).unselectable) continue;
           const pp = pl.transform.position;
           const dist = Math.hypot(nextX - pp.x, nextY - (pp.y + 1.0), nextZ - pp.z);
           if (dist <= BOLT_DAMAGE_RADIUS + 0.35) {
@@ -409,57 +411,57 @@ export class RobotProjectileManager {
 
     this.applyAoeDamage(ctx, m.sourceId, center, m.aoeRadius, m.impactDamage, m.damageType);
 
-    if (m.firePoolDuration > 0.05 && m.firePoolTickDamage > 0) {
-      const poolScale = Math.max(0.5, m.aoeRadius / 2.2);
-      const poolVfx = m.firePoolFx
-        ? ctx.world.vfx.spawn(m.firePoolFx, {
-            position: [center.x, groundY + 0.03, center.z],
-            loop: true,
-            autoDestroy: false,
-            scale: poolScale,
-            intensity: 1.1,
-            seed: (this.seedCounter++ * 9973) & 0xffff,
-          })
-        : null;
-      this.pools.push({
-        sourceId: m.sourceId,
-        x: center.x,
-        y: groundY,
-        z: center.z,
-        radius: m.aoeRadius,
-        damage: m.firePoolTickDamage,
-        damageType: m.damageType,
-        interval: m.firePoolTickInterval,
-        timer: m.firePoolTickInterval * 0.5,
-        remaining: m.firePoolDuration,
-        vfx: poolVfx,
+    if (m.firePoolDuration > 0.05) {
+      const coreRadius = Math.min(m.aoeRadius, MOLOTOV_CORE_RADIUS_M);
+      paintElementalCircle(ctx.world, 'fire', center, coreRadius, {
+        durationSec: m.firePoolDuration,
+        sourceEntityId: m.sourceId,
+        team: 'enemy',
       });
+      if (m.aoeRadius > coreRadius + 0.05) {
+        this.expandingPools.push({
+          sourceId: m.sourceId,
+          center: { x: center.x, y: center.y, z: center.z },
+          startRadius: coreRadius,
+          targetRadius: m.aoeRadius,
+          paintedRadius: coreRadius,
+          totalDurationSec: m.firePoolDuration,
+          elapsed: 0,
+          expandDurationSec: MOLOTOV_EXPAND_DURATION_SEC,
+        });
+      }
     }
   }
 
-  private stepFirePools(ctx: ScriptContext, dt: number): void {
+  private stepExpandingPools(ctx: ScriptContext, dt: number): void {
     let i = 0;
-    while (i < this.pools.length) {
-      const pool = this.pools[i];
-      pool.remaining -= dt;
-      if (pool.remaining <= 0) {
-        pool.vfx?.stop({ graceful: true });
-        this.pools.splice(i, 1);
-        continue;
+    while (i < this.expandingPools.length) {
+      const pool = this.expandingPools[i];
+      pool.elapsed += dt;
+      const t = Math.min(1, pool.elapsed / pool.expandDurationSec);
+      // Fast ease-out splash surge matching shattered fuel spreading across the floor.
+      const eased = 1 - (1 - t) * (1 - t);
+      const nextRadius =
+        pool.startRadius + (pool.targetRadius - pool.startRadius) * eased;
+      const done = t >= 1;
+
+      if (done || nextRadius - pool.paintedRadius >= MOLOTOV_EXPAND_STEP_M) {
+        const innerRadius = Math.max(0, pool.paintedRadius - 0.2);
+        const outerRadius = done ? pool.targetRadius : nextRadius;
+        const remainingDuration = Math.max(0.2, pool.totalDurationSec - pool.elapsed);
+        paintElementalRing(ctx.world, 'fire', pool.center, innerRadius, outerRadius, {
+          durationSec: remainingDuration,
+          sourceEntityId: pool.sourceId,
+          team: 'enemy',
+        });
+        pool.paintedRadius = outerRadius;
       }
-      pool.timer -= dt;
-      if (pool.timer <= 0) {
-        pool.timer += pool.interval;
-        this.applyAoeDamage(
-          ctx,
-          pool.sourceId,
-          { x: pool.x, y: pool.y, z: pool.z },
-          pool.radius,
-          pool.damage,
-          pool.damageType,
-        );
+
+      if (done) {
+        this.expandingPools.splice(i, 1);
+      } else {
+        i++;
       }
-      i++;
     }
   }
 
@@ -504,12 +506,7 @@ export class RobotProjectileManager {
       this.molotovs[i].dangerVfx?.dispose();
     }
     this.molotovs.length = 0;
-
-    for (let i = 0; i < this.pools.length; i++) {
-      this.pools[i].vfx?.stop({ graceful: false });
-      this.pools[i].vfx?.dispose();
-    }
-    this.pools.length = 0;
+    this.expandingPools.length = 0;
   }
 }
 

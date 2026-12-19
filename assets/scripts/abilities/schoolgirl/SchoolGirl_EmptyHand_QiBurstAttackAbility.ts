@@ -26,8 +26,8 @@ export function createSchoolGirlQiBurstAttackAbility(): AbilityInstance {
         comp.context.log.warn('[SchoolGirl_EmptyHand_QiBurstAttack] Failed to add Affix_QiBurstAttack');
         return;
       }
-      inst.data.handFxPath = row.vfx.handFx || 'vfx/VFX_QiBurst_Hand.dvfx.json';
-      inst.data.explodeFxPath = row.vfx.primaryFx || 'vfx/VFX_QiBurst_Explode.dvfx.json';
+      inst.data.handFxPath = row.vfx.handFx || 'vfx/SchoolGirl/VFX_QiBurst_Hand.dvfx.json';
+      inst.data.explodeFxPath = row.vfx.primaryFx || 'vfx/SchoolGirl/VFX_QiBurst_Explode.dvfx.json';
       inst.data.leftHandBone = row.vfx.leftHandBone || 'hand_l';
       inst.data.rightHandBone = row.vfx.rightHandBone || 'hand_r';
       inst.stackCount = stackCount;

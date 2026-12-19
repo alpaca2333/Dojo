@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "Citrus",
+  "materialSlots": {
+    "M_AW_Copper": "models/AsterPort/Spokes/materials/M_AW_Copper.dmat.json",
+    "M_AW_Leaf": "models/AsterPort/Spokes/materials/M_AW_Leaf.dmat.json",
+    "M_AW_Pine": "models/AsterPort/Spokes/materials/M_AW_Pine.dmat.json",
+    "M_AW_Bud": "models/AsterPort/Spokes/materials/M_AW_Bud.dmat.json",
+    "M_AW_Honey": "models/AsterPort/Spokes/materials/M_AW_Honey.dmat.json",
+    "M_AP_Gold": "models/AsterPort/materials/M_AP_Gold.dmat.json"
+  }
+}

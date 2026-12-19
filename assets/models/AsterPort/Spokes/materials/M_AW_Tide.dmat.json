@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      0.005055033006621024,
+      0.17044460625118063,
+      0.25533083694418224
+    ],
+    "name": "M_AW_Tide",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.009721217676997185,
+        0.3277781009674072,
+        0.4910208582878113,
+        1
+      ],
+      "metallicFactor": 0.3100000023841858,
+      "roughnessFactor": 0.27000001072883606
+    }
+  }
+}

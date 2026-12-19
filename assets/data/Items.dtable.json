@@ -1,0 +1,91 @@
+{
+  "format": "dojo-data-table",
+  "version": 1,
+  "rowSchemaId": "Game.ItemConfig",
+  "rowSchemaPath": "schemas/ItemSchemas.ts",
+  "rowOrder": [
+    "tri_energy_shield_t3",
+    "nano_med_gel_t2",
+    "psi_mana_cell_t4"
+  ],
+  "rows": {
+    "tri_energy_shield_t3": {
+      "displayName": "棱镜护盾发生器 Mk.III",
+      "description": "三角棱镜构型的霍尔兹曼式贴身能量护盾发生器。装备于「发明物」槽位后在体表投射高通透冷青蓝力场，优先吸收外部伤害并在受击点瞬间激红散能。",
+      "itemType": "invention",
+      "rarity": 3,
+      "stackable": false,
+      "maxStack": 1,
+      "modelAsset": "models/items/SM_Item_TriShieldGen.glb",
+      "iconAsset": "textures/items/icon_tri_shield_gen.png",
+      "dropScale": 1.0,
+      "attachBone": "spine_03",
+      "attachOffset": [0, 0.08, -0.22],
+      "shield": {
+        "enabled": true,
+        "maxShield": 120,
+        "regenPerSecond": 25,
+        "regenDelay": 3.5,
+        "overlayMaterial": "materials/DuneShield.dmat.json"
+      },
+      "consumable": {
+        "healAmount": 0,
+        "manaRestore": 0,
+        "shieldRestore": 0,
+        "cooldownSec": 0
+      }
+    },
+    "nano_med_gel_t2": {
+      "displayName": "纳米修复针",
+      "description": "装填活性纳米修复凝胶的便携注射安瓿。放入快速使用栏按 1-4 即可注射，立即恢复 35 点生命值。",
+      "itemType": "consumable",
+      "rarity": 2,
+      "stackable": true,
+      "maxStack": 10,
+      "modelAsset": "models/items/SM_Item_NanoMedGel.glb",
+      "iconAsset": "textures/items/icon_nano_med_gel.png",
+      "dropScale": 1.15,
+      "attachBone": "",
+      "attachOffset": [0, 0, 0],
+      "shield": {
+        "enabled": false,
+        "maxShield": 0,
+        "regenPerSecond": 0,
+        "regenDelay": 0,
+        "overlayMaterial": ""
+      },
+      "consumable": {
+        "healAmount": 35,
+        "manaRestore": 0,
+        "shieldRestore": 0,
+        "cooldownSec": 1.0
+      }
+    },
+    "psi_mana_cell_t4": {
+      "displayName": "灵能充能芯",
+      "description": "高密度螺旋等离子储能电池芯。放入快速使用栏按 1-4 瞬间释放灵能脉冲，恢复 40 点灵能（气）。",
+      "itemType": "consumable",
+      "rarity": 4,
+      "stackable": true,
+      "maxStack": 10,
+      "modelAsset": "models/items/SM_Item_PsiManaCell.glb",
+      "iconAsset": "textures/items/icon_psi_mana_cell.png",
+      "dropScale": 1.1,
+      "attachBone": "",
+      "attachOffset": [0, 0, 0],
+      "shield": {
+        "enabled": false,
+        "maxShield": 0,
+        "regenPerSecond": 0,
+        "regenDelay": 0,
+        "overlayMaterial": ""
+      },
+      "consumable": {
+        "healAmount": 0,
+        "manaRestore": 40,
+        "shieldRestore": 0,
+        "cooldownSec": 1.0
+      }
+    }
+  }
+}

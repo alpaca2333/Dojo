@@ -61,7 +61,7 @@ export function createSchoolGirlDefendAbility(): AbilityInstance {
         y: charPos.y + 1.0 + normal.y * offsetForward,
         z: charPos.z + normal.z * offsetForward,
       };
-      const fxPath = activeConfig?.vfx.primaryFx || 'vfx/VFX_Defend_Spark.dvfx.json';
+      const fxPath = activeConfig?.vfx.primaryFx || 'vfx/SchoolGirl/VFX_Defend_Spark.dvfx.json';
       comp.context.world.vfx.spawn(fxPath, {
         position: fxPos,
         loop: false,

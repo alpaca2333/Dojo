@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      1,
+      0.02955683507025242,
+      0.07227185368537903
+    ],
+    "extensions": {
+      "KHR_materials_emissive_strength": {
+        "emissiveStrength": 2
+      }
+    },
+    "name": "M_AP_Ruby",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        1,
+        0.02955683507025242,
+        0.07227185368537903,
+        1
+      ],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.6200000047683716
+    }
+  }
+}

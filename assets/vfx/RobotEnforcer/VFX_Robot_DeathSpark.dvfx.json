@@ -1,0 +1,215 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_DeathSpark",
+  "description": "High-voltage robot breakaway blowout: radial burst flash, triple branching fulgur arcs, variant sharp lightning bolts, hot gold + high-voltage spark showers, and subtle capacitor smoke.",
+  "duration": 1.1,
+  "loop": false,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#2de2ff", "label": "Arc Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 4.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.3, "min": 0.0, "max": 5.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "shatter_core_flash",
+      "name": "Shatter Core Flash",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 2,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.22 },
+      "spawn": { "bursts": [{ "time": 0, "count": 1 }] },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0.1, 0] },
+        { "type": "lifetime", "value": 0.14 },
+        { "type": "size", "value": 2.6 },
+        { "type": "rotation", "angleDeg": { "range": [0, 360] }, "angularVelDeg": 45 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0, 0.25], [0.22, 1.05], [1, 0]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 1, 3.8],
+            [0.35, "$param.accentColor", 0.95, 2.6],
+            [1, "#003388", 0, 0.4]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialBurstRays",
+          "cameraOffset": 0.16
+        }
+      }
+    },
+    {
+      "id": "fulgur_crown_a",
+      "name": "Fulgur Crown Bolt A",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 0.38, "loop": false },
+      "proceduralType": "builtin/fulgur",
+      "props": { "start": [-0.15, 0.35, -0.1], "end": [1.35, 0.45, 0.95], "width": 0.02 }
+    },
+    {
+      "id": "fulgur_crown_b",
+      "name": "Fulgur Crown Bolt B",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.02, "duration": 0.36, "loop": false },
+      "proceduralType": "builtin/fulgur",
+      "props": { "start": [0.15, 0.3, 0.1], "end": [-1.4, 0.2, 0.85], "width": 0.018 }
+    },
+    {
+      "id": "fulgur_ground",
+      "name": "Fulgur Ground Arc",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.04, "duration": 0.36, "loop": false },
+      "proceduralType": "builtin/fulgur",
+      "props": { "start": [0, 0.12, 0], "end": [0.55, -0.86, -1.15], "width": 0.018 }
+    },
+    {
+      "id": "sharp_arc_diag_a",
+      "name": "Diagonal Discharge Arc A",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 0.34, "loop": false },
+      "proceduralType": "builtin/sharp_bolt",
+      "props": {
+        "start": [-0.85, 0.65, -0.35],
+        "end": [0.95, -0.45, 0.55],
+        "accentColor": "$param.accentColor",
+        "intensity": "$param.intensity",
+        "width": 0.85,
+        "jaggedness": 0.24,
+        "speed": 2.6
+      }
+    },
+    {
+      "id": "sharp_arc_diag_b",
+      "name": "Diagonal Discharge Arc B",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.03, "duration": 0.32, "loop": false },
+      "proceduralType": "builtin/sharp_bolt",
+      "props": {
+        "start": [0.75, 0.55, -0.5],
+        "end": [-0.8, -0.55, 0.65],
+        "accentColor": "$param.accentColor",
+        "intensity": "$param.intensity",
+        "width": 0.78,
+        "jaggedness": 0.24,
+        "speed": 2.5
+      }
+    },
+    {
+      "id": "circuit_sparks_hot",
+      "name": "Hot Breakaway Sparks",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 40,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.8 },
+      "spawn": { "bursts": [{ "time": 0, "count": 36 }] },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.26, "offset": [0, 0.08, 0] },
+        { "type": "velocityRadial", "speed": { "range": [3.2, 9.2] }, "upwardBias": 0.5 },
+        { "type": "lifetime", "value": { "range": [0.24, 0.58] } },
+        { "type": "size", "value": { "range": [0.055, 0.115] } }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 3.2 },
+        { "type": "gravity", "value": [0, -14, 0] },
+        { "type": "sizeOverLife", "curve": [[0, 1], [1, 0.08]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 1, 3.8],
+            [0.35, "#ffbe42", 0.95, 2.6],
+            [1, "#ff3300", 0, 0.4]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 0.42,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/sparkDiamond",
+          "cameraOffset": 0.06
+        }
+      }
+    },
+    {
+      "id": "circuit_sparks_voltage",
+      "name": "Voltage Burst Sparks",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 26,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.65 },
+      "spawn": { "bursts": [{ "time": 0, "count": 24 }] },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.38, "offset": [0, 0.1, 0] },
+        { "type": "velocityRadial", "speed": { "range": [1.6, 5.2] }, "upwardBias": 0.35 },
+        { "type": "lifetime", "value": { "range": [0.2, 0.48] } },
+        { "type": "size", "value": { "range": [0.05, 0.11] } }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 5.2 },
+        { "type": "sizeOverLife", "curve": [[0, 0.3], [0.22, 1.0], [1, 0]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 1, 3.6],
+            [0.4, "$param.accentColor", 0.95, 2.8],
+            [1, "$param.accentColor", 0, 0.4]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/sparkDiamond",
+          "cameraOffset": 0.08
+        }
+      }
+    },
+    {
+      "id": "shutdown_smoke",
+      "name": "Capacitor Smoke",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 8,
+      "space": "local",
+      "timing": { "delay": 0.04, "duration": 0.85 },
+      "spawn": { "bursts": [{ "time": 0, "count": 6 }] },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.28, "offset": [0, 0.08, 0] },
+        { "type": "velocityDirectional", "direction": [0, 1, 0], "speed": { "range": [0.9, 1.9] }, "spreadDeg": 28 },
+        { "type": "lifetime", "value": { "range": [0.45, 0.78] } },
+        { "type": "size", "value": { "range": [0.42, 0.82] } },
+        { "type": "rotation", "angleDeg": { "range": [0, 360] }, "angularVelDeg": { "range": [-40, 40] } }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 2.6 },
+        { "type": "sizeOverLife", "curve": [[0, 0.45], [0.45, 1.0], [1, 1.3]] },
+        { "type": "colorOverLife", "gradient": [[0, "#464b56", 0.65, 1], [1, "#1a1c22", 0, 0.5]] }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": { "preset": "anime_uber", "blend": "alpha", "mainTex": "builtin://mask/smokeBlob" }
+      }
+    }
+  ]
+}

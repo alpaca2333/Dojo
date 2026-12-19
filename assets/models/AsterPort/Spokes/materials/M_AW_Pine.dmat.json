@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      0.0001512208277541522,
+      0.0024974681809167287,
+      0.0019046346009468224
+    ],
+    "name": "M_AW_Pine",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.006048833020031452,
+        0.09989872574806213,
+        0.07618538290262222,
+        1
+      ],
+      "metallicFactor": 0.03999999910593033,
+      "roughnessFactor": 0.9100000262260437
+    }
+  }
+}

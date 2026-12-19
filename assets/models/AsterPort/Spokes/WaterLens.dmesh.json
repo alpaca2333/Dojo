@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "WaterLens",
+  "materialSlots": {
+    "M_AW_Pool": "models/AsterPort/Spokes/materials/M_AW_Pool.dmat.json",
+    "M_AW_Tide": "models/AsterPort/Spokes/materials/M_AW_Tide.dmat.json",
+    "M_AW_Frost": "models/AsterPort/Spokes/materials/M_AW_Frost.dmat.json",
+    "M_AP_Ice": "models/AsterPort/materials/M_AP_Ice.dmat.json"
+  }
+}

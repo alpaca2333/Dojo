@@ -1,0 +1,443 @@
+{
+  "version": 1,
+  "name": "VFX_ThermoThunderStrike",
+  "description": "Single dual-color (red & blue) thermo-electric plasma thunderbolt with sleek, needle-thin red & golden-yellow explosion sparks, dual-color ground starburst, and 4 alternating red/blue ground plasma tendrils.",
+  "duration": 0.62,
+  "loop": false,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "blueColor": { "type": "color", "default": "#1458ff", "label": "Blue Arc" },
+    "blueOuter": { "type": "color", "default": "#0624cc", "label": "Blue Glow" },
+    "redColor": { "type": "color", "default": "#ff2020", "label": "Red Arc" },
+    "redOuter": { "type": "color", "default": "#cc0606", "label": "Red Glow" },
+    "sparkGold": { "type": "color", "default": "#ffd230", "label": "Spark Gold" },
+    "sparkRed": { "type": "color", "default": "#ff3214", "label": "Spark Red" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 4.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.0, "min": 0.0, "max": 5.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "cel_thunder_dual",
+      "name": "Dual-Color (Red & Blue) Sky Thunderbolt",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 0.36, "loop": false },
+      "proceduralType": "builtin/cel_thunder",
+      "props": {
+        "start": [0.35, 11.5, -0.20],
+        "end": [0.0, 0.04, 0.0],
+        "width": 0.175,
+        "jaggedness": 1.0,
+        "seedOffset": 0,
+        "midColor": "$param.blueColor",
+        "secondaryColor": "$param.redColor"
+      }
+    },
+    {
+      "id": "impact_star_blue_ground",
+      "name": "Impact Contact Starburst Blue (Ground)",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 2,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.19 },
+      "spawn": { "bursts": [{ "time": 0, "count": 1 }] },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0.08, 0] },
+        { "type": "lifetime", "value": 0.17 },
+        { "type": "size", "value": 1.95 },
+        { "type": "rotation", "angleDeg": 12 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0, 0.40], [0.16, 1.05], [0.55, 0.75], [1, 0.04]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#d8e8ff", 1, 2.8],
+            [0.34, "$param.blueColor", 0.88, 2.1],
+            [1, "$param.blueOuter", 0, 0.3]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "horizontalBillboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/star4"
+        }
+      }
+    },
+    {
+      "id": "impact_star_red_ground",
+      "name": "Impact Contact Starburst Red (Ground 45deg)",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 2,
+      "space": "local",
+      "timing": { "delay": 0.01, "duration": 0.19 },
+      "spawn": { "bursts": [{ "time": 0, "count": 1 }] },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0.095, 0] },
+        { "type": "lifetime", "value": 0.17 },
+        { "type": "size", "value": 1.9 },
+        { "type": "rotation", "angleDeg": 57 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0, 0.40], [0.18, 1.05], [0.55, 0.75], [1, 0.04]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#fff0d0", 1, 2.8],
+            [0.34, "$param.sparkRed", 0.9, 2.1],
+            [1, "$param.redOuter", 0, 0.3]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "horizontalBillboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/star4"
+        }
+      }
+    },
+    {
+      "id": "impact_core_flash",
+      "name": "Impact Core Flash",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 2,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.15 },
+      "spawn": { "bursts": [{ "time": 0, "count": 1 }] },
+      "init": [
+        { "type": "shapePoint", "offset": [0, 0.16, 0] },
+        { "type": "lifetime", "value": 0.13 },
+        { "type": "size", "value": 1.55 }
+      ],
+      "update": [
+        { "type": "sizeOverLife", "curve": [[0, 0.35], [0.18, 1.04], [1, 0]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 1, 3.0],
+            [0.42, "#ffe596", 0.85, 1.9],
+            [1, "#ff3a10", 0, 0.25]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialSoft",
+          "cameraOffset": 0.18
+        }
+      }
+    },
+    {
+      "id": "ground_tendril_blue_a",
+      "name": "Ground Tendril Blue A",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.01, "duration": 0.28, "loop": false },
+      "proceduralType": "builtin/cel_thunder",
+      "props": {
+        "start": [0.06, 0.09, 0.06],
+        "end": [2.25, 0.06, 1.35],
+        "width": 0.072,
+        "jaggedness": 0.95,
+        "seedOffset": 101,
+        "midColor": "$param.blueColor"
+      }
+    },
+    {
+      "id": "ground_tendril_red_a",
+      "name": "Ground Tendril Red A",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.015, "duration": 0.27, "loop": false },
+      "proceduralType": "builtin/cel_thunder",
+      "props": {
+        "start": [-0.06, 0.09, 0.06],
+        "end": [-2.35, 0.06, 1.15],
+        "width": 0.072,
+        "jaggedness": 0.95,
+        "seedOffset": 211,
+        "midColor": "$param.redColor"
+      }
+    },
+    {
+      "id": "ground_tendril_blue_b",
+      "name": "Ground Tendril Blue B",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.02, "duration": 0.25, "loop": false },
+      "proceduralType": "builtin/cel_thunder",
+      "props": {
+        "start": [-0.05, 0.09, -0.05],
+        "end": [-1.55, 0.06, -1.65],
+        "width": 0.066,
+        "jaggedness": 0.95,
+        "seedOffset": 307,
+        "midColor": "$param.blueColor"
+      }
+    },
+    {
+      "id": "ground_tendril_red_b",
+      "name": "Ground Tendril Red B",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.025, "duration": 0.25, "loop": false },
+      "proceduralType": "builtin/cel_thunder",
+      "props": {
+        "start": [0.0, 0.09, -0.06],
+        "end": [0.85, 0.06, -2.15],
+        "width": 0.068,
+        "jaggedness": 0.95,
+        "seedOffset": 409,
+        "midColor": "$param.redColor"
+      }
+    },
+    {
+      "id": "impact_spark_fountain_gold",
+      "name": "Ballistic Explosion Spark Fountain (Yellow-Gold)",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 32,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.58 },
+      "spawn": { "bursts": [{ "time": 0, "count": 28 }] },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.16, "hemisphere": "+y", "offset": [0, 0.08, 0] },
+        { "type": "velocityRadial", "speed": { "range": [7.5, 16.5] }, "upwardBias": 0.80 },
+        { "type": "lifetime", "value": { "range": [0.24, 0.54] } },
+        { "type": "size", "value": { "range": [0.028, 0.056] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, -18.5, 0] },
+        { "type": "drag", "coefficient": 1.6 },
+        { "type": "sizeOverLife", "curve": [[0, 1.0], [0.55, 0.85], [1, 0.12]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#fffce6", 1, 4.2],
+            [0.28, "$param.sparkGold", 0.98, 3.2],
+            [0.72, "#ff6a00", 0.78, 2.0],
+            [1, "#991200", 0, 0.3]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 1.45,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialSoft",
+          "cameraOffset": 0.08
+        }
+      }
+    },
+    {
+      "id": "impact_spark_fountain_red",
+      "name": "Ballistic Explosion Spark Fountain (Fiery Red)",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 32,
+      "space": "local",
+      "timing": { "delay": 0.008, "duration": 0.58 },
+      "spawn": { "bursts": [{ "time": 0, "count": 28 }] },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.16, "hemisphere": "+y", "offset": [0, 0.08, 0] },
+        { "type": "velocityRadial", "speed": { "range": [7.0, 15.5] }, "upwardBias": 0.76 },
+        { "type": "lifetime", "value": { "range": [0.24, 0.54] } },
+        { "type": "size", "value": { "range": [0.028, 0.056] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, -18.5, 0] },
+        { "type": "drag", "coefficient": 1.6 },
+        { "type": "sizeOverLife", "curve": [[0, 1.0], [0.55, 0.85], [1, 0.12]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#fff0d8", 1, 4.0],
+            [0.28, "$param.sparkRed", 0.98, 3.1],
+            [0.72, "$param.redOuter", 0.78, 1.9],
+            [1, "#550000", 0, 0.3]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 1.45,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialSoft",
+          "cameraOffset": 0.08
+        }
+      }
+    },
+    {
+      "id": "impact_ground_ricochet_gold",
+      "name": "Ground-Skimming Explosion Ricochet (Yellow-Gold)",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 24,
+      "space": "local",
+      "timing": { "delay": 0.0, "duration": 0.46 },
+      "spawn": { "bursts": [{ "time": 0, "count": 20 }] },
+      "init": [
+        { "type": "shapeRing", "radius": 0.20, "thickness": 0.14, "offset": [0, 0.10, 0] },
+        { "type": "velocityRadial", "speed": { "range": [9.5, 18.5] }, "upwardBias": 0.16 },
+        { "type": "lifetime", "value": { "range": [0.16, 0.38] } },
+        { "type": "size", "value": { "range": [0.024, 0.048] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, -12.0, 0] },
+        { "type": "drag", "coefficient": 2.8 },
+        { "type": "sizeOverLife", "curve": [[0, 1.0], [0.5, 0.86], [1, 0.10]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#fffce6", 1, 4.0],
+            [0.34, "$param.sparkGold", 0.96, 3.1],
+            [1, "#ff4800", 0, 0.35]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 1.75,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialSoft",
+          "cameraOffset": 0.08
+        }
+      }
+    },
+    {
+      "id": "impact_ground_ricochet_red",
+      "name": "Ground-Skimming Explosion Ricochet (Fiery Red)",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 24,
+      "space": "local",
+      "timing": { "delay": 0.008, "duration": 0.46 },
+      "spawn": { "bursts": [{ "time": 0, "count": 20 }] },
+      "init": [
+        { "type": "shapeRing", "radius": 0.20, "thickness": 0.14, "offset": [0, 0.10, 0] },
+        { "type": "velocityRadial", "speed": { "range": [9.5, 18.5] }, "upwardBias": 0.16 },
+        { "type": "lifetime", "value": { "range": [0.16, 0.38] } },
+        { "type": "size", "value": { "range": [0.024, 0.048] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, -12.0, 0] },
+        { "type": "drag", "coefficient": 2.8 },
+        { "type": "sizeOverLife", "curve": [[0, 1.0], [0.5, 0.86], [1, 0.10]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#fff0d8", 1, 3.9],
+            [0.34, "$param.sparkRed", 0.96, 3.0],
+            [1, "$param.redOuter", 0, 0.35]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 1.75,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialSoft",
+          "cameraOffset": 0.08
+        }
+      }
+    },
+    {
+      "id": "impact_embers_gold",
+      "name": "Residual Sizzling Pinpoint Embers (Yellow-Gold)",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 24,
+      "space": "local",
+      "timing": { "delay": 0.02, "duration": 0.56 },
+      "spawn": { "bursts": [{ "time": 0, "count": 20 }] },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.42, "hemisphere": "+y", "offset": [0, 0.14, 0] },
+        { "type": "velocityRadial", "speed": { "range": [2.8, 7.2] }, "upwardBias": 0.68 },
+        { "type": "lifetime", "value": { "range": [0.22, 0.52] } },
+        { "type": "size", "value": { "range": [0.055, 0.11] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, -6.5, 0] },
+        { "type": "drag", "coefficient": 3.0 },
+        { "type": "curlNoise", "strength": 5.0, "frequency": 3.2, "scrollSpeed": 2.5 },
+        { "type": "sizeOverLife", "curve": [[0, 0.7], [0.22, 1.0], [0.75, 0.65], [1, 0.0]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#fffce6", 1, 5.0],
+            [0.38, "$param.sparkGold", 0.95, 3.8],
+            [1, "#ff4800", 0, 0.3]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialSoft",
+          "cameraOffset": 0.10
+        }
+      }
+    },
+    {
+      "id": "impact_embers_red",
+      "name": "Residual Sizzling Pinpoint Embers (Fiery Red)",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 24,
+      "space": "local",
+      "timing": { "delay": 0.025, "duration": 0.56 },
+      "spawn": { "bursts": [{ "time": 0, "count": 20 }] },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.42, "hemisphere": "+y", "offset": [0, 0.14, 0] },
+        { "type": "velocityRadial", "speed": { "range": [2.8, 7.2] }, "upwardBias": 0.68 },
+        { "type": "lifetime", "value": { "range": [0.22, 0.52] } },
+        { "type": "size", "value": { "range": [0.055, 0.11] } }
+      ],
+      "update": [
+        { "type": "gravity", "value": [0, -6.5, 0] },
+        { "type": "drag", "coefficient": 3.0 },
+        { "type": "curlNoise", "strength": 5.0, "frequency": 3.2, "scrollSpeed": 2.5 },
+        { "type": "sizeOverLife", "curve": [[0, 0.7], [0.22, 1.0], [0.75, 0.65], [1, 0.0]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#fff0d8", 1, 4.8],
+            [0.38, "$param.sparkRed", 0.95, 3.6],
+            [1, "$param.redOuter", 0, 0.3]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialSoft",
+          "cameraOffset": 0.10
+        }
+      }
+    }
+  ]
+}

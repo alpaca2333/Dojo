@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "Fragment",
+  "materialSlots": {
+    "M_SC_Flint": "models/SunderingCape/materials/M_SC_Flint.dmat.json",
+    "M_SC_Schist": "models/SunderingCape/materials/M_SC_Schist.dmat.json"
+  }
+}

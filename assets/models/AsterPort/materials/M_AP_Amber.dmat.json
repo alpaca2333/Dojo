@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      1,
+      0.24228112399578094,
+      0.03189603239297867
+    ],
+    "extensions": {
+      "KHR_materials_emissive_strength": {
+        "emissiveStrength": 2.8499999046325684
+      }
+    },
+    "name": "M_AP_Amber",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        1,
+        0.24228112399578094,
+        0.03189603239297867,
+        1
+      ],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.6100000143051147
+    }
+  }
+}

@@ -7,7 +7,14 @@ import {
   type ScriptVec3,
   type VfxHandle,
 } from 'dojo/script';
-import { applyDamage, queryHealth, type DamageAppliedEvent } from '../../Health';
+import {
+  applyDamage,
+  grantInvulnerability,
+  queryHealth,
+  type DamageAppliedEvent,
+  type DeathEvent,
+} from '../../Health';
+import { RobotBreakawayManager } from './RobotBreakawayManager';
 import {
   quatToYawRad,
   RobotLocomotionController,
@@ -23,7 +30,34 @@ export type RobotAiMode =
   | 'attack'
   | 'self_destruct'
   | 'staggered'
+  | 'dead_scattered'
+  | 'respawning'
   | 'dead';
+
+const RESPAWN_BEACON_LEAD_SEC = 1.2;
+const RESPAWN_DROP_HEIGHT_M = 8.5;
+const RESPAWN_DROP_DURATION_SEC = 0.32;
+const RESPAWN_RECOVERY_END_SEC = 0.78;
+const RESPAWN_INVULN_DURATION_SEC = 0.85;
+const RESPAWN_BEACON_VFX_PATH = 'vfx/RobotEnforcer/VFX_Robot_Respawn_Beacon.dvfx.json';
+const RESPAWN_LAND_VFX_PATH = 'vfx/RobotEnforcer/VFX_Robot_Respawn_Land.dvfx.json';
+
+function isInactiveMode(mode: RobotAiMode): boolean {
+  return mode === 'dead' || mode === 'dead_scattered' || mode === 'respawning';
+}
+
+function variantAccentColor(variant: RobotVariantKind): string {
+  switch (variant) {
+    case 'ranged':
+      return '#4dff91';
+    case 'grenadier':
+      return '#ff8a2b';
+    case 'bomber':
+      return '#ff3824';
+    default:
+      return '#2de2ff';
+  }
+}
 
 export interface RobotVariantRow {
   displayName: string;
@@ -116,16 +150,16 @@ const DEFAULT_FALLBACK_CONFIG: RobotVariantRow = {
     death: 'animations/RobotEnforcer/Robot_Death.danim',
   },
   vfx: {
-    idleFx: 'vfx/VFX_Robot_Baton_IdleArc.dvfx.json',
-    primaryFx: 'vfx/VFX_Robot_Baton_Slash.dvfx.json',
-    secondaryFx: 'vfx/VFX_Robot_Baton_Slam.dvfx.json',
+    idleFx: 'vfx/RobotEnforcer/VFX_Robot_Baton_IdleArc.dvfx.json',
+    primaryFx: 'vfx/RobotEnforcer/VFX_Robot_Baton_Slash.dvfx.json',
+    secondaryFx: 'vfx/RobotEnforcer/VFX_Robot_Baton_Slam.dvfx.json',
     projectileFx: '',
-    impactFx: 'vfx/VFX_Robot_HitSpark.dvfx.json',
+    impactFx: 'vfx/RobotEnforcer/VFX_Robot_HitSpark.dvfx.json',
     telegraphFx: '',
     zoneFx: '',
     hazardFx: '',
     trailFx: '',
-    deathFx: 'vfx/VFX_Robot_DeathSpark.dvfx.json',
+    deathFx: 'vfx/RobotEnforcer/VFX_Robot_DeathSpark.dvfx.json',
   },
   overloadOverlayMat: '',
   hitFlashOverlayMat: 'materials/RobotHitFlash.dmat.json',
@@ -152,9 +186,18 @@ interface RobotRuntimeState {
   config: RobotVariantRow;
   locomotion: RobotLocomotionController | null;
   projectiles: RobotProjectileManager | null;
+  breakaway: RobotBreakawayManager | null;
   mode: RobotAiMode;
   spawnPos: ScriptVec3;
   spawnYawRad: number;
+  healthBarHeight: number;
+  deadTimer: number;
+  respawnDelay: number;
+  lastDamageDir: ScriptVec3;
+  respawnBeaconVfx: VfxHandle | null;
+  respawnBeaconSpawned: boolean;
+  respawnPhaseTimer: number;
+  respawnTouchdownDone: boolean;
   cooldownTimer: number;
   staggerTimer: number;
   hitReactCooldown: number;
@@ -324,6 +367,10 @@ function startBomberChargeFX(ctx: ScriptContext, state: RobotRuntimeState): void
   }
 }
 
+function detonationRadius(state: RobotRuntimeState): number {
+  return Math.max(1.5, state.config.aoeRadius);
+}
+
 function enterSelfDestruct(ctx: ScriptContext, state: RobotRuntimeState): void {
   const loco = state.locomotion;
   state.mode = 'self_destruct';
@@ -344,13 +391,14 @@ function enterSelfDestruct(ctx: ScriptContext, state: RobotRuntimeState): void {
   if (state.config.vfx.telegraphFx && !state.selfDestructChargeVfx) {
     const pos = ctx.entity.transform.position;
     state.selfDestructChargeVfx = ctx.world.vfx.spawn(state.config.vfx.telegraphFx, {
-      position: [pos.x, pos.y + 1.08, pos.z],
+      // The asset owns the elevated core; its dial is authored at a 3.6 m radius.
+      position: [pos.x, pos.y, pos.z],
       parentEntityId: ctx.entity.id,
-      offset: [0, 1.08, 0],
-      loop: true,
+      offset: [0, 0, 0],
+      loop: false,
       autoDestroy: false,
-      scale: 1.15,
-      intensity: 1.4,
+      scale: detonationRadius(state) / 3.6,
+      intensity: 1.0,
       seed: nextSeed(state, 7309),
     });
   }
@@ -396,8 +444,8 @@ function executeMeleeSwing(ctx: ScriptContext, state: RobotRuntimeState): void {
     hitNormal: { x: -fx, y: 0.15, z: -fz },
   });
 
-  if (res.blockedReason === 'invulnerable') {
-    // Player RMB Defend parry triggers spark + stun stagger on the robot!
+  if (res.blockedReason === 'invulnerable' && res.parried) {
+    // Player RMB Defend parry triggers spark + stun stagger on the robot (Dash Unselectable dodges without parrying).
     if (state.config.vfx.impactFx) {
       ctx.world.vfx.spawn(state.config.vfx.impactFx, {
         position: [pp.x, pp.y + 1.05, pp.z],
@@ -447,7 +495,7 @@ function executeMeleeSlam(ctx: ScriptContext, state: RobotRuntimeState): void {
       sourceEntityId: ctx.entity.id,
       hitPoint: { x: pp.x, y: pp.y + 0.9, z: pp.z },
     });
-    if (res.blockedReason === 'invulnerable') {
+    if (res.blockedReason === 'invulnerable' && res.parried) {
       triggerStagger(ctx, state, 0.9);
     }
   }
@@ -632,7 +680,7 @@ function executeBomberDetonation(ctx: ScriptContext, state: RobotRuntimeState): 
     ctx.world.playCameraShake(state.config.cameraShakeRow);
   }
 
-  const radius = Math.max(1.5, state.config.aoeRadius);
+  const radius = detonationRadius(state);
   const players = ctx.world.findEntitiesByTag('player');
   for (let i = 0; i < players.length; i++) {
     const p = players[i];
@@ -655,6 +703,7 @@ function executeBomberDetonation(ctx: ScriptContext, state: RobotRuntimeState): 
   for (let i = 0; i < robots.length; i++) {
     const r = robots[i];
     if (!r || !r.enabled || r.id === ctx.entity.id) continue;
+    if (queryHealth(r)?.isDead) continue;
     const rp = r.transform.position;
     const dx = rp.x - pos.x;
     const dz = rp.z - pos.z;
@@ -695,7 +744,7 @@ function triggerStagger(
   state: RobotRuntimeState,
   durationSec: number,
 ): void {
-  if (state.mode === 'dead' || state.mode === 'self_destruct') return;
+  if (isInactiveMode(state.mode) || state.mode === 'self_destruct') return;
   state.telegraphLaserVfx = stopVfxSafe(state.telegraphLaserVfx);
   state.mode = 'staggered';
   state.staggerTimer = durationSec;
@@ -826,9 +875,18 @@ export default defineScript({
     config: DEFAULT_FALLBACK_CONFIG,
     locomotion: null,
     projectiles: null,
+    breakaway: null,
     mode: 'idle_guard',
     spawnPos: { x: 0, y: 0, z: 0 },
     spawnYawRad: 0,
+    healthBarHeight: 2.05,
+    deadTimer: 0,
+    respawnDelay: 6,
+    lastDamageDir: { x: 0, y: 0, z: 0 },
+    respawnBeaconVfx: null,
+    respawnBeaconSpawned: false,
+    respawnPhaseTimer: 0,
+    respawnTouchdownDone: false,
     cooldownTimer: 0,
     staggerTimer: 0,
     hitReactCooldown: 0,
@@ -890,6 +948,13 @@ export default defineScript({
     const loco = new RobotLocomotionController();
     state.locomotion = loco;
     state.projectiles = new RobotProjectileManager();
+    state.breakaway = new RobotBreakawayManager();
+    const healthComp = entity
+      .getComponents('script')
+      .find((c) => typeof c.script === 'string' && c.script.includes('Health'));
+    const rawHbHeight = Number(healthComp?.props?.healthBarHeight);
+    state.healthBarHeight = Number.isFinite(rawHbHeight) && rawHbHeight > 0 ? rawHbHeight : 2.05;
+    state.breakaway.preload(world, entity);
     loco.reset(entity, state.config.anims, ctx);
 
     if (state.config.variant === 'melee') {
@@ -899,7 +964,7 @@ export default defineScript({
     const unsubFinished = entity.on<{ playId: number; time: number }>(
       'anim:finished',
       (ev) => {
-        if (!ev || state.mode === 'dead') return;
+        if (!ev || isInactiveMode(state.mode)) return;
         loco.onAnimFinished(ctx, state.config.anims, ev.playId);
 
         if (state.mode === 'attack' && ev.playId === state.attackPlayId) {
@@ -950,7 +1015,7 @@ export default defineScript({
       payload?: unknown;
       time: number;
     }>('anim:notify', (ev) => {
-      if (!ev || state.mode === 'dead') return;
+      if (!ev || isInactiveMode(state.mode)) return;
       if (ev.playId !== state.attackPlayId) return;
       const nType = ev.notifyType;
 
@@ -994,10 +1059,15 @@ export default defineScript({
     });
 
     const unsubDamaged = entity.on<DamageAppliedEvent>('onDamaged', (ev) => {
-      if (state.mode === 'dead') return;
+      if (isInactiveMode(state.mode)) return;
       const p = entity.transform.position;
       const hitPos = ev?.hitPoint ?? { x: p.x, y: p.y + 1.05, z: p.z };
-      world.vfx.spawn('vfx/VFX_Robot_HitSpark.dvfx.json', {
+      if (ev?.knockback && (ev.knockback.x !== 0 || ev.knockback.z !== 0)) {
+        state.lastDamageDir = { x: ev.knockback.x, y: 0, z: ev.knockback.z };
+      } else if (ev?.hitPoint) {
+        state.lastDamageDir = { x: p.x - ev.hitPoint.x, y: 0, z: p.z - ev.hitPoint.z };
+      }
+      world.vfx.spawn('vfx/RobotEnforcer/VFX_Robot_HitSpark.dvfx.json', {
         position: [hitPos.x, hitPos.y, hitPos.z],
         loop: false,
         autoDestroy: true,
@@ -1022,58 +1092,94 @@ export default defineScript({
       }
     });
 
-    const unsubDied = entity.on('onDied', () => {
+    const unsubDied = entity.on<DeathEvent>('onDied', (ev) => {
+      if (state.mode === 'dead' || state.mode === 'dead_scattered') {
+        return;
+      }
       const prev = state.mode;
-      state.mode = 'dead';
+      const accent = variantAccentColor(state.config.variant);
       state.hitFlashTimer = 0;
+      state.deadTimer = 0;
+      state.respawnDelay =
+        ev?.respawnDelay && ev.respawnDelay > 0
+          ? ev.respawnDelay
+          : state.config.variant === 'bomber'
+            ? 7
+            : 6;
+      state.respawnBeaconSpawned = false;
+      state.respawnBeaconVfx = stopVfxSafe(state.respawnBeaconVfx);
       state.idleArcVfx = stopVfxSafe(state.idleArcVfx);
       state.telegraphLaserVfx = stopVfxSafe(state.telegraphLaserVfx);
       state.chargeTrailVfx = stopVfxSafe(state.chargeTrailVfx);
       state.selfDestructChargeVfx = stopVfxSafe(state.selfDestructChargeVfx);
       world.setMeshOverlay(entity, { mode: 'default' });
+      world.setHealthBar?.(entity.id, 0, 0);
       loco.markExternalAction();
 
-      if (!state.selfDestructTriggeredDeath && state.config.vfx.deathFx) {
-        const dp = entity.transform.position;
+      const dp = entity.transform.position;
+      const isBlast = state.selfDestructTriggeredDeath;
+      // The dedicated detonation owns the flash; keep the death effect as a fallback.
+      if (state.config.vfx.deathFx && !(isBlast && state.config.vfx.impactFx)) {
         world.vfx.spawn(state.config.vfx.deathFx, {
           position: [dp.x, dp.y + 0.9, dp.z],
           loop: false,
           autoDestroy: true,
-          scale: 1.15,
-          intensity: 1.25,
-          seed: nextSeed(state, 8291),
+          scale: isBlast ? 1.45 : 1.25,
+          intensity: isBlast ? 1.5 : 1.35,
+          seed: nextSeed(state, isBlast ? 9137 : 8291),
+          params: { accentColor: accent },
         });
       }
 
-      if (state.config.anims.death) {
-        world.anim.play(entity.id, {
-          clipPath: state.config.anims.death,
-          loop: false,
-          playRate: 1.0,
-          blendIn: 0.08,
-          holdEnd: true,
-        });
-      }
-      if (props.logEvents && prev !== 'dead') {
-        log.info(`[${entity.id}] Robot died (${state.config.variant})`);
+      state.mode = 'dead_scattered';
+      world.setEntityPresentation?.(entity.id, { visible: false, physicsEnabled: false });
+      state.breakaway?.triggerShatter(ctx, {
+        mode: isBlast ? 'blast' : 'collapse',
+        impactDir: isBlast ? undefined : state.lastDamageDir,
+        accentColor: accent,
+        seed: nextSeed(state, isBlast ? 9137 : 8291),
+      });
+      ctx.emit('onAiStateChanged', { from: prev, to: 'dead_scattered' });
+
+      if (props.logEvents) {
+        log.info(`[${entity.id}] Robot died (${state.config.variant}, from ${prev}) -> ${state.mode}`);
       }
     });
 
     const unsubRevived = entity.on('onRevived', () => {
+      state.breakaway?.destroyAll(world);
       state.selfDestructTriggeredDeath = false;
-      state.mode = 'idle_guard';
       state.cooldownTimer = 0;
       state.staggerTimer = 0;
       state.hitReactCooldown = 0;
       state.hitFlashTimer = 0;
-      entity.transform.setPosition(state.spawnPos.x, state.spawnPos.y, state.spawnPos.z);
+      state.deadTimer = 0;
+      state.respawnPhaseTimer = 0;
+      state.respawnTouchdownDone = false;
+      grantInvulnerability(entity, RESPAWN_INVULN_DURATION_SEC);
+      world.setHealthBar?.(entity.id, 0, 0);
+
+      entity.transform.setPosition(
+        state.spawnPos.x,
+        state.spawnPos.y + RESPAWN_DROP_HEIGHT_M,
+        state.spawnPos.z,
+      );
       entity.transform.setRotationDeg(0, state.spawnYawRad * RAD_TO_DEG, 0);
       setThrowablePropsVisible(ctx, state.throwableChildIds, true);
       state.throwableRestoreTimer = 0;
+      state.mode = 'respawning';
       applyOverlayState(ctx, state);
-      loco.reset(entity, state.config.anims, ctx);
-      if (state.config.variant === 'melee') {
-        attachAmbientBatonArc(ctx, state);
+      world.setEntityPresentation?.(entity.id, { visible: true, physicsEnabled: false });
+      loco.syncExternalYaw(state.spawnYawRad, entity, true);
+      if (state.config.anims.runStop) {
+        world.anim.play(entity.id, {
+          clipPath: state.config.anims.runStop,
+          loop: false,
+          playRate: 0.6,
+          blendIn: 0.02,
+          startTime: 0,
+          holdEnd: true,
+        });
       }
     });
 
@@ -1092,6 +1198,7 @@ export default defineScript({
     if (!loco || !projs) return;
 
     projs.step(ctx, dt);
+    state.breakaway?.step(world, dt);
 
     if (state.hitReactCooldown > 0) state.hitReactCooldown = Math.max(0, state.hitReactCooldown - dt);
     if (state.cooldownTimer > 0) state.cooldownTimer = Math.max(0, state.cooldownTimer - dt);
@@ -1108,6 +1215,80 @@ export default defineScript({
       if (state.throwableRestoreTimer === 0) {
         setThrowablePropsVisible(ctx, state.throwableChildIds, true);
       }
+    }
+
+    if (state.mode === 'dead_scattered') {
+      state.deadTimer += dt;
+      const remaining = Math.max(0, state.respawnDelay - state.deadTimer);
+      if (remaining > 0 && remaining <= RESPAWN_BEACON_LEAD_SEC && !state.respawnBeaconSpawned) {
+        state.respawnBeaconSpawned = true;
+        state.respawnBeaconVfx = world.vfx.spawn(RESPAWN_BEACON_VFX_PATH, {
+          position: [state.spawnPos.x, state.spawnPos.y, state.spawnPos.z],
+          loop: true,
+          autoDestroy: false,
+          scale: 1.0,
+          intensity: 1.3,
+          seed: nextSeed(state, 6143),
+          params: { accentColor: variantAccentColor(state.config.variant) },
+        });
+      }
+      return;
+    }
+
+    if (state.mode === 'respawning') {
+      state.respawnPhaseTimer += dt;
+      if (!state.respawnTouchdownDone) {
+        if (state.respawnPhaseTimer < RESPAWN_DROP_DURATION_SEC) {
+          const u = state.respawnPhaseTimer / RESPAWN_DROP_DURATION_SEC;
+          const dropY = state.spawnPos.y + RESPAWN_DROP_HEIGHT_M * (1 - u * u);
+          entity.transform.setPosition(state.spawnPos.x, dropY, state.spawnPos.z);
+        } else {
+          state.respawnTouchdownDone = true;
+          entity.transform.setPosition(state.spawnPos.x, state.spawnPos.y, state.spawnPos.z);
+          entity.transform.setRotationDeg(0, state.spawnYawRad * RAD_TO_DEG, 0);
+          state.respawnBeaconVfx = stopVfxSafe(state.respawnBeaconVfx);
+          world.vfx.spawn(RESPAWN_LAND_VFX_PATH, {
+            position: [state.spawnPos.x, state.spawnPos.y, state.spawnPos.z],
+            loop: false,
+            autoDestroy: true,
+            scale: 1.05,
+            intensity: 1.3,
+            seed: nextSeed(state, 7109),
+            params: { accentColor: variantAccentColor(state.config.variant) },
+          });
+          world.playCameraShake('RobotRespawnLand');
+          world.setEntityPresentation?.(entity.id, { visible: true, physicsEnabled: true });
+          world.setHealthBar?.(entity.id, 1, state.healthBarHeight);
+          state.hitFlashTimer = 0.14;
+          applyOverlayState(ctx, state);
+          loco.reset(entity, state.config.anims, ctx);
+          if (state.config.anims.runStop) {
+            world.anim.play(entity.id, {
+              clipPath: state.config.anims.runStop,
+              loop: false,
+              playRate: 1.0,
+              blendIn: 0.04,
+            });
+          }
+          if (state.config.variant === 'melee') {
+            attachAmbientBatonArc(ctx, state);
+          }
+        }
+      } else if (state.respawnPhaseTimer >= RESPAWN_RECOVERY_END_SEC) {
+        state.mode = 'idle_guard';
+        state.hitFlashTimer = 0;
+        applyOverlayState(ctx, state);
+        if (state.config.anims.idle) {
+          world.anim.play(entity.id, {
+            clipPath: state.config.anims.idle,
+            loop: true,
+            playRate: 1.0,
+            blendIn: 0.12,
+          });
+        }
+        emit('onAiStateChanged', { from: 'respawning', to: 'idle_guard' });
+      }
+      return;
     }
 
     if (state.mode === 'dead') return;
@@ -1383,6 +1564,9 @@ export default defineScript({
     state.telegraphLaserVfx = stopVfxSafe(state.telegraphLaserVfx);
     state.chargeTrailVfx = stopVfxSafe(state.chargeTrailVfx);
     state.selfDestructChargeVfx = stopVfxSafe(state.selfDestructChargeVfx);
+    state.respawnBeaconVfx = stopVfxSafe(state.respawnBeaconVfx);
+    state.breakaway?.destroyAll(ctx.world);
+    state.breakaway = null;
     state.projectiles?.dispose();
     state.projectiles = null;
     state.locomotion = null;

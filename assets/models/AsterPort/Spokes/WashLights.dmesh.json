@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "WashLights",
+  "materialSlots": {
+    "M_AP_Carbon": "models/AsterPort/materials/M_AP_Carbon.dmat.json",
+    "M_AW_Tide": "models/AsterPort/Spokes/materials/M_AW_Tide.dmat.json",
+    "M_AP_Ice": "models/AsterPort/materials/M_AP_Ice.dmat.json",
+    "M_AP_Ink": "models/AsterPort/materials/M_AP_Ink.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AP_Pearl": "models/AsterPort/materials/M_AP_Pearl.dmat.json",
+    "M_AP_Indigo": "models/AsterPort/materials/M_AP_Indigo.dmat.json",
+    "M_AP_Inlay": "models/AsterPort/materials/M_AP_Inlay.dmat.json",
+    "M_AP_Azimuth": "models/AsterPort/materials/M_AP_Azimuth.dmat.json",
+    "M_AP_Gold": "models/AsterPort/materials/M_AP_Gold.dmat.json",
+    "M_AP_Amber": "models/AsterPort/materials/M_AP_Amber.dmat.json"
+  }
+}

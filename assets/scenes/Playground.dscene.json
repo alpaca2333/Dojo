@@ -1221,7 +1221,7 @@
           "type": "vfxPlayer",
           "enabled": true,
           "props": {
-            "vfx": "vfx/VFX_Qi_Explosion.dvfx.json",
+            "vfx": "vfx/SchoolGirl/VFX_Qi_Explosion.dvfx.json",
             "autoPlay": true,
             "previewInEdit": true,
             "loop": true,
@@ -1262,7 +1262,7 @@
           "type": "vfxPlayer",
           "enabled": true,
           "props": {
-            "vfx": "vfx/VFX_Qi_Explosion.dvfx.json",
+            "vfx": "vfx/SchoolGirl/VFX_Qi_Explosion.dvfx.json",
             "autoPlay": true,
             "previewInEdit": true,
             "loop": true,
@@ -1303,7 +1303,7 @@
           "type": "vfxPlayer",
           "enabled": true,
           "props": {
-            "vfx": "vfx/VFX_DragonKick_Trail.dvfx.json",
+            "vfx": "vfx/SchoolGirl/VFX_DragonKick_Trail.dvfx.json",
             "autoPlay": true,
             "previewInEdit": true,
             "loop": true,
@@ -1614,6 +1614,198 @@
           }
         }
       ]
+    },
+    {
+      "id": "elemental_surface_system",
+      "name": "Elemental Surface System",
+      "parentId": null,
+      "enabled": true,
+      "mobility": "static",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "script",
+          "id": "elemental_surface_manager",
+          "enabled": true,
+          "script": "scripts/combat/elemental/ElementalSurfaceManager.ts",
+          "props": {
+            "configTable": "data/ElementalSurfaces.dtable.json"
+          }
+        },
+        {
+          "type": "script",
+          "id": "elemental_surface_test_brush",
+          "enabled": true,
+          "script": "scripts/combat/elemental/ElementalSurfaceTestBrush.ts",
+          "props": {
+            "enabled": true,
+            "circleRadius": 1.6,
+            "capsuleRadius": 0.7,
+            "coneLength": 4.2,
+            "coneAngleDeg": 55
+          }
+        }
+      ]
+    },
+    {
+      "id": "world_loot_manager",
+      "name": "World Loot Manager",
+      "parentId": null,
+      "enabled": true,
+      "mobility": "static",
+      "transform": {
+        "position": [0, 0, 0],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "components": [
+        {
+          "type": "script",
+          "id": "loot_manager_script",
+          "enabled": true,
+          "script": "scripts/inventory/WorldLootManager.ts",
+          "props": {
+            "itemTable": "data/Items.dtable.json",
+            "defaultPickupRadius": 2.3
+          }
+        }
+      ]
+    },
+    {
+      "id": "starter_energy_shield_t3",
+      "name": "棱镜护盾发生器 Mk.III (T3 蓝)",
+      "parentId": null,
+      "enabled": true,
+      "mobility": "movable",
+      "transform": {
+        "position": [0.45, 0, -2.1],
+        "rotation": [0, 0, 0],
+        "scale": [1, 1, 1]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "enabled": true,
+          "props": {
+            "asset": "models/items/SM_Item_TriShieldGen.glb",
+            "castShadow": true,
+            "receiveShadow": true,
+            "visible": true
+          }
+        },
+        {
+          "type": "script",
+          "id": "loot_pickup_shield",
+          "enabled": true,
+          "script": "scripts/inventory/LootPickup.ts",
+          "props": {
+            "itemTable": "data/Items.dtable.json",
+            "itemId": "tri_energy_shield_t3",
+            "quantity": 1,
+            "rarityOverride": 3,
+            "pickupRadius": 2.3,
+            "hoverHeight": 0.42,
+            "spinSpeedDeg": 55
+          }
+        }
+      ],
+      "tags": ["loot"]
+    },
+    {
+      "id": "starter_med_gel_t2",
+      "name": "纳米修复针 ×5 (T2 绿)",
+      "parentId": null,
+      "enabled": true,
+      "mobility": "movable",
+      "transform": {
+        "position": [0.85, 0, -3.2],
+        "rotation": [0, 0, 0],
+        "scale": [1.15, 1.15, 1.15]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "enabled": true,
+          "props": {
+            "asset": "models/items/SM_Item_NanoMedGel.glb",
+            "castShadow": true,
+            "receiveShadow": true,
+            "visible": true
+          }
+        },
+        {
+          "type": "script",
+          "id": "loot_pickup_med",
+          "enabled": true,
+          "script": "scripts/inventory/LootPickup.ts",
+          "props": {
+            "itemTable": "data/Items.dtable.json",
+            "itemId": "nano_med_gel_t2",
+            "quantity": 5,
+            "rarityOverride": 2,
+            "pickupRadius": 2.3,
+            "hoverHeight": 0.36,
+            "spinSpeedDeg": 68
+          }
+        }
+      ],
+      "tags": ["loot"]
+    },
+    {
+      "id": "starter_mana_cell_t4",
+      "name": "灵能充能芯 ×5 (T4 紫)",
+      "parentId": null,
+      "enabled": true,
+      "mobility": "movable",
+      "transform": {
+        "position": [-0.35, 0, -3.55],
+        "rotation": [0, 0, 0],
+        "scale": [1.1, 1.1, 1.1]
+      },
+      "components": [
+        {
+          "type": "modelMesh",
+          "enabled": true,
+          "props": {
+            "asset": "models/items/SM_Item_PsiManaCell.glb",
+            "castShadow": true,
+            "receiveShadow": true,
+            "visible": true
+          }
+        },
+        {
+          "type": "script",
+          "id": "loot_pickup_mana",
+          "enabled": true,
+          "script": "scripts/inventory/LootPickup.ts",
+          "props": {
+            "itemTable": "data/Items.dtable.json",
+            "itemId": "psi_mana_cell_t4",
+            "quantity": 5,
+            "rarityOverride": 4,
+            "pickupRadius": 2.3,
+            "hoverHeight": 0.36,
+            "spinSpeedDeg": 62
+          }
+        }
+      ],
+      "tags": ["loot"]
     }
   ],
   "worldSettings": {

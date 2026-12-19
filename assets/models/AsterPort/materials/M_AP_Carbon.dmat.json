@@ -1,0 +1,58 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_AP_Skin_D_c6d1c21fe18fae04.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_AP_Skin_ORM_773bab579c8a569b.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_AP_Skin_N_d5167faaa20720fa.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    }
+  ],
+  "material": {
+    "name": "M_AP_Carbon",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.039546236395835876,
+        0.061246052384376526,
+        0.11443537473678589,
+        1
+      ],
+      "metallicFactor": 0.25999999046325684,
+      "roughnessFactor": 0.7400000095367432,
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicRoughnessTexture": {
+        "index": 1
+      }
+    },
+    "normalTexture": {
+      "index": 2
+    },
+    "occlusionTexture": {
+      "index": 1
+    }
+  }
+}

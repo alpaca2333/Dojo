@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "alphaMode": "BLEND",
+    "emissiveFactor": [
+      0.014240525875099386,
+      0.23624754304062634,
+      0.27467413357904746
+    ],
+    "name": "M_AW_Pool",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.03560131415724754,
+        0.5906188488006592,
+        0.68668532371521,
+        0.44999998807907104
+      ],
+      "metallicFactor": 0.10999999940395355,
+      "roughnessFactor": 0.2199999988079071
+    }
+  }
+}

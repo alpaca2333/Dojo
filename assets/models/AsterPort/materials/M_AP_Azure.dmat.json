@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      0.016807375475764275,
+      0.19120168685913086,
+      1
+    ],
+    "extensions": {
+      "KHR_materials_emissive_strength": {
+        "emissiveStrength": 1.899999976158142
+      }
+    },
+    "name": "M_AP_Azure",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.016807375475764275,
+        0.19120168685913086,
+        1,
+        1
+      ],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.5799999833106995
+    }
+  }
+}

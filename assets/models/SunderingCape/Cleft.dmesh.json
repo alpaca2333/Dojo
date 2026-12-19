@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "Cleft",
+  "materialSlots": {
+    "M_SC_Schist": "models/SunderingCape/materials/M_SC_Schist.dmat.json",
+    "M_SC_Marl": "models/SunderingCape/materials/M_SC_Marl.dmat.json"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "Cape",
+  "materialSlots": {
+    "M_SC_Marl": "models/SunderingCape/materials/M_SC_Marl.dmat.json",
+    "M_SC_Flint": "models/SunderingCape/materials/M_SC_Flint.dmat.json",
+    "M_SC_Schist": "models/SunderingCape/materials/M_SC_Schist.dmat.json",
+    "M_SC_Ochre": "models/SunderingCape/materials/M_SC_Ochre.dmat.json",
+    "M_SC_Aurite": "models/SunderingCape/materials/M_SC_Aurite.dmat.json",
+    "M_SC_Core": "models/SunderingCape/materials/M_SC_Core.dmat.json",
+    "M_SC_Cinder": "models/SunderingCape/materials/M_SC_Cinder.dmat.json",
+    "M_SC_Silt": "models/SunderingCape/materials/M_SC_Silt.dmat.json"
+  }
+}

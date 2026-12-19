@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "Firmament",
+  "materialSlots": {
+    "M_AP_Firmament": "models/AsterPort/materials/M_AP_Firmament.dmat.json"
+  }
+}

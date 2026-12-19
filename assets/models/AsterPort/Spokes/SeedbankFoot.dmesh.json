@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "SeedbankFoot",
+  "materialSlots": {
+    "M_AP_Carbon": "models/AsterPort/materials/M_AP_Carbon.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AP_Pearl": "models/AsterPort/materials/M_AP_Pearl.dmat.json"
+  }
+}

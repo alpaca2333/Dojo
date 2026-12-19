@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_Debris_Arc",
+  "description": "Attached residual short-circuit sparks and intermittent crackling micro-arcs emitted from tumbling Torso and Head debris chunks.",
+  "duration": 0.95,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#2de2ff", "label": "Arc Color" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 4.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.2, "min": 0.0, "max": 5.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "chunk_short_arc",
+      "name": "Residual Short-Circuit Arc",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 0.42, "loop": false },
+      "proceduralType": "builtin/sharp_bolt",
+      "props": {
+        "start": [-0.13, 0.04, -0.06],
+        "end": [0.13, 0.14, 0.08],
+        "accentColor": "$param.accentColor",
+        "intensity": "$param.intensity",
+        "width": 0.48,
+        "jaggedness": 0.22,
+        "speed": 2.4
+      }
+    },
+    {
+      "id": "chunk_trail_sparks",
+      "name": "Tumbling World-Space Sparks",
+      "kind": "particles",
+      "enabled": true,
+      "maxParticles": 14,
+      "space": "world",
+      "timing": { "delay": 0.0, "duration": 0.95 },
+      "spawn": { "rate": 14 },
+      "init": [
+        { "type": "shapeSphere", "radius": 0.1, "offset": [0, 0.04, 0] },
+        { "type": "velocityRadial", "speed": { "range": [0.9, 2.8] }, "upwardBias": 0.55 },
+        { "type": "lifetime", "value": { "range": [0.18, 0.38] } },
+        { "type": "size", "value": { "range": [0.035, 0.075] } }
+      ],
+      "update": [
+        { "type": "drag", "coefficient": 2.4 },
+        { "type": "gravity", "value": [0, -11, 0] },
+        { "type": "sizeOverLife", "curve": [[0, 1], [1, 0.05]] },
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0, "#ffffff", 1, 3.4],
+            [0.35, "#ffbe42", 0.95, 2.5],
+            [1, "$param.accentColor", 0, 0.4]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 0.36,
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/sparkDiamond",
+          "cameraOffset": 0.06
+        }
+      }
+    }
+  ]
+}

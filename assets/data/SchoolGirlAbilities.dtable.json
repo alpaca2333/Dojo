@@ -174,7 +174,7 @@
       "hitstopDuration": 0.05,
       "hitCameraShake": "AttackHit",
       "vfx": {
-        "primaryFx": "vfx/VFX_Attack_Hit.dvfx.json",
+        "primaryFx": "vfx/SchoolGirl/VFX_Attack_Hit.dvfx.json",
         "secondaryFx": "",
         "handFx": "",
         "leftHandBone": "hand_l",
@@ -223,7 +223,7 @@
       "hitstopDuration": 0,
       "hitCameraShake": "",
       "vfx": {
-        "primaryFx": "vfx/VFX_Defend_Spark.dvfx.json",
+        "primaryFx": "vfx/SchoolGirl/VFX_Defend_Spark.dvfx.json",
         "secondaryFx": "",
         "handFx": "",
         "leftHandBone": "hand_l",
@@ -322,8 +322,8 @@
       "hitstopDuration": 0.05,
       "hitCameraShake": "DragonKickHit",
       "vfx": {
-        "primaryFx": "vfx/VFX_DragonKick_Hit.dvfx.json",
-        "secondaryFx": "vfx/VFX_DragonKick_Trail.dvfx.json",
+        "primaryFx": "vfx/SchoolGirl/VFX_DragonKick_Hit.dvfx.json",
+        "secondaryFx": "vfx/SchoolGirl/VFX_DragonKick_Trail.dvfx.json",
         "handFx": "",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"
@@ -369,9 +369,9 @@
       "hitstopDuration": 0,
       "hitCameraShake": "",
       "vfx": {
-        "primaryFx": "vfx/VFX_QiBurst_Explode.dvfx.json",
+        "primaryFx": "vfx/SchoolGirl/VFX_QiBurst_Explode.dvfx.json",
         "secondaryFx": "",
-        "handFx": "vfx/VFX_QiBurst_Hand.dvfx.json",
+        "handFx": "vfx/SchoolGirl/VFX_QiBurst_Hand.dvfx.json",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"
       },
@@ -420,8 +420,8 @@
       "hitstopDuration": 0.06,
       "hitCameraShake": "JumpSlamImpact",
       "vfx": {
-        "primaryFx": "vfx/VFX_Qi_JumpSlam_Impact.dvfx.json",
-        "secondaryFx": "vfx/VFX_Qi_JumpSlam_Trail.dvfx.json",
+        "primaryFx": "vfx/SchoolGirl/VFX_Qi_JumpSlam_Impact.dvfx.json",
+        "secondaryFx": "vfx/SchoolGirl/VFX_Qi_JumpSlam_Trail.dvfx.json",
         "handFx": "",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"
@@ -469,8 +469,8 @@
       "hitstopDuration": 0,
       "hitCameraShake": "",
       "vfx": {
-        "primaryFx": "vfx/VFX_BlackHole.dvfx.json",
-        "secondaryFx": "vfx/VFX_Qi_Explosion.dvfx.json",
+        "primaryFx": "vfx/SchoolGirl/VFX_BlackHole.dvfx.json",
+        "secondaryFx": "vfx/SchoolGirl/VFX_Qi_Explosion.dvfx.json",
         "handFx": "",
         "leftHandBone": "hand_l",
         "rightHandBone": "hand_r"

@@ -1,0 +1,58 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_AP_Sheet_D_d7f67c64d5fb2282.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_AP_Sheet_ORM_41d7c1a2aae6122f.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_AP_Sheet_N_e449eae1fe90cab5.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    }
+  ],
+  "material": {
+    "name": "M_AP_Inlay",
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicRoughnessTexture": {
+        "index": 1
+      },
+      "baseColorFactor": [
+        0.93,
+        0.97,
+        1,
+        1
+      ],
+      "roughnessFactor": 1,
+      "metallicFactor": 1
+    },
+    "normalTexture": {
+      "index": 2
+    },
+    "occlusionTexture": {
+      "index": 1
+    }
+  }
+}

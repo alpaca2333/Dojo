@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "shader": "materials/BlurOverlay.wesl",
+  "vertexShader": "materials/BlurOverlay.wesl",
+  "textures": [],
+  "parameters": {
+    "intensity": 1.1,
+    "rimPower": 1.6,
+    "amplitude": 0.314,
+    "frequency": 60,
+    "speed": 0
+  },
+  "material": {
+    "alphaMode": "BLEND",
+    "doubleSided": true,
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        1,
+        1,
+        1,
+        0.45
+      ]
+    }
+  }
+}

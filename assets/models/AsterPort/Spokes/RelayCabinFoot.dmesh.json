@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "RelayCabinFoot",
+  "materialSlots": {
+    "M_AP_Ink": "models/AsterPort/materials/M_AP_Ink.dmat.json",
+    "M_AP_Gold": "models/AsterPort/materials/M_AP_Gold.dmat.json",
+    "M_AP_Carbon": "models/AsterPort/materials/M_AP_Carbon.dmat.json"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "shader": "materials/UnselectablePhase.wesl",
+  "vertexShader": "materials/UnselectablePhase.wesl",
+  "textures": [],
+  "parameters": {
+    "intensity": 1.15,
+    "rimPower": 2.1,
+    "amplitude": 1.1,
+    "frequency": 14,
+    "speed": 6.5
+  },
+  "material": {
+    "alphaMode": "OPAQUE",
+    "doubleSided": false,
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.78,
+        0.86,
+        0.96,
+        0.46
+      ]
+    }
+  }
+}

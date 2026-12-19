@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      1,
+      0.09758734703063965,
+      0.0043914420530200005
+    ],
+    "extensions": {
+      "KHR_materials_emissive_strength": {
+        "emissiveStrength": 1.1799999475479126
+      }
+    },
+    "name": "M_SC_Cinder",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        1,
+        0.09758734703063965,
+        0.0043914420530200005,
+        1
+      ],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.8199999928474426
+    }
+  }
+}

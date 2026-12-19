@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Resonance",
+  "materialSlots": {
+    "M_AP_Ice": "models/AsterPort/materials/M_AP_Ice.dmat.json",
+    "M_AP_Flare": "models/AsterPort/materials/M_AP_Flare.dmat.json",
+    "M_AP_Azure": "models/AsterPort/materials/M_AP_Azure.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AW_Frost": "models/AsterPort/Spokes/materials/M_AW_Frost.dmat.json"
+  }
+}

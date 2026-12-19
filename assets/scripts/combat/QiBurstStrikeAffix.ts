@@ -25,8 +25,8 @@ export function createQiBurstStrikeAffix(config?: {
   leftHandBone?: string;
   rightHandBone?: string;
 }): AffixDefinition {
-  const defaultHandFx = config?.handFx ?? 'vfx/VFX_QiBurst_Hand.dvfx.json';
-  const defaultExplodeFx = config?.explodeFx ?? 'vfx/VFX_QiBurst_Explode.dvfx.json';
+  const defaultHandFx = config?.handFx ?? 'vfx/SchoolGirl/VFX_QiBurst_Hand.dvfx.json';
+  const defaultExplodeFx = config?.explodeFx ?? 'vfx/SchoolGirl/VFX_QiBurst_Explode.dvfx.json';
   const defaultLeftBone = config?.leftHandBone ?? 'hand_l';
   const defaultRightBone = config?.rightHandBone ?? 'hand_r';
 

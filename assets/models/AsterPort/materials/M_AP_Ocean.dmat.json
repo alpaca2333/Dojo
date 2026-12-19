@@ -1,0 +1,58 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_AP_Skin_D_c6d1c21fe18fae04.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_AP_Skin_ORM_773bab579c8a569b.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_AP_Skin_N_d5167faaa20720fa.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    }
+  ],
+  "material": {
+    "name": "M_AP_Ocean",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.027320891618728638,
+        0.177888423204422,
+        0.28314873576164246,
+        1
+      ],
+      "metallicFactor": 0.1899999976158142,
+      "roughnessFactor": 0.7099999785423279,
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicRoughnessTexture": {
+        "index": 1
+      }
+    },
+    "normalTexture": {
+      "index": 2
+    },
+    "occlusionTexture": {
+      "index": 1
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      0.03003271412358277,
+      0.05398673886169458,
+      0.010671191242050293
+    ],
+    "name": "M_AW_Bud",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.366252601146698,
+        0.6583748459815979,
+        0.13013647496700287,
+        1
+      ],
+      "metallicFactor": 0.029999999329447746,
+      "roughnessFactor": 0.7900000214576721
+    }
+  }
+}

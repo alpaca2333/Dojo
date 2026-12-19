@@ -1,0 +1,58 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_SC_Aeolian_D_4404b10df01b4de9.jpg",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_SC_Aeolian_ORM_14130645ef40fd89.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_SC_Aeolian_N_51118584cec29e43.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    }
+  ],
+  "material": {
+    "name": "M_SC_Silt",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.6653872728347778,
+        0.5583403706550598,
+        0.34191441535949707,
+        1
+      ],
+      "metallicFactor": 0.25,
+      "roughnessFactor": 1,
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicRoughnessTexture": {
+        "index": 1
+      }
+    },
+    "occlusionTexture": {
+      "index": 1
+    },
+    "normalTexture": {
+      "index": 2
+    }
+  }
+}

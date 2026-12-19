@@ -27,7 +27,7 @@
             "visible": true
           }
         },
-        { "type": "rigidBody", "enabled": true, "props": { "bodyType": "kinematic" } },
+        { "type": "rigidBody", "enabled": true, "props": { "bodyType": "kinematic", "kinematicGravity": true } },
         {
           "type": "collider",
           "enabled": true,

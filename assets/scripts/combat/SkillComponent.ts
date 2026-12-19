@@ -198,6 +198,7 @@ export class SkillComponent {
   private readonly slotMap = new Map<SkillSlot, string>();
   private readonly abilities = new Map<string, AbilityInstance>();
   private readonly cooldownUntil = new Map<SkillSlot, number>();
+  private readonly cooldownDuration = new Map<SkillSlot, number>();
   private readonly bufferedInputs = new Map<SkillSlot, BufferedCombatInput>();
   private readonly timelineEvents: SkillTimelineEvent[] = [];
   private readonly timedVfxHandles: VfxHandle[] = [];
@@ -334,6 +335,16 @@ export class SkillComponent {
     return Math.max(0, until - this.elapsed);
   }
 
+  public getCooldownTotal(slot: SkillSlot): number {
+    const recorded = this.cooldownDuration.get(slot);
+    if (recorded !== undefined && recorded > 0) return recorded;
+    return Math.max(0, this.getSlotConfig(slot)?.config.cooldownSec ?? 0);
+  }
+
+  public getActiveRowName(): string | null {
+    return this.activeAbility?.rowName ?? null;
+  }
+
   /** Try a fresh press or retry one pending command, in the caller's slot priority order. */
   public tryUseSlot(slot: SkillSlot, pressed = true): boolean {
     const buffered = this.bufferedInputs.get(slot);
@@ -373,6 +384,7 @@ export class SkillComponent {
     if (!this.consumeCost(entry.config)) return false;
     if (entry.config.cooldownSec > 0) {
       this.cooldownUntil.set(slot, this.elapsed + entry.config.cooldownSec);
+      this.cooldownDuration.set(slot, entry.config.cooldownSec);
     }
     this.bufferedInputs.clear();
     if (ability.isInstant) {

@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_SelfDestruct_Charge",
+  "description": "KMK-04 fuse: fixed 3.6 m hazard boundary, inward pressure wake, helical intake and accelerating core beats.",
+  "duration": 0.72,
+  "loop": false,
+  "playbackSpeed": 1,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": {"type":"color","default":"#ff1f44","label":"Critical Color"},
+    "scale": {"type":"number","default":1,"min":0.2,"max":6,"step":0.05,"label":"Scale"},
+    "intensity": {"type":"number","default":1.4,"min":0,"max":4,"step":0.05,"label":"Intensity"}
+  },
+  "layers": [
+    {
+      "id": "blast_zone_ring",
+      "name": "Hazard • fixed limit",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {"delay":0,"duration":0.72},
+      "mesh": "builtin://mesh/ringFlat",
+      "transform": {"position":[0,0.042,0],"scale":4,"rotationDeg":{"curve":[[0,[0,0,0]],[1,[0,0,0]]],"interp":"smooth"}},
+      "material": {
+        "preset": "anime_uber",
+        "blend": "premultiplied",
+        "mainTex": "builtin://mask/hazardDial",
+        "colorRamp": {"outer":"#d82015","mid":"$param.accentColor","core":"#ffac49","hdrBoost":1},
+        "opacity": {
+          "curve": [[0,0.55],[0.08,1],[0.31,0.62],[0.42,1],[0.62,0.71],[0.71,1],[0.8,0.8],[0.9,1],[1,1]],
+          "interp": "smooth"
+        },
+        "doubleSided": true,
+        "depthWrite": false
+      }
+    },
+    {
+      "id": "drawdown",
+      "name": "Pressure • collapse",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {"delay":0,"duration":0.65},
+      "mesh": "builtin://mesh/ringFlat",
+      "transform": {
+        "position": [0,0.062,0],
+        "scale": {"curve":[[0,4.25],[0.33,3.95],[0.7,2.3],[1,0.08]],"interp":"smooth"},
+        "rotationDeg": {"curve":[[0,[0,15,0]],[1,[0,-118,0]]],"interp":"smooth"}
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "mainTex": "builtin://mask/pressureWake",
+        "colorRamp": {"outer":"#ff1d08","mid":"#ff691c","core":"#fff49f","hdrBoost":1},
+        "opacity": {"curve":[[0,0],[0.12,0.84],[0.7,0.86],[1,1]],"interp":"smooth"},
+        "doubleSided": true,
+        "depthWrite": false
+      }
+    },
+    {
+      "id": "inward_suction",
+      "name": "Fuse • helical intake",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 45,
+      "transform": {"position":[0,1.04,0]},
+      "timing": {"delay":0,"duration":0.67},
+      "spawn": {"rate":83,"bursts":[{"time":0,"count":9},{"time":0.3,"count":10}]},
+      "init": [
+        {"type":"shapeSphere","radius":1.85,"hemisphere":"+y","nonUniformScale":[1,0.56,1],"surfaceOnly":true},
+        {"type":"velocityRadial","speed":-3.9,"upwardBias":0},
+        {"type":"lifetime","value":{"range":[0.32,0.46]}},
+        {"type":"size","value":{"range":[0.034,0.088]}}
+      ],
+      "update": [
+        {"type":"vortex","axis":[0,1,0],"strength":6,"pull":10,"pull3d":true,"killRadius":0.18},
+        {"type":"sizeOverLife","curve":[[0,0.1],[0.28,1],[0.87,0.88],[1,0]]},
+        {
+          "type": "colorOverLife",
+          "gradient": [[0,"#ff2416",0.55,1],[0.45,"#ff7d19",1,1.6],[1,"#ffef8c",0.8,2.6]]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 1.9,
+        "velocityScale": 0.052,
+        "material": {"preset":"anime_uber","blend":"additive","mainTex":"builtin://mask/sparkDiamond"}
+      }
+    },
+    {
+      "id": "critical_core_strobe",
+      "name": "Fuse • accelerating beats",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 2,
+      "transform": {"position":[0,1.19,0]},
+      "timing": {"delay":0,"duration":0.72},
+      "spawn": {
+        "bursts": [{"time":0,"count":1},{"time":0.26,"count":1},{"time":0.45,"count":1},{"time":0.575,"count":1}]
+      },
+      "init": [
+        {"type":"shapePoint"},
+        {"type":"rotation","angleDeg":{"range":[0,360]},"angularVelDeg":26},
+        {"type":"lifetime","value":0.145},
+        {"type":"size","value":2.05}
+      ],
+      "update": [
+        {"type":"sizeOverLife","curve":[[0,0.3],[0.21,1.28],[1,0.12]]},
+        {"type":"colorOverLife","gradient":[[0,"#ffac44",0.75,1],[0.2,"#fff1b3",1,2.4],[1,"#ff1804",0,1]]}
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {"preset":"anime_uber","blend":"additive","mainTex":"builtin://mask/radialBurstRays","cameraOffset":0.62}
+      }
+    },
+    {
+      "id": "pinch",
+      "name": "Fuse • terminal pinch",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 1,
+      "transform": {"position":[0,1.11,0]},
+      "timing": {"delay":0.45,"duration":0.26},
+      "spawn": {"bursts":[{"time":0,"count":1}]},
+      "init": [
+        {"type":"shapePoint"},
+        {"type":"rotation","angleDeg":{"range":[0,360]},"angularVelDeg":-55},
+        {"type":"lifetime","value":0.214},
+        {"type":"size","value":2.8}
+      ],
+      "update": [
+        {"type":"sizeOverLife","curve":[[0,0.18],[0.52,1],[0.87,0.38],[1,0.05]]},
+        {"type":"colorOverLife","gradient":[[0,"#ff5b11",0,1],[0.38,"#ffffff",0.96,1],[1,"#ffffff",1,1.7]]}
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/inkFlare",
+          "cameraOffset": 0.59,
+          "colorRamp": {"outer":"#d72209","mid":"#ff6521","core":"#fffbc4","hdrBoost":1.35}
+        }
+      }
+    }
+  ]
+}

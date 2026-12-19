@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "TuningFork",
+  "materialSlots": {
+    "M_AP_Ink": "models/AsterPort/materials/M_AP_Ink.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AP_Ice": "models/AsterPort/materials/M_AP_Ice.dmat.json",
+    "M_AP_Alloy": "models/AsterPort/materials/M_AP_Alloy.dmat.json",
+    "M_AP_Azure": "models/AsterPort/materials/M_AP_Azure.dmat.json"
+  }
+}

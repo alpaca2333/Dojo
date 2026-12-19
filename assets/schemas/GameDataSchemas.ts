@@ -278,3 +278,37 @@ export const RobotVariantConfigSchema = defineDataSchema({
     hitFlashOverlayMat: prop.asset('material', { label: 'Hit Flash Overlay Material', default: '' }),
   },
 });
+
+export const ElementalSurfaceConfigSchema = defineDataSchema({
+  id: 'Game.ElementalSurfaceConfig',
+  label: 'Elemental Surface Config',
+  category: 'Combat',
+  description: 'Parameters for 4 elemental ground surfaces (Fire/Ice/Electric/Poison) and 6 pairwise reactions.',
+  usage: 'table',
+  fields: {
+    displayName: prop.string('Elemental Surface', { label: 'Display Name' }),
+    cellSize: prop.number(0.4, { label: 'Cell Size (m)', min: 0.2, max: 2.0, step: 0.05, unit: 'm' }),
+    durationSec: prop.number(6.0, { label: 'Default Duration (s)', min: 0.5, max: 60.0, step: 0.25, unit: 's' }),
+    tickIntervalSec: prop.number(0.4, { label: 'Tick Interval (s)', min: 0.1, max: 5.0, step: 0.05, unit: 's' }),
+    tickDamage: prop.number(8, { label: 'Tick Damage', min: 0, max: 999, step: 1 }),
+    slowFactor: prop.number(0.0, { label: 'Move Slow Factor', min: 0, max: 0.9, step: 0.05 }),
+    damageType: prop.string('fire', { label: 'Damage Type' }),
+    // Reaction parameters (used on the "Reactions" row)
+    thermoBaseIntervalSec: prop.number(2.1, { label: 'Fire+Elec Base Interval (s)', min: 0.2, max: 10.0, step: 0.05 }),
+    thermoMinIntervalSec: prop.number(0.45, { label: 'Fire+Elec Min Interval (s)', min: 0.15, max: 5.0, step: 0.05 }),
+    thermoWarnSec: prop.number(0.35, { label: 'Fire+Elec Telegraph (s)', min: 0.1, max: 2.0, step: 0.05 }),
+    thermoStrikeRadius: prop.number(1.8, { label: 'Fire+Elec Strike Radius (m)', min: 0.4, max: 8.0, step: 0.1 }),
+    thermoStrikeDamage: prop.number(24, { label: 'Fire+Elec Strike Damage', min: 0, max: 999, step: 1 }),
+    igniteWaveDelaySec: prop.number(0.045, { label: 'Fire+Poison Wave Delay (s)', min: 0.01, max: 0.5, step: 0.005 }),
+    igniteBlastRadius: prop.number(1.0, { label: 'Fire+Poison Cell AoE Radius (m)', min: 0.3, max: 5.0, step: 0.1 }),
+    igniteBlastDamage: prop.number(18, { label: 'Fire+Poison Blast Damage', min: 0, max: 999, step: 1 }),
+    igniteHitDebounceSec: prop.number(0.15, { label: 'Fire+Poison Target Debounce (s)', min: 0.02, max: 1.0, step: 0.01 }),
+    superconductRatio: prop.number(0.65, { label: 'Ice+Elec Chain Ratio', min: 0.1, max: 2.0, step: 0.05 }),
+    superconductMinDamage: prop.number(12, { label: 'Ice+Elec Min Chain Damage', min: 0, max: 500, step: 1 }),
+    superconductCooldownSec: prop.number(0.25, { label: 'Ice+Elec Chain Cooldown (s)', min: 0.05, max: 2.0, step: 0.05 }),
+    superconductVulnBonus: prop.number(0.15, { label: 'Ice+Elec Vulnerability Bonus', min: 0, max: 1.0, step: 0.05 }),
+    superconductVulnDurationSec: prop.number(2.0, { label: 'Ice+Elec Vulnerability Sec', min: 0.2, max: 15.0, step: 0.1 }),
+    cryoPoisonBonusSec: prop.number(3.0, { label: 'Ice+Poison Bonus Duration (s)', min: 0, max: 30.0, step: 0.25 }),
+    electricPoisonSpreadSpeedMps: prop.number(2.4, { label: 'Elec+Poison Spread (m/s)', min: 0.4, max: 20.0, step: 0.2 }),
+  },
+});

@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_AP_Firmament_06a0ccf1fc0b7f42.jpg"
+    }
+  ],
+  "material": {
+    "name": "M_AP_Firmament",
+    "doubleSided": true,
+    "extensions": {
+      "KHR_materials_unlit": {}
+    },
+    "pbrMetallicRoughness": {
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicFactor": 0,
+      "roughnessFactor": 1
+    }
+  }
+}

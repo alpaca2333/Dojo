@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_Breakaway_Tether",
+  "description": "Dynamic point-to-point lightning tether snapping between separating robot debris chunks during breakaway shatter.",
+  "duration": 1.0,
+  "loop": true,
+  "playbackSpeed": 1.0,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": { "type": "color", "default": "#2de2ff", "label": "Arc Color" },
+    "endOffset": { "type": "vec3", "default": [0, 0.4, 0], "label": "End Offset" },
+    "scale": { "type": "number", "default": 1.0, "min": 0.2, "max": 4.0, "step": 0.05, "label": "Scale" },
+    "intensity": { "type": "number", "default": 1.35, "min": 0.0, "max": 5.0, "step": 0.05, "label": "Intensity" }
+  },
+  "layers": [
+    {
+      "id": "tether_arc",
+      "name": "Snapping Tether Arc",
+      "kind": "procedural",
+      "enabled": true,
+      "timing": { "delay": 0.0, "duration": 1.0, "loop": true },
+      "proceduralType": "builtin/sharp_bolt",
+      "props": {
+        "start": [0, 0, 0],
+        "end": "$param.endOffset",
+        "accentColor": "$param.accentColor",
+        "intensity": "$param.intensity",
+        "width": 0.72,
+        "jaggedness": 0.24,
+        "speed": 2.6
+      }
+    }
+  ]
+}

@@ -48,16 +48,16 @@
         "death": "animations/RobotEnforcer/Robot_Death.danim"
       },
       "vfx": {
-        "idleFx": "vfx/VFX_Robot_Baton_IdleArc.dvfx.json",
-        "primaryFx": "vfx/VFX_Robot_Baton_Slash.dvfx.json",
-        "secondaryFx": "vfx/VFX_Robot_Baton_Slam.dvfx.json",
+        "idleFx": "vfx/RobotEnforcer/VFX_Robot_Baton_IdleArc.dvfx.json",
+        "primaryFx": "vfx/RobotEnforcer/VFX_Robot_Baton_Slash.dvfx.json",
+        "secondaryFx": "vfx/RobotEnforcer/VFX_Robot_Baton_Slam.dvfx.json",
         "projectileFx": "",
-        "impactFx": "vfx/VFX_Robot_HitSpark.dvfx.json",
+        "impactFx": "vfx/RobotEnforcer/VFX_Robot_HitSpark.dvfx.json",
         "telegraphFx": "",
         "zoneFx": "",
         "hazardFx": "",
         "trailFx": "",
-        "deathFx": "vfx/VFX_Robot_DeathSpark.dvfx.json"
+        "deathFx": "vfx/RobotEnforcer/VFX_Robot_DeathSpark.dvfx.json"
       },
       "overloadOverlayMat": "",
       "hitFlashOverlayMat": "materials/RobotHitFlash.dmat.json"
@@ -101,15 +101,15 @@
       },
       "vfx": {
         "idleFx": "",
-        "primaryFx": "vfx/VFX_Robot_MuzzleFlash.dvfx.json",
+        "primaryFx": "vfx/RobotEnforcer/VFX_Robot_MuzzleFlash.dvfx.json",
         "secondaryFx": "",
-        "projectileFx": "vfx/VFX_Robot_PlasmaBolt.dvfx.json",
-        "impactFx": "vfx/VFX_Robot_PlasmaImpact.dvfx.json",
-        "telegraphFx": "vfx/VFX_Robot_Laser_Telegraph.dvfx.json",
+        "projectileFx": "vfx/RobotEnforcer/VFX_Robot_PlasmaBolt.dvfx.json",
+        "impactFx": "vfx/RobotEnforcer/VFX_Robot_PlasmaImpact.dvfx.json",
+        "telegraphFx": "vfx/RobotEnforcer/VFX_Robot_Laser_Telegraph.dvfx.json",
         "zoneFx": "",
         "hazardFx": "",
         "trailFx": "",
-        "deathFx": "vfx/VFX_Robot_DeathSpark.dvfx.json"
+        "deathFx": "vfx/RobotEnforcer/VFX_Robot_DeathSpark.dvfx.json"
       },
       "overloadOverlayMat": "",
       "hitFlashOverlayMat": "materials/RobotHitFlash.dmat.json"
@@ -155,13 +155,13 @@
         "idleFx": "",
         "primaryFx": "",
         "secondaryFx": "",
-        "projectileFx": "vfx/VFX_Robot_Molotov_Trail.dvfx.json",
-        "impactFx": "vfx/VFX_Robot_Molotov_Burst.dvfx.json",
+        "projectileFx": "vfx/RobotEnforcer/VFX_Robot_Molotov_Trail.dvfx.json",
+        "impactFx": "vfx/RobotEnforcer/VFX_Robot_Molotov_Burst.dvfx.json",
         "telegraphFx": "",
-        "zoneFx": "vfx/VFX_Robot_DangerZone.dvfx.json",
-        "hazardFx": "vfx/VFX_Robot_FirePool.dvfx.json",
+        "zoneFx": "vfx/RobotEnforcer/VFX_Robot_DangerZone.dvfx.json",
+        "hazardFx": "vfx/RobotEnforcer/VFX_Robot_FirePool.dvfx.json",
         "trailFx": "",
-        "deathFx": "vfx/VFX_Robot_DeathSpark.dvfx.json"
+        "deathFx": "vfx/RobotEnforcer/VFX_Robot_DeathSpark.dvfx.json"
       },
       "overloadOverlayMat": "",
       "hitFlashOverlayMat": "materials/RobotHitFlash.dmat.json"
@@ -208,12 +208,12 @@
         "primaryFx": "",
         "secondaryFx": "",
         "projectileFx": "",
-        "impactFx": "vfx/VFX_Robot_SelfDestruct_Explode.dvfx.json",
-        "telegraphFx": "vfx/VFX_Robot_SelfDestruct_Charge.dvfx.json",
+        "impactFx": "vfx/RobotEnforcer/VFX_Robot_SelfDestruct_Explode.dvfx.json",
+        "telegraphFx": "vfx/RobotEnforcer/VFX_Robot_SelfDestruct_Charge.dvfx.json",
         "zoneFx": "",
         "hazardFx": "",
-        "trailFx": "vfx/VFX_Robot_Overcharge_Trail.dvfx.json",
-        "deathFx": "vfx/VFX_Robot_DeathSpark.dvfx.json"
+        "trailFx": "vfx/RobotEnforcer/VFX_Robot_Overcharge_Trail.dvfx.json",
+        "deathFx": "vfx/RobotEnforcer/VFX_Robot_DeathSpark.dvfx.json"
       },
       "overloadOverlayMat": "materials/RobotOverload.dmat.json",
       "hitFlashOverlayMat": "materials/RobotHitFlash.dmat.json"

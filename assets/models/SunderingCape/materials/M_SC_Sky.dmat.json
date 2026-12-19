@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "shader": "models/SunderingCape/materials/SolarRift.wesl",
+  "textures": [
+    {
+      "path": "textures/T_SC_Threnody_e865420147993f84.jpg",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 33071
+      }
+    }
+  ],
+  "material": {
+    "doubleSided": true,
+    "name": "M_SC_Sky",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallicFactor": 0,
+      "baseColorTexture": {
+        "index": 0
+      },
+      "roughnessFactor": 1
+    },
+    "extensions": {
+      "KHR_materials_unlit": {}
+    }
+  }
+}

@@ -4,6 +4,7 @@ import {
   type ScriptEntityApi,
   type ScriptQuat,
 } from 'dojo/script';
+import { queryHealth } from '../../Health';
 
 export type RobotLocomotionAnimState =
   | 'none'
@@ -48,17 +49,10 @@ export class RobotLocomotionController {
   public yawRad = 0;
   public animState: RobotLocomotionAnimState = 'none';
   public activePlayId = 0;
-  private lastSentX = Number.NaN;
-  private lastSentY = Number.NaN;
-  private lastSentZ = Number.NaN;
   private lastSentYawDeg = Number.NaN;
 
   public reset(entity: ScriptEntityApi, clips: RobotLocomotionClips, ctx: ScriptContext): void {
     this.yawRad = quatToYawRad(entity.transform.quaternion);
-    const pos = entity.transform.position;
-    this.lastSentX = pos.x;
-    this.lastSentY = pos.y;
-    this.lastSentZ = pos.z;
     this.lastSentYawDeg = this.yawRad * RAD_TO_DEG;
     this.animState = 'none';
     this.activePlayId = 0;
@@ -191,7 +185,9 @@ export class RobotLocomotionController {
     for (let i = 0; i < robots.length; i++) {
       const other = robots[i];
       if (!other || !other.enabled || other.id === entity.id) continue;
+      if (queryHealth(other)?.isDead) continue;
       const op = other.transform.position;
+      if (Math.abs(cur.y - op.y) > 1.5) continue;
       const rx = cur.x - op.x;
       const rz = cur.z - op.z;
       const distSq = rx * rx + rz * rz;
@@ -278,12 +274,12 @@ export class RobotLocomotionController {
       }
     }
 
-    // Ground snap via terrain raycast when moving (or initial sync)
-    if (world.physics && (moveDist > 1e-4 || !Number.isFinite(this.lastSentY))) {
+    // Uphill-only slope/curb assist while moving; downward drops and mid-air spawns use native kinematicGravity.
+    if (world.physics && moveDist > 1e-4) {
       const groundHit = world.physics.raycast(
-        { x: nextX, y: cur.y + 0.65, z: nextZ },
+        { x: nextX, y: cur.y + 0.45, z: nextZ },
         { x: 0, y: -1, z: 0 },
-        1.5,
+        0.65,
         {
           excludeEntityIds: [entity.id],
           excludeTags: ['player', 'enemy', 'projectile'],
@@ -291,21 +287,20 @@ export class RobotLocomotionController {
           includeSolid: true,
         },
       );
-      if (groundHit && Number.isFinite(groundHit.point.y)) {
+      if (
+        groundHit &&
+        Number.isFinite(groundHit.point.y) &&
+        groundHit.point.y > cur.y + 1e-3 &&
+        groundHit.point.y <= cur.y + 0.35
+      ) {
         nextY = groundHit.point.y;
       }
     }
 
-    if (
-      !Number.isFinite(this.lastSentX) ||
-      Math.abs(nextX - this.lastSentX) > 1e-4 ||
-      Math.abs(nextY - this.lastSentY) > 1e-4 ||
-      Math.abs(nextZ - this.lastSentZ) > 1e-4
-    ) {
+    const movedHorizontal = Math.abs(nextX - cur.x) > 1e-4 || Math.abs(nextZ - cur.z) > 1e-4;
+    const climbedSlope = Math.abs(nextY - cur.y) > 1e-4;
+    if (movedHorizontal || climbedSlope) {
       entity.transform.setPosition(nextX, nextY, nextZ);
-      this.lastSentX = nextX;
-      this.lastSentY = nextY;
-      this.lastSentZ = nextZ;
     }
   }
 

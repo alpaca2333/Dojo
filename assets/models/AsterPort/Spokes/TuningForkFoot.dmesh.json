@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "TuningForkFoot",
+  "materialSlots": {
+    "M_AP_Seal": "models/AsterPort/materials/M_AP_Seal.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AW_Frost": "models/AsterPort/Spokes/materials/M_AW_Frost.dmat.json",
+    "M_AP_Azure": "models/AsterPort/materials/M_AP_Azure.dmat.json"
+  }
+}

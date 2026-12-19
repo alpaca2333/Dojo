@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "shader": "materials/UnselectableAfterimage.wesl",
+  "vertexShader": "materials/UnselectableAfterimage.wesl",
+  "textures": [],
+  "parameters": {
+    "intensity": 1.65,
+    "rimPower": 1.8,
+    "amplitude": 1.35,
+    "frequency": 1,
+    "speed": 0.34
+  },
+  "material": {
+    "alphaMode": "BLEND",
+    "doubleSided": false,
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.74,
+        0.86,
+        1.0,
+        0.58
+      ]
+    }
+  }
+}

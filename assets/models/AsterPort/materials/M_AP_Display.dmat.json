@@ -1,0 +1,72 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_AP_Sheet_D_d7f67c64d5fb2282.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_AP_Sheet_ORM_41d7c1a2aae6122f.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_AP_Sheet_N_e449eae1fe90cab5.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    }
+  ],
+  "material": {
+    "name": "M_AP_Display",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.41,
+        0.59,
+        0.75,
+        1
+      ],
+      "metallicFactor": 0.17,
+      "roughnessFactor": 0.89,
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicRoughnessTexture": {
+        "index": 1
+      }
+    },
+    "normalTexture": {
+      "index": 2
+    },
+    "occlusionTexture": {
+      "index": 1
+    },
+    "emissiveTexture": {
+      "index": 0
+    },
+    "emissiveFactor": [
+      0.51,
+      0.84,
+      1
+    ],
+    "extensions": {
+      "KHR_materials_unlit": {},
+      "KHR_materials_emissive_strength": {
+        "emissiveStrength": 1.38
+      }
+    }
+  }
+}

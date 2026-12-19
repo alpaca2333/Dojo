@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "SunderedSun",
+  "materialSlots": {
+    "M_SC_Sky": "models/SunderingCape/materials/M_SC_Sky.dmat.json"
+  }
+}

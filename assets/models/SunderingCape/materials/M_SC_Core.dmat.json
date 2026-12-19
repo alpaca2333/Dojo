@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      1,
+      0.32314321398735046,
+      0.03189603239297867
+    ],
+    "extensions": {
+      "KHR_materials_emissive_strength": {
+        "emissiveStrength": 2.450000047683716
+      }
+    },
+    "name": "M_SC_Core",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        1,
+        0.32314321398735046,
+        0.03189603239297867,
+        1
+      ],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.6399999856948853
+    }
+  }
+}

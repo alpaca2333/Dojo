@@ -16,7 +16,7 @@ export default defineScript({
     attackRange: prop.number(2.4, { min: 0.5, max: 10, step: 0.1, unit: 'm', label: 'Attack Range' }),
     attackDamage: prop.number(12, { min: 1, max: 500, step: 1, label: 'Attack Damage' }),
     targetTag: prop.string('player', { label: 'Target Tag' }),
-    telegraphFx: prop.asset('vfx', { default: 'vfx/VFX_Attack_Hit.dvfx.json', label: 'Attack Telegraph VFX' }),
+    telegraphFx: prop.asset('vfx', { default: "vfx/SchoolGirl/VFX_Attack_Hit.dvfx.json", label: 'Attack Telegraph VFX' }),
   },
 
   signals: {

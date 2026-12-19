@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Apron",
+  "materialSlots": {
+    "M_AP_Ink": "models/AsterPort/materials/M_AP_Ink.dmat.json",
+    "M_AP_Alloy": "models/AsterPort/materials/M_AP_Alloy.dmat.json",
+    "M_AP_Azure": "models/AsterPort/materials/M_AP_Azure.dmat.json",
+    "M_AP_Seal": "models/AsterPort/materials/M_AP_Seal.dmat.json",
+    "M_AP_Carbon": "models/AsterPort/materials/M_AP_Carbon.dmat.json",
+    "M_AP_Panel": "models/AsterPort/materials/M_AP_Panel.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AP_Inlay": "models/AsterPort/materials/M_AP_Inlay.dmat.json",
+    "M_AP_Pearl": "models/AsterPort/materials/M_AP_Pearl.dmat.json",
+    "M_AP_Deck": "models/AsterPort/materials/M_AP_Deck.dmat.json",
+    "M_AP_Plate": "models/AsterPort/materials/M_AP_Plate.dmat.json",
+    "M_AP_Gold": "models/AsterPort/materials/M_AP_Gold.dmat.json",
+    "M_AP_Ceramic": "models/AsterPort/materials/M_AP_Ceramic.dmat.json",
+    "M_AP_Ice": "models/AsterPort/materials/M_AP_Ice.dmat.json",
+    "M_AP_Indigo": "models/AsterPort/materials/M_AP_Indigo.dmat.json"
+  }
+}

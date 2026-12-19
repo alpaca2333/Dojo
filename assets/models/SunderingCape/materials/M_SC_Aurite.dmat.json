@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "name": "M_SC_Aurite",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        1,
+        0.6444796919822693,
+        0.19120168685913086,
+        1
+      ],
+      "metallicFactor": 0.2800000011920929,
+      "roughnessFactor": 0.6200000047683716
+    }
+  }
+}

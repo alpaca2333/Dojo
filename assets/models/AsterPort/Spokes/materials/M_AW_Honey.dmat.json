@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      0.7300000190734863,
+      0.33731621282485946,
+      0.027889192236983718
+    ],
+    "name": "M_AW_Honey",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        1,
+        0.46207699179649353,
+        0.0382043719291687,
+        1
+      ],
+      "metallicFactor": 0.20999999344348907,
+      "roughnessFactor": 0.3499999940395355
+    }
+  }
+}

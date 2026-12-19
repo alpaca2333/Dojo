@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "ForkYard",
+  "materialSlots": {
+    "M_AP_Carbon": "models/AsterPort/materials/M_AP_Carbon.dmat.json",
+    "M_AP_Gold": "models/AsterPort/materials/M_AP_Gold.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AP_Seal": "models/AsterPort/materials/M_AP_Seal.dmat.json",
+    "M_AP_Ice": "models/AsterPort/materials/M_AP_Ice.dmat.json",
+    "M_AP_Pearl": "models/AsterPort/materials/M_AP_Pearl.dmat.json"
+  }
+}

@@ -8,7 +8,6 @@
       "name": "Player SchoolGirl",
       "parentId": null,
       "enabled": true,
-      "mobility": "movable",
       "transform": {
         "position": [
           0,
@@ -73,9 +72,9 @@
           "enabled": true,
           "props": {
             "targetEntity": "",
-            "distance": 16,
+            "distance": 12,
             "minDistance": 12,
-            "maxDistance": 20,
+            "maxDistance": 15,
             "pitchDeg": 45,
             "heightOffset": 1.38,
             "fov": 40,
@@ -84,22 +83,22 @@
         },
         {
           "type": "script",
-          "id": "player_health",
           "enabled": true,
+          "id": "player_health",
           "script": "scripts/Health.ts",
           "props": {
             "maxHealth": 100,
             "invulnerableDuration": 0.15,
             "regenPerSecond": 2,
             "team": "player",
-            "healthBarHeight": 1.95,
+            "healthBarHeight": 0,
             "logEvents": true
           }
         },
         {
           "type": "script",
-          "id": "schoolgirl_combat",
           "enabled": true,
+          "id": "schoolgirl_combat",
           "script": "scripts/abilities/schoolgirl/SchoolGirl_EmptyHand_Controller.ts",
           "props": {
             "abilityTable": "data/SchoolGirlAbilities.dtable.json",
@@ -109,8 +108,41 @@
             "staminaRegenPerSec": 18,
             "logSkillEvents": true
           }
+        },
+        {
+          "type": "script",
+          "enabled": true,
+          "id": "player_energy_shield",
+          "script": "scripts/combat/EnergyShield.ts",
+          "props": {
+            "defaultEnabled": false,
+            "overlayMaterial": "materials/DuneShield.dmat.json",
+            "logEvents": true
+          }
+        },
+        {
+          "type": "script",
+          "enabled": true,
+          "id": "player_inventory",
+          "script": "scripts/inventory/PlayerInventory.ts",
+          "props": {
+            "itemTable": "data/Items.dtable.json",
+            "pickupKey": "KeyG",
+            "toggleBagKey": "Tab",
+            "logEvents": true
+          }
+        },
+        {
+          "type": "script",
+          "enabled": true,
+          "id": "player_inventory_ui",
+          "script": "scripts/ui/InventoryUi.ts",
+          "props": {
+            "itemTable": "data/Items.dtable.json"
+          }
         }
       ],
+      "mobility": "movable",
       "tags": [
         "player"
       ]

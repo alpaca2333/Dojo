@@ -357,7 +357,8 @@
           "type": "rigidBody",
           "enabled": true,
           "props": {
-            "bodyType": "kinematic"
+            "bodyType": "kinematic",
+            "kinematicGravity": true
           }
         },
         {
@@ -441,7 +442,8 @@
           "type": "rigidBody",
           "enabled": true,
           "props": {
-            "bodyType": "kinematic"
+            "bodyType": "kinematic",
+            "kinematicGravity": true
           }
         },
         {
@@ -525,7 +527,8 @@
           "type": "rigidBody",
           "enabled": true,
           "props": {
-            "bodyType": "kinematic"
+            "bodyType": "kinematic",
+            "kinematicGravity": true
           }
         },
         {

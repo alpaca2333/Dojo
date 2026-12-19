@@ -83,8 +83,8 @@ export function createSchoolGirlBlackHoleAbility(
             damageInterval: cfg.params.damageInterval || 0.2,
             tickDamage: cfg.params.tickDamage || 1,
             explodeDamage: cfg.params.explodeDamage || 10,
-            blackHoleFx: cfg.vfx.primaryFx || 'vfx/VFX_BlackHole.dvfx.json',
-            explodeFx: cfg.vfx.secondaryFx || 'vfx/VFX_Qi_Explosion.dvfx.json',
+            blackHoleFx: cfg.vfx.primaryFx || 'vfx/SchoolGirl/VFX_BlackHole.dvfx.json',
+            explodeFx: cfg.vfx.secondaryFx || 'vfx/SchoolGirl/VFX_Qi_Explosion.dvfx.json',
           });
         },
       });

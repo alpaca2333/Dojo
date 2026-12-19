@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "Shards",
+  "materialSlots": {
+    "M_SC_Flint": "models/SunderingCape/materials/M_SC_Flint.dmat.json",
+    "M_SC_Marl": "models/SunderingCape/materials/M_SC_Marl.dmat.json"
+  }
+}

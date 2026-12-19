@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "CitrusFoot",
+  "materialSlots": {
+    "M_AP_Seal": "models/AsterPort/materials/M_AP_Seal.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AP_Pearl": "models/AsterPort/materials/M_AP_Pearl.dmat.json",
+    "M_AP_Gold": "models/AsterPort/materials/M_AP_Gold.dmat.json",
+    "M_AP_Alloy": "models/AsterPort/materials/M_AP_Alloy.dmat.json",
+    "M_AW_Pine": "models/AsterPort/Spokes/materials/M_AW_Pine.dmat.json",
+    "M_AP_Ocean": "models/AsterPort/materials/M_AP_Ocean.dmat.json",
+    "M_AP_Ice": "models/AsterPort/materials/M_AP_Ice.dmat.json",
+    "M_AP_Carbon": "models/AsterPort/materials/M_AP_Carbon.dmat.json"
+  }
+}

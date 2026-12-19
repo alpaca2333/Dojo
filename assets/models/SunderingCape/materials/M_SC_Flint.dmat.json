@@ -1,0 +1,58 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [
+    {
+      "path": "textures/T_SC_Cleavage_D_cc6f1398c5683b70.jpg",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_SC_Cleavage_ORM_181321392766d499.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    },
+    {
+      "path": "textures/T_SC_Cleavage_N_c801f7164c288f2e.png",
+      "sampler": {
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 10497,
+        "wrapT": 10497
+      }
+    }
+  ],
+  "material": {
+    "name": "M_SC_Flint",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.1384316086769104,
+        0.14702726900577545,
+        0.21223075687885284,
+        1
+      ],
+      "metallicFactor": 0.62,
+      "roughnessFactor": 1,
+      "baseColorTexture": {
+        "index": 0
+      },
+      "metallicRoughnessTexture": {
+        "index": 1
+      }
+    },
+    "occlusionTexture": {
+      "index": 1
+    },
+    "normalTexture": {
+      "index": 2
+    }
+  }
+}

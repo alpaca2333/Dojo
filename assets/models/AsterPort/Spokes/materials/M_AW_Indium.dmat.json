@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      0.0017647743698563784,
+      0.006430835299579329,
+      0.026685968549349015
+    ],
+    "name": "M_AW_Indium",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.016807375475764275,
+        0.061246052384376526,
+        0.2541520893573761,
+        1
+      ],
+      "metallicFactor": 0.5600000023841858,
+      "roughnessFactor": 0.27000001072883606
+    }
+  }
+}

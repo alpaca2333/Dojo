@@ -12,7 +12,8 @@
     "RobotSlamHit",
     "RobotPlasmaHit",
     "RobotMolotovBurst",
-    "RobotSelfDestruct"
+    "RobotSelfDestruct",
+    "RobotRespawnLand"
   ],
   "rows": {
     "AttackHit": {
@@ -77,6 +78,13 @@
       "horizontalM": 0.32,
       "verticalM": 0.28,
       "rollDeg": 2.8
+    },
+    "RobotRespawnLand": {
+      "durationSec": 0.24,
+      "frequencyHz": 16,
+      "horizontalM": 0.1,
+      "verticalM": 0.16,
+      "rollDeg": 0.9
     }
   }
 }

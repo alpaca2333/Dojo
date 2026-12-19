@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "RelayCabin",
+  "materialSlots": {
+    "M_AP_Glass": "models/AsterPort/materials/M_AP_Glass.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AP_Display": "models/AsterPort/materials/M_AP_Display.dmat.json",
+    "M_AP_Alloy": "models/AsterPort/materials/M_AP_Alloy.dmat.json",
+    "M_AP_Amber": "models/AsterPort/materials/M_AP_Amber.dmat.json",
+    "M_AP_Inlay": "models/AsterPort/materials/M_AP_Inlay.dmat.json",
+    "M_AP_Pearl": "models/AsterPort/materials/M_AP_Pearl.dmat.json",
+    "M_AP_Panel": "models/AsterPort/materials/M_AP_Panel.dmat.json",
+    "M_AP_Ice": "models/AsterPort/materials/M_AP_Ice.dmat.json",
+    "M_AP_Gold": "models/AsterPort/materials/M_AP_Gold.dmat.json",
+    "M_AP_Flare": "models/AsterPort/materials/M_AP_Flare.dmat.json"
+  }
+}

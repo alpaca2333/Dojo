@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "RidgeWalk",
+  "materialSlots": {
+    "M_AP_Carbon": "models/AsterPort/materials/M_AP_Carbon.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json",
+    "M_AP_Ice": "models/AsterPort/materials/M_AP_Ice.dmat.json",
+    "M_AP_Ink": "models/AsterPort/materials/M_AP_Ink.dmat.json"
+  }
+}

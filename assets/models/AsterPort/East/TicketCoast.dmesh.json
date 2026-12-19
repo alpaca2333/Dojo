@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "TicketCoast",
+  "materialSlots": {
+    "M_AP_Ink": "models/AsterPort/materials/M_AP_Ink.dmat.json",
+    "M_AP_Alloy": "models/AsterPort/materials/M_AP_Alloy.dmat.json",
+    "M_AP_Panel": "models/AsterPort/materials/M_AP_Panel.dmat.json",
+    "M_AP_Inlay": "models/AsterPort/materials/M_AP_Inlay.dmat.json",
+    "M_AP_Carbon": "models/AsterPort/materials/M_AP_Carbon.dmat.json",
+    "M_AP_Steel": "models/AsterPort/materials/M_AP_Steel.dmat.json"
+  }
+}

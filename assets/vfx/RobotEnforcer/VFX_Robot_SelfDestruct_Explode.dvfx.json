@@ -1,0 +1,394 @@
+{
+  "version": 1,
+  "name": "VFX_Robot_SelfDestruct_Explode",
+  "description": "KMK-04 reactor rupture: white-hot vent flash, turbulent pressure wave, layered fire and backlit soot with cooling metal sparks.",
+  "duration": 1.35,
+  "loop": false,
+  "playbackSpeed": 1,
+  "steppedFps": 0,
+  "params": {
+    "accentColor": {"type":"color","default":"#ff7926","label":"Detonation Color"},
+    "scale": {"type":"number","default":1,"min":0.2,"max":8,"step":0.05,"label":"Scale"},
+    "intensity": {"type":"number","default":1.3,"min":0,"max":4,"step":0.05,"label":"Intensity"}
+  },
+  "layers": [
+    {
+      "id": "scorch",
+      "name": "Afterimage • cooling soot",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {"delay":0.025,"duration":1.25},
+      "mesh": "builtin://mesh/ringFlat",
+      "transform": {
+        "position": [0,0.022,0],
+        "scale": {"curve":[[0,0.3],[0.12,2.58],[1,2.84]],"interp":"smooth"},
+        "rotationDeg": {"curve":[[0,[0,43,0]],[1,[0,43,0]]],"interp":"smooth"}
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "premultiplied",
+        "mainTex": "builtin://mask/blastBloom",
+        "colorRamp": {"outer":"#151419","mid":"#312321","core":"#873817","hdrBoost":1},
+        "opacity": {"curve":[[0,0],[0.09,0.79],[0.6,0.58],[1,0]],"interp":"smooth"},
+        "dissolveTex": "builtin://noise/fbm",
+        "dissolveTiling": [1.15,1.15],
+        "dissolveScroll": [0.12,0.38],
+        "dissolve": {
+          "progress": {"curve":[[0,0],[0.44,0.21],[1,0.99]],"interp":"smooth"},
+          "sharpness": 0.53,
+          "edgeWidth": 0.036,
+          "edgeColor": "#ff5319",
+          "edgeHdr": 0.22
+        },
+        "doubleSided": true,
+        "depthWrite": false
+      }
+    },
+    {
+      "id": "ground_fire_ring",
+      "name": "Pressure • torn leading edge",
+      "kind": "mesh",
+      "enabled": true,
+      "timing": {"delay":0,"duration":0.485},
+      "mesh": "builtin://mesh/ringFlat",
+      "transform": {
+        "position": [0,0.052,0],
+        "scale": {"curve":[[0,0.36],[0.14,2.28],[0.44,3.61],[1,4.05]],"interp":"smooth"},
+        "rotationDeg": {"curve":[[0,[0,9,0]],[1,[0,37,0]]],"interp":"smooth"}
+      },
+      "material": {
+        "preset": "anime_uber",
+        "blend": "additive",
+        "mainTex": "builtin://mask/pressureWake",
+        "colorRamp": {"outer":"#763b21","mid":"$param.accentColor","core":"#ffe696","hdrBoost":1.12},
+        "opacity": {"curve":[[0,0.48],[0.09,1],[0.48,0.93],[1,0]],"interp":"smooth"},
+        "doubleSided": true,
+        "depthWrite": false
+      }
+    },
+    {
+      "id": "blast_refraction",
+      "name": "Pressure • lens wake",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 1,
+      "transform": {"position":[0,0.25,0]},
+      "timing": {"delay":0.025,"duration":0.4},
+      "spawn": {"bursts":[{"time":0,"count":1}]},
+      "init": [{"type":"shapePoint"},{"type":"lifetime","value":0.34},{"type":"size","value":7.25}],
+      "update": [
+        {"type":"sizeOverLife","curve":[[0,0.11],[0.31,0.79],[1,1.23]]},
+        {"type":"colorOverLife","gradient":[[0,"#ffffff",0.75,1],[0.5,"#ffffff",0.45,1],[1,"#ffffff",0,1]]}
+      ],
+      "render": {
+        "mode": "horizontalBillboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "alpha",
+          "mainTex": "builtin://mask/ring",
+          "refraction": {"enabled":true,"mode":"shockwave","strength":0.045,"chromaticAberration":0.013}
+        }
+      }
+    },
+    {
+      "id": "detonation_rays",
+      "name": "Break • white-hot vent streaks",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 1,
+      "transform": {"position":[0,1.07,0]},
+      "timing": {"delay":0,"duration":0.2},
+      "spawn": {"bursts":[{"time":0,"count":1}]},
+      "init": [
+        {"type":"shapePoint"},
+        {"type":"rotation","angleDeg":{"range":[0,360]},"angularVelDeg":19},
+        {"type":"lifetime","value":0.172},
+        {"type":"size","value":7.15}
+      ],
+      "update": [
+        {"type":"sizeOverLife","curve":[[0,0.45],[0.16,1.07],[0.49,0.92],[1,0.1]]},
+        {"type":"colorOverLife","gradient":[[0,"#ffffff",0.93,1],[0.6,"#ffd694",0.77,1],[1,"#ffa22b",0,0.6]]}
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/inkFlare",
+          "cameraOffset": 0.88,
+          "colorRamp": {"outer":"#d8410b","mid":"#ff9d33","core":"#fff3c4","hdrBoost":1.32}
+        }
+      }
+    },
+    {
+      "id": "overexposure",
+      "name": "Break • tungsten flash",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 1,
+      "transform": {"position":[0,1.03,0]},
+      "timing": {"delay":0,"duration":0.18},
+      "spawn": {"bursts":[{"time":0,"count":1}]},
+      "init": [
+        {"type":"shapePoint"},
+        {"type":"rotation","angleDeg":{"range":[0,360]},"angularVelDeg":0},
+        {"type":"lifetime","value":0.126},
+        {"type":"size","value":6.4}
+      ],
+      "update": [
+        {"type":"sizeOverLife","curve":[[0,0.45],[0.22,1.11],[1,1.38]]},
+        {"type":"colorOverLife","gradient":[[0,"#ffffff",0.82,1.28],[0.32,"#fff8c9",0.71,1.29],[1,"#ff7823",0,0.75]]}
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "additive",
+          "mainTex": "builtin://mask/radialBurstRays",
+          "cameraOffset": 1.25
+        }
+      }
+    },
+    {
+      "id": "blast_lobes",
+      "name": "Ignition • rolling fire front",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 10,
+      "transform": {"position":[0,0.64,0]},
+      "timing": {"delay":0.014,"duration":0.68},
+      "spawn": {"bursts":[{"time":0,"count":10}]},
+      "init": [
+        {"type":"shapeRing","radius":0.34,"thickness":0.23},
+        {"type":"velocityRadial","speed":{"range":[5,10]},"upwardBias":{"range":[0.22,0.78]}},
+        {"type":"rotation","angleDeg":{"range":[0,360]},"angularVelDeg":{"range":[-94,94]}},
+        {"type":"lifetime","value":{"range":[0.37,0.585]}},
+        {"type":"size","value":{"range":[1.44,2.33]}},
+        {"type":"customData2","x":{"range":[0,1]}},
+        {"type":"uvFlip","randomU":true,"randomV":true}
+      ],
+      "update": [
+        {"type":"drag","coefficient":4.8},
+        {"type":"curlNoise","strength":2.8,"frequency":1.55,"scrollSpeed":1.3},
+        {"type":"sizeOverLife","curve":[[0,0.18],[0.16,0.81],[0.36,1.04],[0.73,1.15],[1,1.24]]},
+        {
+          "type": "colorOverLife",
+          "gradient": [
+            [0,"#fff9ea",1,1.5],
+            [0.21,"#ffffff",0.98,1.14],
+            [0.58,"#ffbc7f",0.94,1.03],
+            [0.82,"#e69661",0.76,0.52],
+            [1,"#b98473",0,0.32]
+          ]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "mainTex": "builtin://mask/blastBloom",
+          "colorRamp": {"outer":"#361e1a","mid":"#fe6720","core":"#ffe998","hdrBoost":1.32},
+          "dissolveTex": "builtin://noise/fbm",
+          "dissolveTiling": [1.72,1.56],
+          "dissolveScroll": [0.24,0.49],
+          "dissolve": {
+            "progress": {"curve":[[0,0],[0.36,0.075],[0.68,0.38],[1,0.86]],"interp":"smooth"},
+            "sharpness": 0.61,
+            "edgeWidth": 0.044,
+            "edgeColor": "#ff6715",
+            "edgeHdr": 0.65
+          },
+          "distortionTex": "builtin://noise/fbm",
+          "distortionTiling": [0.86,1.04],
+          "distortionScroll": [0.16,0.58],
+          "distortionStrength": {"curve":[[0,0.016],[0.5,0.056],[1,0.085]],"interp":"smooth"}
+        }
+      }
+    },
+    {
+      "id": "vent",
+      "name": "Ignition • secondary updraft",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 5,
+      "transform": {"position":[0,0.88,0]},
+      "timing": {"delay":0.085,"duration":0.77},
+      "spawn": {"bursts":[{"time":0,"count":5}]},
+      "init": [
+        {"type":"shapeSphere","radius":0.43,"hemisphere":"+y","nonUniformScale":[1,1,1],"surfaceOnly":true},
+        {"type":"velocityRadial","speed":{"range":[2.3,5.8]},"upwardBias":1.22},
+        {"type":"rotation","angleDeg":{"range":[0,360]},"angularVelDeg":{"range":[-120,120]}},
+        {"type":"lifetime","value":{"range":[0.46,0.69]}},
+        {"type":"size","value":{"range":[1.52,2.58]}},
+        {"type":"customData2","x":{"range":[0,1]}},
+        {"type":"uvFlip","randomU":true,"randomV":true}
+      ],
+      "update": [
+        {"type":"drag","coefficient":2.15},
+        {"type":"curlNoise","strength":3,"frequency":1.75,"scrollSpeed":1.3},
+        {"type":"sizeOverLife","curve":[[0,0.33],[0.25,1.09],[0.61,1.17],[1,1.04]]},
+        {
+          "type": "colorOverLife",
+          "gradient": [[0,"#fffceb",1,1.24],[0.27,"#fff0d8",0.96,1.08],[0.67,"#ffb46d",0.82,0.82],[1,"#d2876b",0,0.31]]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "mainTex": "builtin://mask/flarePocket",
+          "colorRamp": {"outer":"#361f1b","mid":"#f5781f","core":"#fff1ae","hdrBoost":1.22},
+          "dissolveTex": "builtin://noise/fbm",
+          "dissolveTiling": [1.72,1.56],
+          "dissolveScroll": [-0.18,0.52],
+          "dissolve": {
+            "progress": {"curve":[[0,0],[0.28,0.09],[0.69,0.42],[1,0.93]],"interp":"smooth"},
+            "sharpness": 0.61,
+            "edgeWidth": 0.044,
+            "edgeColor": "#ff9327",
+            "edgeHdr": 0.54
+          },
+          "distortionTex": "builtin://noise/fbm",
+          "distortionTiling": [0.86,1.04],
+          "distortionScroll": [-0.14,0.64],
+          "distortionStrength": {"curve":[[0,0.016],[0.5,0.056],[1,0.085]],"interp":"smooth"}
+        }
+      }
+    },
+    {
+      "id": "blast_smoke_plume",
+      "name": "Exhaust • torn charcoal curls",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 10,
+      "transform": {"position":[0,0.67,0]},
+      "timing": {"delay":0.15,"duration":1.16},
+      "spawn": {"bursts":[{"time":0,"count":6},{"time":0.105,"count":4}]},
+      "init": [
+        {"type":"shapeSphere","radius":0.65,"hemisphere":"+y","nonUniformScale":[1,0.72,1],"surfaceOnly":true},
+        {"type":"velocityRadial","speed":{"range":[2.5,5.7]},"upwardBias":0.42},
+        {"type":"rotation","angleDeg":{"range":[-38,38]},"angularVelDeg":{"range":[-80,80]}},
+        {"type":"lifetime","value":{"range":[0.66,1.03]}},
+        {"type":"size","value":{"range":[1.24,2.17]}},
+        {"type":"customData2","x":{"range":[0,1]}},
+        {"type":"uvFlip","randomU":true,"randomV":false}
+      ],
+      "update": [
+        {"type":"drag","coefficient":2.5},
+        {"type":"curlNoise","strength":3.2,"frequency":1.67,"scrollSpeed":1.3},
+        {"type":"sizeOverLife","curve":[[0,0.28],[0.28,0.98],[0.69,1.24],[1,1.45]]},
+        {
+          "type": "colorOverLife",
+          "gradient": [[0,"#ffb580",0,1.12],[0.17,"#ffbb87",0.75,1.02],[0.54,"#babbce",0.66,0.59],[1,"#97a1bd",0,0.41]]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {
+          "preset": "anime_uber",
+          "blend": "premultiplied",
+          "mainTex": "builtin://mask/sootBillow",
+          "colorRamp": {"outer":"#191d27","mid":"#544544","core":"#c88c60","hdrBoost":1},
+          "dissolveTex": "builtin://noise/fbm",
+          "dissolveTiling": [1.38,1.57],
+          "dissolveScroll": [0.09,0.23],
+          "dissolve": {
+            "progress": {"curve":[[0,0],[0.29,0.11],[0.68,0.4],[1,0.88]],"interp":"smooth"},
+            "sharpness": 0.26,
+            "edgeWidth": 0.07,
+            "edgeColor": "#f38649",
+            "edgeHdr": 0.045
+          },
+          "distortionTex": "builtin://noise/fbm",
+          "distortionTiling": [0.86,1.04],
+          "distortionScroll": [0.11,0.31],
+          "distortionStrength": {"curve":[[0,0.016],[0.5,0.042],[1,0.085]],"interp":"smooth"}
+        }
+      }
+    },
+    {
+      "id": "fiery_shrapnel",
+      "name": "Jet • hot radial splinters",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 52,
+      "transform": {"position":[0,0.82,0]},
+      "timing": {"delay":0,"duration":0.71},
+      "spawn": {"bursts":[{"time":0,"count":52}]},
+      "init": [
+        {"type":"shapeSphere","radius":0.24,"hemisphere":"+y","nonUniformScale":[1,0.65,1],"surfaceOnly":true},
+        {"type":"velocityRadial","speed":{"range":[10,22]},"upwardBias":0.12},
+        {"type":"lifetime","value":{"range":[0.32,0.65]}},
+        {"type":"size","value":{"range":[0.035,0.105]}}
+      ],
+      "update": [
+        {"type":"drag","coefficient":4.25},
+        {"type":"gravity","value":[0,-10,0]},
+        {"type":"sizeOverLife","curve":[[0,0.72],[0.13,1.22],[0.45,0.74],[1,0]]},
+        {
+          "type": "colorOverLife",
+          "gradient": [[0,"#ffffff",1,2],[0.24,"#fff4a7",1,1.9],[0.65,"#ff7018",1,1.45],[1,"#ff2108",0,0.6]]
+        }
+      ],
+      "render": {
+        "mode": "stretchedBillboard",
+        "lengthScale": 2.6,
+        "velocityScale": 0.086,
+        "material": {"preset":"anime_uber","blend":"additive","mainTex":"builtin://mask/sparkDiamond"}
+      }
+    },
+    {
+      "id": "coals",
+      "name": "Afterburn • drifting embers",
+      "kind": "particles",
+      "enabled": true,
+      "space": "local",
+      "maxParticles": 48,
+      "transform": {"position":[0,0.64,0]},
+      "timing": {"delay":0.08,"duration":1.25},
+      "spawn": {"bursts":[{"time":0,"count":32},{"time":0.19,"count":16}]},
+      "init": [
+        {"type":"shapeSphere","radius":0.85,"hemisphere":"+y","nonUniformScale":[1,1,1],"surfaceOnly":true},
+        {"type":"velocityRadial","speed":{"range":[2.2,6.8]},"upwardBias":0.55},
+        {"type":"rotation","angleDeg":{"range":[0,360]},"angularVelDeg":{"range":[-175,175]}},
+        {"type":"lifetime","value":{"range":[0.59,1.04]}},
+        {"type":"size","value":{"range":[0.026,0.081]}}
+      ],
+      "update": [
+        {"type":"drag","coefficient":1.95},
+        {"type":"gravity","value":[0,-3.35,0]},
+        {"type":"curlNoise","strength":3.3,"frequency":1.66,"scrollSpeed":1.3},
+        {"type":"sizeOverLife","curve":[[0,0.25],[0.2,1.24],[0.65,0.72],[1,0.05]]},
+        {
+          "type": "colorOverLife",
+          "gradient": [[0,"#ff7216",0.4,1],[0.29,"#fff68b",1,2.25],[0.78,"#ff710e",1,1.85],[1,"#ff3118",0,0.3]]
+        }
+      ],
+      "render": {
+        "mode": "billboard",
+        "material": {"preset":"anime_uber","blend":"additive","mainTex":"builtin://mask/sparkDiamond"}
+      }
+    },
+    {
+      "id": "reactor_light",
+      "name": "Reactor spill",
+      "kind": "light",
+      "enabled": true,
+      "timing": {"delay":0,"duration":0.4},
+      "transform": {"position":[0,1.25,0]},
+      "color": {"gradient":[[0,"#fff2b2"],[0.18,"#ffa331"],[1,"#f42d16"]]},
+      "intensity": {"curve":[[0,9],[0.08,18],[0.4,4.6],[0.53,6.3],[1,0]],"interp":"smooth"},
+      "distance": 7,
+      "decay": 2
+    }
+  ]
+}

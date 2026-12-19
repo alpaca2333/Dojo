@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "SM_Robot_Debris_ShinBootL",
+  "materialSlots": {
+    "M_Robot_Armor": "models/RobotEnforcer/materials/M_Robot_Armor.dmat.json",
+    "M_Robot_ArmorSecondary": "models/RobotEnforcer/materials/M_Robot_ArmorSecondary.dmat.json",
+    "M_Robot_Frame": "models/RobotEnforcer/materials/M_Robot_Frame.dmat.json",
+    "M_Robot_Emissive": "models/RobotEnforcer/materials/M_Robot_Emissive.dmat.json"
+  }
+}

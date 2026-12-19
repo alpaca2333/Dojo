@@ -17,7 +17,7 @@
           "enabled": true,
           "props": { "asset": "models/SchoolGirl/SK_BP_LFPCharacter_LianQiShi_Merged.glb" }
         },
-        { "type": "rigidBody", "enabled": true, "props": { "bodyType": "kinematic" } },
+        { "type": "rigidBody", "enabled": true, "props": { "bodyType": "kinematic", "kinematicGravity": true } },
         {
           "type": "collider",
           "enabled": true,

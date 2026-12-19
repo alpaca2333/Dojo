@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "shader": "builtin:lfp",
+  "textures": [],
+  "material": {
+    "emissiveFactor": [
+      0.07036009430885315,
+      0.68668532371521,
+      1
+    ],
+    "extensions": {
+      "KHR_materials_emissive_strength": {
+        "emissiveStrength": 2.0999999046325684
+      }
+    },
+    "name": "M_AP_Ice",
+    "pbrMetallicRoughness": {
+      "baseColorFactor": [
+        0.07036009430885315,
+        0.68668532371521,
+        1,
+        1
+      ],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.5899999737739563
+    }
+  }
+}
