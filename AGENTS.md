@@ -38,6 +38,7 @@
 - **动画与 Motion Matching**：`docs/engine/design/programmable-anim-pipeline.md`、`docs/engine/design/motion-matching-architecture.md`、`docs/engine/tech/danim-format.md`、`docs/engine/tech/character-controller-grounding.md`（无头烘焙：`npm run bake:danim -- <input.glb|dir> [--out <dir|file.danim>] [--mesh <modelPath>]`，校验 `npm run verify:bake-danim`）
 - **特效（VFX / UE Niagara 迁移）**：`docs/engine/design/vfx-system.md`、`docs/engine/tech/ue-niagara-to-dojo-vfx-translation.md`
 - **场景与脚本 AI 工作流**：先跑 `npm run manifest` 查 `.dojo/manifest.json` 与 `.dojo/scene.schema.json`，改后跑 `npm run verify:scene` 与 `npm run typecheck`。
+- **历史设计文档归档（LFP / 原 UE 阶段参考）**：`design-archive/README.md`（独立只读查询目录，不混入 `docs/`；正式规范以 `docs/` 与代码为准）。
 
 ## 性能与渲染编码准则
 

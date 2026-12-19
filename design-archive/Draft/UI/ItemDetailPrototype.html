@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LFP 物品详情面板原型</title>
+  <style>
+    :root {
+      --bg-deep: #151a32;
+      --panel: rgba(37, 45, 77, 0.72);
+      --panel-strong: rgba(30, 36, 63, 0.88);
+      --panel-soft: rgba(54, 64, 105, 0.42);
+      --line: rgba(131, 151, 255, 0.55);
+      --line-soft: rgba(131, 151, 255, 0.22);
+      --white: rgba(244, 249, 255, 0.96);
+      --muted: rgba(211, 222, 255, 0.66);
+      --faint: rgba(211, 222, 255, 0.36);
+      --cyan: #38f2ff;
+      --cyan-soft: rgba(56, 242, 255, 0.24);
+      --violet: #b96dff;
+      --violet-soft: rgba(185, 109, 255, 0.22);
+      --green: #8cffb8;
+      --gold: #ffc857;
+      --danger: #ff7171;
+      --shadow: 0 28px 80px rgba(3, 5, 18, 0.50);
+      font-family: "Cascadia Mono", "SF Mono", Menlo, Consolas, "Microsoft YaHei UI", monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--white);
+      background:
+        radial-gradient(circle at 12% 92%, rgba(93, 255, 204, 0.28), transparent 23%),
+        radial-gradient(circle at 18% 86%, rgba(164, 61, 255, 0.32), transparent 28%),
+        radial-gradient(circle at 82% 10%, rgba(49, 111, 255, 0.22), transparent 30%),
+        linear-gradient(135deg, #101326 0%, #20294e 48%, #15192f 100%);
+      overflow-x: hidden;
+    }
+
+    .stage {
+      width: min(1180px, 100vw);
+      min-height: 760px;
+      margin: 0 auto;
+      padding: 28px;
+      position: relative;
+    }
+
+    .mock-backpack {
+      position: relative;
+      height: 704px;
+      border: 1px solid rgba(93, 118, 255, 0.52);
+      border-radius: 6px;
+      background: rgba(23, 30, 58, 0.50);
+      box-shadow: inset 0 0 0 1px rgba(225, 235, 255, 0.06), 0 0 42px rgba(66, 98, 255, 0.26);
+      overflow: hidden;
+      backdrop-filter: blur(10px);
+    }
+
+    .mock-backpack::before {
+      content: "";
+      position: absolute;
+      inset: -40px;
+      background:
+        linear-gradient(90deg, transparent 0 31px, rgba(255,255,255,0.035) 32px 34px, transparent 35px 66px),
+        linear-gradient(0deg, transparent 0 31px, rgba(255,255,255,0.028) 32px 34px, transparent 35px 66px);
+      background-size: 68px 68px;
+      filter: blur(2px);
+      opacity: 0.45;
+    }
+
+    .mock-backpack::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(55, 84, 180, 0.18), rgba(14, 18, 35, 0.08));
+      pointer-events: none;
+    }
+
+    .top-title {
+      position: absolute;
+      left: 22px;
+      top: 18px;
+      z-index: 2;
+      line-height: 1;
+      letter-spacing: 2px;
+      text-shadow: 0 0 10px rgba(110, 170, 255, 0.55);
+    }
+
+    .top-title .debug {
+      display: block;
+      color: var(--cyan);
+      font-size: 12px;
+      opacity: 0.8;
+      letter-spacing: 0;
+      margin-bottom: 3px;
+    }
+
+    .top-title .name {
+      font-size: 26px;
+      font-weight: 700;
+    }
+
+    .left-card, .equip-rail, .inventory-grid, .skill-strip {
+      position: absolute;
+      z-index: 1;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgba(35, 43, 76, 0.62);
+      box-shadow: inset 0 0 30px rgba(180, 205, 255, 0.035);
+      backdrop-filter: blur(16px);
+    }
+
+    .left-card {
+      left: 36px;
+      top: 92px;
+      width: 382px;
+      height: 590px;
+      padding: 22px;
+    }
+
+    .left-card h2, .equip-rail h2, .skill-strip h2 {
+      margin: 0 0 14px;
+      font-size: 18px;
+      letter-spacing: 2px;
+    }
+
+    .level { float: right; color: var(--gold); font-size: 20px; }
+
+    .bar-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      color: var(--muted);
+      margin: 12px 0 5px;
+    }
+
+    .bar {
+      height: 10px;
+      border-radius: 2px;
+      background: rgba(18, 24, 45, 0.50);
+      overflow: hidden;
+    }
+
+    .bar > span {
+      display: block;
+      height: 100%;
+      box-shadow: 0 0 12px currentColor;
+    }
+
+    .stat-cards {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 20px;
+    }
+
+    .stat-card {
+      min-height: 76px;
+      padding: 12px;
+      background: rgba(255,255,255,0.055);
+      border: 1px solid rgba(255,255,255,0.05);
+      border-radius: 4px;
+      color: var(--muted);
+    }
+
+    .stat-card strong {
+      display: block;
+      margin-top: 6px;
+      color: var(--white);
+      font-size: 22px;
+    }
+
+    .equip-rail {
+      left: 430px;
+      top: 92px;
+      width: 106px;
+      height: 590px;
+      padding: 16px 12px;
+      text-align: center;
+    }
+
+    .slot {
+      width: 68px;
+      height: 68px;
+      margin: 8px auto 6px;
+      border: 1px solid rgba(176, 191, 255, 0.28);
+      border-radius: 7px;
+      background: rgba(130, 143, 180, 0.22);
+      box-shadow: inset 0 0 18px rgba(255,255,255,0.06);
+      display: grid;
+      place-items: center;
+      color: rgba(255,255,255,0.9);
+    }
+
+    .slot.active {
+      border-color: rgba(255,255,255,0.55);
+      background: linear-gradient(145deg, rgba(255,255,255,0.34), rgba(112,126,166,0.24));
+      box-shadow: 0 0 18px rgba(118, 149, 255, 0.26), inset 0 0 18px rgba(255,255,255,0.15);
+    }
+
+    .slot-label {
+      font-size: 11px;
+      color: var(--faint);
+      margin-bottom: 14px;
+    }
+
+    .sword-mark {
+      position: relative;
+      width: 42px;
+      height: 42px;
+    }
+
+    .sword-mark::before, .sword-mark::after {
+      content: "";
+      position: absolute;
+      left: 18px;
+      top: 1px;
+      width: 7px;
+      height: 40px;
+      background: linear-gradient(#fff, #f2f7ff 62%, #d8e0f5 62% 74%, transparent 74%);
+      clip-path: polygon(50% 0, 100% 16%, 66% 68%, 100% 68%, 100% 82%, 62% 82%, 62% 100%, 38% 100%, 38% 82%, 0 82%, 0 68%, 34% 68%, 0 16%);
+      filter: drop-shadow(0 0 5px rgba(255,255,255,0.42));
+      transform-origin: 50% 56%;
+    }
+
+    .sword-mark::before { transform: rotate(45deg); }
+    .sword-mark::after { transform: rotate(-45deg); }
+
+    .inventory-grid {
+      left: 548px;
+      right: 36px;
+      top: 92px;
+      height: 590px;
+      padding: 18px;
+    }
+
+    .grid-title {
+      display: flex;
+      justify-content: space-between;
+      color: var(--muted);
+      font-size: 14px;
+      margin-bottom: 12px;
+    }
+
+    .cells {
+      display: grid;
+      grid-template-columns: repeat(10, 1fr);
+      gap: 8px;
+      padding-right: 16px;
+      position: relative;
+    }
+
+    .cell {
+      aspect-ratio: 1;
+      min-width: 38px;
+      border-radius: 5px;
+      background: rgba(58, 68, 108, 0.38);
+      border: 1px solid rgba(133, 149, 220, 0.10);
+      box-shadow: inset 0 0 14px rgba(255,255,255,0.025);
+    }
+
+    .cell.item {
+      background: linear-gradient(145deg, rgba(71, 84, 131, 0.74), rgba(40, 48, 83, 0.58));
+      border-color: rgba(194, 207, 255, 0.42);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 0 16px rgba(95, 130, 255, 0.18), inset 0 0 18px rgba(255,255,255,0.08);
+    }
+
+    .cell.selected {
+      outline: 2px solid rgba(56, 242, 255, 0.85);
+      outline-offset: 2px;
+      box-shadow: 0 0 22px rgba(56, 242, 255, 0.38), inset 0 0 18px rgba(255,255,255,0.10);
+    }
+
+    .scrollbar {
+      position: absolute;
+      right: 14px;
+      top: 56px;
+      width: 4px;
+      height: 430px;
+      border-radius: 2px;
+      background: rgba(255,255,255,0.85);
+    }
+
+    .skill-strip {
+      left: 430px;
+      right: 36px;
+      bottom: 28px;
+      height: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .detail-card {
+      position: absolute;
+      z-index: 5;
+      left: 570px;
+      top: 112px;
+      width: 458px;
+      border: 1px solid rgba(128, 151, 255, 0.78);
+      border-radius: 10px;
+      overflow: hidden;
+      background:
+        linear-gradient(180deg, rgba(49, 58, 96, 0.92), rgba(25, 31, 57, 0.94)),
+        radial-gradient(circle at 18% 8%, rgba(56, 242, 255, 0.16), transparent 40%);
+      box-shadow: var(--shadow), inset 0 0 0 1px rgba(255,255,255,0.055), 0 0 28px rgba(80, 109, 255, 0.26);
+      backdrop-filter: blur(22px);
+    }
+
+    .detail-card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto;
+      height: 3px;
+      background: linear-gradient(90deg, var(--cyan), var(--violet), transparent 72%);
+      opacity: 0.9;
+    }
+
+    .detail-inner { padding: 18px 18px 14px; }
+
+    .detail-header {
+      display: grid;
+      grid-template-columns: 74px 1fr auto;
+      gap: 14px;
+      align-items: center;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--line-soft);
+    }
+
+    .item-icon {
+      width: 74px;
+      height: 74px;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.48);
+      background: linear-gradient(145deg, rgba(255,255,255,0.34), rgba(96, 111, 156, 0.22));
+      display: grid;
+      place-items: center;
+      box-shadow: 0 0 20px rgba(120, 149, 255, 0.38), inset 0 0 20px rgba(255,255,255,0.12);
+    }
+
+    .item-title h1 {
+      margin: 0 0 6px;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 2px;
+    }
+
+    .item-subtitle {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 4px;
+      border: 1px solid rgba(255,255,255,0.12);
+      background: rgba(255,255,255,0.055);
+      color: var(--muted);
+    }
+
+    .tag.cyan {
+      color: var(--cyan);
+      background: var(--cyan-soft);
+      border-color: rgba(56, 242, 255, 0.42);
+      text-shadow: 0 0 8px rgba(56, 242, 255, 0.35);
+    }
+
+    .tag.gold {
+      color: var(--gold);
+      background: rgba(255, 200, 87, 0.12);
+      border-color: rgba(255, 200, 87, 0.36);
+    }
+
+    .item-score {
+      min-width: 58px;
+      text-align: right;
+      color: var(--gold);
+      font-size: 12px;
+    }
+
+    .item-score strong {
+      display: block;
+      font-size: 28px;
+      line-height: 1;
+      margin-bottom: 2px;
+    }
+
+    .section {
+      margin-top: 14px;
+      padding: 12px;
+      border: 1px solid rgba(255,255,255,0.07);
+      border-radius: 7px;
+      background: rgba(11, 16, 32, 0.22);
+    }
+
+    .section-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+      color: rgba(244, 249, 255, 0.88);
+      font-size: 13px;
+      letter-spacing: 1px;
+    }
+
+    .section-title::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border: 1px solid var(--cyan);
+      transform: rotate(45deg);
+      box-shadow: 0 0 10px rgba(56, 242, 255, 0.5);
+    }
+
+    .desc {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.8;
+    }
+
+    .skill-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+
+    .skill-chip {
+      min-height: 48px;
+      padding: 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(138, 157, 255, 0.22);
+      background: rgba(255,255,255,0.045);
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .skill-chip strong {
+      display: block;
+      color: var(--white);
+      font-size: 15px;
+      margin-bottom: 4px;
+    }
+
+    .affix-list {
+      display: grid;
+      gap: 8px;
+    }
+
+    .affix {
+      display: grid;
+      grid-template-columns: 18px 1fr auto;
+      gap: 8px;
+      align-items: baseline;
+      min-height: 26px;
+      color: var(--muted);
+      font-size: 15px;
+    }
+
+    .affix .bullet {
+      width: 7px;
+      height: 7px;
+      margin-left: 4px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.55);
+      box-shadow: 0 0 8px rgba(255,255,255,0.25);
+    }
+
+    .affix.core { color: rgba(244, 249, 255, 0.90); }
+    .affix.core .bullet { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
+    .affix.eternal { color: rgba(255, 232, 171, 0.94); }
+    .affix.eternal .bullet { background: var(--gold); box-shadow: 0 0 10px var(--gold); }
+
+    .value {
+      color: var(--green);
+      text-shadow: 0 0 8px rgba(140,255,184,0.28);
+      white-space: nowrap;
+      font-size: 16px;
+    }
+
+    .footer {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      gap: 10px;
+      align-items: center;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line-soft);
+    }
+
+    .hint {
+      color: var(--faint);
+      font-size: 12px;
+    }
+
+    .btn {
+      height: 36px;
+      padding: 0 16px;
+      border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.12);
+      background: rgba(255,255,255,0.10);
+      color: var(--white);
+      font: inherit;
+      letter-spacing: 0.5px;
+      box-shadow: inset 0 0 12px rgba(255,255,255,0.04);
+    }
+
+    .btn.primary {
+      border-color: rgba(56, 242, 255, 0.45);
+      background: linear-gradient(180deg, rgba(56, 242, 255, 0.22), rgba(56, 242, 255, 0.08));
+      color: #eaffff;
+      box-shadow: 0 0 14px rgba(56, 242, 255, 0.17), inset 0 0 12px rgba(255,255,255,0.05);
+    }
+
+    .callouts {
+      width: min(1180px, 100vw);
+      margin: -4px auto 28px;
+      padding: 0 28px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    .note {
+      border: 1px solid rgba(128, 151, 255, 0.30);
+      border-radius: 8px;
+      background: rgba(27, 35, 66, 0.70);
+      padding: 14px;
+      color: var(--muted);
+      line-height: 1.65;
+      font-size: 13px;
+      backdrop-filter: blur(12px);
+    }
+
+    .note strong {
+      display: block;
+      color: var(--white);
+      font-size: 15px;
+      margin-bottom: 4px;
+    }
+
+    @media (max-width: 960px) {
+      .stage { transform: scale(0.82); transform-origin: top left; width: 1219px; min-height: 625px; }
+      .callouts { grid-template-columns: 1fr; margin-top: -90px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="stage" aria-label="LFP 物品详情界面原型">
+    <section class="mock-backpack" aria-label="背包界面背景参考">
+      <div class="top-title">
+        <span class="debug">WTS_PlayerHUD Construct</span>
+        <span class="name">角色</span>
+      </div>
+
+      <aside class="left-card" aria-hidden="true">
+        <h2>角色 <span class="level">1</span></h2>
+        <div class="bar-label"><span>经验</span><span>38 / 100</span></div>
+        <div class="bar"><span style="width:38%; color: var(--violet); background: currentColor;"></span></div>
+        <div class="bar-label"><span>生命</span><span>9948 / 12000</span></div>
+        <div class="bar"><span style="width:82%; color: var(--green); background: currentColor;"></span></div>
+        <div class="bar-label"><span>电池</span><span>29 / 30</span></div>
+        <div class="bar"><span style="width:96%; color: var(--cyan); background: currentColor;"></span></div>
+        <div class="bar-label"><span>体力 (+15.0/s)</span><span>60 / 60</span></div>
+        <div class="bar"><span style="width:100%; color: #d9a100; background: currentColor;"></span></div>
+        <div class="stat-cards">
+          <div class="stat-card">攻击力<strong>10</strong></div>
+          <div class="stat-card">暴击率<strong>30.0%</strong></div>
+          <div class="stat-card">暴击伤害<strong>200%</strong></div>
+          <div class="stat-card">移动速度<strong>600</strong></div>
+        </div>
+      </aside>
+
+      <aside class="equip-rail" aria-hidden="true">
+        <h2>装备</h2>
+        <div class="slot active"><div class="sword-mark"></div></div>
+        <div class="slot-label">武器</div>
+        <div class="slot"></div>
+        <div class="slot-label">发明</div>
+        <div class="slot active" style="opacity:.85">外骨骼</div>
+        <div class="slot-label">外骨骼</div>
+        <div class="slot active" style="opacity:.85">🔥</div>
+        <div class="slot-label">植入体 I</div>
+        <div class="slot"></div>
+        <div class="slot-label">植入体 II</div>
+      </aside>
+
+      <section class="inventory-grid" aria-hidden="true">
+        <div class="grid-title"><span>背包</span><span>119.82 FPS</span></div>
+        <div class="cells">
+          <div class="cell item selected"><div class="sword-mark" style="transform:scale(.72)"></div></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell selected" style="outline-color:rgba(255,255,255,.25)"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+          <div class="scrollbar"></div>
+        </div>
+      </section>
+
+      <article class="detail-card" aria-label="新版物品详情面板">
+        <div class="detail-inner">
+          <header class="detail-header">
+            <div class="item-icon"><div class="sword-mark"></div></div>
+            <div class="item-title">
+              <h1>破伤风之剑</h1>
+              <div class="item-subtitle">
+                <span class="tag cyan">主武器</span>
+                <span class="tag gold">稀有</span>
+                <span class="tag">Lv. 1</span>
+              </div>
+            </div>
+            <div class="item-score"><strong>18</strong>评分</div>
+          </header>
+
+          <section class="section">
+            <div class="section-title">武器说明</div>
+            <p class="desc">你的牛逼宝剑。轻盈但危险，适合用技能嵌入词条快速形成暴击与护盾构筑。</p>
+          </section>
+
+          <section class="section">
+            <div class="section-title">技能动作</div>
+            <div class="skill-row">
+              <div class="skill-chip"><strong>Q</strong>残影</div>
+              <div class="skill-chip"><strong>E</strong>剑气</div>
+              <div class="skill-chip"><strong>R</strong>无影拳</div>
+              <div class="skill-chip"><strong>右键</strong>格挡</div>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="section-title">装备词条</div>
+            <div class="affix-list">
+              <div class="affix eternal"><span class="bullet"></span><span>永恒词条 · 受到的伤害减少</span><span class="value">15%</span></div>
+              <div class="affix core"><span class="bullet"></span><span>最大护盾值提升</span><span class="value">20%</span></div>
+              <div class="affix"><span class="bullet"></span><span>基础攻击力提升</span><span class="value">20%</span></div>
+              <div class="affix"><span class="bullet"></span><span>暴击率提升</span><span class="value">15%</span></div>
+            </div>
+          </section>
+
+          <footer class="footer">
+            <div class="hint">右键查看详情 · 拖拽装备/嵌入 · Esc 关闭</div>
+            <button class="btn">Drop</button>
+            <button class="btn primary">Rebuild</button>
+          </footer>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <section class="callouts" aria-label="落地说明">
+    <div class="note"><strong>视觉方向</strong>不再使用纯黑实体弹窗，改为和背包一致的蓝紫玻璃面板：半透明底、细描边、轻微发光和顶部渐变能量线。</div>
+    <div class="note"><strong>信息层级</strong>顶部放图标、名称、类型/品质/等级与评分；说明、技能动作、词条分成卡片，避免旧版长文本堆叠。</div>
+    <div class="note"><strong>交互落地</strong>保留 Drop / Rebuild，但按钮改成背包同源的低亮普通按钮与青色主按钮；底部补充右键、拖拽、Esc 的操作提示。</div>
+  </section>
+</body>
+</html>

@@ -1,0 +1,1215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="LFP 玩法说明：俯视角动作 RPG、Roguelite 构筑与搜打撤区域循环。">
+  <title>LFP｜玩法说明</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080c12;
+      --panel: #101722;
+      --panel-strong: #151f2d;
+      --panel-soft: rgba(18, 28, 41, 0.72);
+      --line: rgba(154, 205, 255, 0.16);
+      --line-strong: rgba(154, 205, 255, 0.32);
+      --text: #eef5fb;
+      --muted: #9caebd;
+      --cyan: #68dbd2;
+      --cyan-soft: rgba(104, 219, 210, 0.12);
+      --amber: #f2b95f;
+      --amber-soft: rgba(242, 185, 95, 0.12);
+      --danger: #ff7474;
+      --radius: 18px;
+      --shadow: 0 24px 70px rgba(0, 0, 0, 0.34);
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 85% 5%, rgba(104, 219, 210, 0.09), transparent 28rem),
+        radial-gradient(circle at 5% 28%, rgba(242, 185, 95, 0.06), transparent 30rem),
+        var(--bg);
+      line-height: 1.75;
+    }
+
+    body::before {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      content: "";
+      opacity: 0.28;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+      background-size: 42px 42px;
+      pointer-events: none;
+    }
+
+    a {
+      color: inherit;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+    }
+
+    .shell {
+      width: min(1440px, calc(100% - 40px));
+      margin: 0 auto;
+    }
+
+    .hero {
+      position: relative;
+      min-height: 76vh;
+      display: grid;
+      align-items: end;
+      overflow: hidden;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .hero::after {
+      position: absolute;
+      inset: 0;
+      content: "";
+      background:
+        linear-gradient(90deg, rgba(8, 12, 18, 0.98) 0%, rgba(8, 12, 18, 0.78) 48%, rgba(8, 12, 18, 0.2) 100%),
+        linear-gradient(0deg, var(--bg) 0%, transparent 48%),
+        url("Areas.png") center / cover no-repeat;
+      filter: saturate(0.6) contrast(1.08);
+      opacity: 0.7;
+    }
+
+    .hero-content {
+      position: relative;
+      z-index: 1;
+      max-width: 850px;
+      padding: 120px 0 90px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 20px;
+      color: var(--cyan);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+
+    .eyebrow::before {
+      width: 28px;
+      height: 2px;
+      content: "";
+      background: currentColor;
+    }
+
+    h1,
+    h2,
+    h3,
+    p {
+      margin-top: 0;
+    }
+
+    h1 {
+      margin-bottom: 22px;
+      font-size: clamp(54px, 9vw, 116px);
+      line-height: 0.92;
+      letter-spacing: -0.055em;
+    }
+
+    .hero-lead {
+      max-width: 730px;
+      margin-bottom: 28px;
+      color: #d4e0e9;
+      font-size: clamp(18px, 2vw, 25px);
+      line-height: 1.55;
+    }
+
+    .hero-quote {
+      margin: 0;
+      padding-left: 18px;
+      border-left: 3px solid var(--amber);
+      color: var(--amber);
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+    }
+
+    .metric-bar {
+      position: relative;
+      z-index: 2;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      margin-top: -42px;
+      overflow: hidden;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius);
+      background: rgba(13, 20, 30, 0.9);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(18px);
+    }
+
+    .metric {
+      min-height: 126px;
+      padding: 24px 28px;
+      border-right: 1px solid var(--line);
+    }
+
+    .metric:last-child {
+      border-right: 0;
+    }
+
+    .metric strong {
+      display: block;
+      margin-bottom: 2px;
+      color: var(--text);
+      font-size: clamp(28px, 3vw, 42px);
+      line-height: 1.2;
+    }
+
+    .metric span {
+      color: var(--muted);
+      font-size: 13px;
+      letter-spacing: 0.08em;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 210px minmax(0, 1fr);
+      gap: 64px;
+      padding: 100px 0 130px;
+    }
+
+    .toc {
+      position: sticky;
+      top: 28px;
+      align-self: start;
+      padding: 18px 0;
+      border-top: 1px solid var(--line-strong);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .toc-title {
+      margin-bottom: 14px;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+    }
+
+    .toc a {
+      display: block;
+      padding: 7px 0;
+      color: var(--muted);
+      font-size: 14px;
+      text-decoration: none;
+      transition: color 160ms ease, transform 160ms ease;
+    }
+
+    .toc a:hover {
+      color: var(--cyan);
+      transform: translateX(4px);
+    }
+
+    main {
+      min-width: 0;
+    }
+
+    section {
+      scroll-margin-top: 36px;
+      padding: 0 0 104px;
+    }
+
+    .section-head {
+      display: grid;
+      grid-template-columns: 90px minmax(0, 1fr);
+      gap: 22px;
+      margin-bottom: 34px;
+      align-items: start;
+    }
+
+    .section-index {
+      color: var(--cyan);
+      font-family: ui-monospace, "Cascadia Mono", monospace;
+      font-size: 13px;
+      letter-spacing: 0.12em;
+    }
+
+    h2 {
+      margin-bottom: 12px;
+      font-size: clamp(30px, 4vw, 52px);
+      line-height: 1.15;
+      letter-spacing: -0.035em;
+    }
+
+    .section-intro {
+      max-width: 760px;
+      margin: 0;
+      color: var(--muted);
+      font-size: 17px;
+    }
+
+    .content-offset {
+      margin-left: 112px;
+    }
+
+    .prose {
+      max-width: 850px;
+      color: #c5d1da;
+      font-size: 16px;
+    }
+
+    .prose p:last-child {
+      margin-bottom: 0;
+    }
+
+    .feature-quote {
+      margin: 32px 0;
+      padding: 26px 30px;
+      border: 1px solid rgba(242, 185, 95, 0.26);
+      border-left: 4px solid var(--amber);
+      border-radius: 0 var(--radius) var(--radius) 0;
+      color: #f7d69f;
+      background: var(--amber-soft);
+      font-size: clamp(19px, 2.2vw, 28px);
+      font-weight: 700;
+      line-height: 1.5;
+    }
+
+    .figure {
+      margin: 36px 0 0;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+
+    .figure img {
+      width: 100%;
+      max-height: 610px;
+      object-fit: cover;
+      background: #070a0f;
+    }
+
+    .figure.contain img {
+      object-fit: contain;
+    }
+
+    figcaption {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 18px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .caption-tag {
+      flex: none;
+      color: var(--cyan);
+      font-family: ui-monospace, "Cascadia Mono", monospace;
+      letter-spacing: 0.08em;
+    }
+
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      margin: 36px 0;
+      overflow: hidden;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius);
+      background: var(--panel-soft);
+    }
+
+    .flow-step {
+      position: relative;
+      min-height: 118px;
+      padding: 22px 18px;
+      border-right: 1px solid var(--line);
+    }
+
+    .flow-step:last-child {
+      border-right: 0;
+    }
+
+    .flow-step::after {
+      position: absolute;
+      z-index: 2;
+      top: 50%;
+      right: -7px;
+      width: 12px;
+      height: 12px;
+      content: "";
+      border-top: 1px solid var(--cyan);
+      border-right: 1px solid var(--cyan);
+      background: var(--panel);
+      transform: translateY(-50%) rotate(45deg);
+    }
+
+    .flow-step:last-child::after {
+      display: none;
+    }
+
+    .flow-step span {
+      display: block;
+      margin-bottom: 10px;
+      color: var(--cyan);
+      font-family: ui-monospace, "Cascadia Mono", monospace;
+      font-size: 11px;
+    }
+
+    .flow-step strong {
+      font-size: 15px;
+      line-height: 1.45;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 30px;
+    }
+
+    .card {
+      min-height: 100%;
+      padding: 24px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: linear-gradient(145deg, rgba(22, 32, 46, 0.94), rgba(13, 20, 30, 0.9));
+    }
+
+    .card-kicker {
+      display: block;
+      margin-bottom: 14px;
+      color: var(--cyan);
+      font-family: ui-monospace, "Cascadia Mono", monospace;
+      font-size: 11px;
+      letter-spacing: 0.1em;
+    }
+
+    .card h3 {
+      margin-bottom: 8px;
+      font-size: 21px;
+    }
+
+    .card p {
+      margin-bottom: 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .card.warning {
+      border-color: rgba(242, 185, 95, 0.25);
+    }
+
+    .card.warning .card-kicker {
+      color: var(--amber);
+    }
+
+    .card.danger {
+      border-color: rgba(255, 116, 116, 0.24);
+    }
+
+    .card.danger .card-kicker {
+      color: var(--danger);
+    }
+
+    .split {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(340px, 0.95fr);
+      gap: 34px;
+      align-items: start;
+    }
+
+    .split.reverse {
+      grid-template-columns: minmax(340px, 0.9fr) minmax(0, 1.1fr);
+    }
+
+    .split .figure {
+      margin-top: 0;
+    }
+
+    .bullet-list {
+      display: grid;
+      gap: 10px;
+      margin: 24px 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .bullet-list li {
+      position: relative;
+      padding: 12px 16px 12px 40px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      color: #c7d3dc;
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    .bullet-list li::before {
+      position: absolute;
+      top: 19px;
+      left: 17px;
+      width: 8px;
+      height: 8px;
+      content: "";
+      border: 1px solid var(--cyan);
+      transform: rotate(45deg);
+    }
+
+    .bullet-list strong {
+      color: var(--text);
+    }
+
+    .equipment-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 24px;
+    }
+
+    .equipment-item {
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--panel-soft);
+    }
+
+    .equipment-item strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--text);
+    }
+
+    .equipment-item span {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .chip-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin: 28px 0;
+    }
+
+    .chip {
+      position: relative;
+      overflow: hidden;
+      min-height: 92px;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--panel);
+    }
+
+    .chip::after {
+      position: absolute;
+      right: -22px;
+      bottom: -32px;
+      width: 86px;
+      height: 86px;
+      content: "";
+      border: 1px solid currentColor;
+      border-radius: 50%;
+      opacity: 0.14;
+    }
+
+    .chip strong {
+      display: block;
+      margin-bottom: 3px;
+    }
+
+    .chip span {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .chip.fire { color: #ff8b69; }
+    .chip.chem { color: #86de78; }
+    .chip.electric { color: #6cb7ff; }
+    .chip.cold { color: #a6e8ff; }
+
+    .principle {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1px;
+      margin-top: 28px;
+      overflow: hidden;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius);
+      background: var(--line);
+    }
+
+    .principle > div {
+      padding: 28px 22px;
+      background: var(--panel);
+    }
+
+    .principle strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--amber);
+      font-size: 20px;
+    }
+
+    .principle span {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .closing {
+      position: relative;
+      overflow: hidden;
+      padding: 46px;
+      border: 1px solid var(--line-strong);
+      border-radius: 24px;
+      background:
+        linear-gradient(125deg, rgba(104, 219, 210, 0.12), transparent 46%),
+        var(--panel-strong);
+      box-shadow: var(--shadow);
+    }
+
+    .closing::after {
+      position: absolute;
+      top: -80px;
+      right: -70px;
+      width: 260px;
+      height: 260px;
+      content: "";
+      border: 1px solid rgba(104, 219, 210, 0.15);
+      border-radius: 50%;
+      box-shadow:
+        0 0 0 38px rgba(104, 219, 210, 0.035),
+        0 0 0 76px rgba(104, 219, 210, 0.025);
+    }
+
+    .closing h2 {
+      max-width: 740px;
+      margin-bottom: 18px;
+    }
+
+    .closing p {
+      position: relative;
+      z-index: 1;
+      max-width: 760px;
+      margin-bottom: 0;
+      color: #bdcbd5;
+    }
+
+    footer {
+      padding: 32px 0 60px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .footer-inner {
+      display: flex;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    @media (max-width: 1050px) {
+      .layout {
+        grid-template-columns: 1fr;
+        gap: 32px;
+      }
+
+      .toc {
+        position: static;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 2px 20px;
+      }
+
+      .toc-title {
+        width: 100%;
+      }
+
+      .flow {
+        grid-template-columns: repeat(3, 1fr);
+      }
+
+      .flow-step:nth-child(3) {
+        border-right: 0;
+      }
+
+      .flow-step:nth-child(3)::after {
+        display: none;
+      }
+
+      .flow-step:nth-child(-n + 3) {
+        border-bottom: 1px solid var(--line);
+      }
+
+      .split,
+      .split.reverse {
+        grid-template-columns: 1fr;
+      }
+
+      .split.reverse .figure {
+        order: 2;
+      }
+    }
+
+    @media (max-width: 760px) {
+      .shell {
+        width: min(100% - 24px, 1440px);
+      }
+
+      .hero {
+        min-height: 680px;
+      }
+
+      .hero::after {
+        background:
+          linear-gradient(0deg, var(--bg) 0%, rgba(8, 12, 18, 0.45) 70%, rgba(8, 12, 18, 0.3) 100%),
+          url("Areas.png") center / cover no-repeat;
+      }
+
+      .hero-content {
+        padding: 110px 6px 86px;
+      }
+
+      .metric-bar {
+        grid-template-columns: repeat(2, 1fr);
+      }
+
+      .metric:nth-child(2) {
+        border-right: 0;
+      }
+
+      .metric:nth-child(-n + 2) {
+        border-bottom: 1px solid var(--line);
+      }
+
+      .layout {
+        padding-top: 72px;
+      }
+
+      section {
+        padding-bottom: 78px;
+      }
+
+      .section-head {
+        grid-template-columns: 1fr;
+        gap: 5px;
+      }
+
+      .content-offset {
+        margin-left: 0;
+      }
+
+      .cards,
+      .chip-row,
+      .principle {
+        grid-template-columns: 1fr;
+      }
+
+      .flow {
+        grid-template-columns: 1fr;
+      }
+
+      .flow-step {
+        min-height: 0;
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .flow-step::after {
+        display: none;
+      }
+
+      .equipment-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .closing {
+        padding: 30px 24px;
+      }
+
+      .footer-inner {
+        display: block;
+      }
+    }
+
+    @media print {
+      :root {
+        color-scheme: light;
+        --bg: #ffffff;
+        --panel: #f5f7f8;
+        --panel-strong: #edf2f3;
+        --panel-soft: #f7f9fa;
+        --line: rgba(14, 37, 48, 0.14);
+        --line-strong: rgba(14, 37, 48, 0.28);
+        --text: #10212a;
+        --muted: #55666f;
+      }
+
+      body {
+        background: #fff;
+      }
+
+      body::before,
+      .toc {
+        display: none;
+      }
+
+      .hero {
+        min-height: auto;
+      }
+
+      .hero::after {
+        opacity: 0.12;
+      }
+
+      .hero-content {
+        padding: 64px 0;
+      }
+
+      .layout {
+        display: block;
+        padding-top: 72px;
+      }
+
+      section,
+      .card,
+      .figure,
+      .closing {
+        break-inside: avoid;
+      }
+
+      .metric-bar,
+      .figure,
+      .closing {
+        box-shadow: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="shell hero-content">
+      <div class="eyebrow">Gameplay Overview / 玩法说明</div>
+      <h1>LFP</h1>
+      <p class="hero-lead">
+        一款以爽快战斗为核心的单机俯视角动作 RPG，将 Roguelite 构筑与搜打撤的风险收益压缩进一场完整远征。
+      </p>
+      <p class="hero-quote">多个高密度搜打撤区域，组成一次动作肉鸽 Run。</p>
+    </div>
+  </header>
+
+  <div class="shell">
+    <div class="metric-bar" aria-label="核心玩法指标">
+      <div class="metric">
+        <strong>45–60</strong>
+        <span>分钟 / 完整 RUN</span>
+      </div>
+      <div class="metric">
+        <strong>3–5</strong>
+        <span>个递进大区域</span>
+      </div>
+      <div class="metric">
+        <strong>10–15</strong>
+        <span>分钟 / 单个区域</span>
+      </div>
+      <div class="metric">
+        <strong>4</strong>
+        <span>种强化芯片系别</span>
+      </div>
+    </div>
+
+    <div class="layout">
+      <nav class="toc" aria-label="页面导航">
+        <div class="toc-title">Contents</div>
+        <a href="#positioning">产品定位</a>
+        <a href="#run">一次 Run</a>
+        <a href="#area">区域循环</a>
+        <a href="#combat">战斗体验</a>
+        <a href="#extraction">撤离选择</a>
+        <a href="#clones">克隆体与死亡</a>
+        <a href="#build">装备与构筑</a>
+        <a href="#chips">强化芯片</a>
+        <a href="#talent">等级与天赋</a>
+        <a href="#features">核心特色</a>
+      </nav>
+
+      <main>
+        <section id="positioning">
+          <div class="section-head">
+            <div class="section-index">01 / 10</div>
+            <div>
+              <h2>动作能力，直接决定撤离结果</h2>
+              <p class="section-intro">
+                LFP 不只要求玩家击败敌人，还要求玩家判断何时深入、如何撤离，以及哪些资产值得冒险保留。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset prose">
+            <p>
+              游戏以高密度动作战斗为核心，把装备构筑、区域探索和资产风险统一在一次 Run 内。战斗胜负、路线效率与撤离收益都由玩家的操作、理解和临场判断共同决定。
+            </p>
+            <div class="feature-quote">一场由多个高密度搜打撤区域组成的动作肉鸽远征。</div>
+          </div>
+        </section>
+
+        <section id="run">
+          <div class="section-head">
+            <div class="section-index">02 / 10</div>
+            <div>
+              <h2>一次 Run，就是一场完整远征</h2>
+              <p class="section-intro">
+                玩家连续推进 3～5 个主题与难度递进的大区域，最终击败 Boss 完成本局。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset">
+            <div class="prose">
+              <p>
+                区域数量并非固定。普通玩家可以沿完整路线收集装备、逐步建立构筑；熟悉系统并追求速通的玩家可以挑战高难近路，跳过部分区域，以更弱的角色强度换取更短的通关时间。
+              </p>
+              <p>
+                玩家拥有有限数量的克隆体。克隆体全部耗尽后，本次 Run 失败，区域进度、仓库、货币和商人物资全部清空。
+              </p>
+            </div>
+            <figure class="figure">
+              <img src="Areas.png" alt="多个大区域沿世界结构递进的概念示意">
+              <figcaption>
+                <span>大区域沿远征路线递进，高手可通过近路压缩流程。</span>
+                <span class="caption-tag">CONCEPT REFERENCE</span>
+              </figcaption>
+            </figure>
+          </div>
+        </section>
+
+        <section id="area">
+          <div class="section-head">
+            <div class="section-index">03 / 10</div>
+            <div>
+              <h2>网状房间，有限情报</h2>
+              <p class="section-intro">
+                每个大区域采用半开放网状结构，在战斗密度和探索自由之间取得平衡。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset">
+            <div class="flow" aria-label="区域内玩法循环">
+              <div class="flow-step"><span>01</span><strong>探索路线</strong></div>
+              <div class="flow-step"><span>02</span><strong>战斗与搜刮</strong></div>
+              <div class="flow-step"><span>03</span><strong>地图内接取合约</strong></div>
+              <div class="flow-step"><span>04</span><strong>完成区域目标</strong></div>
+              <div class="flow-step"><span>05</span><strong>选择撤离方式</strong></div>
+              <div class="flow-step"><span>06</span><strong>整备并推进</strong></div>
+            </div>
+
+            <div class="split">
+              <div class="prose">
+                <p>
+                  玩家进入区域后，只能掌握附近路线和部分目标情报。地图中分布着战斗、资源、商人、合约、精英、隐藏区域、区域目标和撤离点。
+                </p>
+                <p>
+                  当前装备、剩余克隆体和已获得的战利品共同影响路线选择。合约在地图内发现并接取，提供经验和额外收益；击杀敌人同样可以获得经验。
+                </p>
+                <ul class="bullet-list">
+                  <li><strong>局部情报：</strong>只显示附近节点和有限目标信息。</li>
+                  <li><strong>动态支线：</strong>合约与高价值节点推动玩家改变路线。</li>
+                  <li><strong>明确取舍：</strong>继续深入意味着更高收益，也意味着更高损失。</li>
+                </ul>
+              </div>
+              <figure class="figure">
+                <img src="Contracts.png" alt="地图内分布任务、事件与合约的参考画面">
+                <figcaption>
+                  <span>合约、事件与风险点分布在区域地图中。</span>
+                  <span class="caption-tag">LAYOUT REFERENCE</span>
+                </figcaption>
+              </figure>
+            </div>
+          </div>
+        </section>
+
+        <section id="combat">
+          <div class="section-head">
+            <div class="section-index">04 / 10</div>
+            <div>
+              <h2>短促、危险，但始终可读</h2>
+              <p class="section-intro">
+                玩家和敌人同样遵循高攻低防原则。一次失误可能迅速击穿防线，成功抓住机会也能快速结束战斗。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset">
+            <div class="cards">
+              <article class="card danger">
+                <span class="card-kicker">HIGH LETHALITY</span>
+                <h3>高攻低防</h3>
+                <p>每场小战斗都具有真实威胁，胜负由短时间内的判断、走位和爆发决定。</p>
+              </article>
+              <article class="card warning">
+                <span class="card-kicker">COMMITTED HEAL</span>
+                <h3>生命恢复</h3>
+                <p>回复资源相对充足，但使用时有明确前摇，玩家必须主动创造安全窗口。</p>
+              </article>
+              <article class="card">
+                <span class="card-kicker">RESET THE TEMPO</span>
+                <h3>护盾恢复</h3>
+                <p>持续一段时间未受伤后开始恢复，脱离战斗后恢复更快，鼓励及时重整节奏。</p>
+              </article>
+            </div>
+            <div class="prose" style="margin-top: 28px;">
+              <p>
+                LFP 不通过长期残血制造压力。恢复的代价主要是时间、站位和主动权，而不是稀缺到不敢使用的资源。战斗压力来自当前遭遇，以及死亡后装备和克隆体的损失。
+              </p>
+              <p>
+                高伤害必须配合清晰的动作前摇、声音和范围提示，确保失败源于判断或操作失误，而不是无法识别的瞬间伤害。
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section id="extraction">
+          <div class="section-head">
+            <div class="section-index">05 / 10</div>
+            <div>
+              <h2>撤离不是终点，而是推进方式</h2>
+              <p class="section-intro">
+                玩家通过撤离保存本区域收益、进入整备，并为下一阶段重新分配资产。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset">
+            <div class="cards">
+              <article class="card">
+                <span class="card-kicker">FULL VALUE</span>
+                <h3>正常撤离</h3>
+                <p>完成区域要求，部分区域需要击败 Boss，可完整带出物资。</p>
+              </article>
+              <article class="card danger">
+                <span class="card-kicker">CUT THE LOSS</span>
+                <h3>丢包撤离</h3>
+                <p>放弃背包，只保留武器、胸挂和安全箱，用主要战利品换取生存机会。</p>
+              </article>
+              <article class="card warning">
+                <span class="card-kicker">PAY THE PRICE</span>
+                <h3>特殊撤离</h3>
+                <p>上交指定物品或支付金钱，以经济成本绕过部分战斗风险。</p>
+              </article>
+            </div>
+            <div class="prose" style="margin-top: 28px;">
+              <p>
+                成功撤离后，玩家进入区域间整备阶段：战利品存入本 Run 仓库，随后进行买卖、重新配装和药剂准备，再进入下一区域。
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section id="clones">
+          <div class="section-head">
+            <div class="section-index">06 / 10</div>
+            <div>
+              <h2>克隆体，是生命也是资源</h2>
+              <p class="section-intro">
+                死亡会打散当前装备构筑，但不会抹去整场 Run 中已经积累的全部成长。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset split reverse">
+            <figure class="figure">
+              <img src="Clones.png" alt="多个克隆体储备的概念参考画面">
+              <figcaption>
+                <span>有限克隆体构成整场 Run 的容错储备。</span>
+                <span class="caption-tag">WORLD REFERENCE</span>
+              </figcaption>
+            </figure>
+            <div class="prose">
+              <p>玩家在区域内死亡后：</p>
+              <ul class="bullet-list">
+                <li>消耗一具克隆体。</li>
+                <li>当前装备与普通背包物品丢失。</li>
+                <li>返回区域起点，地图、敌人和合约重置。</li>
+                <li>等级、天赋和安全箱内容保留。</li>
+              </ul>
+              <p style="margin-top: 24px;">
+                玩家可以用克隆体换取更多战斗经验，但必须承担装备损失和通关容错下降的代价。意识成长与安全箱资产能够帮助新克隆体快速重建构筑。
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section id="build">
+          <div class="section-head">
+            <div class="section-index">07 / 10</div>
+            <div>
+              <h2>装备定义动作，词条连接构筑</h2>
+              <p class="section-intro">
+                四类核心装备共同决定玩家的输出节奏、战术技能、机动方式与构筑空间。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset split">
+            <div>
+              <div class="equipment-grid">
+                <div class="equipment-item">
+                  <strong>主武器</strong>
+                  <span>决定普攻、重击、连段和主要输出节奏。</span>
+                </div>
+                <div class="equipment-item">
+                  <strong>发明物</strong>
+                  <span>作为副武器，提供主动技能和战术能力。</span>
+                </div>
+                <div class="equipment-item">
+                  <strong>外骨骼</strong>
+                  <span>决定机动方式和生存能力。</span>
+                </div>
+                <div class="equipment-item">
+                  <strong>植入物</strong>
+                  <span>提供词条空间，串联装备与技能效果。</span>
+                </div>
+              </div>
+              <div class="prose" style="margin-top: 26px;">
+                <p>
+                  商人稳定出售消耗品、低级装备和基础强化物，为连续战损后的玩家提供恢复手段。高价值装备和关键构筑仍需通过探索、战斗和合约获得。
+                </p>
+                <p>
+                  消耗品包括一次性伤害与投掷道具、临时强化针剂以及生命和能量回复针剂。交互与任务道具则用于推进合约、开启路线或满足特殊撤离条件。
+                </p>
+              </div>
+            </div>
+            <figure class="figure contain">
+              <img src="ItemSlots.png" alt="LFP 角色属性、装备槽与技能嵌入界面">
+              <figcaption>
+                <span>角色装备槽与技能嵌入界面。</span>
+                <span class="caption-tag">IN-GAME UI</span>
+              </figcaption>
+            </figure>
+          </div>
+        </section>
+
+        <section id="chips">
+          <div class="section-head">
+            <div class="section-index">08 / 10</div>
+            <div>
+              <h2>同一枚芯片，在不同目标上产生不同强化</h2>
+              <p class="section-intro">
+                强化芯片不是单纯增加数值，而是改变技能形态、元素联动或资源循环。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset">
+            <div class="chip-row" aria-label="强化芯片系别">
+              <div class="chip fire"><strong>火系</strong><span>燃烧、火场与爆发</span></div>
+              <div class="chip chem"><strong>化学系</strong><span>毒素、转化与扩散</span></div>
+              <div class="chip electric"><strong>雷电系</strong><span>电弧、传导与触发</span></div>
+              <div class="chip cold"><strong>低温系</strong><span>减速、冻结与碎冰</span></div>
+            </div>
+            <div class="prose">
+              <p>
+                玩家确定芯片系别和强化目标，具体效果由目标对应的强化方案产生。同一枚火系芯片作用于主武器、发明物或外骨骼时，会形成不同的战斗机制。
+              </p>
+              <p>
+                每具克隆体进入一个区域，视为一次区域出击。强化芯片在一次出击中只能绑定一次，死亡或成功撤离后才能重新绑定。
+              </p>
+              <p>
+                安全箱与克隆系统共享量子锚定能力。放入安全箱的强化芯片仍然生效，并能在克隆体死亡后保留；少量关键装备也可以受到保护。有限容量迫使玩家在保存成型装备与保留核心强化之间作出选择。
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section id="talent">
+          <div class="section-head">
+            <div class="section-index">09 / 10</div>
+            <div>
+              <h2>成长提供容错，不制造数值碾压</h2>
+              <p class="section-intro">
+                击杀敌人和完成局内合约获得经验；升级后获得天赋点，强化基础属性或解锁硬性资源。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset">
+            <div class="prose">
+              <p>
+                等级和天赋属于意识数据，跨克隆体保留，但在整场 Run 结束后重置。即使天赋点满，基础属性也只会达到初始水平的约 2～3 倍，不会形成失控的数值膨胀。
+              </p>
+            </div>
+            <figure class="figure">
+              <img src="TalentTree.png" alt="LFP 局内天赋树界面">
+              <figcaption>
+                <span>天赋树提供基础属性与植入物槽位等硬性资源。</span>
+                <span class="caption-tag">IN-GAME UI</span>
+              </figcaption>
+            </figure>
+            <div class="principle" aria-label="成长原则">
+              <div><strong>等级</strong><span>提供容错与稳定地板</span></div>
+              <div><strong>构筑</strong><span>形成机制联动与战力质变</span></div>
+              <div><strong>技术</strong><span>决定路线效率和最终上限</span></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="features">
+          <div class="section-head">
+            <div class="section-index">10 / 10</div>
+            <div>
+              <h2>技术可以替代一部分成长</h2>
+              <p class="section-intro">
+                LFP 的核心差异，是让动作能力直接影响搜打撤的收益、损失和路线长度。
+              </p>
+            </div>
+          </div>
+          <div class="content-offset">
+            <div class="cards">
+              <article class="card">
+                <span class="card-kicker">COMBAT</span>
+                <h3>操作水平</h3>
+                <p>决定玩家能否保住高价值装备，并在构筑不足时继续推进。</p>
+              </article>
+              <article class="card">
+                <span class="card-kicker">BUILD</span>
+                <h3>游戏理解</h3>
+                <p>决定强化芯片和装备能否形成有效战斗循环。</p>
+              </article>
+              <article class="card">
+                <span class="card-kicker">ROUTE</span>
+                <h3>路线知识</h3>
+                <p>决定玩家能否挑战高难近路、减少区域数量并完成速通。</p>
+              </article>
+            </div>
+            <div class="closing" style="margin-top: 42px;">
+              <h2>爽快战斗，与持续的风险判断同时发生</h2>
+              <p>
+                玩家既能获得高密度动作战斗的即时反馈，也会持续面对资产、路线和生存之间的取舍。每次 Run 的装备、强化、合约与路线组合不同，形成稳定的重复游玩空间。
+              </p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <footer>
+    <div class="shell footer-inner">
+      <span>LFP Gameplay Overview</span>
+      <span>图片为玩法与视觉参考，非最终发行素材。</span>
+    </div>
+  </footer>
+</body>
+</html>
