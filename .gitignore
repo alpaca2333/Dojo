@@ -53,3 +53,9 @@ tmp/
 src/engine/wasm/pkg/
 dist-native/
 
+# Android build outputs (Gradle + Cargo + dojo-cli pack 生成，单个 APK 已达 100 MiB)
+/dist-android/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/game.dpak
+*.apk
+
