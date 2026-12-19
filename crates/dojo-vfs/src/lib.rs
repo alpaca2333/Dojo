@@ -7,6 +7,7 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use thiserror::Error;
 
@@ -202,18 +203,19 @@ impl DpakWriter {
     }
 }
 
+enum DpakSource {
+    File(PathBuf),
+    Memory(Arc<[u8]>),
+}
+
 pub struct DpakReader {
-    path: PathBuf,
+    source: DpakSource,
     index: DpakIndex,
     lookup: HashMap<String, DpakEntryMeta>,
 }
 
 impl DpakReader {
-    pub fn open(path: impl Into<PathBuf>) -> Result<Self, VfsError> {
-        let path = path.into();
-        let mut file = File::open(&path)?;
-        let mut header = [0u8; 20];
-        file.read_exact(&mut header)?;
+    fn parse_header(header: &[u8; 20]) -> Result<u64, VfsError> {
         if &header[0..4] != DPAK_MAGIC {
             return Err(VfsError::InvalidArchive("Bad DPAK magic".to_string()));
         }
@@ -223,7 +225,23 @@ impl DpakReader {
                 "Unsupported DPAK version {version}"
             )));
         }
-        let index_offset = u64::from_le_bytes(header[12..20].try_into().unwrap());
+        Ok(u64::from_le_bytes(header[12..20].try_into().unwrap()))
+    }
+
+    fn build_lookup(index: &DpakIndex) -> HashMap<String, DpakEntryMeta> {
+        let mut lookup = HashMap::with_capacity(index.entries.len());
+        for e in &index.entries {
+            lookup.insert(e.path.clone(), e.clone());
+        }
+        lookup
+    }
+
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, VfsError> {
+        let path = path.into();
+        let mut file = File::open(&path)?;
+        let mut header = [0u8; 20];
+        file.read_exact(&mut header)?;
+        let index_offset = Self::parse_header(&header)?;
         file.seek(SeekFrom::Start(index_offset))?;
         let mut len_buf = [0u8; 4];
         file.read_exact(&mut len_buf)?;
@@ -232,14 +250,49 @@ impl DpakReader {
         file.read_exact(&mut index_comp)?;
         let index_json = zstd::stream::decode_all(&index_comp[..]).unwrap_or(index_comp);
         let index: DpakIndex = serde_json::from_slice(&index_json)?;
-
-        let mut lookup = HashMap::with_capacity(index.entries.len());
-        for e in &index.entries {
-            lookup.insert(e.path.clone(), e.clone());
-        }
+        let lookup = Self::build_lookup(&index);
 
         Ok(Self {
-            path,
+            source: DpakSource::File(path),
+            index,
+            lookup,
+        })
+    }
+
+    /// Opens a `.dpak` archive directly from an in-memory buffer (e.g., Android APK `AAssetManager`).
+    pub fn from_bytes(bytes: impl Into<Arc<[u8]>>) -> Result<Self, VfsError> {
+        let data: Arc<[u8]> = bytes.into();
+        if data.len() < 20 {
+            return Err(VfsError::InvalidArchive(
+                "DPAK buffer smaller than 20-byte header".to_string(),
+            ));
+        }
+        let header: [u8; 20] = data[0..20].try_into().unwrap();
+        let index_offset = Self::parse_header(&header)? as usize;
+        if index_offset + 4 > data.len() {
+            return Err(VfsError::InvalidArchive(
+                "DPAK index offset out of bounds".to_string(),
+            ));
+        }
+        let index_len =
+            u32::from_le_bytes(data[index_offset..index_offset + 4].try_into().unwrap()) as usize;
+        let idx_start = index_offset + 4;
+        let idx_end = idx_start
+            .checked_add(index_len)
+            .ok_or_else(|| VfsError::InvalidArchive("DPAK index length overflow".to_string()))?;
+        if idx_end > data.len() {
+            return Err(VfsError::InvalidArchive(
+                "DPAK index truncated".to_string(),
+            ));
+        }
+        let index_slice = &data[idx_start..idx_end];
+        let index_json =
+            zstd::stream::decode_all(index_slice).unwrap_or_else(|_| index_slice.to_vec());
+        let index: DpakIndex = serde_json::from_slice(&index_json)?;
+        let lookup = Self::build_lookup(&index);
+
+        Ok(Self {
+            source: DpakSource::Memory(data),
             index,
             lookup,
         })
@@ -261,15 +314,41 @@ impl AssetProvider for DpakReader {
             .lookup
             .get(&clean)
             .ok_or_else(|| VfsError::NotFound(clean.clone()))?;
-        let mut file = File::open(&self.path)?;
-        file.seek(SeekFrom::Start(meta.offset))?;
-        let mut buf = vec![0u8; meta.compressed_len as usize];
-        file.read_exact(&mut buf)?;
-        if meta.compressed {
-            zstd::bulk::decompress(&buf, meta.uncompressed_len as usize)
-                .map_err(|e| VfsError::InvalidArchive(format!("zstd decompress {clean}: {e}")))
-        } else {
-            Ok(buf)
+        match &self.source {
+            DpakSource::File(path) => {
+                let mut file = File::open(path)?;
+                file.seek(SeekFrom::Start(meta.offset))?;
+                let mut buf = vec![0u8; meta.compressed_len as usize];
+                file.read_exact(&mut buf)?;
+                if meta.compressed {
+                    zstd::bulk::decompress(&buf, meta.uncompressed_len as usize).map_err(|e| {
+                        VfsError::InvalidArchive(format!("zstd decompress {clean}: {e}"))
+                    })
+                } else {
+                    Ok(buf)
+                }
+            }
+            DpakSource::Memory(data) => {
+                let start = meta.offset as usize;
+                let end = start
+                    .checked_add(meta.compressed_len as usize)
+                    .ok_or_else(|| {
+                        VfsError::InvalidArchive(format!("DPAK entry overflow for {clean}"))
+                    })?;
+                if end > data.len() {
+                    return Err(VfsError::InvalidArchive(format!(
+                        "DPAK entry truncated for {clean}"
+                    )));
+                }
+                let slice = &data[start..end];
+                if meta.compressed {
+                    zstd::bulk::decompress(slice, meta.uncompressed_len as usize).map_err(|e| {
+                        VfsError::InvalidArchive(format!("zstd decompress {clean}: {e}"))
+                    })
+                } else {
+                    Ok(slice.to_vec())
+                }
+            }
         }
     }
 
@@ -307,6 +386,20 @@ mod tests {
         );
         assert_eq!(
             reader.read_string("scripts/__bundle.js").unwrap(),
+            "console.log('ok');"
+        );
+
+        let raw_bytes = std::fs::read(&tmp).expect("read raw dpak");
+        let mem_reader = DpakReader::from_bytes(raw_bytes).expect("open dpak from memory");
+        assert_eq!(mem_reader.entry_scene(), "scenes/Playground.dscene.json");
+        assert_eq!(
+            mem_reader
+                .read_bytes("scenes/Playground.dscene.json")
+                .unwrap(),
+            payload
+        );
+        assert_eq!(
+            mem_reader.read_string("scripts/__bundle.js").unwrap(),
             "console.log('ok');"
         );
         let _ = std::fs::remove_file(&tmp);

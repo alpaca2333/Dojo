@@ -1,7 +1,9 @@
 import { describeConsoleError, dojoConsole } from '../ConsoleStore';
+import { isJsPerfTraceRecording, recordJsPerfSpan } from '../render/JsPerfTrace';
 import { checkWebGpuSupport, type WebGpuAdapterProvider } from './WebGpuSupport';
 import { startupGpuDiagnostics } from './StartupGpuDiagnostics';
 import { startupProgress } from './StartupProgress';
+import { wgslShaderCache } from './WgslShaderCache';
 import {
   type JsonAssetKind,
   type PhysicsQueryRequest,
@@ -21,10 +23,20 @@ interface DojoWasmExports {
   default: (options?: { module_or_path: Response }) => Promise<{ memory?: WebAssembly.Memory } | void>;
   dojo_wasm_version: () => string;
   dojo_wasm_validate_wesl?: (source: string) => string;
+  dojo_wasm_seed_wgsl_cache?: (entriesJson: string) => number;
+  dojo_wasm_drain_wgsl_cache?: () => string;
+  dojo_wasm_wgsl_cache_stats?: () => string;
   dojo_wasm_set_error_reporter?: (report?: (source: string, message: string) => void) => void;
   dojo_wasm_gizmo_hit_test?: (ndcX: number, ndcY: number) => string;
   dojo_wasm_physics_query?: (queryJson: string) => string;
   dojo_wasm_query_bone_pose?: (
+    entityId: string,
+    boneName: string,
+    ox: number,
+    oy: number,
+    oz: number,
+  ) => string;
+  dojo_wasm_query_bone_transform?: (
     entityId: string,
     boneName: string,
     ox: number,
@@ -39,15 +51,29 @@ interface DojoWasmExports {
   dojo_wasm_damage_staging_ptr?: () => number;
   dojo_wasm_damage_staging_cap?: () => number;
   dojo_wasm_damage_commit?: (runId: number, count: number) => void;
+  dojo_wasm_surface_configure?: (cellSize: number) => void;
+  dojo_wasm_surface_clear?: () => void;
+  dojo_wasm_surface_delta_ptr?: () => number;
+  dojo_wasm_surface_delta_cap?: () => number;
+  dojo_wasm_surface_delta_commit?: (runId: bigint, count: number) => void;
+  dojo_wasm_surface_burst_ptr?: () => number;
+  dojo_wasm_surface_burst_cap?: () => number;
+  dojo_wasm_surface_burst_commit?: (runId: bigint, count: number) => void;
+  dojo_wasm_surface_ground_ptr?: () => number;
+  dojo_wasm_surface_ground_cap?: () => number;
+  dojo_wasm_surface_ground_sample?: (count: number) => number;
   dojo_wasm_send_command: (cmdJson: string) => void;
   dojo_wasm_set_input?: (inputJson: string) => void;
   dojo_wasm_resize: (width: number, height: number) => void;
   dojo_wasm_drain_events: () => string;
+  dojo_wasm_hit_test_hud?: (x: number, y: number) => boolean;
   dojo_wasm_read_telemetry: (out: Float32Array) => void;
   dojo_wasm_set_stat_unit_enabled?: (enabled: boolean) => void;
   dojo_wasm_read_stat_unit?: (out: Float32Array) => void;
   dojo_wasm_read_render_performance?: (out: Float32Array) => void;
   dojo_wasm_reset_render_performance?: () => void;
+  dojo_wasm_build_info?: () => string;
+  __dojo_wasm_build_meta?: Partial<WasmBuildInfo>;
   dojo_wasm_perf_trace_supported?: () => boolean;
   dojo_wasm_perf_trace_is_recording?: () => boolean;
   dojo_wasm_perf_trace_start?: (maxEvents: number, minSpanUs: number) => boolean;
@@ -68,6 +94,9 @@ const NATIVE_WGPU_CANVAS_ID = 'dojo-native-wgpu-canvas';
 const MAX_PENDING_COMMANDS = 256;
 const TOUCH_VIEWPORT_DPR_LIMIT = 1.5;
 const DAMAGE_RECORD_WORDS = 8;
+const SURFACE_DELTA_WORDS = 4;
+const SURFACE_BURST_WORDS = 8;
+const SURFACE_GROUND_WORDS = 4;
 const NATIVE_WASM_GLOBAL_STATE_KEY = Symbol.for('dojo.nativeWasmRuntimeState');
 
 interface BrowserNativeWasmState {
@@ -177,9 +206,126 @@ async function fetchWasmBinary(url: URL): Promise<Response> {
   return response;
 }
 
+export type WasmBuildMode =
+  | 'loading'
+  | 'dev'
+  | 'release'
+  | 'trace'
+  | 'profile'
+  | 'dev-trace'
+  | 'unknown';
+
+export interface WasmBuildInfo {
+  readonly mode: WasmBuildMode;
+  readonly profile: string;
+  readonly perfTrace: boolean;
+  readonly simd128: boolean;
+  readonly version: string;
+  readonly sizeBytes: number | null;
+}
+
+const INITIAL_WASM_BUILD_INFO: WasmBuildInfo = Object.freeze({
+  mode: 'loading',
+  profile: 'loading',
+  perfTrace: false,
+  simd128: false,
+  version: '',
+  sizeBytes: null,
+});
+
+let currentWasmBuildInfo: WasmBuildInfo = INITIAL_WASM_BUILD_INFO;
+const wasmBuildInfoListeners = new Set<() => void>();
+
+export function getWasmBuildInfo(): WasmBuildInfo {
+  return currentWasmBuildInfo;
+}
+
+export function subscribeWasmBuildInfo(listener: () => void): () => void {
+  wasmBuildInfoListeners.add(listener);
+  return () => {
+    wasmBuildInfoListeners.delete(listener);
+  };
+}
+
+function publishWasmBuildInfo(next: WasmBuildInfo): void {
+  currentWasmBuildInfo = Object.freeze(next);
+  for (const listener of wasmBuildInfoListeners) {
+    listener();
+  }
+}
+
+function publishPreloadWasmBuildInfo(mod: DojoWasmExports): void {
+  const meta = mod.__dojo_wasm_build_meta;
+  if (!meta) return;
+  const mode = meta.mode;
+  if (
+    mode !== 'dev' &&
+    mode !== 'release' &&
+    mode !== 'trace' &&
+    mode !== 'profile' &&
+    mode !== 'dev-trace'
+  ) {
+    return;
+  }
+  publishWasmBuildInfo({
+    mode,
+    profile: typeof meta.profile === 'string' ? meta.profile : mode,
+    perfTrace: Boolean(meta.perfTrace),
+    simd128: Boolean(meta.simd128),
+    version: typeof meta.version === 'string' ? meta.version : '',
+    sizeBytes: typeof meta.sizeBytes === 'number' && meta.sizeBytes > 0 ? meta.sizeBytes : null,
+  });
+}
+
+function readWasmBuildInfo(mod: DojoWasmExports, sizeBytes: number | null): WasmBuildInfo {
+  const perfTraceFallback = Boolean(mod.dojo_wasm_perf_trace_supported?.());
+  const versionFallback = mod.dojo_wasm_version?.() ?? '';
+  if (typeof mod.dojo_wasm_build_info === 'function') {
+    try {
+      const parsed = JSON.parse(mod.dojo_wasm_build_info()) as Partial<{
+        mode: WasmBuildMode;
+        profile: string;
+        perfTrace: boolean;
+        simd128: boolean;
+        version: string;
+      }>;
+      const mode = parsed.mode;
+      const validMode: WasmBuildMode =
+        mode === 'dev' ||
+        mode === 'release' ||
+        mode === 'trace' ||
+        mode === 'profile' ||
+        mode === 'dev-trace'
+          ? mode
+          : perfTraceFallback
+            ? 'trace'
+            : 'unknown';
+      return {
+        mode: validMode,
+        profile: typeof parsed.profile === 'string' ? parsed.profile : validMode,
+        perfTrace: typeof parsed.perfTrace === 'boolean' ? parsed.perfTrace : perfTraceFallback,
+        simd128: Boolean(parsed.simd128),
+        version: typeof parsed.version === 'string' ? parsed.version : versionFallback,
+        sizeBytes,
+      };
+    } catch {
+      // fall through to fallback below
+    }
+  }
+  return {
+    mode: perfTraceFallback ? 'trace' : 'unknown',
+    profile: 'unknown',
+    perfTrace: perfTraceFallback,
+    simd128: false,
+    version: versionFallback,
+    sizeBytes,
+  };
+}
+
 async function fetchWasmWithProgress(
   url: URL,
   report: (progress: WasmLoadProgress) => void,
+  onSize?: (bytes: number) => void,
 ): Promise<Response> {
   const response = await fetchWasmBinary(url);
   if (!response.ok) throw new Error(`WASM download failed (HTTP ${response.status})`);
@@ -200,12 +346,15 @@ async function fetchWasmWithProgress(
   let loaded = 0;
   let lastPercent = 0;
   let lastUpdate = performance.now();
-  if (total !== undefined) report({ phase: 'download', fraction: 0 });
+  if (total !== undefined) {
+    onSize?.(total);
+    report({ phase: 'download', fraction: 0 });
+  }
 
   const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
+      loaded += chunk.byteLength;
       if (total !== undefined) {
-        loaded += chunk.byteLength;
         const percent = Math.min(100, Math.floor((loaded * 100) / total));
         const now = performance.now();
         if (percent !== lastPercent && now - lastUpdate >= 80) {
@@ -217,6 +366,7 @@ async function fetchWasmWithProgress(
       controller.enqueue(chunk);
     },
     flush() {
+      if (loaded > 0) onSize?.(loaded);
       report({ phase: 'compile' });
     },
   }));
@@ -251,11 +401,28 @@ export class WasmRuntimeKernel {
   private damageStagingU32: Uint32Array | null = null;
   private damageStagedRunId = 0;
   private damageStagedCount = 0;
+  private surfaceDeltaPtr = 0;
+  private surfaceDeltaCap = 0;
+  private surfaceDeltaBuffer: ArrayBufferLike | null = null;
+  private surfaceDeltaU32: Uint32Array | null = null;
+  private surfaceBurstPtr = 0;
+  private surfaceBurstCap = 0;
+  private surfaceBurstBuffer: ArrayBufferLike | null = null;
+  private surfaceBurstU32: Uint32Array | null = null;
+  private surfaceGroundPtr = 0;
+  private surfaceGroundCap = 0;
+  private surfaceGroundBuffer: ArrayBufferLike | null = null;
+  private surfaceGroundU32: Uint32Array | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private activeHostEl: HTMLElement | null = null;
   private parkingContainer: HTMLDivElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private pollRafId = 0;
+  private wgslCacheSeededCount = 0;
+  private wgslBootStartedAt = 0;
+  private wgslStatsLogged = false;
+  private wgslFlushTimer: ReturnType<typeof setInterval> | null = null;
+  private removePageHideListener: (() => void) | null = null;
   private mountPromise: Promise<void> | null = null;
   private started = false;
   private disposed = false;
@@ -462,24 +629,48 @@ export class WasmRuntimeKernel {
         if (this.disposed || browserState?.reloading) return;
 
         report({ phase: 'download' });
+        this.wgslBootStartedAt = performance.now();
+        const wgslCachePromise = wgslShaderCache.loadInitial();
         let mod = this.wasm;
         let initOut: { memory?: WebAssembly.Memory } | void;
+        let wasmSizeBytes: number | null = currentWasmBuildInfo.sizeBytes;
         if (!mod) {
           const bundle = await loadWasmBundle();
           mod = bundle.mod;
-          initOut = await mod.default({ module_or_path: await fetchWasmWithProgress(bundle.url, report) });
+          publishPreloadWasmBuildInfo(mod);
+          initOut = await mod.default({
+            module_or_path: await fetchWasmWithProgress(bundle.url, report, (bytes) => {
+              wasmSizeBytes = bytes;
+            }),
+          });
         } else {
+          publishPreloadWasmBuildInfo(mod);
           initOut = await mod.default();
         }
         if (this.disposed || browserState?.reloading) return;
 
         this.wasm = mod;
         this.wasmMemory = initOut?.memory ?? null;
+        publishWasmBuildInfo(readWasmBuildInfo(mod, wasmSizeBytes));
         this.resetDamageStagingViews();
+        this.resetSurfaceStagingViews();
         const baseUrl = (options.assetsBaseUrl ?? this.assetsBaseUrl).replace(/\/+$/, '');
         this.assetsBaseUrl = baseUrl;
 
         await options.onBeforeStart?.();
+        if (this.disposed || browserState?.reloading) return;
+
+        // Seed persisted WGSL cache right before Bevy initializes PipelineCache/ShaderCache.
+        try {
+          const cachedEntries = await wgslCachePromise;
+          if (cachedEntries.length > 0 && mod.dojo_wasm_seed_wgsl_cache) {
+            this.wgslCacheSeededCount = mod.dojo_wasm_seed_wgsl_cache(
+              JSON.stringify(cachedEntries),
+            );
+          }
+        } catch {
+          // Persistent WGSL cache is best-effort; never block startup.
+        }
         if (this.disposed || browserState?.reloading) return;
 
         startupGpuDiagnostics.probe?.bind(mod.dojo_wasm_set_pipeline_paused);
@@ -566,7 +757,8 @@ export class WasmRuntimeKernel {
         }
 
         const startup = startupProgress.getSnapshot();
-        if (!startup.active || startup.error) mod.dojo_wasm_finish_startup?.();
+        if (!startup.active || startup.error) this.finishStartup();
+        this.startWgslCachePersistence();
         this.startPolling();
         for (const fn of this.mountedListeners) fn();
         dojoConsole.info(
@@ -610,7 +802,36 @@ export class WasmRuntimeKernel {
     return this.wasm?.dojo_wasm_validate_wesl?.(source) ?? 'WESL validator is not ready.';
   }
 
-  public finishStartup(): void { this.wasm?.dojo_wasm_finish_startup?.(); }
+  private flushWgslCache(logStats = false): void {
+    const mod = this.wasm;
+    if (!mod) return;
+    if (logStats && !this.wgslStatsLogged) {
+      this.wgslStatsLogged = true;
+      const elapsed = this.wgslBootStartedAt > 0 ? performance.now() - this.wgslBootStartedAt : undefined;
+      wgslShaderCache.logStats(mod.dojo_wasm_wgsl_cache_stats?.(), this.wgslCacheSeededCount, elapsed);
+    }
+    const drained = mod.dojo_wasm_drain_wgsl_cache?.();
+    if (drained) {
+      void wgslShaderCache.persistCompiledJson(drained);
+    }
+  }
+
+  private startWgslCachePersistence(): void {
+    if (this.wgslFlushTimer !== null) return;
+    this.wgslFlushTimer = setInterval(() => {
+      if (!this.disposed) this.flushWgslCache(false);
+    }, 5000);
+    if (typeof window !== 'undefined' && !this.removePageHideListener) {
+      const onHide = () => this.flushWgslCache(false);
+      window.addEventListener('pagehide', onHide);
+      this.removePageHideListener = () => window.removeEventListener('pagehide', onHide);
+    }
+  }
+
+  public finishStartup(): void {
+    this.wasm?.dojo_wasm_finish_startup?.();
+    this.flushWgslCache(true);
+  }
 
   private sendCommandNow(cmd: RuntimeCommand): void {
     if (!this.wasm || this.disposed) return;
@@ -710,6 +931,13 @@ export class WasmRuntimeKernel {
     return axis && axis.length > 0 ? axis : null;
   }
 
+  public hitTestHud(x: number, y: number): boolean {
+    if (this.disposed || !this.wasm?.dojo_wasm_hit_test_hud || !this.started) {
+      return false;
+    }
+    return Boolean(this.wasm.dojo_wasm_hit_test_hud(x, y));
+  }
+
   public queryPhysics(req: PhysicsQueryRequest): PhysicsQueryResponse {
     if (this.disposed || !this.wasm?.dojo_wasm_physics_query || !this.started) {
       return { hits: [] };
@@ -756,6 +984,57 @@ export class WasmRuntimeKernel {
       this.wasm.dojo_wasm_read_telemetry(this.telemetryView);
     }
     return this.telemetryView;
+  }
+
+  public queryBoneWorldPose(
+    entityId: string,
+    boneName: string,
+    offset?: { x: number; y: number; z: number },
+  ): { position: [number, number, number]; rotation: [number, number, number, number] } | null {
+    if (this.disposed || !this.wasm?.dojo_wasm_query_bone_transform || !this.started) {
+      return null;
+    }
+    try {
+      const raw = this.wasm.dojo_wasm_query_bone_transform(
+        entityId,
+        boneName,
+        offset?.x ?? 0,
+        offset?.y ?? 0,
+        offset?.z ?? 0,
+      );
+      const parsed = JSON.parse(raw) as {
+        position?: unknown;
+        rotation?: unknown;
+      } | null;
+      if (
+        !parsed ||
+        !Array.isArray(parsed.position) ||
+        parsed.position.length < 3 ||
+        !Array.isArray(parsed.rotation) ||
+        parsed.rotation.length < 4
+      ) {
+        return null;
+      }
+      const p = parsed.position;
+      const r = parsed.rotation;
+      if (
+        typeof p[0] !== 'number' ||
+        typeof p[1] !== 'number' ||
+        typeof p[2] !== 'number' ||
+        typeof r[0] !== 'number' ||
+        typeof r[1] !== 'number' ||
+        typeof r[2] !== 'number' ||
+        typeof r[3] !== 'number'
+      ) {
+        return null;
+      }
+      return {
+        position: [p[0], p[1], p[2]],
+        rotation: [r[0], r[1], r[2], r[3]],
+      };
+    } catch {
+      return null;
+    }
   }
 
   public setStatUnitEnabled(enabled: boolean): void {
@@ -927,6 +1206,196 @@ export class WasmRuntimeKernel {
     this.damageStagedRunId = 0;
   }
 
+  private resetSurfaceStagingViews(): void {
+    this.surfaceDeltaPtr = 0;
+    this.surfaceDeltaCap = 0;
+    this.surfaceDeltaBuffer = null;
+    this.surfaceDeltaU32 = null;
+    this.surfaceBurstPtr = 0;
+    this.surfaceBurstCap = 0;
+    this.surfaceBurstBuffer = null;
+    this.surfaceBurstU32 = null;
+    this.surfaceGroundPtr = 0;
+    this.surfaceGroundCap = 0;
+    this.surfaceGroundBuffer = null;
+    this.surfaceGroundU32 = null;
+  }
+
+  private ensureSurfaceDeltaView(): Uint32Array | null {
+    const wasm = this.wasm;
+    const mem = this.wasmMemory;
+    if (!wasm || !mem || this.disposed) return null;
+    if (this.surfaceDeltaCap === 0) {
+      const getPtr = wasm.dojo_wasm_surface_delta_ptr;
+      const getCap = wasm.dojo_wasm_surface_delta_cap;
+      if (!getPtr || !getCap || !wasm.dojo_wasm_surface_delta_commit) return null;
+      const ptr = getPtr() >>> 0;
+      const cap = getCap() >>> 0;
+      if (cap === 0 || (ptr & 3) !== 0) return null;
+      this.surfaceDeltaPtr = ptr;
+      this.surfaceDeltaCap = cap;
+    }
+    const buf = mem.buffer;
+    if (this.surfaceDeltaBuffer !== buf || !this.surfaceDeltaU32) {
+      const words = this.surfaceDeltaCap * SURFACE_DELTA_WORDS;
+      if (this.surfaceDeltaPtr + words * 4 > buf.byteLength) return null;
+      this.surfaceDeltaU32 = new Uint32Array(buf, this.surfaceDeltaPtr, words);
+      this.surfaceDeltaBuffer = buf;
+    }
+    return this.surfaceDeltaU32;
+  }
+
+  private ensureSurfaceBurstView(): Uint32Array | null {
+    const wasm = this.wasm;
+    const mem = this.wasmMemory;
+    if (!wasm || !mem || this.disposed) return null;
+    if (this.surfaceBurstCap === 0) {
+      const getPtr = wasm.dojo_wasm_surface_burst_ptr;
+      const getCap = wasm.dojo_wasm_surface_burst_cap;
+      if (!getPtr || !getCap || !wasm.dojo_wasm_surface_burst_commit) return null;
+      const ptr = getPtr() >>> 0;
+      const cap = getCap() >>> 0;
+      if (cap === 0 || (ptr & 3) !== 0) return null;
+      this.surfaceBurstPtr = ptr;
+      this.surfaceBurstCap = cap;
+    }
+    const buf = mem.buffer;
+    if (this.surfaceBurstBuffer !== buf || !this.surfaceBurstU32) {
+      const words = this.surfaceBurstCap * SURFACE_BURST_WORDS;
+      if (this.surfaceBurstPtr + words * 4 > buf.byteLength) return null;
+      this.surfaceBurstU32 = new Uint32Array(buf, this.surfaceBurstPtr, words);
+      this.surfaceBurstBuffer = buf;
+    }
+    return this.surfaceBurstU32;
+  }
+
+  private ensureSurfaceGroundView(): Uint32Array | null {
+    const wasm = this.wasm;
+    const mem = this.wasmMemory;
+    if (!wasm || !mem || this.disposed) return null;
+    if (this.surfaceGroundCap === 0) {
+      const getPtr = wasm.dojo_wasm_surface_ground_ptr;
+      const getCap = wasm.dojo_wasm_surface_ground_cap;
+      if (!getPtr || !getCap || !wasm.dojo_wasm_surface_ground_sample) return null;
+      const ptr = getPtr() >>> 0;
+      const cap = getCap() >>> 0;
+      if (cap === 0 || (ptr & 3) !== 0) return null;
+      this.surfaceGroundPtr = ptr;
+      this.surfaceGroundCap = cap;
+    }
+    const buf = mem.buffer;
+    if (this.surfaceGroundBuffer !== buf || !this.surfaceGroundU32) {
+      const words = this.surfaceGroundCap * SURFACE_GROUND_WORDS;
+      if (this.surfaceGroundPtr + words * 4 > buf.byteLength) return null;
+      this.surfaceGroundU32 = new Uint32Array(buf, this.surfaceGroundPtr, words);
+      this.surfaceGroundBuffer = buf;
+    }
+    return this.surfaceGroundU32;
+  }
+
+  public configureSurfaceField(cellSize: number): void {
+    if (this.disposed || !this.started) return;
+    if (!Number.isFinite(cellSize) || cellSize <= 0) return;
+    this.wasm?.dojo_wasm_surface_configure?.(cellSize);
+  }
+
+  public clearSurfaceField(): void {
+    if (this.disposed || !this.started) return;
+    this.wasm?.dojo_wasm_surface_clear?.();
+  }
+
+  public commitSurfaceDeltas(runId: number, words: Uint32Array, count: number): void {
+    if (count <= 0) return;
+    if (this.disposed || !this.started) return;
+    const view = this.ensureSurfaceDeltaView();
+    const commit = this.wasm?.dojo_wasm_surface_delta_commit;
+    if (!view || !commit) return;
+    const maxRecords = Math.min(count | 0, Math.floor(words.length / SURFACE_DELTA_WORDS));
+    if (maxRecords <= 0) return;
+    const cap = this.surfaceDeltaCap;
+    const runIdBig = BigInt(runId >>> 0);
+    let offset = 0;
+    while (offset < maxRecords) {
+      const chunk = Math.min(cap, maxRecords - offset);
+      const srcBase = offset * SURFACE_DELTA_WORDS;
+      const wordCount = chunk * SURFACE_DELTA_WORDS;
+      const dst = offset === 0 ? view : this.ensureSurfaceDeltaView();
+      if (!dst) return;
+      for (let i = 0; i < wordCount; i++) {
+        dst[i] = words[srcBase + i];
+      }
+      commit(runIdBig, chunk >>> 0);
+      offset += chunk;
+    }
+  }
+
+  public commitSurfaceBursts(runId: number, words: Uint32Array, count: number): void {
+    if (count <= 0) return;
+    if (this.disposed || !this.started) return;
+    const view = this.ensureSurfaceBurstView();
+    const commit = this.wasm?.dojo_wasm_surface_burst_commit;
+    if (!view || !commit) return;
+    const maxRecords = Math.min(count | 0, Math.floor(words.length / SURFACE_BURST_WORDS));
+    if (maxRecords <= 0) return;
+    const cap = this.surfaceBurstCap;
+    const runIdBig = BigInt(runId >>> 0);
+    let offset = 0;
+    while (offset < maxRecords) {
+      const chunk = Math.min(cap, maxRecords - offset);
+      const srcBase = offset * SURFACE_BURST_WORDS;
+      const wordCount = chunk * SURFACE_BURST_WORDS;
+      const dst = offset === 0 ? view : this.ensureSurfaceBurstView();
+      if (!dst) return;
+      for (let i = 0; i < wordCount; i++) {
+        dst[i] = words[srcBase + i];
+      }
+      commit(runIdBig, chunk >>> 0);
+      offset += chunk;
+    }
+  }
+
+  public sampleSurfaceGroundBatch(inOutWords: Uint32Array, count: number): number {
+    if (count <= 0) return 0;
+    const maxRecords = Math.min(count | 0, Math.floor(inOutWords.length / SURFACE_GROUND_WORDS));
+    if (maxRecords <= 0) return 0;
+    if (this.disposed || !this.started) {
+      for (let i = 0; i < maxRecords; i++) {
+        inOutWords[i * SURFACE_GROUND_WORDS + 3] = 0;
+      }
+      return 0;
+    }
+    const sample = this.wasm?.dojo_wasm_surface_ground_sample;
+    if (!sample || !this.ensureSurfaceGroundView()) {
+      for (let i = 0; i < maxRecords; i++) {
+        inOutWords[i * SURFACE_GROUND_WORDS + 3] = 0;
+      }
+      return 0;
+    }
+    const cap = this.surfaceGroundCap;
+    let totalProcessed = 0;
+    let offset = 0;
+    while (offset < maxRecords) {
+      const inView = this.ensureSurfaceGroundView();
+      if (!inView) break;
+      const chunk = Math.min(cap, maxRecords - offset);
+      const baseWord = offset * SURFACE_GROUND_WORDS;
+      const wordCount = chunk * SURFACE_GROUND_WORDS;
+      for (let i = 0; i < wordCount; i++) {
+        inView[i] = inOutWords[baseWord + i];
+      }
+      const processed = sample(chunk >>> 0) >>> 0;
+      // Re-fetch view in case Rapier query allocations grew WASM linear memory.
+      const outView = this.ensureSurfaceGroundView();
+      if (!outView) break;
+      for (let i = 0; i < wordCount; i++) {
+        inOutWords[baseWord + i] = outView[i];
+      }
+      totalProcessed += processed;
+      offset += chunk;
+    }
+    return totalProcessed;
+  }
+
   public onEvent(listener: (ev: RuntimeEvent) => void): () => void {
     this.eventListeners.add(listener);
     return () => {
@@ -939,11 +1408,18 @@ export class WasmRuntimeKernel {
     const tick = () => {
       if (this.disposed) return;
       if (this.wasm) {
+        const tracing = isJsPerfTraceRecording();
+        const t0 = tracing ? performance.now() : 0;
         const raw = this.wasm.dojo_wasm_drain_events();
         if (raw && raw !== '[]') {
           try {
             const events = JSON.parse(raw) as RuntimeEvent[];
+            const tParseEnd = tracing ? performance.now() : 0;
+            if (tracing && tParseEnd - t0 >= 0.05) {
+              recordJsPerfSpan('js:drain_parse', 'js', t0, tParseEnd - t0);
+            }
             for (const ev of events) {
+              const tEv = tracing ? performance.now() : 0;
               startupProgress.event(ev);
               if (
                 ev.type === 'PickResult' ||
@@ -969,9 +1445,18 @@ export class WasmRuntimeKernel {
                 }
               }
               for (const fn of this.eventListeners) fn(ev);
+              if (tracing) {
+                const evDur = performance.now() - tEv;
+                if (evDur >= 0.08) {
+                  recordJsPerfSpan(`js:ev:${ev.type}`, 'js', tEv, evDur);
+                }
+              }
             }
           } catch {
             // ignore malformed event batch
+          }
+          if (tracing) {
+            recordJsPerfSpan('js:drain_events', 'js', t0, performance.now() - t0);
           }
         }
       }
@@ -981,6 +1466,13 @@ export class WasmRuntimeKernel {
   }
 
   public dispose(): void {
+    this.flushWgslCache(false);
+    if (this.wgslFlushTimer !== null) {
+      clearInterval(this.wgslFlushTimer);
+      this.wgslFlushTimer = null;
+    }
+    this.removePageHideListener?.();
+    this.removePageHideListener = null;
     this.disposed = true;
     this.wasm?.dojo_wasm_set_error_reporter?.();
     if (this.pollRafId) {
@@ -1004,6 +1496,7 @@ export class WasmRuntimeKernel {
     this.mountedListeners.clear();
     this.wasmMemory = null;
     this.resetDamageStagingViews();
+    this.resetSurfaceStagingViews();
   }
 }
 

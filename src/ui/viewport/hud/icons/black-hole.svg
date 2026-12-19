@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="space" cx="50%" cy="47%" r="65%">
+      <stop stop-color="#663dfb"/><stop offset=".38" stop-color="#ad66ff"/><stop offset=".55" stop-color="#5022bc"/><stop offset=".8" stop-color="#210e58"/><stop offset="1" stop-color="#08051b"/>
+    </radialGradient>
+    <radialGradient id="void" cx=".59" cy=".48" r=".6">
+      <stop stop-color="#020110"/><stop offset=".69" stop-color="#07021c"/><stop offset=".88" stop-color="#281058"/><stop offset=".97" stop-color="#a227a8"/><stop offset="1" stop-color="#ffad86"/>
+    </radialGradient>
+    <linearGradient id="flux" x1="0" y1=".75" x2="1" y2=".25">
+      <stop stop-color="#523aff"/><stop offset=".26" stop-color="#9694ff"/><stop offset=".48" stop-color="#fff8fe"/><stop offset=".75" stop-color="#ffa3fc"/><stop offset="1" stop-color="#7028ee"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".1" y1=".2" x2=".98" y2=".62">
+      <stop stop-color="#ed62ff"/><stop offset=".22" stop-color="#fff7e0"/><stop offset=".49" stop-color="#ffd394"/><stop offset=".78" stop-color="#ee8fff"/><stop offset="1" stop-color="#7976ff"/>
+    </linearGradient>
+    <radialGradient id="sun"><stop stop-color="#fffde8"/><stop offset=".28" stop-color="#ffb547"/><stop offset="1" stop-color="#ff4b96" stop-opacity="0"/></radialGradient>
+  </defs>
+  <path fill="url(#space)" d="M0 0H128V128H0Z"/>
+  <!-- Infalling gas, staggered between the light and dark arms -->
+  <path fill="#0e062e" d="M-4 90Q3 5 106 11 42-4 10 34L28 5 0 22ZM128 39Q113 126 16 115 71 130 115 96L92 128 128 115Z"/>
+  <path fill="#481dcc" d="M0 76C20 21 56 18 83 20 51 21 35 32 17 56L31 47Q10 67 0 95ZM32 108Q84 109 108 72L99 80 128 30Q127 61 106 85L126 73Q94 119 32 108"/>
+  <path fill="url(#flux)" d="M-8 70Q24 3 83 16 29 15 8 59L16 43ZM19 104C105 127 119 62 130 37Q122 75 106 88L115 84Q85 127 19 104M32 52Q52 14 103 25 51 8 32 52Z"/>
+  <path fill="#9651fe" d="M0 23L34 0H23L0 14ZM29 33Q59-3 121 14 87-1 61 6ZM11 120Q73 135 110 102 85 141 11 120"/>
+  <path fill="#fff2ff" d="M9 46Q21 24 40 20 25 26 9 46M95 100Q109 94 119 76 114 92 95 100"/>
+  <g transform="rotate(-31 64 62)">
+    <path fill="#160638" d="M-14 67Q27 37 139 54 89 91-14 67Z"/>
+    <path fill="url(#flux)" d="M-33 69Q20 32 160 56 51 46-33 69"/>
+    <path fill="url(#rim)" d="M-21 66Q13 49 54 46L110 49Q53 46-21 66Z"/>
+    <!-- Photon ring and event horizon -->
+    <circle cx="64" cy="61" r="35" fill="url(#rim)"/>
+    <circle cx="65" cy="62" r="31" fill="url(#void)"/>
+    <path fill="#fffef6" d="M20 55C34 51 32 24 66 26 98 27 92 50 112 54 90 53 93 29 66 29 39 28 40 51 20 55Z"/>
+    <path fill="#fd8bff" d="M33 53Q38 33 56 32 39 38 33 53M32 69Q38 92 63 93 40 88 32 69Z"/>
+    <path fill="#864aff" d="M67 95Q99 91 104 63 97 98 67 95M101 54Q98 24 67 22 94 19 101 54Z"/>
+    <!-- Foreground disk bends around the dark center -->
+    <path fill="#14072e" d="M-10 65Q70 83 142 52 92 88 6 78Z"/>
+    <path fill="url(#flux)" d="M-15 62Q70 78 147 48 113 78 66 78L87 73Q21 83-15 62"/>
+    <path fill="url(#rim)" d="M-14 60C35 69 98 56 147 52 102 58 42 80-14 60Z"/>
+    <path fill="white" d="M-8 63C28 74 102 59 139 54 99 65 36 80-8 63Z"/>
+    <path fill="#c3b7ff" d="M7 74Q42 86 89 76 50 88 7 74M71 87Q99 86 126 67 107 85 71 87"/>
+  </g>
+  <circle fill="url(#sun)" cx="39" cy="39" r="22"/>
+  <path fill="#ffcb79" d="M38 14L43 34 56 26 45 40 57 49 41 44 37 62 35 44 21 50 32 38 21 31 35 34Z"/>
+  <path fill="#fffef5" d="M38 13L41 35 62 38 42 41 37 61 35 42 16 39 35 36ZM94 74L97 81 105 83 97 85 94 93 92 85 84 83 92 81ZM84 10L85 14 90 15 85 16 84 20 83 16 79 15 83 14Z"/>
+  <path fill="#ffde9c" d="M13 60L17 56 18 60 14 65ZM36 97L42 94 38 99 33 100ZM111 25L118 20 115 26ZM68 111L74 108 71 112Z"/>
+</svg>

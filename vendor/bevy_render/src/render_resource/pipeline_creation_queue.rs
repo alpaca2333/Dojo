@@ -5,6 +5,8 @@ use std::collections::{HashSet, VecDeque};
 #[derive(Default)]
 pub(super) struct PipelineCreationBudget {
     limit: Option<usize>,
+    time_budget_ms: Option<f64>,
+    frame_start_ms: f64,
     started: usize,
 }
 
@@ -14,16 +16,47 @@ impl PipelineCreationBudget {
         self.limit = limit;
     }
 
+    pub(super) fn set_time_budget_ms(&mut self, budget_ms: Option<f64>) {
+        self.time_budget_ms = budget_ms.filter(|ms| ms.is_finite() && *ms >= 0.0);
+    }
+
     pub(super) fn is_limited(&self) -> bool {
-        self.limit.is_some()
+        self.limit.is_some() || self.time_budget_ms.is_some()
     }
 
+    #[cfg(test)]
     pub(super) fn begin_frame(&mut self) {
-        self.started = 0;
+        self.begin_frame_at(0.0);
     }
 
+    pub(super) fn begin_frame_at(&mut self, now_ms: f64) {
+        self.started = 0;
+        self.frame_start_ms = now_ms;
+    }
+
+    #[cfg(test)]
     pub(super) fn can_start(&self) -> bool {
-        self.limit.is_none_or(|limit| self.started < limit)
+        self.can_start_at(self.frame_start_ms)
+    }
+
+    pub(super) fn can_start_at(&self, now_ms: f64) -> bool {
+        if let Some(limit) = self.limit
+            && self.started >= limit
+        {
+            return false;
+        }
+        // Always allow at least one attempt when limit != Some(0), so a single slow
+        // cold compile can never starve the queue permanently.
+        if self.started == 0 {
+            return true;
+        }
+        if let Some(budget_ms) = self.time_budget_ms {
+            let elapsed = (now_ms - self.frame_start_ms).max(0.0);
+            if elapsed >= budget_ms {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn record_attempt(&mut self, waiting_for_dependency: bool) {
@@ -179,5 +212,32 @@ mod tests {
         }
         assert_eq!(created, [1, 2, 3, 0]);
         assert_eq!(queue.len(), 0);
+    }
+
+    #[test]
+    fn time_budget_batches_fast_hits_and_stops_after_slow_compile() {
+        let mut budget = PipelineCreationBudget::default();
+        budget.set_limit(Some(16));
+        budget.set_time_budget_ms(Some(24.0));
+        budget.begin_frame_at(100.0);
+
+        // Fast cached pipelines (1ms each) continue up to the per-frame cap.
+        for i in 0..16 {
+            let now = 100.0 + i as f64;
+            assert!(budget.can_start_at(now));
+            budget.record_attempt(false);
+        }
+        assert!(!budget.can_start_at(116.0), "must respect max count cap");
+
+        // Next frame: first slow pipeline takes 80ms -> stops immediately after 1.
+        budget.begin_frame_at(200.0);
+        assert!(budget.can_start_at(200.0));
+        budget.record_attempt(false);
+        assert!(!budget.can_start_at(280.0), "must yield after exceeding ms budget");
+
+        // Zero limit (diagnostic pause) still blocks even the first attempt.
+        budget.set_limit(Some(0));
+        budget.begin_frame_at(300.0);
+        assert!(!budget.can_start_at(300.0));
     }
 }

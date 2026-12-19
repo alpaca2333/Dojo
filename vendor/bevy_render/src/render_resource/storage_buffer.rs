@@ -147,6 +147,39 @@ impl<T: ShaderType + WriteInto> StorageBuffer<T> {
 
         self.last_written_size = BufferSize::new(size);
     }
+
+    /// Like [`Self::write_buffer`], but amortizes GPU buffer growth (power-of-two capacity,
+    /// min 4096 bytes) and clears `scratch` in place so dynamically sized per-frame storage
+    /// buffers (e.g. CPU light clusters) avoid destroying & recreating GPU buffers every frame.
+    pub fn write_buffer_amortized(&mut self, device: &RenderDevice, queue: &RenderQueue) {
+        self.scratch.as_mut().clear();
+        self.scratch.write(&self.value).unwrap();
+
+        let bytes = self.scratch.as_ref();
+        let size = bytes.len() as u64;
+        let capacity = self.buffer.as_deref().map(wgpu::Buffer::size).unwrap_or(0);
+
+        if capacity < size || self.changed || self.buffer.is_none() {
+            let alloc_size = size.max(4096).next_power_of_two();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: make_buffer_label::<Self>(&self.label),
+                size: alloc_size,
+                usage: self.buffer_usage,
+                mapped_at_creation: false,
+            });
+            if size > 0 {
+                queue.write_buffer(&buffer, 0, bytes);
+            }
+            self.buffer = Some(buffer);
+            self.changed = false;
+        } else if let Some(buffer) = &self.buffer {
+            if size > 0 {
+                queue.write_buffer(buffer, 0, bytes);
+            }
+        }
+
+        self.last_written_size = BufferSize::new(size);
+    }
 }
 
 impl<'a, T: ShaderType + WriteInto> IntoBinding<'a> for &'a StorageBuffer<T> {

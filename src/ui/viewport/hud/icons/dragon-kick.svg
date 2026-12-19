@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="sky" cx="68%" cy="38%" r="77%">
+      <stop stop-color="#fd590c"/><stop offset=".43" stop-color="#8c170d"/><stop offset=".75" stop-color="#3b0716"/><stop offset="1" stop-color="#130b1b"/>
+    </radialGradient>
+    <linearGradient id="fire" x1=".18" y1=".9" x2=".68" y2=".05">
+      <stop stop-color="#8c0020"/><stop offset=".27" stop-color="#ff2811"/><stop offset=".57" stop-color="#ff7810"/><stop offset=".8" stop-color="#ffce32"/><stop offset="1" stop-color="#fffdb0"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="1" x2=".65" y2="0">
+      <stop stop-color="#fe3508"/><stop offset=".47" stop-color="#ff9e0b"/><stop offset=".75" stop-color="#fff57e"/><stop offset="1" stop-color="#fffef1"/>
+    </linearGradient>
+    <linearGradient id="ink" x2=".2" y2="1">
+      <stop stop-color="#1e081a"/><stop offset=".68" stop-color="#560615"/><stop offset="1" stop-color="#d72408"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H128V128H0z"/>
+  <!-- Embers and the outer wake of the kick -->
+  <path fill="#fb3410" d="M0 70Q16 42 46 39L24 34Q63 36 82 3L77 20 104 0Q84 33 54 45T0 104L10 75 0 86ZM4 124Q80 119 128 57V76L115 83 125 80Q81 119 4 124"/>
+  <path fill="#ff8314" d="M2 65L27 44 10 51ZM92 20L108 5 104 14ZM94 105L119 89 108 100ZM7 32L16 36 18 40ZM34 7L40 12 39 16Z"/>
+  <path fill="#ffda51" d="M13 57L33 46 19 50ZM104 100L116 90 113 95ZM118 10L122 2 123 10 120 14ZM10 29L8 22 14 28Z"/>
+  <!-- Swept antlers, brow and serrated mane -->
+  <path fill="url(#fire)" d="M0 121Q9 88 35 71L16 76Q24 64 47 56L23 55 50 45Q22 38 12 8 30 26 44 25L34 15Q57 29 69 27L83 12 80 24 99 15 86 36 58 70 43 109 38 96Q24 113 0 121"/>
+  <path fill="url(#gold)" d="M11 4Q35 29 74 29L62 40Q22 32 11 4M42 2Q61 17 78 18L73 25Q53 19 42 2M7 101Q18 73 52 56L29 60 60 42 40 42 7 32Q37 37 53 35L71 34 56 63 27 92 35 76Q16 87 7 101"/>
+  <path fill="url(#ink)" d="M1 123Q14 91 48 65L30 69 54 50 27 43 61 39 78 26 75 35 97 29 104 19 121 24 113 46 104 52 112 56 96 78 56 95 64 83 26 111 33 94Z"/>
+  <path fill="#ed3c06" d="M42 72L24 78 49 56 43 56 53 49 70 54 58 65 66 64 45 80 25 95ZM66 35L88 22 86 34 101 27 91 44 76 45 63 50 50 44Z"/>
+  <!-- A dark open jaw separates the teeth from the flare beneath them. -->
+  <path fill="#240519" d="M55 86L73 52 111 35 106 56 92 70Z"/>
+  <path fill="#c1161e" d="M69 72L85 59 92 59 86 63 103 55 86 68Z"/>
+  <path fill="url(#gold)" d="M29 51L60 34 52 33 89 13 76 33 87 28 87 35 97 30 104 20 122 23 116 36 108 40 103 43 88 45 65 61 74 46 81 41 71 42 63 48 42 45Z"/>
+  <path fill="#fffef1" d="M51 34L89 13 68 33 66 29ZM87 35L97 30 104 20 122 23 105 25 102 31ZM97 44L109 39 101 55 100 46ZM84 47L93 43 88 54ZM74 53L81 49 77 58Z"/>
+  <path fill="#260617" d="M101 35L106 27 115 27 111 33ZM39 42L77 34 64 52 50 56 56 49 34 46Z"/>
+  <path fill="#fffec0" d="M44 42L71 38 62 47 54 47 57 44Z"/>
+  <path fill="white" d="M47 42L69 38 59 44Z"/>
+  <path fill="url(#gold)" d="M41 90L67 62 61 76 77 69 83 60 83 66 94 60 99 51 100 57 112 53 95 74 78 77 84 79 47 98 61 82Z"/>
+  <path fill="#fffcd0" d="M64 78L111 53 97 67Z"/>
+  <!-- Whiskers draw a second, finer arc across the heavy brush strokes. -->
+  <path fill="url(#gold)" d="M100 38Q125 32 128 0L131 14Q126 33 101 40ZM102 37C147 31 121 68 82 83 123 60 133 35 102 39M54 51Q26 70 12 105L20 91 0 111Q10 74 54 51M57 60Q41 84 17 98L39 75 35 84Z"/>
+  <path fill="url(#fire)" d="M-3 123Q91 94 133 40L112 73 119 69Q80 106 23 121L44 109ZM78 113L103 97 96 105Z"/>
+  <path fill="#fff59c" d="M29 109Q97 81 129 46 99 87 29 109M10 87L19 74 14 84ZM60 20L53 13 63 19ZM117 48L123 42 120 47Z"/>
+</svg>

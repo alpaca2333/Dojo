@@ -1,6 +1,7 @@
 //! Browser WASM entry point (`wasm-bindgen`) mounting Dojo's Rust/Bevy kernel into React `<canvas>`.
 
 mod damage_staging;
+mod surface_staging;
 #[cfg(target_arch = "wasm32")]
 mod diagnostics;
 #[cfg(target_arch = "wasm32")]
@@ -30,10 +31,12 @@ mod web_app {
     use dojo_anim::DanimClip;
     use dojo_physics::PhysicsWorld;
     use dojo_runtime::{
-        hit_test_gizmo, unpack_damage_staging_record, AssetPreviewWorld, DojoRuntimeConfig,
-        DojoRuntimePlugin, GizmoHitSnapshot, MotionAssetBank, PendingDamageNumberSpawns,
-        PieBonePoseCache, PieWorldSlot, PrefabDocCache, QueuedDamageNumberSpawn,
-        RuntimeCommandQueue, RuntimeEventQueue, RuntimeGizmoState, RuntimeModelAssetCache,
+        hit_test_gizmo, sample_ground_record_in_place, unpack_damage_staging_record,
+        unpack_surface_burst_record, unpack_surface_delta_record, AssetPreviewWorld,
+        DojoRuntimeConfig, DojoRuntimePlugin, GizmoHitSnapshot, MotionAssetBank,
+        PendingDamageNumberSpawns, PendingSurfaceFieldWrites, PieBonePoseCache, PieWorldSlot,
+        PrefabDocCache, QueuedDamageNumberSpawn, RuntimeCommandQueue, RuntimeEventQueue,
+        RuntimeGizmoState, RuntimeModelAssetCache, SurfaceBurstEvent, SurfaceCellDelta,
         TelemetryBuffer, VfxRenderSystemState, WebInputState,
     };
     use dojo_schema::{
@@ -60,6 +63,10 @@ mod web_app {
     struct WebBridgeState {
         inbound_commands: VecDeque<RuntimeCommand>,
         inbound_damage_spawns: Vec<QueuedDamageNumberSpawn>,
+        inbound_surface_configure: Option<f32>,
+        inbound_surface_clear: bool,
+        inbound_surface_deltas: Vec<(u64, SurfaceCellDelta)>,
+        inbound_surface_bursts: Vec<(u64, SurfaceBurstEvent)>,
         inbound_json_assets: Vec<InboundJsonAsset>,
         inbound_danim: Vec<(String, Arc<DanimClip>)>,
         inbound_mm_commits: Vec<String>,
@@ -69,6 +76,7 @@ mod web_app {
         outbound_events: VecDeque<RuntimeEvent>,
         shared_telemetry: [f32; TELEMETRY_SLOT_COUNT],
         shared_gizmo_snapshot: GizmoHitSnapshot,
+        shared_hud_hit: dojo_runtime::player_hud::SharedHudHitLayout,
         pie_physics: Option<Weak<RwLock<PhysicsWorld>>>,
         pie_bone_poses: Option<Weak<RwLock<PieBonePoseCache>>>,
         pending_resize: Option<(f32, f32)>,
@@ -80,6 +88,10 @@ mod web_app {
             Self {
                 inbound_commands: VecDeque::new(),
                 inbound_damage_spawns: Vec::with_capacity(256),
+                inbound_surface_configure: None,
+                inbound_surface_clear: false,
+                inbound_surface_deltas: Vec::with_capacity(256),
+                inbound_surface_bursts: Vec::with_capacity(64),
                 inbound_json_assets: Vec::new(),
                 inbound_danim: Vec::new(),
                 inbound_mm_commits: Vec::new(),
@@ -89,6 +101,7 @@ mod web_app {
                 outbound_events: VecDeque::new(),
                 shared_telemetry: [0.0; TELEMETRY_SLOT_COUNT],
                 shared_gizmo_snapshot: GizmoHitSnapshot::default(),
+                shared_hud_hit: dojo_runtime::player_hud::SharedHudHitLayout::default(),
                 pie_physics: None,
                 pie_bone_poses: None,
                 pending_resize: None,
@@ -104,6 +117,30 @@ mod web_app {
     #[wasm_bindgen]
     pub fn dojo_wasm_version() -> String {
         env!("CARGO_PKG_VERSION").to_string()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_build_info() -> String {
+        let profile = if cfg!(debug_assertions) {
+            "dev"
+        } else if option_env!("DOJO_WASM_PROFILE") == Some("profiling") {
+            "profiling"
+        } else {
+            "release"
+        };
+        let perf_trace = cfg!(feature = "perf-trace");
+        let simd128 = cfg!(target_feature = "simd128");
+        let mode = match (profile, perf_trace) {
+            ("dev", true) => "dev-trace",
+            ("dev", false) => "dev",
+            ("profiling", _) => "profile",
+            (_, true) => "trace",
+            (_, false) => "release",
+        };
+        format!(
+            r#"{{"mode":"{mode}","profile":"{profile}","perfTrace":{perf_trace},"simd128":{simd128},"version":"{}"}}"#,
+            env!("CARGO_PKG_VERSION")
+        )
     }
 
     #[wasm_bindgen]
@@ -150,6 +187,32 @@ mod web_app {
         };
         match pos_opt {
             Some(p) => serde_json::to_string(&p).unwrap_or_else(|_| "null".to_string()),
+            None => "null".to_string(),
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_query_bone_transform(
+        entity_id: &str,
+        bone_name: &str,
+        ox: f32,
+        oy: f32,
+        oz: f32,
+    ) -> String {
+        let weak = BRIDGE.with(|cell| cell.borrow().pie_bone_poses.clone());
+        let Some(cache_arc) = weak.and_then(|w| w.upgrade()) else {
+            return "null".to_string();
+        };
+        let pose_opt = match cache_arc.try_read() {
+            Ok(cache) => cache.query_bone_world_pose_with_offset(entity_id, bone_name, [ox, oy, oz]),
+            Err(_) => None,
+        };
+        match pose_opt {
+            Some((position, rotation)) => serde_json::to_string(&serde_json::json!({
+                "position": position,
+                "rotation": rotation,
+            }))
+            .unwrap_or_else(|_| "null".to_string()),
             None => "null".to_string(),
         }
     }
@@ -237,6 +300,28 @@ mod web_app {
     #[wasm_bindgen]
     pub fn dojo_wasm_validate_wesl(source: &str) -> String {
         source.parse::<wesl::syntax::TranslationUnit>().err().map(|e| e.to_string()).unwrap_or_default()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_seed_wgsl_cache(entries_json: &str) -> u32 {
+        let Ok(entries) = serde_json::from_str::<Vec<bevy::shader::wgsl_cache::CachedWgslEntry>>(entries_json) else {
+            return 0;
+        };
+        bevy::shader::wgsl_cache::seed_entries(entries) as u32
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_drain_wgsl_cache() -> String {
+        let entries = bevy::shader::wgsl_cache::drain_new_entries();
+        if entries.is_empty() {
+            return String::new();
+        }
+        serde_json::to_string(&entries).unwrap_or_default()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_wgsl_cache_stats() -> String {
+        serde_json::to_string(&bevy::shader::wgsl_cache::stats()).unwrap_or_default()
     }
 
     #[wasm_bindgen]
@@ -332,6 +417,113 @@ mod web_app {
     }
 
     #[wasm_bindgen]
+    pub fn dojo_wasm_surface_configure(cell_size: f32) {
+        if !cell_size.is_finite() || cell_size <= 0.0 {
+            return;
+        }
+        BRIDGE.with(|cell| {
+            cell.borrow_mut().inbound_surface_configure = Some(cell_size);
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_clear() {
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            state.inbound_surface_clear = true;
+            state.inbound_surface_deltas.clear();
+            state.inbound_surface_bursts.clear();
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_delta_ptr() -> *mut u32 {
+        crate::surface_staging::delta_staging_ptr()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_delta_cap() -> u32 {
+        crate::surface_staging::delta_staging_cap()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_delta_commit(run_id: u64, count: u32) {
+        if count == 0 {
+            return;
+        }
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let clamped = (count as usize).min(crate::surface_staging::SURFACE_DELTA_CAPACITY);
+            state.inbound_surface_deltas.reserve(clamped);
+            crate::surface_staging::for_each_staged_delta(count, |words| {
+                state
+                    .inbound_surface_deltas
+                    .push((run_id, unpack_surface_delta_record(words)));
+            });
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_burst_ptr() -> *mut u32 {
+        crate::surface_staging::burst_staging_ptr()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_burst_cap() -> u32 {
+        crate::surface_staging::burst_staging_cap()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_burst_commit(run_id: u64, count: u32) {
+        if count == 0 {
+            return;
+        }
+        BRIDGE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let clamped = (count as usize).min(crate::surface_staging::SURFACE_BURST_CAPACITY);
+            state.inbound_surface_bursts.reserve(clamped);
+            crate::surface_staging::for_each_staged_burst(count, |words| {
+                state
+                    .inbound_surface_bursts
+                    .push((run_id, unpack_surface_burst_record(words)));
+            });
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_ground_ptr() -> *mut u32 {
+        crate::surface_staging::ground_staging_ptr()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_ground_cap() -> u32 {
+        crate::surface_staging::ground_staging_cap()
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_surface_ground_sample(count: u32) -> u32 {
+        if count == 0 {
+            return 0;
+        }
+        let weak = BRIDGE.with(|cell| cell.borrow().pie_physics.clone());
+        let Some(phys_arc) = weak.and_then(|w| w.upgrade()) else {
+            crate::surface_staging::map_staged_ground_in_place(count, |rec| {
+                rec[3] = 0;
+            });
+            return 0;
+        };
+        let Ok(phys) = phys_arc.try_read() else {
+            crate::surface_staging::map_staged_ground_in_place(count, |rec| {
+                rec[3] = 0;
+            });
+            return 0;
+        };
+        crate::surface_staging::map_staged_ground_in_place(count, |rec| {
+            sample_ground_record_in_place(&phys, rec);
+        }) as u32
+    }
+
+    #[wasm_bindgen]
     pub fn dojo_wasm_send_command(cmd_json: &str) -> Result<(), JsValue> {
         let cmd: RuntimeCommand = serde_json::from_str(cmd_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid RuntimeCommand JSON: {e}")))?;
@@ -340,13 +532,23 @@ mod web_app {
             match &cmd {
                 RuntimeCommand::ExitPlayMode { .. } => {
                     state.inbound_damage_spawns.clear();
+                    state.inbound_surface_configure = None;
+                    state.inbound_surface_clear = false;
+                    state.inbound_surface_deltas.clear();
+                    state.inbound_surface_bursts.clear();
                 }
-                RuntimeCommand::EnterPlayMode { script_run_id, .. } => match script_run_id {
-                    Some(expected) => state
-                        .inbound_damage_spawns
-                        .retain(|entry| entry.run_id == Some(*expected)),
-                    None => state.inbound_damage_spawns.clear(),
-                },
+                RuntimeCommand::EnterPlayMode { script_run_id, .. } => {
+                    match script_run_id {
+                        Some(expected) => state
+                            .inbound_damage_spawns
+                            .retain(|entry| entry.run_id == Some(*expected)),
+                        None => state.inbound_damage_spawns.clear(),
+                    }
+                    state.inbound_surface_configure = None;
+                    state.inbound_surface_clear = false;
+                    state.inbound_surface_deltas.clear();
+                    state.inbound_surface_bursts.clear();
+                }
                 _ => {}
             }
             state.inbound_commands.push_back(cmd);
@@ -393,6 +595,14 @@ mod web_app {
             let drained: Vec<RuntimeEvent> = state.outbound_events.drain(..).collect();
             serde_json::to_string(&drained).unwrap_or_else(|_| "[]".to_string())
         })
+    }
+
+    #[wasm_bindgen]
+    pub fn dojo_wasm_hit_test_hud(x: f32, y: f32) -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        BRIDGE.with(|cell| cell.borrow().shared_hud_hit.hit_test(x, y))
     }
 
     #[wasm_bindgen]
@@ -450,6 +660,7 @@ mod web_app {
             trimmed_root.to_string()
         };
 
+        crate::pipeline_budget::set_mobile_profile(max_device_scale.is_some());
         let max_device_scale = max_device_scale.unwrap_or(f32::INFINITY);
         let (width, height) = BRIDGE.with_borrow(|state| state.viewport_css_size)
             .unwrap_or((1.0, 1.0));
@@ -528,8 +739,14 @@ mod web_app {
             );
         }
 
+        let shared_hud_hit = app
+            .world()
+            .resource::<dojo_runtime::player_hud::SharedHudHitLayout>()
+            .clone();
         BRIDGE.with(|cell| {
-            cell.borrow_mut().outbound_events.push_back(RuntimeEvent::Ready {
+            let mut state = cell.borrow_mut();
+            state.shared_hud_hit = shared_hud_hit;
+            state.outbound_events.push_back(RuntimeEvent::Ready {
                 backend: "wgpu-native".to_string(),
                 adapter_name: "WebGPU/WASM".to_string(),
             });
@@ -541,6 +758,7 @@ mod web_app {
     fn pump_js_bridge_inbound(
         mut cmd_queue: ResMut<RuntimeCommandQueue>,
         mut pending_damage: ResMut<PendingDamageNumberSpawns>,
+        mut pending_surface: ResMut<PendingSurfaceFieldWrites>,
         mut prefab_cache: ResMut<PrefabDocCache>,
         mut vfx_state: ResMut<VfxRenderSystemState>,
         mut preview_world: ResMut<AssetPreviewWorld>,
@@ -606,6 +824,25 @@ mod web_app {
                 pending_damage
                     .entries
                     .extend(state.inbound_damage_spawns.drain(..));
+            }
+            if let Some(cell_size) = state.inbound_surface_configure.take() {
+                pending_surface.configure_cell_size = Some(cell_size);
+            }
+            if state.inbound_surface_clear {
+                state.inbound_surface_clear = false;
+                pending_surface.clear_requested = true;
+                pending_surface.deltas.clear();
+                pending_surface.bursts.clear();
+            }
+            if !state.inbound_surface_deltas.is_empty() {
+                pending_surface
+                    .deltas
+                    .extend(state.inbound_surface_deltas.drain(..));
+            }
+            if !state.inbound_surface_bursts.is_empty() {
+                pending_surface
+                    .bursts
+                    .extend(state.inbound_surface_bursts.drain(..));
             }
 
             if let Some((w, h)) = state.pending_resize.take() {

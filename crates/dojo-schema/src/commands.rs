@@ -187,6 +187,172 @@ fn default_step_pie_dt() -> f32 {
     1.0 / 60.0
 }
 
+fn default_unit_vec3() -> Vec3Tuple {
+    [1.0, 1.0, 1.0]
+}
+
+fn default_zero_vec3_cmd() -> Vec3Tuple {
+    [0.0, 0.0, 0.0]
+}
+
+fn default_identity_quat() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+fn default_one_u32() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiePlayerHudHealthDoc {
+    pub current: f32,
+    pub max: f32,
+    pub ratio: f32,
+    #[serde(default)]
+    pub is_dead: bool,
+    #[serde(default)]
+    pub last_damage_time: f32,
+    #[serde(default)]
+    pub last_damage_amount: f32,
+    #[serde(default)]
+    pub respawn_remaining: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiePlayerHudResourceDoc {
+    pub mana: f32,
+    pub max_mana: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiePlayerHudSkillDoc {
+    pub slot: String,
+    pub key_label: String,
+    pub row_name: String,
+    pub display_name: String,
+    pub icon_id: String,
+    #[serde(default)]
+    pub cooldown_remaining: f32,
+    #[serde(default)]
+    pub cooldown_total: f32,
+    #[serde(default)]
+    pub mana_cost: f32,
+    #[serde(default = "default_true")]
+    pub can_afford: bool,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub pressed: bool,
+    #[serde(default)]
+    pub stacks: u32,
+    #[serde(default)]
+    pub is_ultimate: bool,
+    #[serde(default)]
+    pub accent_color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiePlayerHudDamageIndicatorDoc {
+    pub id: u32,
+    pub angle_deg: f32,
+    pub age_sec: f32,
+    pub duration_sec: f32,
+    pub intensity: f32,
+    #[serde(default = "default_one_u32")]
+    pub hit_count: u32,
+    #[serde(default)]
+    pub is_omnidirectional: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiePlayerHudShieldDoc {
+    pub current: f32,
+    pub max: f32,
+    pub ratio: f32,
+    #[serde(default)]
+    pub regenerating: bool,
+    #[serde(default)]
+    pub regen_delay_remaining: f32,
+    #[serde(default)]
+    pub regen_delay_total: f32,
+    #[serde(default)]
+    pub last_hit_time: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshOverlayDynamicParamsDoc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shield_ratio: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_world_pos: Option<Vec3Tuple>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_radius: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_duration: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_color_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_intensity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse_strength: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiePlayerHudStateDoc {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub elapsed_time: f32,
+    #[serde(default)]
+    pub health: Option<PiePlayerHudHealthDoc>,
+    #[serde(default)]
+    pub shield: Option<PiePlayerHudShieldDoc>,
+    #[serde(default)]
+    pub resource: Option<PiePlayerHudResourceDoc>,
+    #[serde(default)]
+    pub skills: Vec<PiePlayerHudSkillDoc>,
+    #[serde(default)]
+    pub damage_indicators: Vec<PiePlayerHudDamageIndicatorDoc>,
+}
+
+fn default_debris_size() -> Vec3Tuple {
+    [0.3, 0.3, 0.3]
+}
+
+fn default_debris_mass() -> f32 {
+    3.0
+}
+
+fn default_debris_friction() -> f32 {
+    0.72
+}
+
+fn default_debris_restitution() -> f32 {
+    0.25
+}
+
+fn default_debris_linear_damping() -> f32 {
+    0.15
+}
+
+fn default_debris_angular_damping() -> f32 {
+    0.6
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicMaterialOverrideDoc {
+    pub slot: String,
+    pub material: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PieActionSegmentDoc {
@@ -356,6 +522,11 @@ pub enum RuntimeCommand {
         height: f32,
     },
     #[serde(rename_all = "camelCase")]
+    SetPiePlayerHud {
+        run_id: u32,
+        hud: PiePlayerHudStateDoc,
+    },
+    #[serde(rename_all = "camelCase")]
     SetPieSpaceJumpEnabled {
         run_id: u32,
         enabled: bool,
@@ -372,6 +543,34 @@ pub enum RuntimeCommand {
         run_id: u32,
         entity_id: String,
         selection: crate::overlay::MeshOverlayOverride,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPieOverlayParams {
+        run_id: u32,
+        entity_id: String,
+        params: MeshOverlayDynamicParamsDoc,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPieScriptUiLayer {
+        run_id: u32,
+        layer: crate::script_ui::ScriptUiLayerDoc,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemovePieScriptUiLayer {
+        run_id: u32,
+        layer_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    PieUiPointer {
+        input: crate::script_ui::ScriptUiPointerInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    PieHudPointer {
+        input: PieHudPointerInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPieHudMobileMode {
+        enabled: bool,
     },
     #[serde(rename_all = "camelCase")]
     PlayPieCameraShake {
@@ -463,6 +662,59 @@ pub enum RuntimeCommand {
     DestroyPieDynamicEntity {
         run_id: u32,
         entity_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    PreloadPieModel {
+        run_id: u32,
+        model_path: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SpawnPieDynamicModel {
+        run_id: u32,
+        entity_id: String,
+        model_path: String,
+        position: Vec3Tuple,
+        #[serde(default = "default_identity_quat")]
+        rotation: [f32; 4],
+        #[serde(default = "default_unit_vec3")]
+        scale: Vec3Tuple,
+        #[serde(default = "default_zero_vec3_cmd")]
+        velocity: Vec3Tuple,
+        #[serde(default = "default_zero_vec3_cmd")]
+        angular_velocity: Vec3Tuple,
+        #[serde(default = "default_debris_size")]
+        collider_size: Vec3Tuple,
+        #[serde(default = "default_zero_vec3_cmd")]
+        collider_offset: Vec3Tuple,
+        #[serde(default = "default_debris_mass")]
+        mass: f32,
+        #[serde(default = "default_debris_friction")]
+        friction: f32,
+        #[serde(default = "default_debris_restitution")]
+        restitution: f32,
+        #[serde(default = "default_debris_linear_damping")]
+        linear_damping: f32,
+        #[serde(default = "default_debris_angular_damping")]
+        angular_damping: f32,
+        #[serde(default = "default_one")]
+        gravity_scale: f32,
+        #[serde(default = "default_true")]
+        world_only_collision: bool,
+        #[serde(default = "default_true")]
+        cast_shadow: bool,
+        #[serde(default = "default_true")]
+        receive_shadow: bool,
+        #[serde(default = "default_true")]
+        visible: bool,
+        #[serde(default)]
+        material_overrides: Vec<DynamicMaterialOverrideDoc>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetPieEntityPresentation {
+        run_id: u32,
+        entity_id: String,
+        visible: bool,
+        physics_enabled: bool,
     },
     #[serde(rename_all = "camelCase")]
     SetPaused { paused: bool },
@@ -699,6 +951,18 @@ pub struct PieEntityAnimEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieHudPointerInput {
+    pub pointer_id: i64,
+    /// `"down"` | `"move"` | `"up"` | `"cancel"`
+    pub phase: String,
+    pub x: f32,
+    pub y: f32,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RuntimeEvent {
     RenderFeaturesChanged { features: crate::RenderFeatures },
@@ -786,6 +1050,19 @@ pub enum RuntimeEvent {
         dynamic_entities: Vec<PieScriptTransform>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         entity_anim_events: Vec<PieEntityAnimEvent>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ui_events: Vec<crate::script_ui::ScriptUiEvent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ui_pointer: Option<[f32; 4]>,
+        #[serde(default)]
+        ui_input_captured: bool,
+        #[serde(default)]
+        ui_touch_layout: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    PieVirtualKey {
+        code: String,
+        down: bool,
     },
     #[serde(rename_all = "camelCase")]
     MotionMatchingSnapshot { snapshot: serde_json::Value },

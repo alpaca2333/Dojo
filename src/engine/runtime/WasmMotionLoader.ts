@@ -106,11 +106,17 @@ export class WasmMotionLoader {
     ) {
       return;
     }
+    const prevLoading = this.loadingSource;
     this.loadedSources.clear();
     this.loadGeneration += 1;
     this.loadAbort?.abort();
     this.loadAbort = null;
     this.loadingSource = null;
+    if (prevLoading && !this.disposed && this.kernel.isStarted) {
+      // Restart the aborted load immediately so an SSE/file invalidation during PIE startup
+      // never strands the character with state_machine == None.
+      this.beginLoad(prevLoading);
+    }
   }
 
   private beginLoad(sourcePath: string): void {

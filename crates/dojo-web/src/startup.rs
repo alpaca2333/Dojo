@@ -42,6 +42,7 @@ pub fn dojo_wasm_startup_error() -> String {
 #[wasm_bindgen]
 pub fn dojo_wasm_finish_startup() {
     STATE.with_borrow_mut(|s| s.disabled = true);
+    crate::pipeline_budget::set_startup_active(false);
 }
 
 pub fn fail(message: String) {

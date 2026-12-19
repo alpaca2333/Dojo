@@ -3,6 +3,7 @@ import type { WasmRuntimeKernel } from './WasmRuntimeKernel';
 import { startupProgress } from './StartupProgress';
 
 const MODEL_PREFETCH_GRACE_MS = 250;
+export const DEFAULT_SCENE_PATH = 'scenes/AsterPort.dscene.json';
 
 export function normalizeAssetRelPath(relPath: string): string {
   return relPath.trim().replace(/^\/+/, '').replace(/^assets\//, '');
@@ -86,21 +87,22 @@ export class WasmAssetBridge {
   constructor(private readonly kernel: WasmRuntimeKernel) {}
 
   /**
-   * Fetches the initial scene (or Playground fallback), recursively referenced prefabs,
+   * Fetches the initial scene (or `DEFAULT_SCENE_PATH` fallback), recursively referenced prefabs,
    * VFX documents, and `.glb` models in parallel with WASM download/compilation.
    */
   public async prepareInitialAssets(
     base: string,
     activeScene: { id: string; doc: SceneDocument } | null,
+    fallbackScenePath: string = DEFAULT_SCENE_PATH,
   ): Promise<PreparedViewportAssets> {
     let initialScene: SceneDocument | null = activeScene?.doc ?? null;
-    let initialSessionId = activeScene?.id ?? 'scenes/Playground.dscene.json';
+    let initialSessionId = activeScene?.id ?? fallbackScenePath;
     if (!initialScene) {
       try {
-        const res = await fetch(`${base}/scenes/Playground.dscene.json`);
+        const res = await fetch(`${base}/${fallbackScenePath}`);
         if (res.ok) {
           initialScene = (await res.json()) as SceneDocument;
-          initialSessionId = 'scenes/Playground.dscene.json';
+          initialSessionId = fallbackScenePath;
         }
       } catch {
         // ignore missing fallback scene

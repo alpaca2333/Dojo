@@ -310,6 +310,7 @@ export class DojoAssetManager {
   private eventSource: EventSource | null = null;
   private hasConnectedOnce = false;
   private lastRevision = -1;
+  private lastServerId: string | null = null;
   private renameProtocol = 0;
   private readonly clientId = globalThis.crypto?.randomUUID?.() ?? `editor-${Date.now()}-${Math.random()}`;
   private renameParticipant: AssetRenameParticipant | null = null;
@@ -356,15 +357,28 @@ export class DojoAssetManager {
   }
 
   private finishRename(result: AssetRenameResult | null): void {
+    const movedTsPaths: string[] = [];
     try {
       if (result) {
         this.prefabCache.clear();
         this.prefabsLoaded = false;
+        const allMoved = result.moves.flat();
+        if (allMoved.length) {
+          dojoMotionAssetCache.invalidateByAssetPaths(allMoved);
+          for (const p of allMoved) {
+            this.skeletalMeshCache.delete(p);
+            if (p.toLowerCase().endsWith('.ts')) movedTsPaths.push(p);
+          }
+        }
       }
       this.renameParticipant?.finish(result);
     } finally {
       this.renameInProgress = false;
       this.remoteRenameId = null;
+      if (movedTsPaths.length) {
+        void scriptRegistry.reloadChanged(movedTsPaths);
+        void dataSchemaRegistry.reloadChanged(movedTsPaths);
+      }
       for (const event of this.deferredAssetChanges.splice(0)) this.emitAssetChange(event);
     }
   }
@@ -458,21 +472,34 @@ export class DojoAssetManager {
     es.addEventListener('connected', (evt) => {
       refreshReferences();
       let rev = 0;
+      let serverId: string | null = null;
       try {
         const parsed = JSON.parse((evt as MessageEvent).data) as {
           revision?: number;
           renameDrafts?: number;
+          serverId?: string;
         };
         this.renameProtocol = parsed.renameDrafts ?? 0;
         rev = parsed.revision ?? 0;
+        serverId = typeof parsed.serverId === 'string' && parsed.serverId.length > 0
+          ? parsed.serverId
+          : null;
       } catch {
         rev = 0;
       }
       const isReconnect = this.hasConnectedOnce;
       const revChanged = this.lastRevision >= 0 && rev !== this.lastRevision;
+      const serverChanged =
+        serverId !== null && this.lastServerId !== null && serverId !== this.lastServerId;
+      // Same Vite instance + same revision means the SSE stream only reconnected after a
+      // transport hiccup (or rename-participant toggle) with zero filesystem changes; avoid
+      // wiping live runtime asset caches.
+      const shouldInvalidate =
+        revChanged || serverChanged || (isReconnect && serverId === null);
       this.hasConnectedOnce = true;
       this.lastRevision = rev;
-      if (isReconnect || revChanged) {
+      if (serverId !== null) this.lastServerId = serverId;
+      if (shouldInvalidate) {
         this.emitAssetChange({
           revision: rev,
           paths: [],
@@ -725,7 +752,11 @@ export class DojoAssetManager {
     }
   }
 
-  public async renamePath(from: string, to: string): Promise<AssetRenameResult> {
+  private async runAssetRenameTransaction(
+    endpoint: string,
+    payload: Record<string, unknown>,
+    failMessage: string,
+  ): Promise<AssetRenameResult> {
     this.ensureEventSource();
     const stream = this.eventSource;
     if (stream && stream.readyState === EventSource.CONNECTING) await new Promise<void>((resolve, reject) => {
@@ -737,18 +768,34 @@ export class DojoAssetManager {
     const documents = this.beginRename();
     let result: AssetRenameResult | null = null;
     try {
-      const res = await fetch(assetApiUrl('__dojo_assets/rename'), {
+      const res = await fetch(assetApiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from, to, documents, clientId: this.clientId }),
+        body: JSON.stringify({ ...payload, documents, clientId: this.clientId }),
       });
       const response = await res.json();
-      if (!res.ok) throw new Error(response.error || `Failed to rename "${from}" -> "${to}"`);
+      if (!res.ok) throw new Error(response.error || failMessage);
       result = response;
       return result!;
     } finally {
       this.finishRename(result);
     }
+  }
+
+  public async renamePath(from: string, to: string): Promise<AssetRenameResult> {
+    return this.runAssetRenameTransaction(
+      '__dojo_assets/rename',
+      { from, to },
+      `Failed to rename "${from}" -> "${to}"`,
+    );
+  }
+
+  public async movePaths(items: readonly string[], targetDir: string): Promise<AssetRenameResult> {
+    return this.runAssetRenameTransaction(
+      '__dojo_assets/move',
+      { items, targetDir },
+      `Failed to move ${items.length} item(s) to "${targetDir || 'assets/'}"`,
+    );
   }
 
   public async saveModelMeta(

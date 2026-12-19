@@ -233,6 +233,41 @@ export interface ScriptDynamicSphereOptions {
   tags?: readonly string[];
 }
 
+export interface ScriptDynamicModelMaterialOverride {
+  readonly slot: string;
+  readonly material: string;
+}
+
+export interface ScriptDynamicModelOptions {
+  id?: string;
+  name?: string;
+  modelPath: string;
+  position: ScriptVec3 | readonly [number, number, number];
+  rotation?: ScriptQuat | readonly [number, number, number, number];
+  scale?: ScriptVec3 | readonly [number, number, number];
+  velocity?: ScriptVec3 | readonly [number, number, number];
+  angularVelocity?: ScriptVec3 | readonly [number, number, number];
+  colliderSize?: ScriptVec3 | readonly [number, number, number];
+  colliderOffset?: ScriptVec3 | readonly [number, number, number];
+  mass?: number;
+  friction?: number;
+  restitution?: number;
+  linearDamping?: number;
+  angularDamping?: number;
+  gravityScale?: number;
+  worldOnlyCollision?: boolean;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+  visible?: boolean;
+  materialOverrides?: readonly ScriptDynamicModelMaterialOverride[];
+  tags?: readonly string[];
+}
+
+export interface ScriptBoneWorldPose {
+  readonly position: ScriptVec3;
+  readonly rotation: ScriptQuat;
+}
+
 export interface ScriptPlayerActionApi {
   play(options: ScriptPlayActionOptions): number;
   stop(actionId?: number, blendOut?: number): void;
@@ -243,7 +278,9 @@ export interface ScriptPlayerActionApi {
   startCustomMove(options: ScriptCustomMoveOptions): void;
   setSpaceJumpEnabled(enabled: boolean): void;
   applyEntityImpulse(entityId: string, displacement: ScriptVec3, durationSec?: number): void;
+  preloadModel(modelPath: string): void;
   spawnDynamicSphere(options: ScriptDynamicSphereOptions): ScriptEntityApi | null;
+  spawnDynamicModel(options: ScriptDynamicModelOptions): ScriptEntityApi | null;
   destroyDynamicEntity(entityId: string): void;
   setTimeScale(scale: number): void;
 }
@@ -279,6 +316,11 @@ export interface ScriptEntityAnimApi {
     boneName: string,
     offset?: ScriptVec3 | readonly [number, number, number],
   ): ScriptVec3 | null;
+  getBoneWorldPose(
+    entityId: string,
+    boneName: string,
+    offset?: ScriptVec3 | readonly [number, number, number],
+  ): ScriptBoneWorldPose | null;
 }
 
 export interface ScriptVfxApi {
@@ -419,6 +461,200 @@ export interface ScriptDataApi {
   ): Readonly<T> | undefined;
 }
 
+export interface ScriptPlayerHudHealthPayload {
+  readonly entityId: string;
+  readonly current: number;
+  readonly max: number;
+  readonly ratio: number;
+  readonly isDead: boolean;
+  readonly isInvulnerable?: boolean;
+  readonly lastDamageAmount?: number;
+  readonly damaged?: boolean;
+  readonly healed?: boolean;
+  readonly respawnRemaining?: number;
+  readonly respawnDelay?: number;
+}
+
+export interface ScriptPlayerHudResourcePayload {
+  readonly mana: number;
+  readonly maxMana: number;
+  readonly stamina: number;
+  readonly maxStamina: number;
+}
+
+export interface ScriptPlayerHudSkillSlotPayload {
+  readonly slot: string;
+  readonly keyLabel: string;
+  readonly rowName: string;
+  readonly displayName: string;
+  readonly iconId: string;
+  readonly cooldownRemaining: number;
+  readonly cooldownTotal: number;
+  readonly manaCost: number;
+  readonly staminaCost: number;
+  readonly canAfford: boolean;
+  readonly active: boolean;
+  readonly pressed?: boolean;
+  readonly stacks?: number;
+  readonly isUltimate?: boolean;
+  readonly accentColor?: string;
+}
+
+export interface ScriptPlayerHudDamagePayload {
+  readonly amount: number;
+  readonly maxHealth?: number;
+  readonly damageType?: string;
+  readonly sourceEntityId?: string;
+  readonly sourcePosition?: ScriptVec3;
+  readonly hitPoint?: ScriptVec3;
+  readonly durationSec?: number;
+}
+
+export interface ScriptPlayerHudShieldPayload {
+  readonly current: number;
+  readonly max: number;
+  readonly ratio: number;
+  readonly regenerating?: boolean;
+  readonly regenDelayRemaining?: number;
+  readonly regenDelayTotal?: number;
+  readonly lastHitTime?: number;
+}
+
+export interface ScriptPlayerHudApi {
+  setHealth(health: ScriptPlayerHudHealthPayload): void;
+  setShield?(shield: ScriptPlayerHudShieldPayload | null): void;
+  setResources(resources: ScriptPlayerHudResourcePayload): void;
+  setSkills(skills: readonly ScriptPlayerHudSkillSlotPayload[]): void;
+  reportDamage(event: ScriptPlayerHudDamagePayload): void;
+}
+
+export interface ScriptMeshOverlayParams {
+  readonly shieldRatio?: number;
+  readonly hitWorldPos?: ScriptVec3 | readonly [number, number, number];
+  readonly hitRadius?: number;
+  readonly hitDuration?: number;
+  readonly hitColorHex?: string;
+  readonly hitIntensity?: number;
+  readonly pulseStrength?: number;
+}
+
+export type ScriptUiNodeKind = 'box' | 'text' | 'image';
+
+export interface ScriptUiStyle {
+  display?: 'flex' | 'grid' | 'none';
+  position?: 'relative' | 'absolute';
+  left?: number;
+  right?: number;
+  top?: number;
+  bottom?: number;
+  leftPct?: number;
+  topPct?: number;
+  width?: number;
+  height?: number;
+  widthPct?: number;
+  heightPct?: number;
+  minWidth?: number;
+  minHeight?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  flexDirection?: 'row' | 'column' | 'row-reverse' | 'column-reverse';
+  justifyContent?: 'start' | 'center' | 'end' | 'space-between' | 'space-around' | 'space-evenly';
+  alignItems?: 'start' | 'center' | 'end' | 'stretch';
+  alignSelf?: 'auto' | 'start' | 'center' | 'end' | 'stretch';
+  flexGrow?: number;
+  flexShrink?: number;
+  flexWrap?: 'nowrap' | 'wrap';
+  gridCols?: number;
+  gridColPx?: number;
+  gridRowPx?: number;
+  gap?: number;
+  rowGap?: number;
+  colGap?: number;
+  padding?: readonly [number, number, number, number];
+  margin?: readonly [number, number, number, number];
+  overflowClip?: boolean;
+  rawPx?: boolean;
+  bgColor?: string;
+  bgColorBottom?: string;
+  borderColor?: string;
+  borderWidth?: number;
+  borderRadius?: number;
+  chamferPx?: number;
+  glowColor?: string;
+  glowIntensity?: number;
+  gridPattern?: number;
+  cooldownFraction?: number;
+  fontSize?: number;
+  fontWeight?: 'medium' | 'bold';
+  textColor?: string;
+  textAlign?: 'left' | 'center' | 'right';
+  imageTint?: string;
+  zIndex?: number;
+}
+
+export interface ScriptUiNode {
+  readonly id: string;
+  readonly kind?: ScriptUiNodeKind;
+  readonly style?: ScriptUiStyle;
+  readonly text?: string;
+  readonly image?: string;
+  readonly pointerEvents?: boolean;
+  readonly children?: readonly ScriptUiNode[];
+}
+
+export interface ScriptUiLayer {
+  readonly layerId: string;
+  readonly visible?: boolean;
+  readonly zIndex?: number;
+  readonly captureInput?: boolean;
+  readonly root?: ScriptUiNode | null;
+}
+
+export interface ScriptUiPointerEvent {
+  readonly kind: 'hoverEnter' | 'hoverLeave' | 'pointerDown' | 'pointerUp' | 'click' | 'rightClick' | 'pointerMove';
+  readonly nodeId: string;
+  readonly button: number;
+  readonly x: number;
+  readonly y: number;
+  readonly viewportW: number;
+  readonly viewportH: number;
+  readonly shiftKey: boolean;
+}
+
+export interface ScriptUiApi {
+  setLayer(layer: ScriptUiLayer): void;
+  removeLayer(layerId: string): void;
+  onEvent(handler: (ev: ScriptUiPointerEvent) => void): () => void;
+  getPointer(): { readonly x: number; readonly y: number; readonly viewportW: number; readonly viewportH: number };
+  isInputCaptured(): boolean;
+  isTouchLayout?(): boolean;
+}
+
+export interface ScriptSurfaceFieldApi {
+  /** Configure grid cell size (meters) for the ground surface field renderer. */
+  configure(cellSize: number): void;
+  /**
+   * Zero-GC batched static-ground height & normal sampler.
+   * `inOutWords` is packed 4 u32 words per sample:
+   * - Input:  `[f32Bits(x), f32Bits(refY), f32Bits(z), f32Bits(maxStepHeight)]`
+   * - Output: `[f32Bits(groundY), f32Bits(nx), f32Bits(nz), valid (0|1)]`
+   * Returns the number of records processed.
+   */
+  sampleGroundBatch(inOutWords: Uint32Array, count: number): number;
+  /**
+   * Zero-GC cell visual delta commit (4 u32 words per cell).
+   * Layout: `[packedGxGz, f32Bits(groundY), mask|(nx<<8)|(nz<<16)|(flags<<24), r|(g<<8)|(b<<16)|(a<<24)]`.
+   */
+  commitCellDeltas(words: Uint32Array, count: number): void;
+  /**
+   * Zero-GC transient reaction burst visual commit (8 u32 words per burst).
+   * Layout: `[kind, x, y, z, x2, y2, z2, param]` (floats bit-cast to u32).
+   */
+  commitBursts(words: Uint32Array, count: number): void;
+  /** Clear all rendered ground cells and transient surface bursts for this PIE session. */
+  clear(): void;
+}
+
 export interface ScriptWorldApi {
   readonly elapsedTime: number;
   readonly signals: ScriptSignalBusApi;
@@ -427,8 +663,18 @@ export interface ScriptWorldApi {
   readonly data: ScriptDataApi;
   readonly actions: ScriptPlayerActionApi;
   readonly anim: ScriptEntityAnimApi;
+  /** Optional PIE player combat HUD channel (health, shield, skills, directional damage). */
+  readonly hud?: ScriptPlayerHudApi;
+  /** Optional TS-driven Bevy native UI channel (dual-target Browser WASM + Native dojo-player). */
+  readonly ui?: ScriptUiApi;
+  /** Optional zero-GC 4-channel ground surface field rendering & static ground batch sampler. */
+  readonly surfaceField?: ScriptSurfaceFieldApi;
   /** Set, suppress, or restore the model's overlay on this entity for the current play session. */
   setMeshOverlay(entity: ScriptEntityApi, selection: import('../assets/MeshOverlay').MeshOverlayOverride): void;
+  /** Update per-entity dynamic overlay uniform parameters (e.g. Dune shield ratio & impact ripple). */
+  setMeshOverlayParams?(entity: ScriptEntityApi, params: ScriptMeshOverlayParams): void;
+  /** Toggle PIE visibility and subtree physics colliders without disabling script ticks. */
+  setEntityPresentation?(entityId: string, options: { visible: boolean; physicsEnabled: boolean }): void;
   /** Play a preset from data/CameraShakes.dtable.json. Unknown row names are ignored. */
   playCameraShake(rowName: string, options?: { strengthScale?: number; id?: string; loop?: boolean }): void;
   /** Stop a looping camera shake started with `playCameraShake(..., { id, loop: true })`. */

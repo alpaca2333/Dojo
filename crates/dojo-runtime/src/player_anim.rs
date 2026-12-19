@@ -282,6 +282,33 @@ impl MotionAssetBank {
         self.clips.insert(key, clip);
     }
 
+    /// Lazily loads a `.danim` clip on demand via `loader` if not already decoded in the bank.
+    /// Used on native/Android targets when combat or enemy scripts play clips not referenced
+    /// directly by the locomotion Motion Matching database.
+    pub fn ensure_clip_loaded(
+        &mut self,
+        rel_path: &str,
+        loader: Option<&MotionAssetBytesLoader>,
+    ) {
+        let key = normalize_motion_rel(rel_path);
+        if key.is_empty() || self.clips.contains_key(&key) {
+            return;
+        }
+        let Some(load_bytes) = loader else {
+            return;
+        };
+        match load_bytes(&key) {
+            Ok(bytes) => {
+                if let Err(e) = self.register_danim_bytes(&key, &bytes) {
+                    warn!("Dojo MotionAssetBank: failed decoding lazy clip {key}: {e}");
+                }
+            }
+            Err(e) => {
+                warn!("Dojo MotionAssetBank: lazy clip load failed for {key}: {e}");
+            }
+        }
+    }
+
     /// Commits a fully-uploaded motion source (`.dchooser.json`, `.dmm.json`, or `.dabp.json`)
     /// and schedules index compilation (or immediately commits a State Machine AnimBlueprint).
     pub fn commit_motion_source(&mut self, source_path: &str) {
@@ -1706,6 +1733,7 @@ pub struct PlayerMotionMatchingRuntime {
     custom_move: Option<PieCustomMoveState>,
     clear_horiz_vel_next_step: bool,
     last_action_status: Option<PiePlayerActionStatus>,
+    overlay_unselectable_synced: bool,
     action_bindings: HashMap<String, Arc<CompiledBinding>>,
     action_notify_runner: AnimNotifyRunner,
     active_anim_vfx: HashMap<String, (u32, bool)>,
@@ -1789,6 +1817,7 @@ impl PlayerMotionMatchingRuntime {
             custom_move: None,
             clear_horiz_vel_next_step: false,
             last_action_status: None,
+            overlay_unselectable_synced: false,
             action_bindings: HashMap::new(),
             action_notify_runner: AnimNotifyRunner::default(),
             active_anim_vfx: HashMap::new(),
@@ -1840,14 +1869,21 @@ impl PlayerMotionMatchingRuntime {
             .map(|(s, _)| s.bone_count())
             .unwrap_or_else(|| self.current_pose.bone_count().max(1));
 
+        let init_valid_pose = |current: &Pose, skel_opt: Option<&(Arc<DojoSkeleton>, Vec<Option<Entity>>)>| {
+            let mut p = Pose::new(bone_count);
+            if current.bone_count() == bone_count {
+                p.copy_from(current);
+            } else if let Some((skel, _)) = skel_opt {
+                p.reset_to_bind_pose(skel);
+            }
+            p
+        };
+
         self.reset_action_notifies();
         let eff_blend_in = blend_in.max(0.0);
         let prev_action = self.action_override.take();
         let (init_weight, outgoing) = if let Some(prev) = prev_action {
-            let mut out_pose = Pose::new(bone_count);
-            if self.current_pose.bone_count() == bone_count {
-                out_pose.copy_from(&self.current_pose);
-            }
+            let out_pose = init_valid_pose(&self.current_pose, self.captured_skeleton.as_ref());
             let out_blend = if eff_blend_in > 0.001 && prev.blend_weight > 0.01 {
                 Some(PiePlayerOutgoingBlend {
                     clip_path: prev.clip_path,
@@ -1868,10 +1904,9 @@ impl PlayerMotionMatchingRuntime {
             (if eff_blend_in <= 0.001 { 1.0 } else { 0.0 }, None)
         };
 
-        let mut base_pose = Pose::new(bone_count);
-        if self.current_pose.bone_count() == bone_count {
-            base_pose.copy_from(&self.current_pose);
-        }
+        let base_pose = init_valid_pose(&self.current_pose, self.captured_skeleton.as_ref());
+        let action_pose = init_valid_pose(&self.current_pose, self.captured_skeleton.as_ref());
+        let slot_pose = init_valid_pose(&self.current_pose, self.captured_skeleton.as_ref());
         self.move_cancel_combo = None;
         self.custom_move = None;
         self.clear_horiz_vel_next_step = false;
@@ -1895,8 +1930,8 @@ impl PlayerMotionMatchingRuntime {
             finished: false,
             move_cancelled: false,
             base_pose,
-            action_pose: Pose::new(bone_count),
-            slot_pose: Pose::new(bone_count),
+            action_pose,
+            slot_pose,
             outgoing,
         });
         self.last_action_status = Some(PiePlayerActionStatus {
@@ -1915,7 +1950,7 @@ impl PlayerMotionMatchingRuntime {
         yaw_rad: Option<f32>,
         use_ease_out_curve: bool,
     ) {
-        if duration <= 0.0 || !distance.is_finite() {
+        if !duration.is_finite() || duration <= 0.0 || !distance.is_finite() {
             return;
         }
         if let Some(yaw) = yaw_rad.filter(|y| y.is_finite()) {
@@ -2161,6 +2196,24 @@ impl PlayerMotionMatchingRuntime {
         })
     }
 
+    pub fn is_unselectable(&self) -> bool {
+        self.last_action_status
+            .as_ref()
+            .is_some_and(|s| s.active && s.windows.unselectable)
+    }
+
+    /// Returns `Some(active)` only when the player's `Unselectable` window state changes,
+    /// avoiding redundant ECS component mutations on steady frames.
+    pub fn take_unselectable_overlay_change(&mut self) -> Option<bool> {
+        let active = self.is_unselectable();
+        if active != self.overlay_unselectable_synced {
+            self.overlay_unselectable_synced = active;
+            Some(active)
+        } else {
+            None
+        }
+    }
+
     fn resolve_hitbox_windows(
         &self,
         samples: &[HitboxWindowSample],
@@ -2293,6 +2346,24 @@ impl PlayerMotionMatchingRuntime {
             let Some(resolved_sm) = extract_blueprint_state_machine(bp_doc) else {
                 return;
             };
+            // Never replace a healthy live state machine with one missing required state clips.
+            if self.state_machine.is_some() {
+                let all_clips_present = resolved_sm.state_machine.states.iter().all(|st| {
+                    if st.is_conduit {
+                        return true;
+                    }
+                    let norm = normalize_motion_rel(&st.clip_path);
+                    norm.is_empty() || asset_bank.clips.contains_key(&norm)
+                });
+                if !all_clips_present {
+                    warn!(
+                        "Dojo PIE PlayerMotionMatchingRuntime: skipped rebind of '{}' because one or more state clips are not loaded",
+                        source_path
+                    );
+                    self.bound_commit_seq = asset_bank.bundle_commit_seq;
+                    return;
+                }
+            }
             let Some(sm_ctrl) = AnimStateMachineController::new(
                 skel.clone(),
                 &resolved_sm.state_machine,
@@ -2312,6 +2383,10 @@ impl PlayerMotionMatchingRuntime {
                 .collect();
             self.did_teleport = true;
             self.controller = None;
+            if self.current_pose.bone_count() != skel.bone_count() {
+                self.current_pose = Pose::new(skel.bone_count());
+                self.current_pose.reset_to_bind_pose(&skel);
+            }
             self.state_machine = Some(sm_ctrl);
             let state_count = resolved_sm.state_machine.states.len();
             let tr_count = resolved_sm.state_machine.transitions.len();
@@ -2372,9 +2447,17 @@ impl PlayerMotionMatchingRuntime {
                 let p = self.current_pose.local_pos[bi];
                 let q = self.current_pose.local_rot[bi];
                 let s = self.current_pose.local_scale[bi];
-                tr.translation = Vec3::new(p.x, p.y, p.z);
-                tr.rotation = Quat::from_xyzw(q.x, q.y, q.z, q.w).normalize();
-                tr.scale = Vec3::new(s.x, s.y, s.z);
+                let next_pos = Vec3::new(p.x, p.y, p.z);
+                let next_rot = Quat::from_xyzw(q.x, q.y, q.z, q.w).normalize();
+                let next_scale = Vec3::new(s.x, s.y, s.z);
+                if tr.translation.distance_squared(next_pos) > 1e-10
+                    || tr.rotation.dot(next_rot).abs() < 1.0 - 1e-6
+                    || tr.scale.distance_squared(next_scale) > 1e-10
+                {
+                    tr.translation = next_pos;
+                    tr.rotation = next_rot;
+                    tr.scale = next_scale;
+                }
                 wrote_pose = true;
             }
         }
@@ -2455,8 +2538,14 @@ impl PlayerMotionMatchingRuntime {
         if input.crouch_toggled {
             self.is_crouching = !self.is_crouching;
         }
-        if input.strafe_toggled {
+        // Strafe target-lock requires 8-way strafe locomotion clips (Motion Matching).
+        // State Machine AnimBlueprints (e.g. ABP_SchoolGirl_EmptyHand) use orient_to_movement
+        // with forward-only run clips, so accidental Tab/T presses must not lock facing.
+        if input.strafe_toggled && self.state_machine.is_none() {
             self.strafe_mode = !self.strafe_mode;
+        }
+        if self.state_machine.is_some() {
+            self.strafe_mode = false;
         }
         if input.jump_pressed && self.is_crouching {
             self.is_crouching = false;
@@ -2533,6 +2622,7 @@ impl PlayerMotionMatchingRuntime {
                 self.move_cancel_combo = None;
             }
 
+            let mut skip_action_pose_blend = false;
             if let Some(ref mut ov) = self.action_override {
                 if let Some((ref skel, _)) = self.captured_skeleton {
                     if let Some(clip) = asset_bank.clips.get(&ov.clip_path) {
@@ -2697,6 +2787,7 @@ impl PlayerMotionMatchingRuntime {
                                     );
                                     if out.pose.bone_count() != skel.bone_count() {
                                         out.pose = Pose::new(skel.bone_count());
+                                        out.pose.reset_to_bind_pose(skel);
                                     }
                                     out.pose.sample_clip(
                                         out_clip,
@@ -2705,8 +2796,13 @@ impl PlayerMotionMatchingRuntime {
                                         out_clip_t,
                                         true,
                                     );
+                                    ov.slot_pose.blend_into(&out.pose, &ov.action_pose, out_alpha);
+                                } else if out.pose.bone_count() == skel.bone_count() {
+                                    ov.slot_pose.blend_into(&out.pose, &ov.action_pose, out_alpha);
+                                } else {
+                                    ov.slot_pose.copy_from(&ov.action_pose);
+                                    clear_outgoing = true;
                                 }
-                                ov.slot_pose.blend_into(&out.pose, &ov.action_pose, out_alpha);
                             }
                         } else {
                             ov.slot_pose.copy_from(&ov.action_pose);
@@ -2754,6 +2850,27 @@ impl PlayerMotionMatchingRuntime {
                             move_cancelled: ov.move_cancelled,
                             move_cancel_combo_open: false,
                         });
+                    } else {
+                        // Never hang action_override or blend an unsampled zero-initialized Pose
+                        // when a montage clip is missing or was evicted.
+                        warn!(
+                            "Dojo PIE PlayerMotionMatchingRuntime: action clip '{}' is missing from MotionAssetBank; aborting action {}",
+                            ov.clip_path, ov.action_id
+                        );
+                        ov.finished = true;
+                        ov.stopping = true;
+                        ov.blend_weight = 0.0;
+                        clear_action = true;
+                        skip_action_pose_blend = true;
+                        self.last_action_status = Some(PiePlayerActionStatus {
+                            action_id: ov.action_id,
+                            time: ov.time,
+                            duration: ov.duration,
+                            active: false,
+                            finished: true,
+                            move_cancelled: ov.move_cancelled,
+                            ..Default::default()
+                        });
                     }
                 }
             }
@@ -2778,7 +2895,7 @@ impl PlayerMotionMatchingRuntime {
                 // procedural CharacterController owns world displacement while animation plays in-place.
                 let strip_root_motion = self.extract_root_motion
                     || sm.drive_mode == MotionMatchingDriveMode::KinematicCmc;
-                let info = if let Some(ref mut ov) = self.action_override {
+                let info = if let Some(ref mut ov) = self.action_override.as_mut().filter(|_| !skip_action_pose_blend) {
                     let i = sm.update(dt, &sm_ctx, strip_root_motion, &mut ov.base_pose);
                     if self.current_pose.bone_count() != ov.base_pose.bone_count() {
                         self.current_pose = Pose::new(ov.base_pose.bone_count());
@@ -2988,7 +3105,7 @@ impl PlayerMotionMatchingRuntime {
                 );
             }
             trigger_events.clear();
-            physics.step(dt, Some(trigger_events));
+            { let _s = bevy::log::tracing::info_span!("pie_rapier_step").entered(); physics.step(dt, Some(trigger_events)); }
 
             // Phase 2 (Post-Physics): FootLock -> GroundFootIK -> Soft-IK Leg Solver -> Write bone Transforms
             let bp_fl = self
@@ -3270,7 +3387,7 @@ impl PlayerMotionMatchingRuntime {
                 desired_facing_yaw,
             );
             trigger_events.clear();
-            physics.step(dt, Some(trigger_events));
+            { let _s = bevy::log::tracing::info_span!("pie_rapier_step").entered(); physics.step(dt, Some(trigger_events)); }
             return PlayerAnimStepResult {
                 animated_pose_applied: false,
                 telemetry: PlayerAnimTelemetry::default(),
@@ -3322,7 +3439,7 @@ impl PlayerMotionMatchingRuntime {
             );
             self.steerer.sync_world_velocity(cc.velocity);
             trigger_events.clear();
-            physics.step(dt, Some(trigger_events));
+            { let _s = bevy::log::tracing::info_span!("pie_rapier_step").entered(); physics.step(dt, Some(trigger_events)); }
         }
 
         // Track landing edge, air time, and timers
@@ -3528,7 +3645,7 @@ impl PlayerMotionMatchingRuntime {
             );
             self.steerer.sync_world_velocity(cc.velocity);
             trigger_events.clear();
-            physics.step(dt, Some(trigger_events));
+            { let _s = bevy::log::tracing::info_span!("pie_rapier_step").entered(); physics.step(dt, Some(trigger_events)); }
         }
 
         // Phase 2 (Post-Physics): FootLock -> GroundFootIK (Rapier floor raycasts) -> Soft-IK Leg Solver
@@ -4002,6 +4119,267 @@ mod action_motion_tests {
             (cc.position.z - 1.7).abs() < 0.01,
             "linear snap must stop at exact target distance without braking coast, got z={}",
             cc.position.z
+        );
+    }
+
+    #[test]
+    fn missing_action_clip_does_not_shrink_pose_or_hang_action() {
+        const BLUEPRINT: &str = "motion/ABP_SchoolGirl_EmptyHand.dabp.json";
+        const ATTACK: &str = "animations/SchoolGirl/SchoolGirl_Attack_01.danim";
+        const DT: f32 = 1.0 / 60.0;
+
+        let mut bank = MotionAssetBank::default();
+        bank.register_danim_bytes(
+            ATTACK,
+            include_bytes!("../../../assets/animations/SchoolGirl/SchoolGirl_Attack_01.danim"),
+        )
+        .unwrap();
+        bank.register_danim_bytes(
+            "animations/SchoolGirl/SchoolGirl_Fight_Idle_Root.danim",
+            include_bytes!("../../../assets/animations/SchoolGirl/SchoolGirl_Fight_Idle_Root.danim"),
+        )
+        .unwrap();
+        bank.register_anim_blueprint_json(
+            BLUEPRINT,
+            include_str!("../../../assets/motion/ABP_SchoolGirl_EmptyHand.dabp.json"),
+        )
+        .unwrap();
+        bank.commit_motion_source(BLUEPRINT);
+
+        let skeleton = Arc::new(DojoSkeleton::from_danim(&bank.clips[ATTACK]));
+        let mm_cache = MotionMatchingCacheRes::default();
+        let mut world = World::new();
+        let player = world.spawn_empty().id();
+        let bone_entities: Vec<_> = (0..skeleton.bone_count())
+            .map(|_| Some(world.spawn(Transform::default()).id()))
+            .collect();
+        let mut queries = SystemState::<(
+            Query<&Children>,
+            Query<&Name>,
+            Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
+        )>::new(&mut world);
+        let (children, names, mut transforms) = queries.get_mut(&mut world).unwrap();
+
+        let mut physics = PhysicsWorld::new([0.0, -9.81, 0.0]);
+        let mut anim = PlayerMotionMatchingRuntime::with_pipeline(
+            player,
+            3.0,
+            6.0,
+            6.0,
+            Some(BLUEPRINT.into()),
+            false,
+            false,
+            false,
+        );
+        anim.captured_skeleton = Some((skeleton.clone(), bone_entities));
+        let mut cc =
+            CharacterController::new(&mut physics, None, CharacterControllerConfig::default());
+        let mut triggers = Vec::new();
+
+        // Start a valid attack so blend_weight reaches 1.0, then interrupt with a missing clip
+        // (matching mid-PIE clip eviction followed by Dash).
+        anim.play_action(
+            1,
+            ATTACK.into(),
+            1.0,
+            0.05,
+            0.15,
+            false,
+            false,
+            None,
+            0.0,
+            vec![],
+            None,
+        );
+        for _ in 0..8 {
+            anim.step_pie_character(
+                DT,
+                PlayerControlInput::default(),
+                &mut cc,
+                &mut physics,
+                &mut triggers,
+                &bank,
+                &mm_cache,
+                &children,
+                &names,
+                &mut transforms,
+                None,
+                &[],
+            );
+        }
+        anim.current_pose.compute_component_space(&skeleton);
+        let baseline_max_y = anim
+            .current_pose
+            .component_matrices
+            .iter()
+            .map(|m| m.w_axis.y)
+            .fold(0.0_f32, f32::max);
+        assert!(baseline_max_y > 1.0, "expected full character height, got {baseline_max_y}");
+
+        anim.play_action(
+            2,
+            "animations/SchoolGirl/Evicted_Missing_Dash.danim".into(),
+            1.0,
+            0.08,
+            0.15,
+            false,
+            false,
+            None,
+            0.0,
+            vec![],
+            None,
+        );
+        anim.step_pie_character(
+            DT,
+            PlayerControlInput::default(),
+            &mut cc,
+            &mut physics,
+            &mut triggers,
+            &bank,
+            &mm_cache,
+            &children,
+            &names,
+            &mut transforms,
+            None,
+            &[],
+        );
+
+        assert!(
+            anim.action_override.is_none(),
+            "missing action clip must clear immediately instead of hanging"
+        );
+        let status = anim.take_action_status().expect("missing action must report completion");
+        assert_eq!(status.action_id, 2);
+        assert!(!status.active);
+        assert!(status.finished);
+
+        anim.current_pose.compute_component_space(&skeleton);
+        let after_max_y = anim
+            .current_pose
+            .component_matrices
+            .iter()
+            .map(|m| m.w_axis.y)
+            .fold(0.0_f32, f32::max);
+        assert!(
+            after_max_y > baseline_max_y * 0.85,
+            "missing action clip must never shrink pose toward origin (baseline={baseline_max_y}, after={after_max_y})"
+        );
+    }
+
+    #[test]
+    fn start_custom_move_ignores_nan_duration() {
+        let mut world = World::new();
+        let player = world.spawn_empty().id();
+        let mut anim = PlayerMotionMatchingRuntime::new(player, 2.5, 5.0, 7.0);
+        anim.start_custom_move(3.0, f32::NAN, Some(0.5), true);
+        assert!(anim.custom_move.is_none());
+        anim.start_custom_move(3.0, f32::INFINITY, Some(0.5), true);
+        assert!(anim.custom_move.is_none());
+    }
+
+    #[test]
+    fn state_machine_ignores_strafe_toggle_so_facing_never_locks() {
+        const BLUEPRINT: &str = "motion/ABP_SchoolGirl_EmptyHand.dabp.json";
+        const IDLE: &str = "animations/SchoolGirl/SchoolGirl_Fight_Idle_Root.danim";
+        const RUN: &str = "animations/SchoolGirl/SchoolGirl_Sprint_1_Root.danim";
+        const DT: f32 = 1.0 / 60.0;
+
+        let mut bank = MotionAssetBank::default();
+        bank.register_danim_bytes(
+            IDLE,
+            include_bytes!("../../../assets/animations/SchoolGirl/SchoolGirl_Fight_Idle_Root.danim"),
+        )
+        .unwrap();
+        bank.register_danim_bytes(
+            RUN,
+            include_bytes!("../../../assets/animations/SchoolGirl/SchoolGirl_Sprint_1_Root.danim"),
+        )
+        .unwrap();
+        bank.register_anim_blueprint_json(
+            BLUEPRINT,
+            include_str!("../../../assets/motion/ABP_SchoolGirl_EmptyHand.dabp.json"),
+        )
+        .unwrap();
+        bank.commit_motion_source(BLUEPRINT);
+
+        let skeleton = Arc::new(DojoSkeleton::from_danim(&bank.clips[IDLE]));
+        let mm_cache = MotionMatchingCacheRes::default();
+        let mut world = World::new();
+        let player = world.spawn_empty().id();
+        let bone_entities: Vec<_> = (0..skeleton.bone_count())
+            .map(|_| Some(world.spawn(Transform::default()).id()))
+            .collect();
+        let mut queries = SystemState::<(
+            Query<&Children>,
+            Query<&Name>,
+            Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
+        )>::new(&mut world);
+        let (children, names, mut transforms) = queries.get_mut(&mut world).unwrap();
+
+        let mut physics = PhysicsWorld::new([0.0, -9.81, 0.0]);
+        let mut anim = PlayerMotionMatchingRuntime::with_pipeline(
+            player,
+            3.0,
+            6.0,
+            6.0,
+            Some(BLUEPRINT.into()),
+            false,
+            false,
+            false,
+        );
+        anim.captured_skeleton = Some((skeleton, bone_entities));
+        let mut cc =
+            CharacterController::new(&mut physics, None, CharacterControllerConfig::default());
+        let mut triggers = Vec::new();
+
+        // Bind state machine on frame 0 and toggle strafe (Tab/T).
+        anim.step_pie_character(
+            DT,
+            PlayerControlInput {
+                strafe_toggled: true,
+                ..Default::default()
+            },
+            &mut cc,
+            &mut physics,
+            &mut triggers,
+            &bank,
+            &mm_cache,
+            &children,
+            &names,
+            &mut transforms,
+            None,
+            &[],
+        );
+        assert!(anim.state_machine.is_some());
+        assert!(
+            !anim.strafe_mode,
+            "state machine blueprints must not enter camera-locked strafe mode"
+        );
+
+        // Move right (+X) and ensure character turns toward +X instead of staying locked at yaw 0.
+        for _ in 0..30 {
+            anim.step_pie_character(
+                DT,
+                PlayerControlInput {
+                    move_dir: GlamVec3::X,
+                    ..Default::default()
+                },
+                &mut cc,
+                &mut physics,
+                &mut triggers,
+                &bank,
+                &mm_cache,
+                &children,
+                &names,
+                &mut transforms,
+                None,
+                &[],
+            );
+        }
+        let forward = cc.quaternion * GlamVec3::Z;
+        assert!(
+            forward.x > 0.7,
+            "character must turn toward movement direction after strafe toggle, got forward={forward:?}"
         );
     }
 }

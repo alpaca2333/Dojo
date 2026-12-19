@@ -42,7 +42,7 @@
 | `AllowMoveCancel` | 区间内按住方向即可取消当前动作、清除动作位移并开始移动，姿势按动作的 `blendOut` 回到 Locomotion；没有方向输入就继续播放。`ForbidInterrupt`、`Unselectable` 或 `DisableInputs` 的 `Move` / `All` 优先阻止移动取消。未配置时，保持原动作锁定行为。 |
 | `ForbidInterrupt` | 关闭普通打断门禁；不限制 `Attack → Dash`，也不会替代专门的普攻接段门禁。 |
 | `DisableInputs` | `inputTypes` 选择 `Move`、`Attack`、`Skills` 或 `All`。 |
-| `Defending` / `Unselectable` | 只在当前动作的该区间内免伤；仅 `Defending` 可触发格挡反馈。 |
+| `Defending` / `Unselectable` | 只在当前动作的该区间内免伤；仅 `Defending` 可触发格挡/弹反反馈。`Unselectable` 免疫所有外部伤害（含 `ignoreInvulnerability` 伤害，且远程投射物直接穿透），并在引擎运行时层（玩家 `PlayerMotionMatchingRuntime` 与所有非玩家角色 `EntityAnimPlayer`）自动通过独立优先级标记 `mesh_overlay::UnselectableOverlay` 驱动三层统一视觉反馈：（1）以缓存的单 Pass `Opaque` Bayer Dither 相位变体（`materials/UnselectablePhase.dmat.json`）临时替换本体材质并关闭地面实影，压低饱和度至冷银灰、保留锐利银白 Fresnel 轮廓并压制低优先级 Overlay，结束时无损恢复原本体材质、阴影与脚本 `OverlayOverride`；（2）PIE 隔离的 `crates/dojo-runtime/src/afterimage.rs` 在进入瞬间与位移沿途捕获静态姿势残影（共享蒙皮网格与池化 `materials/UnselectableAfterimage.dmat.json` 材质，布料输出网格单帧冻结，走 `globals.time` 着色器时钟平滑淡出，退出 Play 自动清空）；（3）`crates/dojo-runtime/src/health_bar.rs` 同步将不可选中目标的头顶血条置灰半透。TS 侧 `BrowserPieScripts.actions.play` 会在首帧同步采样预加载 `.danim` 窗口，避免第 0 帧漏伤。 |
 
 输入缓冲时长和连段计数的重置是脚本侧策略，不是单个动作的窗口。窗口是源片段上的 `[Start, Start + Duration)`；Rust 先映射 Montage 的分段、起播偏移及播放倍率，再按源片段时间和 `Min Weight` 采样。需要首帧生效的锁定窗口使用 `Min Weight = 0`。系统不采样仅用于混合姿势的 outgoing 动作，命中停顿不会使窗口提前结束。在同一模拟步，内核先消费有效移动取消，再向 TS 发布动作状态；动作位移、点事件和普通窗口立即结束，不随淡出姿势继续生效。
 
@@ -74,7 +74,21 @@ SchoolGirl 控制器按闪避 → 大招 → Q/E/F → 格挡 → 普攻的顺�
 
 一个 Profile 可组合多个盒体和球体。`offset` 是角色本地米制坐标（`+Z` 朝前）；`extent` 对盒体是半尺寸，对球体只取 X 作为半径。内核以 Montage 分段及速率计算点的首次跨越，仅在该模拟步随 `actionState.hitDetections` 发送；静止、淡出的旧动作和移动取消不会重发。脚本按匹配的动作 ID 消费，用该步角色的位置及实际旋转变换几何体，不重新根据鼠标瞄准取朝向。每个形状做一次 Rapier overlap，同一通知的多个形状命中同一实体只扣一次血；后续通知可以再次命中，由 `Health` 处理免伤和阵营规则。
 
-默认 `Playground` 和 `SchoolGirl_Locomotion` 各有三个被动的 `NPC_SchoolGirl` 练习目标。`Health.healthBarHeight` 大于 0 时，浏览器 PIE 通过 `SetPieHealthBar` 将初始血量和后续变动比率交给 Bevy UI，不增加 React 状态或逐帧脚本查询。Bevy 将头顶锚点投影至当前 PIE 相机，离屏时隐藏，停止或重新 Play 时清理。Native QuickJS 目前未桥接玩家动作或此 UI 发布接口。
+默认 `Playground` 和 `SchoolGirl_Locomotion` 各有三个被动的 `NPC_SchoolGirl` 练习目标。`Health.healthBarHeight` 大于 0 时，浏览器 PIE 通过 `SetPieHealthBar` 将初始血量和后续变动比率交给 Bevy UI，不增加 React 状态或逐帧脚本查询。Bevy 将头顶锚点投影至当前 PIE 相机，离屏时隐藏，停止或重新 Play 时清理。玩家自身（`Player_SchoolGirl.dprefab.json`）已将 `healthBarHeight` 设为 `0` 以隐藏头顶血条，改为通过左下角玩家战斗 HUD 展示生命与真气。Native QuickJS 目前未桥接玩家动作或此 UI 发布接口。
+
+### 2.3 玩家战斗 HUD 与受击方向指示器（Bevy UI + 自定义 `UiMaterial`）
+
+为在浏览器 WebGPU WASM 与原生 `dojo-player` 双端共享同一套战斗 HUD，并遵守主线程性能与 PIE 隔离红线，玩家战斗 HUD 由 Bevy 0.20 UI 布局与 3 个定制 WGSL `UiMaterial` 原生渲染（`crates/dojo-runtime/src/player_hud.rs`）：
+
+- **选定方案与隔离边界**：
+  - `ScriptWorldApi.hud`（可选接口）由 `BrowserPieScripts` 挂载到单次 PIE 会话，负责接收 `Health.ts`（仅 `player` 标签实体）的生命/受击事件与 `SchoolGirl_EmptyHand_Controller.ts` 的 Q/E/F/R 四技能冷却、真气消耗、激活态与 `QiBurstStrikeAffix` 层数。
+  - `PiePlayerHudStore` 完成 ~33Hz 冷却量化、0 边界强制同步与静止跳过，仅在产生实质视觉变化时发送 `RuntimeCommand::SetPiePlayerHud` 给 Rust 内核；静止态每帧 0 命令、0 组件写入、0 `Assets::get_mut()`。
+  - **Bevy UI + 3 个 WGSL `UiMaterial` 着色器**：
+    - `HudBarMaterial`（`hud_health_bar.wesl`）：斜切刀锋血条、延迟掉血追赶残影、三态变色、4 等分刻度、末端发光白刃、低血呼吸脉动及纤细真气条。
+    - `HudSkillSlotMaterial`（`hud_skill_slot.wesl`）：SDF 八角切角边框、内嵌 256px 技能艺术图标 PNG（源 SVG 位于 `src/ui/viewport/hud/icons/`）、顺时针扇形冷却暗幕、发光扫描亮刃、沿八角外周精准走线的双层充能光轨与冷却就绪星爆闪光；外挂 Bevy `Text`（内嵌 63KB 中英子集字体）、聚气层数圆形徽章、立体按键帽 `Q/E/F/R` 与技能短名。
+    - `HudDamageIndicatorMaterial`（`hud_damage_indicator.wesl`）：全屏单 Draw Call 渲染最多 5 个实时追踪的中心环绕月牙刃弧、精准外指箭尖、全向四弧与克制单侧边缘微红晕。
+  - **Viewport 连续缩放与 PIE 清理**：按 `camera.logical_viewport_rect()` 连续计算 `u = clamp(min(w/1280, h/720), 0.44, 1.35)`（字号整像素量化防图集爆炸，超窄视口自动防重叠）；绑定 `UiTargetCamera(pie.camera_entity)`，进入/退出 Play Mode 或切新 PIE 相机时自动 `despawn` 清空。
+  - **受伤来源方向追踪**：`Health.ts` 在玩家受击时通过 `world.hud?.reportDamage(...)` 上报 `sourceEntityId` 与兜底位置；`BrowserPieScripts` 在每步结合玩家位置、伤害来源 Actor 实时坐标（若来源已销毁则回退受击瞬间快照）和 `cameraYaw` 投影到相机水平视图平面（与 `DojoOrbitCamera` 的 `forward = (-sin yaw, -cos yaw)`、`right = (cos yaw, -sin yaw)` 严格对齐），支持视角旋转时实时跟随、同源重复受击合并刷新与自然衰减。
 
 龙腾踢改用动画自带的 `HitboxWindow` NotifyState 做持续判定：`PlayerMotionMatchingRuntime` 按源片段时间与 `minWeight` 采样活动窗口，在最终动画姿势上解析骨骼（`bone`/`socket`）与局部偏移，得到世界球心并随 `actionState.hitboxWindows` 发布；动作结束、被取消或移动取消后立即清空。脚本按窗口 `id` 缓存上一帧球心，用 `world.physics.shapeCastAll` 沿位移方向做球体 sweep，并在当前球心做一次 `overlapSphere` 兜底；命中候选按技能伤害规则调用 `performAttackDamage`，同一次施放用集合去重。动画编辑器里可直接调整 `Attach To` 与 `Radius` 并看到预览判定球，不再为龙腾踢在 DataTable 配置静态 `hitBoxes`。
 
@@ -99,7 +113,7 @@ SchoolGirl 控制器按闪避 → 大招 → Q/E/F → 格挡 → 普攻的顺�
 ## 4. 影响范围
 
 - **Schema & 协议**：`crates/dojo-schema/src/commands.rs`、`src/engine/runtime/RuntimeProtocol.ts`、`src/engine/scripting/sdk.ts`、`crates/dojo-script-abi/src/host_js.rs`
-- **Rust 内核**：`crates/dojo-physics/src/{world.rs, character_controller.rs}`、`crates/dojo-runtime/src/{lib.rs, player_anim.rs, vfx_bridge.rs}`
-- **前端与输入桥接**：`src/engine/runtime/{WasmRuntimeKernel.ts, BrowserPieScripts.ts}`、`src/engine/scripting/ScriptRunner.ts`、`src/ui/viewport/ViewportInputController.ts`
+- **Rust 内核**：`crates/dojo-physics/src/{world.rs, character_controller.rs}`、`crates/dojo-runtime/src/{lib.rs, player_anim.rs, player_hud.rs, vfx_bridge.rs}`、`crates/dojo-runtime/src/shaders/hud_*.wesl`、`crates/dojo-runtime/assets/hud/*`
+- **前端与输入桥接**：`src/engine/runtime/{WasmRuntimeKernel.ts, BrowserPieScripts.ts, PiePlayerHudStore.ts}`、`src/engine/scripting/ScriptRunner.ts`、`src/ui/viewport/{ViewportInputController.ts, ViewportPanel.tsx}`、`src/ui/viewport/hud/{PlayerCombatHud.tsx, SkillIcons.tsx, player-hud.css}`
 - **数据表与战斗脚本**：`assets/schemas/GameDataSchemas.ts`、`assets/data/SchoolGirlAbilities.dtable.json`、`assets/scripts/combat/*`、`assets/scripts/abilities/schoolgirl/*`、`assets/scripts/TrainingDummy.ts`
 - **VFX 与场景**：`assets/vfx/VFX_{Attack_Hit,Defend_Spark,DragonKick_Hit,QiBurst_Hand,QiBurst_Explode,BlackHole,Qi_Explosion}.dvfx.json`、`assets/prefabs/Player_SchoolGirl.dprefab.json`、`assets/scenes/SchoolGirl_Locomotion.dscene.json`

@@ -2,6 +2,7 @@
 //! readonly asset caches, short-lived PieRuntimeState container, ScriptVm execution,
 //! VFX render system, and CommandBus consumer.
 
+mod afterimage;
 mod cloth;
 pub mod bone_attach;
 pub mod damage_numbers;
@@ -12,8 +13,12 @@ mod camera_shake;
 mod health_bar;
 mod pie_debug;
 pub mod player_anim;
+pub mod player_hud;
 pub mod preview;
 mod preview_animation;
+pub mod script_ui;
+pub mod surface_field;
+pub mod surface_field_vfx;
 pub mod vfx_bridge;
 
 pub use damage_numbers::{
@@ -35,6 +40,7 @@ use bevy::{
         CameraUpdateSystems,
     },
     ecs::system::SystemParam,
+    light::{NotShadowCaster, NotShadowReceiver},
     prelude::*,
     transform::TransformSystems,
 };
@@ -49,7 +55,7 @@ use dojo_render::{
     srgb_to_aces_pre_exposed_color, transform_from_doc, DojoEntityMarker, DojoEntityMobility,
     DojoOrbitCamera, DojoRenderPlugin, GizmoState, KeepStandardMaterial, LfpStyleGlobalSettings,
     LfpStyleMaterial, ModelAssetCache, ModelMeshMeta, ModelMeshReady, ProceduralSkyMaterial,
-    SelectionOutline,
+    SelectionOutline, StaticBatchExcluded, StaticBatchRoot,
 };
 use dojo_render::{
     camera::OrbitCameraTransformSync,
@@ -63,11 +69,11 @@ pub use dojo_render::{
     ModelAssetCache as RuntimeModelAssetCache,
 };
 use dojo_schema::{
-    parse_hex_color_srgb, resolve_entity_mobilities, resolve_scene_prefabs, EntityMobility,
-    PhysicsQueryResponse, PieEntityAnimEvent, PieScriptTransform, PieScriptTrigger, RuntimeCommand,
-    RuntimeEvent, SceneDocument, ViewportInputFrame, ViewportTargetKind, WorldSettingsDoc,
-    INPUT_KEY_CROUCH, INPUT_KEY_JUMP, INPUT_KEY_SPRINT, INPUT_KEY_STRAFE_TOGGLE, INPUT_KEY_WALK,
-    TELEMETRY_ACTIVE_CLIP_DURATION,
+    parse_hex_color_srgb, resolve_entity_mobilities, resolve_scene_prefabs, CollisionPreset,
+    EntityMobility, PhysicsQueryResponse, PieEntityAnimEvent, PieScriptTransform, PieScriptTrigger,
+    RuntimeCommand, RuntimeEvent, SceneDocument, ViewportInputFrame, ViewportTargetKind,
+    WorldSettingsDoc, INPUT_KEY_CROUCH, INPUT_KEY_JUMP, INPUT_KEY_SPRINT,
+    INPUT_KEY_STRAFE_TOGGLE, INPUT_KEY_WALK, TELEMETRY_ACTIVE_CLIP_DURATION,
     TELEMETRY_ACTIVE_CLIP_TIME, TELEMETRY_ENTITY_COUNT, TELEMETRY_FPS, TELEMETRY_FRAME_TIME_MS,
     TELEMETRY_MM_BEST_COST, TELEMETRY_MM_POSE_INDEX, TELEMETRY_MM_SEARCH_TIME_US,
     TELEMETRY_PIE_ELAPSED_TIME, TELEMETRY_PLAYER_GROUNDED, TELEMETRY_PLAYER_POS_X,
@@ -77,8 +83,8 @@ use dojo_schema::{
 };
 pub use entity_anim::{EntityAnimPlayer, PieBonePoseCache};
 use dojo_script_abi::{
-    MountedScriptSpec, PhysicsQueryHandler, ScriptEntitySnapshot, ScriptInputSnapshot,
-    ScriptTriggerEvent, ScriptVm, ScriptWorldMutation,
+    BonePoseQueryHandler, MountedScriptSpec, PhysicsQueryHandler, ScriptEntitySnapshot,
+    ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm, ScriptWorldMutation,
 };
 use pie_debug::MotionTrail;
 pub use player_anim::{
@@ -88,6 +94,10 @@ pub use player_anim::{
     DEFAULT_LOCOMOTION_SCHEMA, DEFAULT_MOTION_CHOOSER_PATH,
 };
 pub use preview::{AssetPreviewWorld, MotionMatchingCacheRes, PreviewAssetMode};
+pub use surface_field::{
+    sample_ground_record_in_place, unpack_surface_burst_record, unpack_surface_delta_record,
+    PendingSurfaceFieldWrites, SurfaceBurstEvent, SurfaceCellDelta, SurfaceFieldRuntime,
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, RwLock},
@@ -263,12 +273,22 @@ pub struct PieTimedImpulse {
     pub remaining: f32,
 }
 
+pub struct PieKinematicGravity {
+    pub entity_id: String,
+    pub vy: f32,
+    pub gravity_scale: f32,
+    pub grounded: bool,
+    pub supported_by_dynamic: bool,
+    pub last_world_pos: Vec3,
+}
+
 /// Strictly ephemeral PIE state container: created fresh on EnterPlayMode, dropped on ExitPlayMode.
 /// Zero mutable simulation state is allowed outside this container.
 pub struct PieRuntimeState {
     pub session_id: String,
     pub root_entity: Entity,
     pub camera_entity: Entity,
+    pub camera_pivot_offset: Vec3,
     pub entity_map: HashMap<String, Entity>,
     pub entity_meta: Vec<ScriptEntitySnapshot>,
     pub entity_mobility: HashMap<String, EntityMobility>,
@@ -289,12 +309,15 @@ pub struct PieRuntimeState {
     pub script_run_id: Option<u32>,
     pub(crate) browser_scripts: Option<BrowserPieScripts>,
     health_bars: HashMap<Entity, health_bar::HealthBar>,
+    pub(crate) afterimages: afterimage::PieAfterimageState,
     camera_shake: camera_shake::CameraShakeState,
     pub trigger_events_scratch: Vec<TriggerOverlapEvent>,
     pub space_jump_enabled: bool,
     pub dynamic_entities: Vec<String>,
     pub active_impulses: Vec<PieTimedImpulse>,
+    pub kinematic_gravity: Vec<PieKinematicGravity>,
     pub(crate) pending_native_damage: Vec<damage_numbers::NativeDamageOp>,
+    deferred_asset_invalidations: Vec<String>,
     pub elapsed_time: f32,
     pub paused: bool,
     pub time_scale: f32,
@@ -307,13 +330,67 @@ impl PieRuntimeState {
         self.entity_mobility.get(entity_id).copied() == Some(EntityMobility::Movable)
     }
 
+    #[cfg(test)]
+    pub(crate) fn minimal_for_afterimage_test(root_entity: Entity) -> Self {
+        Self {
+            session_id: "test".to_string(),
+            root_entity,
+            camera_entity: root_entity,
+            camera_pivot_offset: PIE_CAMERA_PIVOT_OFFSET,
+            entity_map: HashMap::new(),
+            entity_meta: Vec::new(),
+            entity_mobility: HashMap::new(),
+            movable_meta_indices: Vec::new(),
+            dirty_physics_transforms: HashSet::new(),
+            runtime_moved_entities: HashSet::new(),
+            static_move_warned: HashSet::new(),
+            physics: Arc::new(RwLock::new(PhysicsWorld::new([0.0, -9.81, 0.0]))),
+            player_entity_id: None,
+            player_cc: None,
+            player_anim: None,
+            entity_anims: HashMap::new(),
+            bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+            entity_anim_events_scratch: Vec::new(),
+            deferred_player_models: Vec::new(),
+            motion_trail: MotionTrail::default(),
+            script_vm: None,
+            script_run_id: None,
+            browser_scripts: None,
+            health_bars: HashMap::new(),
+            afterimages: Default::default(),
+            camera_shake: Default::default(),
+            trigger_events_scratch: Vec::new(),
+            space_jump_enabled: true,
+            dynamic_entities: Vec::new(),
+            active_impulses: Vec::new(),
+            kinematic_gravity: Vec::new(),
+            pending_native_damage: Vec::new(),
+            deferred_asset_invalidations: Vec::new(),
+            elapsed_time: 0.0,
+            paused: false,
+            time_scale: 1.0,
+            pending_step_dt: None,
+            active_step_dt: None,
+        }
+    }
+
+    pub fn accepts_script_run(&self, run_id: u32) -> bool {
+        self.browser_scripts
+            .as_ref()
+            .is_some_and(|host| host.run_id == run_id)
+            || (self.script_vm.is_some() && run_id == 0)
+    }
+
     pub fn accepts_damage_run_id(&self, run_id: Option<u32>) -> bool {
         match run_id {
             None => true,
-            Some(id) => match self.script_run_id {
-                Some(expected) => expected == id,
-                None => id == 0,
-            },
+            Some(id) => {
+                (self.script_vm.is_some() && id == 0)
+                    || match self.script_run_id {
+                        Some(expected) => expected == id,
+                        None => id == 0,
+                    }
+            }
         }
     }
 
@@ -335,6 +412,9 @@ impl Drop for PieRuntimeState {
         }
     }
 }
+
+#[derive(Component)]
+pub struct PieCameraMarker;
 
 #[derive(Resource, Default)]
 pub struct PieWorldSlot {
@@ -412,7 +492,13 @@ impl Plugin for DojoRuntimePlugin {
             .init_resource::<DataAssetBank>()
             .init_resource::<VfxRenderSystemState>()
             .init_resource::<PendingDamageNumberSpawns>()
-            .add_plugins(DojoRenderPlugin)
+            .init_resource::<PendingSurfaceFieldWrites>()
+            .init_resource::<SurfaceFieldRuntime>()
+            .add_plugins((
+                DojoRenderPlugin,
+                player_hud::PlayerHudPlugin,
+                script_ui::ScriptUiPlugin,
+            ))
             .add_systems(Startup, setup_initial_world)
             .add_systems(
                 Update,
@@ -421,7 +507,7 @@ impl Plugin for DojoRuntimePlugin {
                     sync_preview_ground_stage,
                     step_editor_camera_movement,
                     step_motion_bank_build_system,
-                    step_pie_world,
+                    (step_pie_world, surface_field::step_surface_field_system).chain(),
                     bone_attach::sync_bone_attachments,
                     damage_numbers::sync_pie_damage_numbers,
                     draw_pie_debug,
@@ -443,6 +529,9 @@ impl Plugin for DojoRuntimePlugin {
                         .chain()
                         .after(TransformSystems::Propagate)
                         .before(dojo_render::debug_draw::DebugDrawFlush),
+                    afterimage::step_unselectable_afterimages
+                        .after(TransformSystems::Propagate)
+                        .after(cloth::step_cloth),
                     cloth::report_cloth
                         .after(cloth::step_cloth)
                         .after(VisibilitySystems::CheckVisibility),
@@ -453,6 +542,7 @@ impl Plugin for DojoRuntimePlugin {
                     reconcile_active_viewport_cameras
                         .after(OrbitCameraTransformSync)
                         .before(TransformSystems::Propagate)
+                        .before(VisibilitySystems::VisibilityPropagate)
                         .before(CameraUpdateSystems),
                     sync_edit_vfx_gizmos
                         .after(VisibilitySystems::VisibilityPropagate)
@@ -673,12 +763,39 @@ fn reconcile_active_viewport_cameras(
     pie_slot: Res<PieWorldSlot>,
     preview_world: Res<AssetPreviewWorld>,
     mut cam_q: Query<(&mut Camera, &mut Transform, &mut Projection)>,
+    mut world_vis_q: Query<&mut Visibility, With<dojo_render::DojoWorldRoot>>,
     features: Option<Res<dojo_render::render_features::RenderFeatureSettings>>,
 ) {
     let overlays = features.as_ref().is_none_or(|f| f.0.overlays);
     let edit_active = active_viewport.target == ViewportTargetKind::Edit;
     let pie_active = active_viewport.target == ViewportTargetKind::Pie;
     let preview_active = active_viewport.target == ViewportTargetKind::Preview;
+
+    // Hide inactive scene worlds so their skinned meshes, transforms, and lights incur zero per-frame work.
+    if let Some(edit_root) = edit_world.root_entity {
+        if let Ok(mut vis) = world_vis_q.get_mut(edit_root) {
+            let target = if edit_active {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != target {
+                *vis = target;
+            }
+        }
+    }
+    if let Some(ref pie) = pie_slot.active {
+        if let Ok(mut vis) = world_vis_q.get_mut(pie.root_entity) {
+            let target = if pie_active {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != target {
+                *vis = target;
+            }
+        }
+    }
 
     let mut edit_sync: Option<(Transform, Projection)> = None;
     if let Some(c) = edit_world.camera_entity {
@@ -836,6 +953,12 @@ struct SceneSpawnAssets<'w> {
     vfx_gizmos: Res<'w, VfxGizmoAssets>,
     damage_ring: ResMut<'w, DamageTextRing>,
     pending_damage: ResMut<'w, PendingDamageNumberSpawns>,
+    player_hud: ResMut<'w, player_hud::PiePlayerHudRuntime>,
+    hud_input: Option<ResMut<'w, player_hud::HudVirtualInput>>,
+    shared_hud_hit: Option<Res<'w, player_hud::SharedHudHitLayout>>,
+    script_ui: ResMut<'w, script_ui::ScriptUiRuntime>,
+    shader_time: Res<'w, Time>,
+    pending_surface: ResMut<'w, PendingSurfaceFieldWrites>,
 }
 
 #[derive(SystemParam)]
@@ -942,6 +1065,54 @@ impl PickQueries<'_, '_> {
     }
 }
 
+fn set_entity_subtree_physics_enabled(
+    pie: &PieRuntimeState,
+    entity_id: &str,
+    root_ent: Entity,
+    enabled: bool,
+    children_q: &Query<&Children>,
+    markers_q: &Query<&DojoEntityMarker>,
+) {
+    let Ok(mut phys) = pie.physics.write() else {
+        return;
+    };
+    phys.set_entity_enabled(entity_id, enabled);
+    let mut stack = Vec::new();
+    if let Ok(ch) = children_q.get(root_ent) {
+        stack.extend(ch.iter());
+    }
+    while let Some(node) = stack.pop() {
+        if let Ok(marker) = markers_q.get(node) {
+            phys.set_entity_enabled(&marker.entity_id, enabled);
+        }
+        if let Ok(ch) = children_q.get(node) {
+            stack.extend(ch.iter());
+        }
+    }
+}
+
+fn apply_asset_invalidation(assets: &mut SceneSpawnAssets<'_>, asset_path: &str) {
+    if asset_path.is_empty()
+        || asset_path.ends_with(".glb")
+        || asset_path.ends_with(".gltf")
+        || asset_path.ends_with(".dcloth.json")
+    {
+        assets.cloth_bindings.clear();
+    }
+    if asset_path.ends_with(".wesl")
+        || asset_path.ends_with(".glb")
+        || asset_path.ends_with(".dmesh.json")
+        || asset_path.ends_with(".dcloth.json")
+        || asset_path.ends_with(".dphysics.json")
+        || asset_path.ends_with(dojo_schema::surface::MATERIAL_EXTENSION)
+    {
+        assets.asset_server.reload(asset_path.to_string());
+    }
+    assets.mm_cache.0.invalidate_path(asset_path);
+    assets.motion_bank.invalidate_asset(asset_path);
+    assets.model_cache.invalidate(asset_path);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_runtime_commands(
     mut commands: Commands,
@@ -1046,11 +1217,23 @@ fn process_runtime_commands(
                     for bar in old_pie.health_bars.values() {
                         commands.entity(bar.root).despawn();
                     }
+                    for deferred in &old_pie.deferred_asset_invalidations {
+                        apply_asset_invalidation(&mut assets, deferred);
+                    }
                 }
                 assets.vfx_state.clear_pie_vfx();
                 assets.damage_ring.clear();
                 assets.damage_ring.set_sim_time(0.0);
                 assets.pending_damage.retain_for_run(script_run_id);
+                assets.pending_surface.clear_all();
+                assets.player_hud.clear(&mut commands);
+                if let Some(ref mut hi) = assets.hud_input {
+                    hi.clear();
+                }
+                if let Some(ref sh) = assets.shared_hud_hit {
+                    sh.set(None);
+                }
+                assets.script_ui.clear(&mut commands);
                 web_input.clear();
 
                 let Some(doc) = edit_world.source_doc.clone() else {
@@ -1091,6 +1274,7 @@ fn process_runtime_commands(
                 let mut entity_meta = Vec::with_capacity(resolved.entities.len());
                 let mut entity_mobility = HashMap::with_capacity(resolved.entities.len());
                 let mut movable_meta_indices = Vec::new();
+                let mut kinematic_gravity = Vec::new();
                 let mut mounts = Vec::new();
 
                 for r in &resolved.entities {
@@ -1115,8 +1299,10 @@ fn process_runtime_commands(
                         rotation_deg: e.transform.rotation,
                         quaternion: tr.rotation.to_array(),
                         scale: e.transform.scale,
+                        components: e.components.clone(),
                     });
 
+                    let mut rb_kinematic_gravity: Option<f32> = None;
                     for comp in &e.components {
                         if !comp.enabled {
                             continue;
@@ -1146,6 +1332,12 @@ fn process_runtime_commands(
                             player_extract_rm = comp.prop_bool("extractRootMotion", true);
                             player_enable_foot_ik = comp.prop_bool("enableFootIK", true);
                             player_enable_foot_lock = comp.prop_bool("enableFootLock", true);
+                        } else if comp.kind == "rigidBody" {
+                            if comp.prop_str("bodyType").unwrap_or("fixed") == "kinematic"
+                                && comp.prop_bool("kinematicGravity", false)
+                            {
+                                rb_kinematic_gravity = Some(comp.prop_f32("gravityScale", 1.0));
+                            }
                         } else if comp.kind == "script" {
                             if let Some(ref sp) = comp.script {
                                 if !sp.is_empty() {
@@ -1159,22 +1351,42 @@ fn process_runtime_commands(
                             }
                         }
                     }
+                    if mobility == EntityMobility::Movable && !e.has_enabled_character_controller()
+                    {
+                        if let Some(gravity_scale) = rb_kinematic_gravity {
+                            kinematic_gravity.push(PieKinematicGravity {
+                                entity_id: e.id.clone(),
+                                vy: 0.0,
+                                gravity_scale,
+                                grounded: false,
+                                supported_by_dynamic: false,
+                                last_world_pos: Vec3::splat(f32::NAN),
+                            });
+                        }
+                    }
                 }
 
                 let dynamic_entities = physics.collect_dynamic_entity_ids();
 
                 // Spin up embedded native ScriptVm if bundle & factory are provided
                 let physics = Arc::new(RwLock::new(physics));
+                let bone_poses = Arc::new(RwLock::new(PieBonePoseCache::default()));
                 let mut script_vm = None;
                 let mut camera_shake = camera_shake::CameraShakeState::default();
                 let mut initial_overlays = Vec::new();
                 let mut initial_damage_spawns = Vec::new();
                 let mut initial_time_scale = 1.0_f32;
+                let mut initial_script_commands: Vec<RuntimeCommand> = Vec::new();
                 if let (Some(ref factory), Some(ref bundle)) = (
                     &assets.config.script_vm_factory,
                     &assets.config.script_bundle_js,
                 ) {
                     if let Some(mut vm) = factory() {
+                        info!(
+                            "Dojo EnterPlayMode [{session_id}]: starting native script VM ({}) with {} mounted scripts",
+                            vm.name(),
+                            mounts.len()
+                        );
                         let phys_weak = Arc::downgrade(&physics);
                         let query_handler: PhysicsQueryHandler = Arc::new(move |req| {
                             if let Some(p) = phys_weak.upgrade() {
@@ -1185,59 +1397,141 @@ fn process_runtime_commands(
                             PhysicsQueryResponse::default()
                         });
                         vm.set_physics_query_handler(Some(query_handler));
+                        let bone_weak = Arc::downgrade(&bone_poses);
+                        let bone_handler: BonePoseQueryHandler =
+                            Arc::new(move |entity_id, bone_name, local_offset| {
+                                let cache = bone_weak.upgrade()?;
+                                let guard = cache.try_read().ok()?;
+                                guard.query_bone_world_pose_with_offset(
+                                    entity_id,
+                                    bone_name,
+                                    local_offset.unwrap_or([0.0, 0.0, 0.0]),
+                                )
+                            });
+                        vm.set_bone_pose_query_handler(Some(bone_handler));
                         let data_init_js = assets.data_bank.to_script_init_js();
-                        let data_ok = data_init_js.is_empty() || vm.load_bundle(&data_init_js).is_ok();
-                        if data_ok
-                            && vm.load_bundle(bundle).is_ok()
-                            && vm.mount_scripts(&entity_meta, &mounts).is_ok()
-                        {
-                            if let Ok(mutations) = vm.start_all() {
-                                for mutation in mutations {
-                                    match mutation {
-                                        ScriptWorldMutation::PlayCameraShake { preset, id, looping } => {
-                                            camera_shake.play(preset, id, looping);
-                                        }
-                                        ScriptWorldMutation::StopCameraShake { id } => {
-                                            camera_shake.stop_sustained(&id);
-                                        }
-                                        ScriptWorldMutation::SetMeshOverlay { entity_id, selection } => {
-                                            initial_overlays.push((entity_id, selection));
-                                        }
-                                        ScriptWorldMutation::SetTimeScale { scale } => {
-                                            if scale.is_finite() {
-                                                initial_time_scale = scale.clamp(0.0, 4.0);
+                        let data_ok = if data_init_js.is_empty() {
+                            true
+                        } else if let Err(err) = vm.load_bundle(&data_init_js) {
+                            error!("Dojo ScriptVm data_init_js failed: {err}");
+                            false
+                        } else {
+                            true
+                        };
+                        let bundle_ok = if !data_ok {
+                            false
+                        } else if let Err(err) = vm.load_bundle(bundle) {
+                            error!("Dojo ScriptVm load_bundle failed: {err}");
+                            false
+                        } else {
+                            true
+                        };
+                        let mount_ok = if !bundle_ok {
+                            false
+                        } else if let Err(err) = vm.mount_scripts(&entity_meta, &mounts) {
+                            error!("Dojo ScriptVm mount_scripts failed: {err}");
+                            false
+                        } else {
+                            true
+                        };
+                        if mount_ok {
+                            match vm.start_all() {
+                                Ok(mutations) => {
+                                    for mutation in mutations {
+                                        match mutation {
+                                            ScriptWorldMutation::PlayCameraShake { preset, id, looping } => {
+                                                camera_shake.play(preset, id, looping);
                                             }
+                                            ScriptWorldMutation::StopCameraShake { id } => {
+                                                camera_shake.stop_sustained(&id);
+                                            }
+                                            ScriptWorldMutation::SetMeshOverlay { entity_id, selection } => {
+                                                initial_overlays.push((entity_id, selection));
+                                            }
+                                            ScriptWorldMutation::SetScriptUiLayer { layer } => {
+                                                assets.script_ui.set_layer(layer);
+                                            }
+                                            ScriptWorldMutation::RemoveScriptUiLayer { layer_id } => {
+                                                assets.script_ui.remove_layer(&mut commands, &layer_id);
+                                            }
+                                            ScriptWorldMutation::SetTimeScale { scale } => {
+                                                if scale.is_finite() {
+                                                    initial_time_scale = scale.clamp(0.0, 4.0);
+                                                }
+                                            }
+                                            ScriptWorldMutation::SpawnDamageNumber {
+                                                world_pos,
+                                                value,
+                                                fill_rgba,
+                                                outline_rgba,
+                                                scale,
+                                                duration,
+                                                flags,
+                                            } => {
+                                                initial_damage_spawns.push(
+                                                    damage_numbers::NativeDamageOp::Spawn(
+                                                        DamageNumberSpawn {
+                                                            world_pos: Vec3::from_array(world_pos),
+                                                            value,
+                                                            fill_rgba,
+                                                            outline_rgba,
+                                                            scale,
+                                                            duration,
+                                                            flags,
+                                                        },
+                                                    ),
+                                                );
+                                            }
+                                            ScriptWorldMutation::SetDamageTextStyle { style } => {
+                                                initial_damage_spawns.push(
+                                                    damage_numbers::NativeDamageOp::Style(style),
+                                                );
+                                            }
+                                            ScriptWorldMutation::SurfaceConfigure { cell_size } => {
+                                                if cell_size.is_finite() && cell_size > 0.0 {
+                                                    assets.pending_surface.configure_cell_size =
+                                                        Some(cell_size);
+                                                }
+                                            }
+                                            ScriptWorldMutation::SurfaceClear => {
+                                                assets.pending_surface.clear_requested = true;
+                                                assets.pending_surface.deltas.clear();
+                                                assets.pending_surface.bursts.clear();
+                                            }
+                                            ScriptWorldMutation::SurfaceCommitDeltas { words } => {
+                                                for chunk in words.chunks_exact(4) {
+                                                    let rec: [u32; 4] =
+                                                        [chunk[0], chunk[1], chunk[2], chunk[3]];
+                                                    assets.pending_surface.deltas.push((
+                                                        0,
+                                                        unpack_surface_delta_record(&rec),
+                                                    ));
+                                                }
+                                            }
+                                            ScriptWorldMutation::SurfaceCommitBursts { words } => {
+                                                for chunk in words.chunks_exact(8) {
+                                                    let rec: [u32; 8] = [
+                                                        chunk[0], chunk[1], chunk[2], chunk[3],
+                                                        chunk[4], chunk[5], chunk[6], chunk[7],
+                                                    ];
+                                                    assets.pending_surface.bursts.push((
+                                                        0,
+                                                        unpack_surface_burst_record(&rec),
+                                                    ));
+                                                }
+                                            }
+                                            ScriptWorldMutation::RuntimeCommand { command } => {
+                                                initial_script_commands.push(*command);
+                                            }
+                                            ScriptWorldMutation::Log(entry) => {
+                                                log_script_console_entry(&entry);
+                                            }
+                                            _ => {}
                                         }
-                                        ScriptWorldMutation::SpawnDamageNumber {
-                                            world_pos,
-                                            value,
-                                            fill_rgba,
-                                            outline_rgba,
-                                            scale,
-                                            duration,
-                                            flags,
-                                        } => {
-                                            initial_damage_spawns.push(
-                                                damage_numbers::NativeDamageOp::Spawn(
-                                                    DamageNumberSpawn {
-                                                        world_pos: Vec3::from_array(world_pos),
-                                                        value,
-                                                        fill_rgba,
-                                                        outline_rgba,
-                                                        scale,
-                                                        duration,
-                                                        flags,
-                                                    },
-                                                ),
-                                            );
-                                        }
-                                        ScriptWorldMutation::SetDamageTextStyle { style } => {
-                                            initial_damage_spawns.push(
-                                                damage_numbers::NativeDamageOp::Style(style),
-                                            );
-                                        }
-                                        _ => {}
                                     }
+                                }
+                                Err(err) => {
+                                    error!("Dojo ScriptVm start_all failed: {err}");
                                 }
                             }
                             script_vm = Some(Mutex::new(vm));
@@ -1264,8 +1558,27 @@ fn process_runtime_commands(
                     pie_motion_source.as_ref().and(player_entity_id.as_deref()),
                 );
 
+                commands
+                    .entity(summary.root_entity)
+                    .insert(StaticBatchRoot::new(RenderLayers::layer(LAYER_PIE_WORLD)));
+                for r in &resolved.entities {
+                    let excluded = player_entity_id.as_deref() == Some(r.entity.id.as_str())
+                        || r.entity.components.iter().any(|c| {
+                            matches!(
+                                c.kind.as_str(),
+                                "script" | "vfxPlayer" | "lightningVfx" | "cloth"
+                            )
+                        });
+                    if excluded {
+                        if let Some(&entity) = summary.entity_map.get(&r.entity.id) {
+                            commands.entity(entity).insert(StaticBatchExcluded);
+                        }
+                    }
+                }
+
                 for (id, selection) in initial_overlays {
                     if let Some(&entity) = summary.entity_map.get(&id) {
+                        commands.entity(entity).insert(StaticBatchExcluded);
                         mesh_overlay::set_override(&mut commands, entity, selection);
                     }
                 }
@@ -1296,9 +1609,10 @@ fn process_runtime_commands(
                     &resolved.entities,
                     player_entity_id.as_deref(),
                 );
+                let camera_pivot_offset = Vec3::new(0.0, follow.height_offset, 0.0);
                 let pie_orbit = DojoOrbitCamera {
                     target: player_cc.as_ref().map_or(Vec3::ZERO, |cc| cc.position)
-                        + PIE_CAMERA_PIVOT_OFFSET,
+                        + camera_pivot_offset,
                     yaw: std::f32::consts::PI,
                     pitch: follow.pitch,
                     distance: follow.distance,
@@ -1321,7 +1635,9 @@ fn process_runtime_commands(
                     },
                 );
                 apply_world_fog_to_camera(&mut commands, pie_cam, &ws);
-                commands.entity(pie_cam).insert(DamageTextCamera);
+                commands
+                    .entity(pie_cam)
+                    .insert((DamageTextCamera, PieCameraMarker));
 
                 let player_anim = player_entity_id.as_ref().and_then(|pid| {
                     let &ent = summary.entity_map.get(pid)?;
@@ -1377,6 +1693,7 @@ fn process_runtime_commands(
                     session_id: session_id.clone(),
                     root_entity: summary.root_entity,
                     camera_entity: pie_cam,
+                    camera_pivot_offset,
                     entity_map: summary.entity_map,
                     entity_meta,
                     entity_mobility,
@@ -1389,7 +1706,7 @@ fn process_runtime_commands(
                     player_cc,
                     player_anim,
                     entity_anims: HashMap::new(),
-                    bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+                    bone_poses,
                     entity_anim_events_scratch: Vec::with_capacity(16),
                     deferred_player_models: summary.deferred_models,
                     motion_trail: MotionTrail::default(),
@@ -1397,18 +1714,25 @@ fn process_runtime_commands(
                     script_run_id,
                     browser_scripts,
                     health_bars: HashMap::new(),
+                    afterimages: Default::default(),
                     camera_shake,
                     trigger_events_scratch: Vec::with_capacity(16),
                     space_jump_enabled: true,
                     dynamic_entities,
                     active_impulses: Vec::new(),
+                    kinematic_gravity,
                     pending_native_damage: initial_damage_spawns,
+                    deferred_asset_invalidations: Vec::new(),
                     elapsed_time: 0.0,
                     paused: false,
                     time_scale: initial_time_scale,
                     pending_step_dt: None,
                     active_step_dt: None,
                 });
+
+                for cmd in initial_script_commands {
+                    cmd_queue.pending.push_back(cmd);
+                }
 
                 *assets.editor_camera_movement = Default::default();
                 active_viewport.target = ViewportTargetKind::Pie;
@@ -1426,10 +1750,22 @@ fn process_runtime_commands(
                     for bar in pie.health_bars.values() {
                         commands.entity(bar.root).despawn();
                     }
+                    for deferred in &pie.deferred_asset_invalidations {
+                        apply_asset_invalidation(&mut assets, deferred);
+                    }
                 }
                 assets.vfx_state.clear_pie_vfx();
                 assets.damage_ring.clear();
                 assets.pending_damage.clear();
+                assets.pending_surface.clear_all();
+                assets.player_hud.clear(&mut commands);
+                if let Some(ref mut hi) = assets.hud_input {
+                    hi.clear();
+                }
+                if let Some(ref sh) = assets.shared_hud_hit {
+                    sh.set(None);
+                }
+                assets.script_ui.clear(&mut commands);
                 web_input.clear();
                 if let Some(edit_cam) = edit_world.camera_entity {
                     if let Ok((mut cam, _, _)) = cameras.get_mut(edit_cam) {
@@ -1466,11 +1802,11 @@ fn process_runtime_commands(
                 run_id,
                 transforms: changes,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 for change in &changes {
@@ -1499,7 +1835,13 @@ fn process_runtime_commands(
                         transform.scale = next.scale;
                         changed = true;
                     }
-                    if changed {
+                    if changed
+                        && !(mask == 4
+                            && pie
+                                .dynamic_entities
+                                .iter()
+                                .any(|id| id == &change.entity_id))
+                    {
                         pie.dirty_physics_transforms.insert(change.entity_id.clone());
                     }
                 }
@@ -1515,11 +1857,11 @@ fn process_runtime_commands(
                 }
             }
             RuntimeCommand::ApplyPieScriptEnabled { run_id, changes } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 for change in changes {
@@ -1547,13 +1889,16 @@ fn process_runtime_commands(
                 segments,
                 max_duration,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
+                assets
+                    .motion_bank
+                    .ensure_clip_loaded(&clip_path, assets.config.motion_bytes_loader.as_ref());
                 if let Some(ref mut anim) = pie.player_anim {
                     anim.play_action(
                         action_id,
@@ -1577,11 +1922,11 @@ fn process_runtime_commands(
                 yaw_rad,
                 use_ease_out_curve,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 if let Some(ref mut anim) = pie.player_anim {
@@ -1593,11 +1938,11 @@ fn process_runtime_commands(
                 action_id,
                 blend_out,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 if let Some(ref mut anim) = pie.player_anim {
@@ -1609,11 +1954,11 @@ fn process_runtime_commands(
                 action_id,
                 play_rate,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 if let Some(ref mut anim) = pie.player_anim {
@@ -1625,11 +1970,11 @@ fn process_runtime_commands(
                 action_id,
                 use_root_motion,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 if let Some(ref mut anim) = pie.player_anim {
@@ -1647,13 +1992,16 @@ fn process_runtime_commands(
                 start_time,
                 hold_end,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
+                assets
+                    .motion_bank
+                    .ensure_clip_loaded(&clip_path, assets.config.motion_bytes_loader.as_ref());
                 if let Some(&root_ent) = pie.entity_map.get(&entity_id) {
                     let anim = pie
                         .entity_anims
@@ -1675,11 +2023,11 @@ fn process_runtime_commands(
                 entity_id,
                 blend_out,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 if let Some(anim) = pie.entity_anims.get_mut(&entity_id) {
@@ -1691,11 +2039,11 @@ fn process_runtime_commands(
                 entity_id,
                 play_rate,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 if let Some(anim) = pie.entity_anims.get_mut(&entity_id) {
@@ -1708,17 +2056,23 @@ fn process_runtime_commands(
                 fraction,
                 height,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 let Some(&anchor) = pie.entity_map.get(&entity_id) else {
                     continue;
                 };
-                if !fraction.is_finite() || !height.is_finite() || height <= 0.0 {
+                if !height.is_finite() || height <= 0.0 {
+                    if let Some(bar) = pie.health_bars.remove(&anchor) {
+                        commands.entity(bar.root).despawn();
+                    }
+                    continue;
+                }
+                if !fraction.is_finite() {
                     continue;
                 }
                 let fraction = fraction.clamp(0.0, 1.0);
@@ -1731,12 +2085,22 @@ fn process_runtime_commands(
                         )
                     });
             }
+            RuntimeCommand::SetPiePlayerHud { run_id, hud } => {
+                let Some(_) = pie_slot
+                    .active
+                    .as_ref()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
+                    continue;
+                };
+                assets.player_hud.apply_doc(hud);
+            }
             RuntimeCommand::SetPieSpaceJumpEnabled { run_id, enabled } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 pie.space_jump_enabled = enabled;
@@ -1747,11 +2111,11 @@ fn process_runtime_commands(
                 displacement,
                 duration,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 if !pie.is_movable(&entity_id) {
@@ -1835,23 +2199,76 @@ fn process_runtime_commands(
             }
             RuntimeCommand::SetPieMeshOverlay { run_id, entity_id, selection } => {
                 if let Some(entity) = pie_slot.active.as_ref()
-                    .filter(|pie| pie.browser_scripts.as_ref().is_some_and(|host| host.run_id == run_id))
+                    .filter(|pie| pie.accepts_script_run(run_id))
                     .and_then(|pie| pie.entity_map.get(&entity_id))
                 {
                     mesh_overlay::set_override(&mut commands, *entity, selection);
                 }
             }
+            RuntimeCommand::SetPieOverlayParams { run_id, entity_id, params } => {
+                if let Some(entity) = pie_slot.active.as_ref()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                    .and_then(|pie| pie.entity_map.get(&entity_id))
+                {
+                    mesh_overlay::update_dynamic_params(
+                        &mut commands,
+                        *entity,
+                        params,
+                        assets.shader_time.elapsed_secs(),
+                    );
+                }
+            }
+            RuntimeCommand::SetPieScriptUiLayer { run_id, layer } => {
+                if pie_slot.active.as_ref().is_some_and(|pie| pie.accepts_script_run(run_id)) {
+                    assets.script_ui.set_layer(layer);
+                }
+            }
+            RuntimeCommand::RemovePieScriptUiLayer { run_id, layer_id } => {
+                if pie_slot.active.as_ref().is_some_and(|pie| pie.accepts_script_run(run_id)) {
+                    assets.script_ui.remove_layer(&mut commands, &layer_id);
+                }
+            }
+            RuntimeCommand::PieUiPointer { input } => {
+                if pie_slot.active.is_some() {
+                    assets.script_ui.push_pointer_input(input);
+                }
+            }
+            RuntimeCommand::PieHudPointer { input } => {
+                if pie_slot.active.is_some() {
+                    if let Some(ref mut hi) = assets.hud_input {
+                        hi.push_pointer_input(input);
+                    }
+                }
+            }
+            RuntimeCommand::SetPieHudMobileMode { enabled } => {
+                if pie_slot.active.is_some() {
+                    assets.player_hud.set_mobile_mode(enabled);
+                    if !assets.player_hud.is_mobile_mode() {
+                        if let Some(ref mut hi) = assets.hud_input {
+                            hi.release_all_pointers();
+                            hi.layout = None;
+                        }
+                        if let Some(ref sh) = assets.shared_hud_hit {
+                            sh.set(None);
+                        }
+                    }
+                }
+            }
             RuntimeCommand::PlayPieCameraShake { run_id, preset, id, looping } => {
-                if let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts.as_ref().is_some_and(|host| host.run_id == run_id)
-                }) {
+                if let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                {
                     pie.camera_shake.play(preset, id, looping);
                 }
             }
             RuntimeCommand::StopPieCameraShake { run_id, id } => {
-                if let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts.as_ref().is_some_and(|host| host.run_id == run_id)
-                }) {
+                if let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                {
                     pie.camera_shake.stop_sustained(&id);
                 }
             }
@@ -1872,13 +2289,25 @@ fn process_runtime_commands(
                 offset,
                 params,
             } => {
-                let Some(_) = pie_slot.active.as_ref().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(_) = pie_slot
+                    .active
+                    .as_ref()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
+                if assets.vfx_state.bridge.get_vfx_doc(&asset_path).is_none() {
+                    if let Some(ref loader) = assets.config.motion_bytes_loader {
+                        let norm = asset_path.trim_start_matches('/');
+                        if let Ok(bytes) = loader(norm) {
+                            if let Ok(doc) =
+                                serde_json::from_slice::<dojo_vfx_sim::VfxDocument>(&bytes)
+                            {
+                                assets.vfx_state.register_vfx_doc(norm.to_string(), doc);
+                            }
+                        }
+                    }
+                }
                 assets.vfx_state.spawn_pie_script_vfx(
                     vfx_id,
                     &asset_path,
@@ -1905,11 +2334,11 @@ fn process_runtime_commands(
                 intensity,
                 params,
             } => {
-                let Some(_) = pie_slot.active.as_ref().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(_) = pie_slot
+                    .active
+                    .as_ref()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 assets
@@ -1921,11 +2350,11 @@ fn process_runtime_commands(
                 vfx_id,
                 graceful,
             } => {
-                let Some(_) = pie_slot.active.as_ref().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(_) = pie_slot
+                    .active
+                    .as_ref()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 assets.vfx_state.stop_pie_script_vfx(vfx_id, graceful);
@@ -1943,11 +2372,11 @@ fn process_runtime_commands(
                 color,
                 visible,
             } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 if let Some(old_ent) = pie.entity_map.remove(&entity_id) {
@@ -2029,11 +2458,11 @@ fn process_runtime_commands(
                 }
             }
             RuntimeCommand::DestroyPieDynamicEntity { run_id, entity_id } => {
-                let Some(pie) = pie_slot.active.as_mut().filter(|pie| {
-                    pie.browser_scripts
-                        .as_ref()
-                        .is_some_and(|host| host.run_id == run_id)
-                }) else {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
                     continue;
                 };
                 if let Ok(mut phys) = pie.physics.write() {
@@ -2054,6 +2483,248 @@ fn process_runtime_commands(
                 pie.active_impulses
                     .retain(|imp| imp.entity_id != entity_id);
                 pie.dynamic_entities.retain(|id| id != &entity_id);
+            }
+            RuntimeCommand::PreloadPieModel { run_id, model_path } => {
+                let Some(_pie) = pie_slot
+                    .active
+                    .as_ref()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
+                    continue;
+                };
+                let clean = ModelAssetCache::normalize_key(&model_path);
+                if !clean.is_empty() {
+                    let _ = assets.model_cache.load_scene(&assets.asset_server, &clean);
+                }
+            }
+            RuntimeCommand::SpawnPieDynamicModel {
+                run_id,
+                entity_id,
+                model_path,
+                position,
+                rotation,
+                scale,
+                velocity,
+                angular_velocity,
+                collider_size,
+                collider_offset,
+                mass,
+                friction,
+                restitution,
+                linear_damping,
+                angular_damping,
+                gravity_scale,
+                world_only_collision,
+                cast_shadow,
+                receive_shadow,
+                visible,
+                material_overrides,
+            } => {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_mut()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
+                    continue;
+                };
+                if entity_id.trim().is_empty() {
+                    continue;
+                }
+                let clean_model = ModelAssetCache::normalize_key(&model_path);
+                if clean_model.is_empty()
+                    || !position.iter().all(|v| v.is_finite())
+                    || !velocity.iter().all(|v| v.is_finite())
+                    || !angular_velocity.iter().all(|v| v.is_finite())
+                {
+                    continue;
+                }
+                if let Some(old_ent) = pie.entity_map.remove(&entity_id) {
+                    commands.entity(old_ent).despawn();
+                }
+
+                let pos = Vec3::from_array(position);
+                let raw_rot = if rotation.iter().all(|v| v.is_finite()) {
+                    Quat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3])
+                } else {
+                    Quat::IDENTITY
+                };
+                let rot = if raw_rot.length_squared() > 1e-6 {
+                    raw_rot.normalize()
+                } else {
+                    Quat::IDENTITY
+                };
+                let scl = if scale.iter().all(|v| v.is_finite()) {
+                    Vec3::from_array(scale).max(Vec3::splat(0.01))
+                } else {
+                    Vec3::ONE
+                };
+                let vel = Vec3::from_array(velocity);
+                let ang_vel = Vec3::from_array(angular_velocity);
+                let safe_size = [
+                    if collider_size[0].is_finite() { collider_size[0].abs().max(0.02) } else { 0.3 },
+                    if collider_size[1].is_finite() { collider_size[1].abs().max(0.02) } else { 0.3 },
+                    if collider_size[2].is_finite() { collider_size[2].abs().max(0.02) } else { 0.3 },
+                ];
+                let safe_offset = [
+                    if collider_offset[0].is_finite() { collider_offset[0] } else { 0.0 },
+                    if collider_offset[1].is_finite() { collider_offset[1] } else { 0.0 },
+                    if collider_offset[2].is_finite() { collider_offset[2] } else { 0.0 },
+                ];
+                let safe_mass = if mass.is_finite() { mass.max(0.05) } else { 3.0 };
+                let safe_friction = if friction.is_finite() { friction.max(0.0) } else { 0.72 };
+                let safe_restitution = if restitution.is_finite() { restitution.clamp(0.0, 1.0) } else { 0.25 };
+                let safe_lin_damp = if linear_damping.is_finite() { linear_damping.max(0.0) } else { 0.15 };
+                let safe_ang_damp = if angular_damping.is_finite() { angular_damping.max(0.0) } else { 0.6 };
+                let safe_grav = if gravity_scale.is_finite() { gravity_scale } else { 1.0 };
+
+                if let Ok(mut phys) = pie.physics.write() {
+                    let handle = phys.create_entity_physics(EntityPhysicsParams {
+                        entity_id: entity_id.clone(),
+                        mobility: EntityMobility::Movable,
+                        body_type: BodyKind::Dynamic,
+                        position: pos,
+                        quaternion: rot,
+                        scale: scl,
+                        shape: ColliderShapeKind::Box,
+                        size: safe_size,
+                        radius: 0.2,
+                        height: safe_size[1],
+                        offset: safe_offset,
+                        friction: safe_friction,
+                        restitution: safe_restitution,
+                        mass: Some(safe_mass),
+                        linear_damping: Some(safe_lin_damp),
+                        angular_damping: Some(safe_ang_damp),
+                        gravity_scale: Some(safe_grav),
+                        lock_rotations: false,
+                        is_trigger: false,
+                        collision_preset: if world_only_collision {
+                            CollisionPreset::WorldOnlyPhysics
+                        } else {
+                            CollisionPreset::PhysicsBody
+                        },
+                        collision_channel: None,
+                        collision_mask: None,
+                    });
+                    phys.set_linear_velocity(&entity_id, vel);
+                    phys.set_angular_velocity(&entity_id, ang_vel);
+                    phys.flush_query_pipeline_incremental(&[handle.collider_handle], &[]);
+                }
+
+                let domain_id = format!("pie:{}", pie.session_id);
+                let actor = commands
+                    .spawn((
+                        Name::new(entity_id.clone()),
+                        DojoEntityMarker {
+                            entity_id: entity_id.clone(),
+                            domain_id,
+                        },
+                        DojoEntityMobility(EntityMobility::Movable),
+                        Transform {
+                            translation: pos,
+                            rotation: rot,
+                            scale: scl,
+                        },
+                        if visible {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        },
+                        RenderLayers::layer(LAYER_PIE_WORLD),
+                    ))
+                    .id();
+                commands.entity(pie.root_entity).add_child(actor);
+
+                let scene_handle = assets
+                    .model_cache
+                    .load_scene(&assets.asset_server, &clean_model);
+                let mut model_cmd = commands.spawn((
+                    ChildOf(actor),
+                    ModelMeshMeta {
+                        asset_path: clean_model,
+                        cast_shadow,
+                        receive_shadow,
+                    },
+                    WorldAssetRoot(scene_handle),
+                    Transform::default(),
+                    Visibility::Inherited,
+                    RenderLayers::layer(LAYER_PIE_WORLD),
+                ));
+                if !cast_shadow {
+                    model_cmd.insert(NotShadowCaster);
+                }
+                if !receive_shadow {
+                    model_cmd.insert(NotShadowReceiver);
+                }
+                if !material_overrides.is_empty() {
+                    let overrides_json: Vec<serde_json::Value> = material_overrides
+                        .iter()
+                        .filter_map(|ov| {
+                            let slot = ov.slot.trim();
+                            let mat = ModelAssetCache::normalize_key(&ov.material);
+                            if slot.is_empty() || mat.is_empty() {
+                                None
+                            } else {
+                                Some(serde_json::json!({ "slot": slot, "material": mat }))
+                            }
+                        })
+                        .collect();
+                    if !overrides_json.is_empty() {
+                        let comp_doc = dojo_schema::ComponentDoc {
+                            kind: "modelMesh".to_string(),
+                            id: None,
+                            enabled: true,
+                            script: None,
+                            props: std::iter::once((
+                                "materialOverrides".to_string(),
+                                serde_json::Value::Array(overrides_json),
+                            ))
+                            .collect(),
+                        };
+                        let mat_cfg =
+                            dojo_render::mesh_overlay::ComponentMaterials::from_component(
+                                &comp_doc,
+                            );
+                        model_cmd.insert(mat_cfg);
+                    }
+                }
+
+                pie.entity_map.insert(entity_id.clone(), actor);
+                pie.entity_mobility
+                    .insert(entity_id.clone(), EntityMobility::Movable);
+                if !pie.dynamic_entities.contains(&entity_id) {
+                    pie.dynamic_entities.push(entity_id);
+                }
+            }
+            RuntimeCommand::SetPieEntityPresentation {
+                run_id,
+                entity_id,
+                visible,
+                physics_enabled,
+            } => {
+                let Some(pie) = pie_slot
+                    .active
+                    .as_ref()
+                    .filter(|pie| pie.accepts_script_run(run_id))
+                else {
+                    continue;
+                };
+                let Some(&ent) = pie.entity_map.get(&entity_id) else {
+                    continue;
+                };
+                commands.entity(ent).insert(if visible {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+                set_entity_subtree_physics_enabled(
+                    pie,
+                    &entity_id,
+                    ent,
+                    physics_enabled,
+                    &pick_queries.children,
+                    &pick_queries.markers,
+                );
             }
             RuntimeCommand::SetPaused { paused } => {
                 if let Some(ref mut pie) = pie_slot.active {
@@ -2734,15 +3405,23 @@ fn process_runtime_commands(
                 }
             }
             RuntimeCommand::InvalidateAsset { asset_path } => {
-                if asset_path.is_empty() || asset_path.ends_with(".glb") || asset_path.ends_with(".gltf") || asset_path.ends_with(".dcloth.json") {
-                    assets.cloth_bindings.clear();
+                if let Some(ref mut pie) = pie_slot.active {
+                    let is_live_hot_reload_only = asset_path.ends_with(".wesl")
+                        || asset_path.ends_with(".dmesh.json")
+                        || asset_path.ends_with(".dphysics.json")
+                        || asset_path.ends_with(dojo_schema::surface::MATERIAL_EXTENSION);
+                    if is_live_hot_reload_only {
+                        assets.asset_server.reload(asset_path);
+                    } else {
+                        // Never evict live PIE clips, motion caches, or model handles out from under
+                        // an active PIE run; flush cleanly on ExitPlayMode instead.
+                        if !pie.deferred_asset_invalidations.contains(&asset_path) {
+                            pie.deferred_asset_invalidations.push(asset_path);
+                        }
+                    }
+                } else {
+                    apply_asset_invalidation(&mut assets, &asset_path);
                 }
-                if asset_path.ends_with(".wesl") || asset_path.ends_with(".glb") || asset_path.ends_with(".dmesh.json") || asset_path.ends_with(".dcloth.json") || asset_path.ends_with(".dphysics.json") || asset_path.ends_with(dojo_schema::surface::MATERIAL_EXTENSION) {
-                    assets.asset_server.reload(asset_path.clone());
-                }
-                assets.mm_cache.0.invalidate_path(&asset_path);
-                assets.motion_bank.invalidate_asset(&asset_path);
-                assets.model_cache.invalidate(&asset_path);
             }
         }
     }
@@ -3039,7 +3718,7 @@ fn apply_pie_entity_enabled(
     }
 }
 
-const PIE_CAMERA_PIVOT_OFFSET: Vec3 = Vec3::new(0.0, 1.25, 0.0);
+const PIE_CAMERA_PIVOT_OFFSET: Vec3 = Vec3::new(0.0, 1.35, 0.0);
 
 /// Play-mode follow camera. Positive pitch looks down. Wheel dolly stays inside
 /// the authored distance range; mouse orbit cannot change the pitch.
@@ -3049,6 +3728,7 @@ struct PieFollowCamera {
     distance: f32,
     min_distance: f32,
     max_distance: f32,
+    height_offset: f32,
     fov_deg: f32,
 }
 
@@ -3059,6 +3739,7 @@ impl Default for PieFollowCamera {
             distance: 20.0,
             min_distance: 16.0,
             max_distance: 24.0,
+            height_offset: PIE_CAMERA_PIVOT_OFFSET.y,
             fov_deg: 40.0,
         }
     }
@@ -3083,6 +3764,12 @@ impl PieFollowCamera {
                 .clamp(min_distance, max_distance);
         let pitch_deg = comp.prop_f32("pitchDeg", 45.0);
         let pitch_deg = if pitch_deg.is_finite() { pitch_deg } else { 45.0 };
+        let height_offset = comp.prop_f32("heightOffset", fallback.height_offset);
+        let height_offset = if height_offset.is_finite() {
+            height_offset.clamp(-2.0, 5.0)
+        } else {
+            fallback.height_offset
+        };
         let fov_deg = comp.prop_f32("fov", fallback.fov_deg);
         let fov_deg = if fov_deg.is_finite() {
             fov_deg.clamp(20.0, 110.0)
@@ -3094,6 +3781,7 @@ impl PieFollowCamera {
             distance,
             min_distance,
             max_distance,
+            height_offset,
             fov_deg,
         }
     }
@@ -3134,6 +3822,151 @@ fn resolve_pie_follow_camera(
     on_player.or(fallback).unwrap_or_default()
 }
 
+fn step_pie_kinematic_gravity(
+    pie: &mut PieRuntimeState,
+    dt: f32,
+    transforms: &mut Query<&mut Transform, With<DojoEntityMarker>>,
+    parents: &Query<&ChildOf>,
+) {
+    const PROBE_START_UP: f32 = 0.45;
+    const GROUND_STICK_DIST: f32 = 0.18;
+    const MAX_GROUND_STEP_UP: f32 = 0.35;
+    const MAX_AIR_SNAP_UP: f32 = 0.15;
+    const MAX_FALL_SPEED: f32 = 32.0;
+
+    if pie.kinematic_gravity.is_empty() || dt <= 0.0 {
+        return;
+    }
+
+    let PieRuntimeState {
+        kinematic_gravity,
+        entity_map,
+        entity_mobility,
+        active_impulses,
+        dirty_physics_transforms,
+        runtime_moved_entities,
+        physics,
+        ..
+    } = pie;
+
+    let Ok(phys) = physics.read() else {
+        return;
+    };
+    let gravity_y = phys.gravity.y;
+
+    for entry in kinematic_gravity.iter_mut() {
+        if entity_mobility.get(&entry.entity_id).copied() != Some(EntityMobility::Movable)
+            || entry.gravity_scale.abs() < 1e-5
+        {
+            continue;
+        }
+        let Some(&ent) = entity_map.get(&entry.entity_id) else {
+            continue;
+        };
+        let phys_handle = phys.get_entity_physics(&entry.entity_id);
+        if phys_handle.is_some() && !phys.is_entity_enabled(&entry.entity_id) {
+            entry.vy = 0.0;
+            entry.grounded = false;
+            entry.supported_by_dynamic = false;
+            entry.last_world_pos = Vec3::splat(f32::NAN);
+            continue;
+        }
+        if active_impulses
+            .iter()
+            .any(|imp| imp.entity_id == entry.entity_id && imp.vel.y > 0.05)
+        {
+            entry.vy = 0.0;
+            entry.grounded = false;
+            entry.supported_by_dynamic = false;
+            entry.last_world_pos = Vec3::splat(f32::NAN);
+            continue;
+        }
+
+        let Some(world_tr) = compute_pie_world_transform(ent, transforms, parents) else {
+            continue;
+        };
+        let world_pos = world_tr.translation;
+
+        if entry.grounded
+            && !entry.supported_by_dynamic
+            && entry.last_world_pos.is_finite()
+            && world_pos.distance_squared(entry.last_world_pos) < 1e-8
+        {
+            continue;
+        }
+        if entry.grounded
+            && entry.last_world_pos.is_finite()
+            && world_pos.y > entry.last_world_pos.y + 0.05
+        {
+            entry.grounded = false;
+            entry.vy = 0.0;
+            entry.supported_by_dynamic = false;
+        }
+
+        let bottom_local_y = phys.collider_bottom_local_y(&entry.entity_id).unwrap_or(0.0);
+        let foot_y = world_pos.y + bottom_local_y;
+        let exclude = phys_handle.map(|h| h.collider_handle);
+        let mut target_y = world_pos.y;
+
+        if entry.grounded {
+            let origin = Vec3::new(world_pos.x, foot_y + PROBE_START_UP, world_pos.z);
+            if let Some(hit) =
+                phys.cast_ground_ray(origin, PROBE_START_UP + GROUND_STICK_DIST, exclude)
+            {
+                if hit.toi > 1e-4 && hit.point_y <= foot_y + MAX_GROUND_STEP_UP {
+                    target_y = hit.point_y - bottom_local_y;
+                    entry.vy = 0.0;
+                    entry.supported_by_dynamic = hit.is_dynamic_surface;
+                } else {
+                    entry.grounded = false;
+                    entry.supported_by_dynamic = false;
+                }
+            } else {
+                entry.grounded = false;
+                entry.supported_by_dynamic = false;
+            }
+        }
+
+        if !entry.grounded {
+            entry.vy = (entry.vy + gravity_y * entry.gravity_scale * dt)
+                .clamp(-MAX_FALL_SPEED, MAX_FALL_SPEED);
+            let fall_dist = (-entry.vy * dt).max(0.0);
+            let origin = Vec3::new(world_pos.x, foot_y + PROBE_START_UP, world_pos.z);
+            if let Some(hit) =
+                phys.cast_ground_ray(origin, PROBE_START_UP + fall_dist + 0.02, exclude)
+            {
+                if hit.toi > 1e-4
+                    && hit.point_y <= foot_y + MAX_AIR_SNAP_UP
+                    && (foot_y - fall_dist) <= hit.point_y + 0.005
+                {
+                    target_y = hit.point_y - bottom_local_y;
+                    entry.vy = 0.0;
+                    entry.grounded = true;
+                    entry.supported_by_dynamic = hit.is_dynamic_surface;
+                } else {
+                    target_y = world_pos.y + entry.vy * dt;
+                }
+            } else {
+                target_y = world_pos.y + entry.vy * dt;
+            }
+        }
+
+        let dy = target_y - world_pos.y;
+        if dy.abs() > 1e-5 {
+            let local_delta =
+                world_delta_to_parent_local(ent, Vec3::new(0.0, dy, 0.0), transforms, parents);
+            if let Ok(mut tr) = transforms.get_mut(ent) {
+                tr.translation += local_delta;
+                dirty_physics_transforms.insert(entry.entity_id.clone());
+                runtime_moved_entities.insert(entry.entity_id.clone());
+            }
+            entry.last_world_pos = Vec3::new(world_pos.x, target_y, world_pos.z);
+        } else {
+            entry.last_world_pos = world_pos;
+        }
+    }
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 struct PieDynamicsInputs<'w, 's> {
     cloth_models: Query<'w, 's, &'static cloth::ClothModelSource>,
@@ -3152,7 +3985,125 @@ struct PieDynamicsInputs<'w, 's> {
     >,
     parents: Query<'w, 's, &'static ChildOf>,
     markers: Query<'w, 's, &'static DojoEntityMarker>,
+    skinned_visibility: Query<
+        'w,
+        's,
+        &'static ViewVisibility,
+        With<bevy::mesh::skinning::SkinnedMesh>,
+    >,
     wind_scratch: Local<'s, Vec<dojo_anim::BoneDynamicsWind>>,
+    pending_surface: Option<ResMut<'w, PendingSurfaceFieldWrites>>,
+    script_ui: Option<ResMut<'w, script_ui::ScriptUiRuntime>>,
+    hud_input: Option<ResMut<'w, player_hud::HudVirtualInput>>,
+    player_hud: Option<Res<'w, player_hud::PiePlayerHudRuntime>>,
+    mouse_buttons: Option<Res<'w, ButtonInput<MouseButton>>>,
+    cmd_queue: Option<ResMut<'w, RuntimeCommandQueue>>,
+    shader_time: Option<Res<'w, Time>>,
+    runtime_config: Option<Res<'w, DojoRuntimeConfig>>,
+}
+
+fn log_script_console_entry(entry: &dojo_script_abi::ScriptConsoleEntry) {
+    let prefix = match (&entry.entity_id, &entry.script_path) {
+        (Some(eid), Some(sp)) => format!("[Script {eid} @ {sp}]"),
+        (Some(eid), None) => format!("[Script {eid}]"),
+        (None, Some(sp)) => format!("[Script {sp}]"),
+        (None, None) => "[Script]".to_string(),
+    };
+    match entry.level.as_str() {
+        "error" => error!("{prefix} {}", entry.message),
+        "warn" | "warning" => warn!("{prefix} {}", entry.message),
+        _ => info!("{prefix} {}", entry.message),
+    }
+}
+
+fn collect_native_script_keys(
+    keys: &ButtonInput<KeyCode>,
+    mouse_buttons: Option<&ButtonInput<MouseButton>>,
+    hud_down: &[String],
+    hud_pressed: &[String],
+) -> (Vec<String>, Vec<String>) {
+    const KEY_MAP: &[(KeyCode, &str)] = &[
+        (KeyCode::KeyA, "KeyA"),
+        (KeyCode::KeyB, "KeyB"),
+        (KeyCode::KeyC, "KeyC"),
+        (KeyCode::KeyD, "KeyD"),
+        (KeyCode::KeyE, "KeyE"),
+        (KeyCode::KeyF, "KeyF"),
+        (KeyCode::KeyG, "KeyG"),
+        (KeyCode::KeyH, "KeyH"),
+        (KeyCode::KeyI, "KeyI"),
+        (KeyCode::KeyJ, "KeyJ"),
+        (KeyCode::KeyK, "KeyK"),
+        (KeyCode::KeyL, "KeyL"),
+        (KeyCode::KeyM, "KeyM"),
+        (KeyCode::KeyN, "KeyN"),
+        (KeyCode::KeyO, "KeyO"),
+        (KeyCode::KeyP, "KeyP"),
+        (KeyCode::KeyQ, "KeyQ"),
+        (KeyCode::KeyR, "KeyR"),
+        (KeyCode::KeyS, "KeyS"),
+        (KeyCode::KeyT, "KeyT"),
+        (KeyCode::KeyU, "KeyU"),
+        (KeyCode::KeyV, "KeyV"),
+        (KeyCode::KeyW, "KeyW"),
+        (KeyCode::KeyX, "KeyX"),
+        (KeyCode::KeyY, "KeyY"),
+        (KeyCode::KeyZ, "KeyZ"),
+        (KeyCode::Digit0, "Digit0"),
+        (KeyCode::Digit1, "Digit1"),
+        (KeyCode::Digit2, "Digit2"),
+        (KeyCode::Digit3, "Digit3"),
+        (KeyCode::Digit4, "Digit4"),
+        (KeyCode::Digit5, "Digit5"),
+        (KeyCode::Digit6, "Digit6"),
+        (KeyCode::Digit7, "Digit7"),
+        (KeyCode::Digit8, "Digit8"),
+        (KeyCode::Digit9, "Digit9"),
+        (KeyCode::Space, "Space"),
+        (KeyCode::ShiftLeft, "ShiftLeft"),
+        (KeyCode::ShiftRight, "ShiftRight"),
+        (KeyCode::ControlLeft, "ControlLeft"),
+        (KeyCode::ControlRight, "ControlRight"),
+        (KeyCode::AltLeft, "AltLeft"),
+        (KeyCode::AltRight, "AltRight"),
+        (KeyCode::Tab, "Tab"),
+        (KeyCode::Escape, "Escape"),
+        (KeyCode::Enter, "Enter"),
+        (KeyCode::ArrowUp, "ArrowUp"),
+        (KeyCode::ArrowDown, "ArrowDown"),
+        (KeyCode::ArrowLeft, "ArrowLeft"),
+        (KeyCode::ArrowRight, "ArrowRight"),
+    ];
+    let mut down: Vec<String> = hud_down.to_vec();
+    let mut pressed: Vec<String> = hud_pressed.to_vec();
+    let push_unique = |vec: &mut Vec<String>, code: &str| {
+        if !vec.iter().any(|existing| existing == code) {
+            vec.push(code.to_string());
+        }
+    };
+    for &(kc, name) in KEY_MAP {
+        if keys.pressed(kc) {
+            push_unique(&mut down, name);
+        }
+        if keys.just_pressed(kc) {
+            push_unique(&mut pressed, name);
+        }
+    }
+    if let Some(mb) = mouse_buttons {
+        if mb.pressed(MouseButton::Left) {
+            push_unique(&mut down, "MouseLeft");
+        }
+        if mb.just_pressed(MouseButton::Left) {
+            push_unique(&mut pressed, "MouseLeft");
+        }
+        if mb.pressed(MouseButton::Right) {
+            push_unique(&mut down, "MouseRight");
+        }
+        if mb.just_pressed(MouseButton::Right) {
+            push_unique(&mut pressed, "MouseRight");
+        }
+    }
+    (down, pressed)
 }
 
 fn step_pie_world(
@@ -3215,10 +4166,12 @@ fn step_pie_world(
                         world_tr.rotation.w,
                     ),
                     glam::Vec3::new(world_tr.scale.x, world_tr.scale.y, world_tr.scale.z),
+                    entity_anim::SkeletalSignificance::VisibleNear,
                     &motion_bank,
                     &children_q,
                     &names_q,
                     &dyn_inputs.parents,
+                    &dyn_inputs.skinned_visibility,
                     &mut bone_transforms,
                     &transforms,
                     &mut discarded_events,
@@ -3250,37 +4203,85 @@ fn step_pie_world(
         }
     }
 
-    let mut axis_x = web_input.frame.move_axis_x;
-    let mut axis_z = web_input.frame.move_axis_y;
-    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
-        axis_z += 1.0;
+    let ui_input_captured_now = dyn_inputs
+        .script_ui
+        .as_deref()
+        .is_some_and(|ui| ui.is_input_captured());
+    let ui_touch_layout = dyn_inputs
+        .player_hud
+        .as_deref()
+        .is_some_and(|hud| hud.is_mobile_mode());
+
+    let hud_joy_active = dyn_inputs
+        .hud_input
+        .as_deref()
+        .is_some_and(|h| h.is_joystick_active());
+    let hud_move_axis = dyn_inputs
+        .hud_input
+        .as_deref()
+        .map_or(Vec2::ZERO, |h| h.move_axis);
+    let hud_keys_down = dyn_inputs
+        .hud_input
+        .as_deref()
+        .map(|h| h.keys_down_list())
+        .unwrap_or_default();
+    let hud_keys_pressed = dyn_inputs
+        .hud_input
+        .as_deref_mut()
+        .map(|h| h.take_just_pressed())
+        .unwrap_or_default();
+    let hud_space_pressed = hud_keys_pressed.iter().any(|k| k == "Space");
+
+    let mut axis_x = if hud_joy_active {
+        hud_move_axis.x
+    } else {
+        web_input.frame.move_axis_x
+    };
+    let mut axis_z = if hud_joy_active {
+        hud_move_axis.y
+    } else {
+        web_input.frame.move_axis_y
+    };
+    if !hud_joy_active {
+        if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+            axis_z += 1.0;
+        }
+        if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+            axis_z -= 1.0;
+        }
+        if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
+            axis_x += 1.0;
+        }
+        if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
+            axis_x -= 1.0;
+        }
     }
-    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
-        axis_z -= 1.0;
-    }
-    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
-        axis_x += 1.0;
-    }
-    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
-        axis_x -= 1.0;
+    if ui_input_captured_now {
+        axis_x = 0.0;
+        axis_z = 0.0;
     }
     axis_x = axis_x.clamp(-1.0, 1.0);
     axis_z = axis_z.clamp(-1.0, 1.0);
 
-    let sprint = keys.pressed(KeyCode::ShiftLeft)
-        || keys.pressed(KeyCode::ShiftRight)
-        || (web_input.frame.keys_down_mask & INPUT_KEY_SPRINT) != 0;
-    let walk = keys.pressed(KeyCode::AltLeft)
-        || keys.pressed(KeyCode::AltRight)
-        || keys.pressed(KeyCode::ControlLeft)
-        || keys.pressed(KeyCode::ControlRight)
-        || (web_input.frame.keys_down_mask & INPUT_KEY_WALK) != 0;
-    let jump = pie.space_jump_enabled
-        && (keys.just_pressed(KeyCode::Space) || (web_pressed & INPUT_KEY_JUMP) != 0);
-    let crouch_toggled = keys.just_pressed(KeyCode::KeyC) || (web_pressed & INPUT_KEY_CROUCH) != 0;
-    let strafe_toggled = keys.just_pressed(KeyCode::Tab)
-        || keys.just_pressed(KeyCode::KeyT)
-        || (web_pressed & INPUT_KEY_STRAFE_TOGGLE) != 0;
+    let sprint = !ui_input_captured_now
+        && (keys.pressed(KeyCode::ShiftLeft)
+            || keys.pressed(KeyCode::ShiftRight)
+            || (web_input.frame.keys_down_mask & INPUT_KEY_SPRINT) != 0);
+    let walk = !ui_input_captured_now
+        && (keys.pressed(KeyCode::AltLeft)
+            || keys.pressed(KeyCode::AltRight)
+            || keys.pressed(KeyCode::ControlLeft)
+            || keys.pressed(KeyCode::ControlRight)
+            || (web_input.frame.keys_down_mask & INPUT_KEY_WALK) != 0);
+    let jump = !ui_input_captured_now
+        && pie.space_jump_enabled
+        && (keys.just_pressed(KeyCode::Space)
+            || (web_pressed & INPUT_KEY_JUMP) != 0
+            || hud_space_pressed);
+    let crouch_toggled = !ui_input_captured_now
+        && (keys.just_pressed(KeyCode::KeyC) || (web_pressed & INPUT_KEY_CROUCH) != 0);
+    let strafe_toggled = !ui_input_captured_now
+        && (keys.just_pressed(KeyCode::KeyT) || (web_pressed & INPUT_KEY_STRAFE_TOGGLE) != 0);
 
     let cam_yaw = cameras
         .get(pie.camera_entity)
@@ -3296,6 +4297,7 @@ fn step_pie_world(
 
     // 1. Step embedded native ScriptVm with latest movable entity snapshots & trigger events
     let script_muts = if let Some(ref vm_lock) = pie.script_vm {
+        let _span = bevy::log::tracing::info_span!("pie_native_scripts").entered();
         for &idx in &pie.movable_meta_indices {
             if let Some(snap) = pie.entity_meta.get_mut(idx) {
                 if let Some(&ent) = pie.entity_map.get(&snap.id) {
@@ -3319,25 +4321,115 @@ fn step_pie_world(
                 other_entity_id: ev.other_entity_id.clone(),
             })
             .collect();
-        let script_input = ScriptInputSnapshot {
-            move_x: axis_x,
-            move_y: axis_z,
-            keys_down: vec![],
-            keys_pressed: vec![],
+        let ui_events = dyn_inputs
+            .script_ui
+            .as_deref_mut()
+            .map(|ui| ui.take_events())
+            .unwrap_or_default();
+        let ui_pointer = dyn_inputs
+            .script_ui
+            .as_deref()
+            .and_then(|ui| ui.pointer_state());
+        let ui_input_captured = dyn_inputs
+            .script_ui
+            .as_deref()
+            .is_some_and(|ui| ui.is_input_captured());
+        let (keys_down, keys_pressed) = if ui_input_captured {
+            (Vec::new(), Vec::new())
+        } else {
+            collect_native_script_keys(
+                &keys,
+                dyn_inputs.mouse_buttons.as_deref(),
+                &hud_keys_down,
+                &hud_keys_pressed,
+            )
         };
-        vm_lock
-            .lock()
+        let player_y = pie
+            .player_cc
+            .as_ref()
+            .map(|cc| cc.position.y)
+            .unwrap_or(0.0);
+        let aim_world_pos = cameras
+            .get(pie.camera_entity)
             .ok()
-            .and_then(|mut vm| {
-                vm.fixed_update(
-                    dt,
-                    pie.elapsed_time,
-                    &pie.entity_meta,
-                    &script_input,
-                    &script_triggers,
-                )
-                .ok()
+            .and_then(|(orbit, cam_opt)| {
+                let cam = cam_opt?;
+                let gtr = GlobalTransform::from(orbit.compute_transform());
+                let ndc = if let Some([px, py, vw, vh]) = ui_pointer {
+                    if vw > 1.0 && vh > 1.0 {
+                        Vec2::new((px / vw) * 2.0 - 1.0, 1.0 - (py / vh) * 2.0)
+                    } else {
+                        Vec2::ZERO
+                    }
+                } else {
+                    Vec2::new(web_input.frame.pointer_x, web_input.frame.pointer_y)
+                };
+                if !ndc.x.is_finite() || !ndc.y.is_finite() {
+                    return None;
+                }
+                let (_, ray) = viewport_ray_at_ndc(cam, &gtr, ndc)?;
+                let denom = ray.direction.y;
+                if denom.abs() < 1e-4 {
+                    return None;
+                }
+                let t = (player_y - ray.origin.y) / denom;
+                if t > 0.0 && t < 500.0 {
+                    Some(ray.get_point(t).to_array())
+                } else {
+                    None
+                }
+            });
+        let action_state = pie.player_anim.as_mut().and_then(|a| a.take_action_status());
+        let entity_anim_events = std::mem::take(&mut pie.entity_anim_events_scratch);
+        let dynamic_entities: Vec<PieScriptTransform> = pie
+            .dynamic_entities
+            .iter()
+            .filter_map(|eid| {
+                let &ent = pie.entity_map.get(eid)?;
+                let tr = transforms.get(ent).ok()?;
+                Some(PieScriptTransform {
+                    entity_id: eid.clone(),
+                    transform: doc_from_transform(tr),
+                    mask: None,
+                })
             })
+            .collect();
+        let mut script_input = ScriptInputSnapshot {
+            move_x: if ui_input_captured { 0.0 } else { axis_x },
+            move_y: if ui_input_captured { 0.0 } else { axis_z },
+            keys_down,
+            keys_pressed,
+            ui_events,
+            ui_pointer,
+            ui_input_captured,
+            ui_touch_layout,
+            camera_yaw: cam_yaw,
+            aim_world_pos,
+            action_state,
+            entity_anim_events,
+            dynamic_entities,
+        };
+        vm_lock.lock().ok().map(|mut vm| {
+            let mut all_muts = Vec::new();
+            match vm.fixed_update(
+                dt,
+                pie.elapsed_time,
+                &pie.entity_meta,
+                &script_input,
+                &script_triggers,
+            ) {
+                Ok(mut m) => all_muts.append(&mut m),
+                Err(err) => error!("Dojo ScriptVm fixed_update failed: {err}"),
+            }
+            // Avoid double-firing edge-triggered UI/anim events inside onUpdate in the same tick.
+            script_input.ui_events.clear();
+            script_input.entity_anim_events.clear();
+            match vm.update(dt, pie.elapsed_time, &pie.entity_meta, &script_input) {
+                Ok(mut m) => all_muts.append(&mut m),
+                Err(err) => error!("Dojo ScriptVm update failed: {err}"),
+            }
+            all_muts
+        })
     } else {
         None
     };
@@ -3440,6 +4532,25 @@ fn step_pie_world(
                         mesh_overlay::set_override(&mut commands, entity, selection);
                     }
                 }
+                ScriptWorldMutation::SetMeshOverlayParams { entity_id, params } => {
+                    if let Some(&entity) = pie.entity_map.get(&entity_id) {
+                        let t = dyn_inputs
+                            .shader_time
+                            .as_deref()
+                            .map_or(pie.elapsed_time, |tm| tm.elapsed_secs());
+                        mesh_overlay::update_dynamic_params(&mut commands, entity, params, t);
+                    }
+                }
+                ScriptWorldMutation::SetScriptUiLayer { layer } => {
+                    if let Some(ui) = dyn_inputs.script_ui.as_deref_mut() {
+                        ui.set_layer(layer);
+                    }
+                }
+                ScriptWorldMutation::RemoveScriptUiLayer { layer_id } => {
+                    if let Some(ui) = dyn_inputs.script_ui.as_deref_mut() {
+                        ui.remove_layer(&mut commands, &layer_id);
+                    }
+                }
                 ScriptWorldMutation::PlayCameraShake { preset, id, looping } => {
                     pie.camera_shake.play(preset, id, looping);
                 }
@@ -3477,6 +4588,47 @@ fn step_pie_world(
                 ScriptWorldMutation::SetDamageTextStyle { style } => {
                     pie.pending_native_damage
                         .push(damage_numbers::NativeDamageOp::Style(style));
+                }
+                ScriptWorldMutation::SurfaceConfigure { cell_size } => {
+                    if let Some(ref mut ps) = dyn_inputs.pending_surface {
+                        if cell_size.is_finite() && cell_size > 0.0 {
+                            ps.configure_cell_size = Some(cell_size);
+                        }
+                    }
+                }
+                ScriptWorldMutation::SurfaceClear => {
+                    if let Some(ref mut ps) = dyn_inputs.pending_surface {
+                        ps.clear_requested = true;
+                        ps.deltas.clear();
+                        ps.bursts.clear();
+                    }
+                }
+                ScriptWorldMutation::SurfaceCommitDeltas { words } => {
+                    if let Some(ref mut ps) = dyn_inputs.pending_surface {
+                        for chunk in words.chunks_exact(4) {
+                            let rec: [u32; 4] = [chunk[0], chunk[1], chunk[2], chunk[3]];
+                            ps.deltas.push((0, unpack_surface_delta_record(&rec)));
+                        }
+                    }
+                }
+                ScriptWorldMutation::SurfaceCommitBursts { words } => {
+                    if let Some(ref mut ps) = dyn_inputs.pending_surface {
+                        for chunk in words.chunks_exact(8) {
+                            let rec: [u32; 8] = [
+                                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5],
+                                chunk[6], chunk[7],
+                            ];
+                            ps.bursts.push((0, unpack_surface_burst_record(&rec)));
+                        }
+                    }
+                }
+                ScriptWorldMutation::RuntimeCommand { command } => {
+                    if let Some(ref mut q) = dyn_inputs.cmd_queue {
+                        q.pending.push_back(*command);
+                    }
+                }
+                ScriptWorldMutation::Log(entry) => {
+                    log_script_console_entry(&entry);
                 }
                 _ => {}
             }
@@ -3560,7 +4712,10 @@ fn step_pie_world(
         }
     }
 
-    // 1c. Flush dirty script / impulse transforms to physics BEFORE CharacterController / Rapier step
+    // 1c. Lightweight vertical gravity & ground landing for kinematic NPCs (`rigidBody.kinematicGravity`)
+    step_pie_kinematic_gravity(pie, dt, &mut transforms, &dyn_inputs.parents);
+
+    // 1d. Flush dirty script / impulse transforms to physics BEFORE CharacterController / Rapier step
     flush_dirty_pie_physics_transforms(
         pie,
         &transforms,
@@ -3606,6 +4761,7 @@ fn step_pie_world(
 
     let mut stepped_physics = false;
     if let Some(ref mut cc) = pie.player_cc {
+        let _span = bevy::log::tracing::info_span!("pie_player_step").entered();
         if let Some(ref mut anim) = pie.player_anim {
             if let Ok(mut phys) = pie.physics.write() {
                 let step_res = anim.step_pie_character(
@@ -3631,6 +4787,14 @@ fn step_pie_world(
                     &dyn_inputs.wind_scratch,
                 );
                 stepped_physics = true;
+
+                if let Some(unselectable_active) = anim.take_unselectable_overlay_change() {
+                    mesh_overlay::set_unselectable_overlay(
+                        &mut commands,
+                        anim.player_root_entity,
+                        unselectable_active,
+                    );
+                }
 
                 // Apply before PostUpdate propagates transforms/visibility into render extraction.
                 if step_res.animated_pose_applied && !pie.deferred_player_models.is_empty() {
@@ -3684,6 +4848,24 @@ fn step_pie_world(
                             } else {
                                 None
                             };
+                            if vfx_state.bridge.get_vfx_doc(&asset_path).is_none() {
+                                if let Some(loader) = dyn_inputs
+                                    .runtime_config
+                                    .as_deref()
+                                    .and_then(|c| c.motion_bytes_loader.as_ref())
+                                {
+                                    let norm = asset_path.trim_start_matches('/');
+                                    if let Ok(bytes) = loader(norm) {
+                                        if let Ok(doc) =
+                                            serde_json::from_slice::<dojo_vfx_sim::VfxDocument>(
+                                                &bytes,
+                                            )
+                                        {
+                                            vfx_state.register_vfx_doc(norm.to_string(), doc);
+                                        }
+                                    }
+                                }
+                            }
                             vfx_state.spawn_pie_script_vfx(
                                 vfx_id,
                                 &asset_path,
@@ -3772,7 +4954,7 @@ fn step_pie_world(
         }
 
         if let Ok((mut orbit, _)) = cameras.get_mut(pie.camera_entity) {
-            let desired_target = p + PIE_CAMERA_PIVOT_OFFSET;
+            let desired_target = p + pie.camera_pivot_offset;
             orbit.target = orbit.target.lerp(desired_target, 1.0 - (-12.0 * dt).exp());
             orbit.distance = orbit.distance.clamp(orbit.min_distance, orbit.max_distance);
         }
@@ -3780,6 +4962,7 @@ fn step_pie_world(
     }
 
     if !stepped_physics {
+        let _span = bevy::log::tracing::info_span!("pie_physics_only").entered();
         pie.trigger_events_scratch.clear();
         if let Ok(mut phys) = pie.physics.write() {
             phys.step(dt, Some(&mut pie.trigger_events_scratch));
@@ -3863,7 +5046,13 @@ fn step_pie_world(
     }
 
     if !pie.entity_anims.is_empty() {
+        let _span = bevy::log::tracing::info_span!("pie_entity_anims").entered();
         pie.entity_anim_events_scratch.clear();
+        let pie_cam_pos = cameras.get(pie.camera_entity).ok().map(|(orbit, _)| {
+            let t = orbit.compute_transform().translation;
+            glam::Vec3::new(t.x, t.y, t.z)
+        });
+        let player_id = pie.player_entity_id.as_deref();
         let mut bone_cache_guard = pie.bone_poses.write().ok();
         for anim in pie.entity_anims.values_mut() {
             let world_tr = compute_pie_world_transform(
@@ -3872,13 +5061,19 @@ fn step_pie_world(
                 &dyn_inputs.parents,
             )
             .unwrap_or_default();
+            let world_pos = glam::Vec3::new(
+                world_tr.translation.x,
+                world_tr.translation.y,
+                world_tr.translation.z,
+            );
+            let significance = if player_id.is_some_and(|pid| pid == anim.entity_id) {
+                entity_anim::SkeletalSignificance::VisibleNear
+            } else {
+                anim.evaluate_significance(world_pos, pie_cam_pos, &dyn_inputs.skinned_visibility)
+            };
             anim.step(
                 dt,
-                glam::Vec3::new(
-                    world_tr.translation.x,
-                    world_tr.translation.y,
-                    world_tr.translation.z,
-                ),
+                world_pos,
                 glam::Quat::from_xyzw(
                     world_tr.rotation.x,
                     world_tr.rotation.y,
@@ -3886,19 +5081,29 @@ fn step_pie_world(
                     world_tr.rotation.w,
                 ),
                 glam::Vec3::new(world_tr.scale.x, world_tr.scale.y, world_tr.scale.z),
+                significance,
                 &motion_bank,
                 &children_q,
                 &names_q,
                 &dyn_inputs.parents,
+                &dyn_inputs.skinned_visibility,
                 &mut bone_transforms,
                 &transforms,
                 &mut pie.entity_anim_events_scratch,
                 bone_cache_guard.as_deref_mut(),
             );
+            if let Some(unselectable_active) = anim.take_unselectable_overlay_change() {
+                mesh_overlay::set_unselectable_overlay(
+                    &mut commands,
+                    anim.root_entity,
+                    unselectable_active,
+                );
+            }
         }
     }
 
     if let Some(host) = &pie.browser_scripts {
+        let _span = bevy::log::tracing::info_span!("pie_browser_scripts_emit").entered();
         let player = pie.player_entity_id.as_ref().and_then(|id| {
             let transform = transforms.get(*pie.entity_map.get(id)?).ok()?;
             Some(PieScriptTransform {
@@ -3936,14 +5141,27 @@ fn step_pie_world(
                 }
             });
         let action_state = pie.player_anim.as_mut().and_then(|a| a.take_action_status());
+        let ui_events = dyn_inputs
+            .script_ui
+            .as_deref_mut()
+            .map(|ui| ui.take_events())
+            .unwrap_or_default();
+        let ui_pointer = dyn_inputs
+            .script_ui
+            .as_deref()
+            .and_then(|ui| ui.pointer_state());
+        let ui_input_captured = dyn_inputs
+            .script_ui
+            .as_deref()
+            .is_some_and(|ui| ui.is_input_captured());
         ev_queue.outgoing.push_back(RuntimeEvent::PieScriptStep {
             run_id: host.run_id,
             dt,
             elapsed_time: pie.elapsed_time,
-            move_axis_x: axis_x,
-            move_axis_y: axis_z,
-            keys_down_mask: web_input.frame.keys_down_mask,
-            keys_pressed_mask: web_pressed,
+            move_axis_x: if ui_input_captured { 0.0 } else { axis_x },
+            move_axis_y: if ui_input_captured { 0.0 } else { axis_z },
+            keys_down_mask: if ui_input_captured { 0 } else { web_input.frame.keys_down_mask },
+            keys_pressed_mask: if ui_input_captured { 0 } else { web_pressed },
             player,
             triggers: pie
                 .trigger_events_scratch
@@ -3959,6 +5177,10 @@ fn step_pie_world(
             action_state,
             dynamic_entities,
             entity_anim_events: std::mem::take(&mut pie.entity_anim_events_scratch),
+            ui_events,
+            ui_pointer,
+            ui_input_captured,
+            ui_touch_layout,
         });
     }
 }
@@ -4424,6 +5646,7 @@ mod tests {
         assert!((defaults.distance - 20.0).abs() < 1e-4);
         assert!((defaults.min_distance - 16.0).abs() < 1e-4);
         assert!((defaults.max_distance - 24.0).abs() < 1e-4);
+        assert!((defaults.height_offset - 1.35).abs() < 1e-4);
         assert!((defaults.pitch - 45.0_f32.to_radians()).abs() < 1e-4);
         assert!((defaults.fov_deg - 40.0).abs() < 1e-4);
 
@@ -4436,6 +5659,7 @@ mod tests {
                         "minDistance": 10.0,
                         "maxDistance": 40.0,
                         "pitchDeg": 30.0,
+                        "heightOffset": 2.5,
                         "isMainCamera": true
                     }))],
                 ),
@@ -4445,24 +5669,28 @@ mod tests {
                         "distance": 4.2,
                         "minDistance": 16.0,
                         "maxDistance": 24.0,
-                        "pitchDeg": 45.0
+                        "pitchDeg": 45.0,
+                        "heightOffset": 1.8
                     }))],
                 ),
             ],
             Some("player"),
         );
         assert!((authored.distance - 16.0).abs() < 1e-4);
+        assert!((authored.height_offset - 1.8).abs() < 1e-4);
         assert!((authored.pitch - 45.0_f32.to_radians()).abs() < 1e-4);
 
         let swapped = PieFollowCamera::from_component(&arm(serde_json::json!({
             "distance": 22.0,
             "minDistance": 30.0,
             "maxDistance": 18.0,
-            "pitchDeg": 50.0
+            "pitchDeg": 50.0,
+            "heightOffset": 9.0
         })));
         assert!((swapped.min_distance - 18.0).abs() < 1e-4);
         assert!((swapped.max_distance - 30.0).abs() < 1e-4);
         assert!((swapped.distance - 22.0).abs() < 1e-4);
+        assert!((swapped.height_offset - 5.0).abs() < 1e-4);
         assert!((swapped.pitch - 50.0_f32.to_radians()).abs() < 1e-4);
         assert!((swapped.fov_deg - 40.0).abs() < 1e-4);
     }
@@ -4566,6 +5794,7 @@ mod tests {
             session_id: "test".into(),
             root_entity,
             camera_entity,
+            camera_pivot_offset: PIE_CAMERA_PIVOT_OFFSET,
             entity_map,
             entity_meta: Vec::new(),
             entity_mobility,
@@ -4589,6 +5818,7 @@ mod tests {
                 ready: true,
             }),
             health_bars: HashMap::new(),
+            afterimages: Default::default(),
             camera_shake: Default::default(),
             trigger_events_scratch: Vec::new(),
             space_jump_enabled: true,
@@ -4610,7 +5840,9 @@ mod tests {
                     remaining: 0.2,
                 },
             ],
+            kinematic_gravity: Vec::new(),
             pending_native_damage: Vec::new(),
+            deferred_asset_invalidations: Vec::new(),
             elapsed_time: 0.0,
             paused: false,
             time_scale: 1.0,
@@ -4722,12 +5954,14 @@ mod tests {
             rotation_deg: [0.0; 3],
             quaternion: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0, 1.0, 1.0],
+            components: Vec::new(),
         };
 
         world.resource_mut::<PieWorldSlot>().active = Some(PieRuntimeState {
             session_id: "hier".into(),
             root_entity,
             camera_entity,
+            camera_pivot_offset: PIE_CAMERA_PIVOT_OFFSET,
             entity_map,
             entity_meta: vec![
                 mk_snap("parent", None, true),
@@ -4751,12 +5985,15 @@ mod tests {
             script_run_id: None,
             browser_scripts: None,
             health_bars: HashMap::new(),
+            afterimages: Default::default(),
             camera_shake: Default::default(),
             trigger_events_scratch: Vec::new(),
             space_jump_enabled: true,
             dynamic_entities: Vec::new(),
             active_impulses: Vec::new(),
+            kinematic_gravity: Vec::new(),
             pending_native_damage: Vec::new(),
+            deferred_asset_invalidations: Vec::new(),
             elapsed_time: 0.0,
             paused: false,
             time_scale: 1.0,
@@ -4861,6 +6098,7 @@ mod tests {
                 session_id: "pie".into(),
                 root_entity: Entity::PLACEHOLDER,
                 camera_entity: Entity::PLACEHOLDER,
+                camera_pivot_offset: PIE_CAMERA_PIVOT_OFFSET,
                 entity_map: HashMap::new(),
                 entity_meta: Vec::new(),
                 entity_mobility: HashMap::new(),
@@ -4884,12 +6122,15 @@ mod tests {
                     ready: true,
                 }),
                 health_bars: HashMap::new(),
+                afterimages: Default::default(),
                 camera_shake: Default::default(),
                 trigger_events_scratch: Vec::new(),
                 space_jump_enabled: true,
                 dynamic_entities: Vec::new(),
                 active_impulses: Vec::new(),
+                kinematic_gravity: Vec::new(),
                 pending_native_damage: Vec::new(),
+                deferred_asset_invalidations: Vec::new(),
                 elapsed_time: 0.0,
                 paused: false,
                 time_scale: 0.35,
@@ -4994,6 +6235,7 @@ mod tests {
                 session_id: "pie".into(),
                 root_entity,
                 camera_entity,
+                camera_pivot_offset: PIE_CAMERA_PIVOT_OFFSET,
                 entity_map: HashMap::new(),
                 entity_meta: Vec::new(),
                 entity_mobility: HashMap::new(),
@@ -5017,12 +6259,15 @@ mod tests {
                     ready: true,
                 }),
                 health_bars: HashMap::new(),
+                afterimages: Default::default(),
                 camera_shake: Default::default(),
                 trigger_events_scratch: Vec::new(),
                 space_jump_enabled: true,
                 dynamic_entities: Vec::new(),
                 active_impulses: Vec::new(),
+                kinematic_gravity: Vec::new(),
                 pending_native_damage: Vec::new(),
+                deferred_asset_invalidations: Vec::new(),
                 elapsed_time: 0.0,
                 paused: true,
                 time_scale: 1.0,
@@ -5056,5 +6301,642 @@ mod tests {
             assert!(pie.active_step_dt.is_none());
             assert!((world.resource::<Time<Virtual>>().elapsed_secs() - step_dt).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn spawn_pie_dynamic_model_and_presentation_and_health_bar_work() {
+        use bevy::asset::AssetPlugin;
+        use bevy::ecs::system::RunSystemOnce;
+        use dojo_schema::DynamicMaterialOverrideDoc;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<WorldAsset>()
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<LfpStyleMaterial>()
+            .init_asset::<ProceduralSkyMaterial>()
+            .init_asset::<cloth::ModelSidecar>()
+            .init_asset::<cloth::ClothAsset>()
+            .init_asset::<cloth::PhysicsBodyAsset>()
+            .init_resource::<ModelAssetCache>()
+            .init_resource::<LfpStyleGlobalSettings>()
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<DojoRuntimeConfig>()
+            .init_resource::<PrefabDocCache>()
+            .init_resource::<AssetPreviewWorld>()
+            .init_resource::<preview::PreviewCameraPoses>()
+            .init_resource::<cloth::ClothPreviewOverrides>()
+            .init_resource::<cloth::ClothDiagnosticsRequests>()
+            .init_resource::<cloth::ClothBindingCache>()
+            .init_resource::<EditorCameraMovement>()
+            .init_resource::<MotionMatchingCacheRes>()
+            .init_resource::<MotionAssetBank>()
+            .init_resource::<MotionLoadJobs>()
+            .init_resource::<DataAssetBank>()
+            .init_resource::<VfxRenderSystemState>()
+            .init_resource::<VfxGizmoAssets>()
+            .init_resource::<DamageTextRing>()
+            .init_resource::<PendingDamageNumberSpawns>()
+            .init_resource::<PendingSurfaceFieldWrites>()
+            .init_resource::<RuntimeCommandQueue>()
+            .init_resource::<RuntimeEventQueue>()
+            .init_resource::<ActiveViewportState>()
+            .init_resource::<RuntimeDebugFlags>()
+            .init_resource::<GizmoState>()
+            .init_resource::<EditWorldState>()
+            .init_resource::<PieWorldSlot>()
+            .init_resource::<WebInputState>()
+            .init_resource::<TelemetryBuffer>();
+
+        let world = app.world_mut();
+        let mut physics = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "floor".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, -0.5, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [40.0, 1.0, 40.0],
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "robot_1".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(0.0, 0.9, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.35,
+            height: 1.1,
+            ..Default::default()
+        });
+        let root_entity = world.spawn(Transform::default()).id();
+        let camera_entity = world.spawn((Camera::default(), DojoOrbitCamera::default())).id();
+        let robot_ent = world
+            .spawn((
+                ChildOf(root_entity),
+                DojoEntityMarker {
+                    entity_id: "robot_1".into(),
+                    domain_id: "pie:test".into(),
+                },
+                Transform::from_translation(Vec3::new(0.0, 0.9, 0.0)),
+                Visibility::Inherited,
+            ))
+            .id();
+        let mut entity_map = HashMap::new();
+        entity_map.insert("robot_1".into(), robot_ent);
+        let mut entity_mobility = HashMap::new();
+        entity_mobility.insert("robot_1".into(), EntityMobility::Movable);
+
+        world.resource_mut::<PieWorldSlot>().active = Some(PieRuntimeState {
+            session_id: "test".into(),
+            root_entity,
+            camera_entity,
+            camera_pivot_offset: PIE_CAMERA_PIVOT_OFFSET,
+            entity_map,
+            entity_meta: Vec::new(),
+            entity_mobility,
+            movable_meta_indices: Vec::new(),
+            dirty_physics_transforms: HashSet::new(),
+            runtime_moved_entities: HashSet::new(),
+            static_move_warned: HashSet::new(),
+            physics: Arc::new(RwLock::new(physics)),
+            player_entity_id: None,
+            player_cc: None,
+            player_anim: None,
+            entity_anims: HashMap::new(),
+            bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+            entity_anim_events_scratch: Vec::new(),
+            deferred_player_models: Vec::new(),
+            motion_trail: MotionTrail::default(),
+            script_vm: None,
+            script_run_id: Some(11),
+            browser_scripts: Some(BrowserPieScripts {
+                run_id: 11,
+                ready: true,
+            }),
+            health_bars: HashMap::new(),
+            afterimages: Default::default(),
+            camera_shake: Default::default(),
+            trigger_events_scratch: Vec::new(),
+            space_jump_enabled: true,
+            dynamic_entities: Vec::new(),
+            active_impulses: Vec::new(),
+            kinematic_gravity: Vec::new(),
+            pending_native_damage: Vec::new(),
+            deferred_asset_invalidations: Vec::new(),
+            elapsed_time: 0.0,
+            paused: false,
+            time_scale: 1.0,
+            pending_step_dt: None,
+            active_step_dt: None,
+        });
+
+        {
+            let mut cmds = world.resource_mut::<RuntimeCommandQueue>();
+            cmds.pending.push_back(RuntimeCommand::PreloadPieModel {
+                run_id: 11,
+                model_path: "assets/models/RobotEnforcer/debris/SM_Robot_Debris_Head.glb".into(),
+            });
+            cmds.pending.push_back(RuntimeCommand::SpawnPieDynamicModel {
+                run_id: 11,
+                entity_id: "debris_01".into(),
+                model_path: "assets/models/RobotEnforcer/debris/SM_Robot_Debris_Head.glb".into(),
+                position: [1.0, 2.0, -1.0],
+                rotation: [0.0, 0.38268343, 0.0, 0.9238795],
+                scale: [1.0, 1.0, 1.0],
+                velocity: [2.0, 3.0, 0.0],
+                angular_velocity: [0.0, 4.0, 2.0],
+                collider_size: [0.36, 0.34, 0.42],
+                collider_offset: [0.0, 0.05, 0.0],
+                mass: 4.0,
+                friction: 0.7,
+                restitution: 0.3,
+                linear_damping: 0.15,
+                angular_damping: 0.55,
+                gravity_scale: 1.0,
+                world_only_collision: true,
+                cast_shadow: true,
+                receive_shadow: true,
+                visible: true,
+                material_overrides: vec![DynamicMaterialOverrideDoc {
+                    slot: "Armor".into(),
+                    material: "assets/materials/M_Robot_Melee_Armor.dmat.json".into(),
+                }],
+            });
+            cmds.pending.push_back(RuntimeCommand::SetPieHealthBar {
+                run_id: 11,
+                entity_id: "robot_1".into(),
+                fraction: 0.75,
+                height: 2.1,
+            });
+            cmds.pending.push_back(RuntimeCommand::SetPieEntityPresentation {
+                run_id: 11,
+                entity_id: "robot_1".into(),
+                visible: false,
+                physics_enabled: false,
+            });
+        }
+        world.run_system_once(process_runtime_commands).unwrap();
+
+        assert!(
+            world
+                .resource::<ModelAssetCache>()
+                .scenes
+                .contains_key("models/RobotEnforcer/debris/SM_Robot_Debris_Head.glb"),
+            "PreloadPieModel should cache normalized model key"
+        );
+        assert_eq!(*world.get::<Visibility>(robot_ent).unwrap(), Visibility::Hidden);
+
+        let debris_ent = {
+            let pie = world.resource::<PieWorldSlot>().active.as_ref().unwrap();
+            assert!(pie.dynamic_entities.contains(&"debris_01".to_string()));
+            assert_eq!(pie.health_bars.len(), 1);
+            let phys = pie.physics.read().unwrap();
+            assert!(
+                phys.query_raycast(
+                    Vec3::new(-2.0, 0.9, 0.0),
+                    Vec3::X,
+                    4.0,
+                    &dojo_schema::PhysicsQueryFilter::default(),
+                )
+                .is_none(),
+                "SetPieEntityPresentation physics_enabled=false must disable collider"
+            );
+            *pie.entity_map.get("debris_01").unwrap()
+        };
+
+        // Visual-only shrink via ApplyPieScriptTransforms(mask=4) must NOT dirty Rapier collider scale.
+        {
+            let mut cmds = world.resource_mut::<RuntimeCommandQueue>();
+            cmds.pending.push_back(RuntimeCommand::ApplyPieScriptTransforms {
+                run_id: 11,
+                transforms: vec![PieScriptTransform {
+                    entity_id: "debris_01".into(),
+                    transform: dojo_schema::EntityTransformDoc {
+                        position: [1.0, 2.0, -1.0],
+                        rotation: [0.0, 0.0, 0.0],
+                        scale: [0.25, 0.25, 0.25],
+                    },
+                    mask: Some(4),
+                }],
+            });
+            cmds.pending.push_back(RuntimeCommand::SetPieHealthBar {
+                run_id: 11,
+                entity_id: "robot_1".into(),
+                fraction: 0.0,
+                height: 0.0,
+            });
+        }
+        world.run_system_once(process_runtime_commands).unwrap();
+
+        assert!((world.get::<Transform>(debris_ent).unwrap().scale.x - 0.25).abs() < 1e-5);
+        {
+            let pie = world.resource::<PieWorldSlot>().active.as_ref().unwrap();
+            assert!(
+                !pie.dirty_physics_transforms.contains("debris_01"),
+                "scale-only transform on dynamic entity must not shrink Rapier collider"
+            );
+            assert!(
+                pie.health_bars.is_empty(),
+                "SetPieHealthBar with height<=0 must remove and despawn HUD bar"
+            );
+        }
+
+        // DestroyPieDynamicEntity removes both Bevy entity and physics body cleanly.
+        world
+            .resource_mut::<RuntimeCommandQueue>()
+            .pending
+            .push_back(RuntimeCommand::DestroyPieDynamicEntity {
+                run_id: 11,
+                entity_id: "debris_01".into(),
+            });
+        world.run_system_once(process_runtime_commands).unwrap();
+        let pie = world.resource::<PieWorldSlot>().active.as_ref().unwrap();
+        assert!(!pie.dynamic_entities.contains(&"debris_01".to_string()));
+        assert!(!pie.entity_map.contains_key("debris_01"));
+    }
+
+    #[test]
+    fn invalidate_asset_defers_destructive_eviction_during_pie_and_flushes_on_exit() {
+        use bevy::asset::AssetPlugin;
+        use bevy::ecs::system::RunSystemOnce;
+
+        const DASH: &str = "animations/SchoolGirl/SchoolGirl_Dash_8_02.danim";
+        const MODEL: &str = "models/RobotEnforcer/debris/SM_Robot_Debris_Head.glb";
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<WorldAsset>()
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<LfpStyleMaterial>()
+            .init_asset::<ProceduralSkyMaterial>()
+            .init_asset::<cloth::ModelSidecar>()
+            .init_asset::<cloth::ClothAsset>()
+            .init_asset::<cloth::PhysicsBodyAsset>()
+            .init_resource::<ModelAssetCache>()
+            .init_resource::<LfpStyleGlobalSettings>()
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<DojoRuntimeConfig>()
+            .init_resource::<PrefabDocCache>()
+            .init_resource::<AssetPreviewWorld>()
+            .init_resource::<preview::PreviewCameraPoses>()
+            .init_resource::<cloth::ClothPreviewOverrides>()
+            .init_resource::<cloth::ClothDiagnosticsRequests>()
+            .init_resource::<cloth::ClothBindingCache>()
+            .init_resource::<EditorCameraMovement>()
+            .init_resource::<MotionMatchingCacheRes>()
+            .init_resource::<MotionAssetBank>()
+            .init_resource::<MotionLoadJobs>()
+            .init_resource::<DataAssetBank>()
+            .init_resource::<VfxRenderSystemState>()
+            .init_resource::<VfxGizmoAssets>()
+            .init_resource::<DamageTextRing>()
+            .init_resource::<PendingDamageNumberSpawns>()
+            .init_resource::<PendingSurfaceFieldWrites>()
+            .init_resource::<RuntimeCommandQueue>()
+            .init_resource::<RuntimeEventQueue>()
+            .init_resource::<ActiveViewportState>()
+            .init_resource::<RuntimeDebugFlags>()
+            .init_resource::<GizmoState>()
+            .init_resource::<EditWorldState>()
+            .init_resource::<PieWorldSlot>()
+            .init_resource::<WebInputState>()
+            .init_resource::<TelemetryBuffer>();
+
+        let world = app.world_mut();
+        world
+            .resource_mut::<MotionAssetBank>()
+            .register_danim_bytes(
+                DASH,
+                include_bytes!("../../../assets/animations/SchoolGirl/SchoolGirl_Dash_8_02.danim"),
+            )
+            .unwrap();
+        let dummy_scene = world
+            .resource_mut::<Assets<WorldAsset>>()
+            .add(WorldAsset::new(World::new()));
+        world
+            .resource_mut::<ModelAssetCache>()
+            .scenes
+            .insert(MODEL.into(), dummy_scene);
+
+        let root_entity = world.spawn(Transform::default()).id();
+        let camera_entity = world.spawn((Camera::default(), DojoOrbitCamera::default())).id();
+        world.resource_mut::<PieWorldSlot>().active = Some(PieRuntimeState {
+            session_id: "test_pie".into(),
+            root_entity,
+            camera_entity,
+            camera_pivot_offset: PIE_CAMERA_PIVOT_OFFSET,
+            entity_map: HashMap::new(),
+            entity_meta: Vec::new(),
+            entity_mobility: HashMap::new(),
+            movable_meta_indices: Vec::new(),
+            dirty_physics_transforms: HashSet::new(),
+            runtime_moved_entities: HashSet::new(),
+            static_move_warned: HashSet::new(),
+            physics: Arc::new(RwLock::new(PhysicsWorld::new([0.0, -9.81, 0.0]))),
+            player_entity_id: None,
+            player_cc: None,
+            player_anim: None,
+            entity_anims: HashMap::new(),
+            bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+            entity_anim_events_scratch: Vec::new(),
+            deferred_player_models: Vec::new(),
+            motion_trail: MotionTrail::default(),
+            script_vm: None,
+            script_run_id: Some(42),
+            browser_scripts: Some(BrowserPieScripts {
+                run_id: 42,
+                ready: true,
+            }),
+            health_bars: HashMap::new(),
+            afterimages: Default::default(),
+            camera_shake: Default::default(),
+            trigger_events_scratch: Vec::new(),
+            space_jump_enabled: true,
+            dynamic_entities: Vec::new(),
+            active_impulses: Vec::new(),
+            kinematic_gravity: Vec::new(),
+            pending_native_damage: Vec::new(),
+            deferred_asset_invalidations: Vec::new(),
+            elapsed_time: 0.0,
+            paused: false,
+            time_scale: 1.0,
+            pending_step_dt: None,
+            active_step_dt: None,
+        });
+
+        // Invalidate both a specific .danim clip and full cache ("") during live PIE.
+        {
+            let mut cmds = world.resource_mut::<RuntimeCommandQueue>();
+            cmds.pending.push_back(RuntimeCommand::InvalidateAsset {
+                asset_path: DASH.into(),
+            });
+            cmds.pending.push_back(RuntimeCommand::InvalidateAsset {
+                asset_path: String::new(),
+            });
+        }
+        world.run_system_once(process_runtime_commands).unwrap();
+
+        assert!(
+            world.resource::<MotionAssetBank>().clips.contains_key(DASH),
+            "PIE must not evict live .danim clips mid-run"
+        );
+        assert!(
+            world.resource::<ModelAssetCache>().scenes.contains_key(MODEL),
+            "PIE must not evict live model cache mid-run"
+        );
+
+        // Exiting PIE must flush all deferred invalidations cleanly.
+        world
+            .resource_mut::<RuntimeCommandQueue>()
+            .pending
+            .push_back(RuntimeCommand::ExitPlayMode {
+                session_id: "test_pie".into(),
+            });
+        world.run_system_once(process_runtime_commands).unwrap();
+
+        assert!(
+            !world.resource::<MotionAssetBank>().clips.contains_key(DASH),
+            "ExitPlayMode must flush deferred .danim invalidation"
+        );
+        assert!(
+            !world.resource::<ModelAssetCache>().scenes.contains_key(MODEL),
+            "ExitPlayMode must flush deferred full cache invalidation"
+        );
+    }
+
+    #[test]
+    fn pie_kinematic_gravity_falls_lands_sleeps_and_respects_disabled_physics() {
+        use bevy::ecs::system::RunSystemOnce;
+        use dojo_schema::{CollisionPreset, EntityMobility};
+        use std::time::Duration;
+
+        let mut physics = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "floor".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, -0.5, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [40.0, 1.0, 40.0],
+            collision_preset: CollisionPreset::WorldStatic,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "npc_foot".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(4.0, 3.0, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.32,
+            height: 1.16,
+            offset: [0.0, 0.9, 0.0],
+            collision_preset: CollisionPreset::Pawn,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "dummy_center".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(6.0, 3.9, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.35,
+            height: 1.1,
+            offset: [0.0, 0.0, 0.0],
+            collision_preset: CollisionPreset::Pawn,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "npc_disabled".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(8.0, 8.5, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.34,
+            height: 1.12,
+            offset: [0.0, 0.9, 0.0],
+            collision_preset: CollisionPreset::Pawn,
+            ..Default::default()
+        });
+        physics.set_entity_enabled("npc_disabled", false);
+        physics.flush_query_pipeline();
+
+        let mut world = World::new();
+        let mut time = Time::<Real>::default();
+        time.advance_by(Duration::from_secs_f32(1.0 / 60.0));
+        world.insert_resource(time);
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<MotionAssetBank>();
+        world.init_resource::<MotionMatchingCacheRes>();
+        world.init_resource::<WebInputState>();
+        world.init_resource::<PieWorldSlot>();
+        world.init_resource::<RuntimeEventQueue>();
+        world.init_resource::<TelemetryBuffer>();
+        world.init_resource::<VfxRenderSystemState>();
+        world.insert_resource(Assets::<cloth::ModelSidecar>::default());
+        world.insert_resource(Assets::<cloth::ClothAsset>::default());
+        world.insert_resource(Assets::<cloth::PhysicsBodyAsset>::default());
+
+        let root_entity = world.spawn(Transform::default()).id();
+        let camera_entity = world.spawn((Camera::default(), DojoOrbitCamera::default())).id();
+        let spawn_marker = |world: &mut World, id: &str, pos: Vec3| {
+            let e = world
+                .spawn((
+                    DojoEntityMarker {
+                        entity_id: id.into(),
+                        domain_id: "pie:grav".into(),
+                    },
+                    Transform::from_translation(pos),
+                ))
+                .id();
+            world.entity_mut(root_entity).add_child(e);
+            e
+        };
+        let npc_foot_ent = spawn_marker(&mut world, "npc_foot", Vec3::new(4.0, 3.0, 0.0));
+        let dummy_center_ent = spawn_marker(&mut world, "dummy_center", Vec3::new(6.0, 3.9, 0.0));
+        let npc_disabled_ent = spawn_marker(&mut world, "npc_disabled", Vec3::new(8.0, 8.5, 0.0));
+
+        let mut entity_map = HashMap::new();
+        entity_map.insert("npc_foot".into(), npc_foot_ent);
+        entity_map.insert("dummy_center".into(), dummy_center_ent);
+        entity_map.insert("npc_disabled".into(), npc_disabled_ent);
+        let mut entity_mobility = HashMap::new();
+        entity_mobility.insert("npc_foot".into(), EntityMobility::Movable);
+        entity_mobility.insert("dummy_center".into(), EntityMobility::Movable);
+        entity_mobility.insert("npc_disabled".into(), EntityMobility::Movable);
+
+        world.resource_mut::<PieWorldSlot>().active = Some(PieRuntimeState {
+            session_id: "grav".into(),
+            root_entity,
+            camera_entity,
+            camera_pivot_offset: PIE_CAMERA_PIVOT_OFFSET,
+            entity_map,
+            entity_meta: Vec::new(),
+            entity_mobility,
+            movable_meta_indices: Vec::new(),
+            dirty_physics_transforms: HashSet::new(),
+            runtime_moved_entities: HashSet::new(),
+            static_move_warned: HashSet::new(),
+            physics: Arc::new(RwLock::new(physics)),
+            player_entity_id: None,
+            player_cc: None,
+            player_anim: None,
+            entity_anims: HashMap::new(),
+            bone_poses: Arc::new(RwLock::new(PieBonePoseCache::default())),
+            entity_anim_events_scratch: Vec::new(),
+            deferred_player_models: Vec::new(),
+            motion_trail: MotionTrail::default(),
+            script_vm: None,
+            script_run_id: Some(5),
+            browser_scripts: Some(BrowserPieScripts {
+                run_id: 5,
+                ready: true,
+            }),
+            health_bars: HashMap::new(),
+            afterimages: Default::default(),
+            camera_shake: Default::default(),
+            trigger_events_scratch: Vec::new(),
+            space_jump_enabled: true,
+            dynamic_entities: Vec::new(),
+            active_impulses: Vec::new(),
+            kinematic_gravity: vec![
+                PieKinematicGravity {
+                    entity_id: "npc_foot".into(),
+                    vy: 0.0,
+                    gravity_scale: 1.0,
+                    grounded: false,
+                    supported_by_dynamic: false,
+                    last_world_pos: Vec3::splat(f32::NAN),
+                },
+                PieKinematicGravity {
+                    entity_id: "dummy_center".into(),
+                    vy: 0.0,
+                    gravity_scale: 1.0,
+                    grounded: false,
+                    supported_by_dynamic: false,
+                    last_world_pos: Vec3::splat(f32::NAN),
+                },
+                PieKinematicGravity {
+                    entity_id: "npc_disabled".into(),
+                    vy: 0.0,
+                    gravity_scale: 1.0,
+                    grounded: false,
+                    supported_by_dynamic: false,
+                    last_world_pos: Vec3::splat(f32::NAN),
+                },
+            ],
+            pending_native_damage: Vec::new(),
+            deferred_asset_invalidations: Vec::new(),
+            elapsed_time: 0.0,
+            paused: false,
+            time_scale: 1.0,
+            pending_step_dt: None,
+            active_step_dt: None,
+        });
+
+        let step_once = |world: &mut World| {
+            world
+                .resource_mut::<PieWorldSlot>()
+                .active
+                .as_mut()
+                .unwrap()
+                .pending_step_dt = Some(1.0 / 60.0);
+            world.run_system_once(step_pie_world).unwrap();
+        };
+
+        // 1. After 10 frames (0.167s), floating NPCs are smoothly falling mid-air (not teleported),
+        //    and physics-disabled NPC stays untouched at y=8.5.
+        for _ in 0..10 {
+            step_once(&mut world);
+        }
+        let y_foot_mid = world.get::<Transform>(npc_foot_ent).unwrap().translation.y;
+        let y_dummy_mid = world.get::<Transform>(dummy_center_ent).unwrap().translation.y;
+        let y_disabled_mid = world.get::<Transform>(npc_disabled_ent).unwrap().translation.y;
+        assert!(y_foot_mid > 2.2 && y_foot_mid < 2.95, "expected smooth fall mid-air, got y={y_foot_mid}");
+        assert!(y_dummy_mid > 3.1 && y_dummy_mid < 3.85, "expected smooth dummy fall mid-air, got y={y_dummy_mid}");
+        assert!((y_disabled_mid - 8.5).abs() < 1e-5, "disabled physics NPC must not be moved by gravity");
+
+        // 2. Step 45 more frames (~0.92s total > sqrt(2*3.0/16)=0.612s): both land accurately and go to sleep.
+        for _ in 0..45 {
+            step_once(&mut world);
+        }
+        let y_foot_land = world.get::<Transform>(npc_foot_ent).unwrap().translation.y;
+        let y_dummy_land = world.get::<Transform>(dummy_center_ent).unwrap().translation.y;
+        assert!(y_foot_land.abs() < 1e-3, "foot-pivot NPC must land at y=0.0, got {y_foot_land}");
+        assert!((y_dummy_land - 0.9).abs() < 1e-3, "center-pivot dummy must land with bottom at y=0 (pivot y=0.9), got {y_dummy_land}");
+
+        // Next frame must emit no movement for sleeping grounded NPCs.
+        world.resource_mut::<RuntimeEventQueue>().outgoing.clear();
+        step_once(&mut world);
+        {
+            let ev_queue = world.resource::<RuntimeEventQueue>();
+            let moved: Vec<&str> = ev_queue
+                .outgoing
+                .iter()
+                .filter_map(|e| match e {
+                    RuntimeEvent::PieScriptStep { dynamic_entities, .. } => Some(dynamic_entities),
+                    _ => None,
+                })
+                .flatten()
+                .map(|s| s.entity_id.as_str())
+                .collect();
+            assert!(!moved.contains(&"npc_foot"));
+            assert!(!moved.contains(&"dummy_center"));
+        }
+
+        // 3. Re-enable npc_disabled and verify it now falls smoothly and lands at y=0.0.
+        {
+            let pie = world.resource::<PieWorldSlot>().active.as_ref().unwrap();
+            pie.physics.write().unwrap().set_entity_enabled("npc_disabled", true);
+        }
+        for _ in 0..75 {
+            step_once(&mut world);
+        }
+        let y_enabled_land = world.get::<Transform>(npc_disabled_ent).unwrap().translation.y;
+        assert!(y_enabled_land.abs() < 1e-3, "re-enabled NPC must fall and land at y=0.0, got {y_enabled_land}");
     }
 }

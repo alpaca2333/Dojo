@@ -1,0 +1,718 @@
+/* ==================== PIE Player Combat HUD ==================== */
+
+.dojo-player-hud-root {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  container-type: size;
+  container-name: dojo-hud;
+  /* Scale proportionally with the viewport container (1u = 1px at 1280x720) */
+  --hud-u: clamp(0.44px, min(calc(100cqw / 1280), calc(100cqh / 720)), 1.35px);
+  font-family: var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+}
+
+/* -------------------- 1. Bottom-Left Player Health -------------------- */
+
+.dojo-hud-health-anchor {
+  position: absolute;
+  left: calc(24 * var(--hud-u));
+  bottom: calc(22 * var(--hud-u));
+  --hp-start: #1cd18b;
+  --hp-end: #6af7bd;
+  --hp-glow: rgba(45, 226, 157, 0.36);
+  --hp-border: rgba(255, 255, 255, 0.13);
+}
+
+.dojo-hud-health-anchor.tier-warn {
+  --hp-start: #e89620;
+  --hp-end: #ffd564;
+  --hp-glow: rgba(245, 178, 56, 0.42);
+}
+
+.dojo-hud-health-anchor.tier-critical {
+  --hp-start: #dc2443;
+  --hp-end: #ff6b81;
+  --hp-glow: rgba(255, 58, 92, 0.56);
+  --hp-border: rgba(255, 92, 118, 0.42);
+}
+
+.dojo-hud-health-anchor.tier-dead {
+  --hp-start: #5a5d66;
+  --hp-end: #828691;
+  --hp-glow: rgba(120, 125, 138, 0.18);
+  --hp-border: rgba(255, 255, 255, 0.1);
+}
+
+.dojo-hud-health-card {
+  position: relative;
+  width: calc(268 * var(--hud-u));
+  padding: calc(10 * var(--hud-u)) calc(14 * var(--hud-u));
+  background: linear-gradient(135deg, rgba(11, 13, 20, 0.78) 0%, rgba(16, 19, 28, 0.66) 100%);
+  backdrop-filter: blur(calc(10 * var(--hud-u)));
+  -webkit-backdrop-filter: blur(calc(10 * var(--hud-u)));
+  border: max(1px, calc(1 * var(--hud-u))) solid var(--hp-border);
+  border-radius: calc(6 * var(--hud-u)) calc(12 * var(--hud-u)) calc(6 * var(--hud-u)) calc(8 * var(--hud-u));
+  box-shadow:
+    0 calc(10 * var(--hud-u)) calc(28 * var(--hud-u)) rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.dojo-hud-health-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: calc(8 * var(--hud-u));
+  bottom: calc(8 * var(--hud-u));
+  width: max(2px, calc(2.5 * var(--hud-u)));
+  border-radius: calc(2 * var(--hud-u));
+  background: linear-gradient(180deg, var(--hp-end), var(--hp-start));
+  box-shadow: 0 0 calc(10 * var(--hud-u)) var(--hp-glow);
+}
+
+.dojo-hud-health-card.is-hurt-a {
+  animation: dojo-hud-hurt-shake-a 220ms cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.dojo-hud-health-card.is-hurt-b {
+  animation: dojo-hud-hurt-shake-b 220ms cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.dojo-hud-health-anchor.tier-critical .dojo-hud-health-card {
+  box-shadow:
+    0 calc(10 * var(--hud-u)) calc(28 * var(--hud-u)) rgba(0, 0, 0, 0.5),
+    0 0 calc(22 * var(--hud-u)) rgba(255, 42, 74, 0.24),
+    inset 0 1px 0 rgba(255, 145, 164, 0.16);
+}
+
+@keyframes dojo-hud-hurt-shake-a {
+  0% {
+    transform: translate3d(0, 0, 0);
+    border-color: rgba(255, 72, 102, 0.78);
+  }
+  22% {
+    transform: translate3d(calc(-4 * var(--hud-u)), 0, 0);
+  }
+  52% {
+    transform: translate3d(calc(3 * var(--hud-u)), 0, 0);
+  }
+  78% {
+    transform: translate3d(calc(-1.5 * var(--hud-u)), 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    border-color: var(--hp-border);
+  }
+}
+
+@keyframes dojo-hud-hurt-shake-b {
+  0% {
+    transform: translate3d(0, 0, 0);
+    border-color: rgba(255, 72, 102, 0.78);
+  }
+  22% {
+    transform: translate3d(calc(-4 * var(--hud-u)), 0, 0);
+  }
+  52% {
+    transform: translate3d(calc(3 * var(--hud-u)), 0, 0);
+  }
+  78% {
+    transform: translate3d(calc(-1.5 * var(--hud-u)), 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    border-color: var(--hp-border);
+  }
+}
+
+.dojo-hud-health-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: calc(6 * var(--hud-u));
+}
+
+.dojo-hud-health-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6 * var(--hud-u));
+}
+
+.dojo-hud-health-diamond {
+  width: calc(7 * var(--hud-u));
+  height: calc(7 * var(--hud-u));
+  transform: rotate(45deg);
+  background: linear-gradient(135deg, var(--hp-end), var(--hp-start));
+  box-shadow: 0 0 calc(8 * var(--hud-u)) var(--hp-glow);
+  border-radius: max(1px, calc(1 * var(--hud-u)));
+}
+
+.dojo-hud-health-label {
+  font-size: calc(11 * var(--hud-u));
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: rgba(232, 238, 248, 0.8);
+}
+
+.dojo-hud-health-status {
+  margin-left: calc(4 * var(--hud-u));
+  padding: calc(1 * var(--hud-u)) calc(6 * var(--hud-u));
+  border-radius: calc(3 * var(--hud-u));
+  font-size: calc(9.5 * var(--hud-u));
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #ffb0bc;
+  background: rgba(255, 46, 78, 0.22);
+}
+
+.dojo-hud-health-numbers {
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(3 * var(--hud-u));
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.dojo-hud-health-cur {
+  font-size: calc(20 * var(--hud-u));
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #f6f8fc;
+  text-shadow: 0 1px calc(6 * var(--hud-u)) rgba(0, 0, 0, 0.55);
+}
+
+.dojo-hud-health-sep {
+  font-size: calc(11 * var(--hud-u));
+  color: rgba(200, 210, 226, 0.42);
+}
+
+.dojo-hud-health-max {
+  font-size: calc(12 * var(--hud-u));
+  font-weight: 500;
+  color: rgba(206, 216, 232, 0.65);
+}
+
+.dojo-hud-hp-track {
+  position: relative;
+  height: calc(11 * var(--hud-u));
+  background: rgba(6, 8, 13, 0.78);
+  border-radius: calc(3 * var(--hud-u));
+  overflow: hidden;
+  box-shadow: inset 0 1px calc(3 * var(--hud-u)) rgba(0, 0, 0, 0.7);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 5 * var(--hud-u)) 100%, 0 100%);
+}
+
+.dojo-hud-hp-trail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, rgba(255, 178, 102, 0.88) 0%, rgba(255, 240, 205, 0.96) 100%);
+  transition: transform 540ms cubic-bezier(0.22, 1, 0.36, 1) 180ms;
+}
+
+.dojo-hud-hp-trail.is-instant {
+  transition: none;
+}
+
+.dojo-hud-hp-fill {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--hp-start) 0%, var(--hp-end) 100%);
+  box-shadow: 0 0 calc(12 * var(--hud-u)) var(--hp-glow);
+  transition: transform 110ms cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+.dojo-hud-health-anchor.tier-critical .dojo-hud-hp-fill {
+  animation: dojo-hud-low-hp-pulse 1.15s ease-in-out infinite;
+}
+
+@keyframes dojo-hud-low-hp-pulse {
+  0%, 100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.26);
+  }
+}
+
+.dojo-hud-hp-sheen {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 45%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 100%);
+}
+
+.dojo-hud-hp-tip-track {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: transform 110ms cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+.dojo-hud-hp-tip {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: max(2px, calc(3 * var(--hud-u)));
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 calc(8 * var(--hud-u)) #ffffff;
+}
+
+.dojo-hud-hp-ticks {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: space-evenly;
+  pointer-events: none;
+}
+
+.dojo-hud-hp-ticks span {
+  width: 1px;
+  height: 100%;
+  background: rgba(7, 9, 14, 0.34);
+}
+
+/* Slim Qi / Mana bar tucked neatly below HP */
+.dojo-hud-mp-row {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--hud-u));
+  margin-top: calc(6 * var(--hud-u));
+}
+
+.dojo-hud-mp-track {
+  position: relative;
+  flex: 1;
+  height: max(2px, calc(3.5 * var(--hud-u)));
+  background: rgba(8, 10, 18, 0.72);
+  border-radius: calc(2 * var(--hud-u));
+  overflow: hidden;
+}
+
+.dojo-hud-mp-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, #5d7bff 0%, #c17cff 100%);
+  box-shadow: 0 0 calc(8 * var(--hud-u)) rgba(154, 118, 255, 0.5);
+  transition: transform 120ms linear;
+}
+
+.dojo-hud-mp-val {
+  min-width: calc(24 * var(--hud-u));
+  text-align: right;
+  font-size: calc(10 * var(--hud-u));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(196, 186, 245, 0.72);
+}
+
+/* -------------------- 2. Bottom-Center 4-Skill Bar -------------------- */
+
+.dojo-hud-skill-bar-anchor {
+  position: absolute;
+  left: 50%;
+  bottom: calc(18 * var(--hud-u));
+  transform: translateX(-50%);
+}
+
+.dojo-hud-skill-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: calc(14 * var(--hud-u));
+  padding: calc(6 * var(--hud-u)) calc(14 * var(--hud-u)) calc(4 * var(--hud-u));
+  border-radius: calc(16 * var(--hud-u));
+  background: radial-gradient(ellipse 95% 80% at 50% 65%, rgba(9, 11, 18, 0.56) 0%, rgba(9, 11, 18, 0) 100%);
+}
+
+.dojo-hud-skill-slot {
+  --slot-size: calc(62 * var(--hud-u));
+  --skill-accent: #70b8ff;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transition: transform 120ms cubic-bezier(0.2, 0.85, 0.3, 1);
+}
+
+.dojo-hud-skill-slot.is-ultimate {
+  --slot-size: calc(66 * var(--hud-u));
+}
+
+.dojo-hud-skill-slot.is-pressed {
+  transform: translateY(calc(2 * var(--hud-u))) scale(0.95);
+}
+
+.dojo-hud-ult-crown {
+  position: absolute;
+  top: calc(-7 * var(--hud-u));
+  width: calc(22 * var(--hud-u));
+  height: calc(4 * var(--hud-u));
+  clip-path: polygon(50% 0%, 100% 100%, 0% 100%);
+  background: linear-gradient(90deg, transparent, var(--skill-accent), #ffe9be, var(--skill-accent), transparent);
+  filter: drop-shadow(0 0 calc(6 * var(--hud-u)) var(--skill-accent));
+  opacity: 0.9;
+}
+
+.dojo-hud-skill-frame {
+  position: relative;
+  width: var(--slot-size);
+  height: var(--slot-size);
+  filter: drop-shadow(0 calc(8 * var(--hud-u)) calc(16 * var(--hud-u)) rgba(0, 0, 0, 0.52));
+  transition: filter 180ms ease;
+}
+
+.dojo-hud-skill-bevel {
+  width: 100%;
+  height: 100%;
+  padding: max(1.5px, calc(2 * var(--hud-u)));
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    color-mix(in srgb, var(--skill-accent) 44%, rgba(255, 255, 255, 0.1)) 48%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  clip-path: polygon(
+    calc(10 * var(--hud-u)) 0%,
+    calc(100% - 10 * var(--hud-u)) 0%,
+    100% calc(10 * var(--hud-u)),
+    100% calc(100% - 10 * var(--hud-u)),
+    calc(100% - 10 * var(--hud-u)) 100%,
+    calc(10 * var(--hud-u)) 100%,
+    0% calc(100% - 10 * var(--hud-u)),
+    0% calc(10 * var(--hud-u))
+  );
+  transition: background 180ms ease;
+}
+
+.dojo-hud-skill-slot.is-ready .dojo-hud-skill-frame {
+  filter:
+    drop-shadow(0 calc(8 * var(--hud-u)) calc(16 * var(--hud-u)) rgba(0, 0, 0, 0.54))
+    drop-shadow(0 0 calc(7 * var(--hud-u)) color-mix(in srgb, var(--skill-accent) 26%, transparent));
+}
+
+.dojo-hud-skill-slot.is-active .dojo-hud-skill-frame {
+  filter:
+    drop-shadow(0 calc(8 * var(--hud-u)) calc(16 * var(--hud-u)) rgba(0, 0, 0, 0.5))
+    drop-shadow(0 0 calc(13 * var(--hud-u)) color-mix(in srgb, var(--skill-accent) 72%, transparent));
+}
+
+.dojo-hud-skill-slot.is-active .dojo-hud-skill-bevel {
+  background: linear-gradient(
+    145deg,
+    #ffffff 0%,
+    var(--skill-accent) 52%,
+    #ffffff 100%
+  );
+}
+
+.dojo-hud-skill-slot.is-cooldown .dojo-hud-skill-frame {
+  filter: drop-shadow(0 calc(6 * var(--hud-u)) calc(12 * var(--hud-u)) rgba(0, 0, 0, 0.45));
+}
+
+.dojo-hud-skill-slot.is-cooldown .dojo-hud-skill-bevel {
+  background: linear-gradient(145deg, rgba(165, 178, 200, 0.22), rgba(70, 78, 94, 0.24));
+}
+
+.dojo-hud-skill-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: radial-gradient(
+    circle at 50% 42%,
+    color-mix(in srgb, var(--skill-accent) 18%, #151824) 0%,
+    #0b0d14 78%
+  );
+  clip-path: polygon(
+    calc(9 * var(--hud-u)) 0%,
+    calc(100% - 9 * var(--hud-u)) 0%,
+    100% calc(9 * var(--hud-u)),
+    100% calc(100% - 9 * var(--hud-u)),
+    calc(100% - 9 * var(--hud-u)) 100%,
+    calc(9 * var(--hud-u)) 100%,
+    0% calc(100% - 9 * var(--hud-u)),
+    0% calc(9 * var(--hud-u))
+  );
+}
+
+.dojo-hud-skill-icon-wrap {
+  position: absolute;
+  inset: calc(3 * var(--hud-u));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: filter 160ms ease, opacity 160ms ease, transform 160ms ease;
+}
+
+.dojo-hud-skill-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.dojo-hud-skill-slot.is-cooldown .dojo-hud-skill-icon-wrap {
+  filter: saturate(0.32) brightness(0.62);
+  transform: scale(0.95);
+}
+
+.dojo-hud-skill-slot.is-low-resource .dojo-hud-skill-icon-wrap {
+  filter: saturate(0.35) brightness(0.58) hue-rotate(-10deg);
+}
+
+.dojo-hud-skill-slot.is-active .dojo-hud-skill-icon-wrap {
+  filter: brightness(1.14) drop-shadow(0 0 calc(6 * var(--hud-u)) color-mix(in srgb, var(--skill-accent) 65%, transparent));
+}
+
+/* Cooldown radial sweep overlay (GPU-composited conic wedge + rotating sweep beam) */
+.dojo-hud-cd-wedge-css {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--cd-start, 0deg),
+    rgba(6, 8, 14, 0.72) 0deg var(--cd-sweep, 0deg),
+    transparent var(--cd-sweep, 0deg) 360deg
+  );
+}
+
+.dojo-hud-cd-beam-wrap {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: rotate(var(--cd-start, 0deg));
+}
+
+.dojo-hud-cd-beam-wrap::before,
+.dojo-hud-cd-beam-wrap::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -12%;
+  height: 62%;
+  transform: translateX(-50%);
+  border-radius: 999px;
+}
+
+.dojo-hud-cd-beam-wrap::before {
+  width: max(3px, calc(4.5 * var(--hud-u)));
+  background: var(--skill-accent);
+  opacity: 0.48;
+  filter: blur(calc(1.6 * var(--hud-u)));
+}
+
+.dojo-hud-cd-beam-wrap::after {
+  width: max(1px, calc(1.6 * var(--hud-u)));
+  background: linear-gradient(180deg, #ffffff 0%, rgba(255, 255, 255, 0.85) 85%, transparent 100%);
+  opacity: 0.96;
+}
+
+.dojo-hud-cd-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.dojo-hud-cd-ring-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.1);
+  stroke-width: 3;
+}
+
+.dojo-hud-cd-ring-glow {
+  fill: none;
+  stroke: var(--skill-accent);
+  stroke-width: 7;
+  stroke-linecap: round;
+  opacity: 0.3;
+}
+
+.dojo-hud-cd-ring-fill {
+  fill: none;
+  stroke: var(--skill-accent);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+}
+
+.dojo-hud-cd-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(19 * var(--hud-u));
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  text-shadow:
+    0 1px calc(3 * var(--hud-u)) rgba(0, 0, 0, 0.95),
+    0 0 calc(12 * var(--hud-u)) rgba(0, 0, 0, 0.85),
+    0 0 calc(10 * var(--hud-u)) color-mix(in srgb, var(--skill-accent) 50%, transparent);
+}
+
+.dojo-hud-cd-ready-flash {
+  position: absolute;
+  inset: calc(-4 * var(--hud-u));
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 0%, var(--skill-accent) 42%, transparent 72%);
+  pointer-events: none;
+  animation: dojo-hud-ready-burst 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes dojo-hud-ready-burst {
+  0% {
+    opacity: 0.92;
+    transform: scale(0.38);
+  }
+  45% {
+    opacity: 0.55;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+.dojo-hud-skill-cost {
+  position: absolute;
+  right: calc(5 * var(--hud-u));
+  top: calc(4 * var(--hud-u));
+  font-size: calc(10 * var(--hud-u));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #93b7ff;
+  text-shadow: 0 1px calc(4 * var(--hud-u)) rgba(0, 0, 0, 0.95);
+}
+
+/* Buff stack badge (e.g. QiBurstAttack 10x) */
+.dojo-hud-skill-stacks {
+  position: absolute;
+  top: calc(-5 * var(--hud-u));
+  right: calc(-5 * var(--hud-u));
+  min-width: calc(20 * var(--hud-u));
+  height: calc(20 * var(--hud-u));
+  padding: 0 calc(5 * var(--hud-u));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f3e0ff 0%, var(--skill-accent) 55%, #5c24c9 100%);
+  border: max(1px, calc(1.5 * var(--hud-u))) solid rgba(255, 255, 255, 0.88);
+  box-shadow:
+    0 calc(2 * var(--hud-u)) calc(8 * var(--hud-u)) rgba(0, 0, 0, 0.55),
+    0 0 calc(10 * var(--hud-u)) color-mix(in srgb, var(--skill-accent) 75%, transparent);
+  font-size: calc(10.5 * var(--hud-u));
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(20, 6, 48, 0.9);
+  z-index: 3;
+}
+
+/* Sculpted Keycap badge */
+.dojo-hud-skill-keycap {
+  position: absolute;
+  left: 50%;
+  bottom: calc(-9 * var(--hud-u));
+  transform: translateX(-50%);
+  min-width: calc(21 * var(--hud-u));
+  height: calc(18 * var(--hud-u));
+  padding: 0 calc(5 * var(--hud-u));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(4 * var(--hud-u));
+  background: linear-gradient(180deg, #252936 0%, #13161f 100%);
+  border: max(1px, calc(1 * var(--hud-u))) solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    0 calc(2 * var(--hud-u)) calc(6 * var(--hud-u)) rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  font-size: calc(10.5 * var(--hud-u));
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #edf1f8;
+  line-height: 1;
+  z-index: 3;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.dojo-hud-skill-slot.is-pressed .dojo-hud-skill-keycap,
+.dojo-hud-skill-slot.is-active .dojo-hud-skill-keycap {
+  border-color: var(--skill-accent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--skill-accent) 55%, #1d202d) 0%, #141620 100%);
+  color: #ffffff;
+  box-shadow:
+    0 1px calc(4 * var(--hud-u)) rgba(0, 0, 0, 0.65),
+    0 0 calc(8 * var(--hud-u)) color-mix(in srgb, var(--skill-accent) 60%, transparent);
+}
+
+.dojo-hud-skill-name {
+  margin-top: calc(13 * var(--hud-u));
+  font-size: calc(10.5 * var(--hud-u));
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: rgba(226, 232, 244, 0.72);
+  text-shadow: 0 1px calc(4 * var(--hud-u)) rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+}
+
+.dojo-hud-skill-slot.is-cooldown .dojo-hud-skill-name {
+  color: rgba(182, 190, 208, 0.48);
+}
+
+/* -------------------- 3. Directional Damage Indicator -------------------- */
+
+.dojo-hud-dmg-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.dojo-hud-dmg-edge-dir,
+.dojo-hud-dmg-edge-omni {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.dojo-hud-dmg-edge-omni {
+  background: radial-gradient(
+    ellipse 74% 70% at 50% 50%,
+    rgba(255, 36, 68, 0) 64%,
+    rgba(225, 24, 56, 0.65) 100%
+  );
+}
+
+.dojo-hud-dmg-ring-svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: clamp(130px, 46cqmin, 440px);
+  height: clamp(130px, 46cqmin, 440px);
+  transform: translate(-50%, -50%);
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* -------------------- Narrow / Portrait Viewport Guard -------------------- */
+
+@container dojo-hud (max-width: 440px) {
+  .dojo-hud-health-anchor {
+    left: calc(14 * var(--hud-u));
+    bottom: calc(126 * var(--hud-u));
+  }
+}

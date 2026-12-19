@@ -1,0 +1,13 @@
+plugins {
+    id 'com.android.application' version '8.7.3' apply false
+}
+
+// Allow redirecting Gradle build outputs to a local ext4 disk cache (e.g. DOJO_ANDROID_BUILD_DIR)
+// to avoid FUSE / network filesystem mmap/zipflinger corruption and speed up builds.
+def externalBuildDir = System.getenv('DOJO_ANDROID_BUILD_DIR')
+if (externalBuildDir) {
+    layout.buildDirectory.set(file("${externalBuildDir}/root"))
+    subprojects {
+        layout.buildDirectory.set(file("${externalBuildDir}/${project.name}"))
+    }
+}

@@ -8,9 +8,15 @@
     />
     <title>Dojo — Web 3D Gameplay & Animation Sandbox</title>
     <style>
-      #dojo-startup { position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; background:#050506; color:#ececef; font:14px system-ui,sans-serif; padding:24px; overflow:auto; touch-action:pan-y; }
+      #dojo-startup { position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; background:#050506; color:#ececef; font:14px 'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI Variable','Segoe UI',Roboto,'PingFang SC','Microsoft YaHei UI','Microsoft YaHei',sans-serif; padding:24px; overflow:auto; touch-action:pan-y; }
       #dojo-startup .startup-card { width:min(460px,100%); max-height:calc(100vh - 48px); max-height:calc(100dvh - 48px); overflow:auto; text-align:center; }
-      #dojo-startup .startup-brand { font-size:52px; font-weight:750; letter-spacing:.23em; padding-left:.23em; margin-bottom:36px; }
+      #dojo-startup .startup-brand { font-size:52px; font-weight:750; letter-spacing:.23em; padding-left:.23em; margin-bottom:12px; }
+      #dojo-startup-wasm { min-height:20px; margin-bottom:20px; display:flex; justify-content:center; align-items:center; }
+      #dojo-startup-wasm .startup-wasm-pill { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:4px; font:600 11px/1.4 'JetBrains Mono','Cascadia Mono','Cascadia Code',Consolas,'SF Mono',Menlo,'Microsoft YaHei UI','Microsoft YaHei',monospace; letter-spacing:.04em; background:#1f1f24; color:#b8b8c2; }
+      #dojo-startup-wasm .startup-wasm-pill[data-wasm-mode="release"] { background:rgba(34,197,94,.18); color:#4ade80; }
+      #dojo-startup-wasm .startup-wasm-pill[data-wasm-mode="dev"], #dojo-startup-wasm .startup-wasm-pill[data-wasm-mode="dev-trace"] { background:rgba(249,115,22,.2); color:#fdba74; }
+      #dojo-startup-wasm .startup-wasm-pill[data-wasm-mode="trace"] { background:rgba(167,139,250,.2); color:#c4b5fd; }
+      #dojo-startup-wasm .startup-wasm-pill[data-wasm-mode="profile"] { background:rgba(59,130,246,.2); color:#93c5fd; }
       #dojo-startup-task { min-height:24px; }
       #dojo-startup-detail { color:#9e9ea7; font-size:12px; margin-top:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       #dojo-startup-detail:empty, #dojo-startup-pipelines:empty { display:none; }
@@ -19,8 +25,8 @@
       #dojo-startup-progress[hidden], #dojo-startup-actions[hidden] { display:none; }
       #dojo-startup-pipelines { color:#aaaab4; font-size:12px; font-variant-numeric:tabular-nums; }
       #dojo-startup-actions { margin-top:20px; }
-      #dojo-startup-report { box-sizing:border-box; width:100%; height:32vh; margin-top:12px; padding:10px; color:#ececef; background:#17171b; border:1px solid #45454c; border-radius:5px; font:12px/1.5 monospace; user-select:text; }
-      #dojo-startup button { border:0; border-radius:5px; padding:10px 14px; margin:4px; background:#25252a; color:#ececef; cursor:pointer; }
+      #dojo-startup-report { box-sizing:border-box; width:100%; height:32vh; margin-top:12px; padding:10px; color:#ececef; background:#17171b; border:1px solid #45454c; border-radius:5px; font:12px/1.5 'JetBrains Mono','Cascadia Mono','Cascadia Code',Consolas,'SF Mono',Menlo,'Microsoft YaHei UI','Microsoft YaHei',monospace; user-select:text; }
+      #dojo-startup button { border:0; border-radius:5px; padding:10px 14px; margin:4px; background:#25252a; color:#ececef; font-family:inherit; cursor:pointer; }
       #dojo-startup button:focus-visible { outline:2px solid #4da3ff; }
     </style>
     <script>
@@ -44,6 +50,7 @@
     <div id="dojo-startup" role="region" aria-label="Dojo 启动">
       <div class="startup-card">
         <div class="startup-brand">DOJO</div>
+        <div id="dojo-startup-wasm" aria-label="WASM 构建版本"></div>
         <div id="dojo-startup-task" role="status" aria-live="polite">加载中…</div>
         <div id="dojo-startup-detail"></div>
         <progress id="dojo-startup-progress" max="1" aria-label="当前阶段进度"></progress>

@@ -1,4 +1,9 @@
 //! Character cloth integration. Instance components die with their preview/PIE entity tree.
+
+/// Master switch for runtime cloth mesh simulation. Disabled while keeping `ModelSidecar`
+/// and `PhysicsBodyAsset` loading intact for skeletal bone dynamics.
+pub(crate) const CLOTH_SIMULATION_ENABLED: bool = false;
+
 use crate::{ActiveViewportState, AssetPreviewWorld, PieWorldSlot};
 use bevy::{
     asset::{AssetLoader, LoadContext, io::Reader},
@@ -269,6 +274,11 @@ struct BodyPreview {
     owner: String,
     colliders: Vec<ColliderBinding>,
 }
+/// Marker on dynamic cloth output mesh entities so snapshot systems (such as afterimages)
+/// know to freeze-clone the per-frame deformed mesh rather than sharing the live handle.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct ClothOutputDraw;
+
 #[derive(Component)]
 struct ClothInstance {
     root: Entity,
@@ -541,6 +551,10 @@ pub(crate) fn prepare_cloth(
                 colliders: collider_bindings,
             });
         }
+        if !CLOTH_SIMULATION_ENABLED {
+            source.ready = true;
+            continue;
+        }
         let Some(cloth) = cloth else {
             source.ready = true;
             continue;
@@ -690,6 +704,7 @@ pub(crate) fn prepare_cloth(
             let output_mesh = meshes.add(output_mesh);
             let mut output = commands.spawn((
                 Name::new(format!("Cloth: {}", surface.name)),
+                ClothOutputDraw,
                 Mesh3d(output_mesh.clone()),
                 *transform,
                 Visibility::Inherited,
@@ -887,6 +902,9 @@ pub(crate) fn step_cloth(
     mut wind_scratch: Local<Vec<ClothWind>>,
     mut q: ClothQueries,
 ) {
+    if !CLOTH_SIMULATION_ENABLED && q.bodies.is_empty() {
+        return;
+    }
     wind_scratch.clear();
     if let Some(p) = pie.active.as_ref() {
         let pie_session = p.session_id.as_str();

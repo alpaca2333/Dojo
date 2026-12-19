@@ -83,8 +83,10 @@ console.log(`\n=== CAPTURE OK [${res.target?.device || cap.device}] (${res.targe
 console.log(`Summary file: ${cap.files?.summary}`);
 console.log(`Trace file:   ${cap.files?.trace} (${cap.traceEventCount ?? 0} events)`);
 if (cap.meta?.canvas) {
+  const wb = cap.meta.wasmBuild;
+  const wasmTag = wb ? ` | WASM: ${wb.mode}${wb.sizeBytes ? ` (${(wb.sizeBytes / 1048576).toFixed(1)} MB)` : ''}` : '';
   console.log(
-    `Viewport:     ${cap.meta.canvas.width}x${cap.meta.canvas.height} px (CSS ${cap.meta.canvas.cssWidth}x${cap.meta.canvas.cssHeight}, DPR ${cap.meta.dpr})`,
+    `Viewport:     ${cap.meta.canvas.width}x${cap.meta.canvas.height} px (CSS ${cap.meta.canvas.cssWidth}x${cap.meta.canvas.cssHeight}, DPR ${cap.meta.dpr})${wasmTag}`,
   );
 }
 if (t.engine) {
@@ -104,6 +106,15 @@ if (cap.bevyTraceMeta) {
   for (const r of rows) {
     console.log(
       `  ${r.selfPerFrameMs.toFixed(3).padStart(10)}  ${r.meanPerFrameMs.toFixed(3).padStart(11)}  ${r.maxMs.toFixed(2).padStart(7)}  ${String(r.calls).padStart(6)}  ${r.name}`,
+    );
+  }
+}
+if (cap.jsTrace?.spans?.length) {
+  console.log(`\n--- JS & React Trace (${cap.jsTrace.frames}f, ${cap.jsTrace.elapsedMs}ms) ---`);
+  console.log('  mean/f(ms)   total(ms)  max(ms)   calls  span');
+  for (const r of cap.jsTrace.spans.slice(0, 15)) {
+    console.log(
+      `  ${r.meanPerFrameMs.toFixed(3).padStart(10)}  ${r.totalMs.toFixed(2).padStart(10)}  ${r.maxMs.toFixed(2).padStart(7)}  ${String(r.calls).padStart(6)}  ${r.name}`,
     );
   }
 }

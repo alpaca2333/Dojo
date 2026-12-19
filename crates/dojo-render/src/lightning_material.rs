@@ -1,14 +1,23 @@
 #![allow(dead_code)]
 use bevy::{
+    ecs::system::SystemParamItem,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
-    render::render_resource::{
-        AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState,
-        RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    render::{
+        render_resource::{
+            binding_types::uniform_buffer, encase, AsBindGroup, AsBindGroupError, BindGroupBuilder,
+            BindGroupLayout, BindGroupLayoutEntries, BindGroupLayoutEntry, BlendComponent,
+            BlendFactor, BlendOperation, BlendState, Buffer, BufferInitDescriptor, BufferUsages,
+            RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError,
+            UnpreparedBindingResource,
+        },
+        renderer::{RenderDevice, RenderQueue},
+        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
     },
     shader::ShaderRef,
 };
+use std::sync::{Arc, RwLock};
 
 /// Uniform block for `LightningArcMaterial` (1:1 port of `LightningEffect.ts` `RIBBON_VERT`/`RIBBON_FRAG`).
 #[derive(Clone, Copy, Debug, ShaderType)]
@@ -34,12 +43,157 @@ impl Default for LightningArcUniform {
     }
 }
 
+#[derive(Default, Debug)]
+struct LightningLiveUniformInner {
+    buffer: Option<Buffer>,
+    latest_uniform: Option<LightningArcUniform>,
+}
+
+/// Shared handle linking a `LightningArcMaterial` in the Main World to its GPU uniform
+/// `Buffer` in the Render World so per-frame intensity/color/time updates use
+/// `RenderQueue::write_buffer` in place without rebuilding WebGPU bind groups.
+#[derive(Clone, Default, Debug)]
+pub struct LightningLiveUniformSlot(Arc<RwLock<LightningLiveUniformInner>>);
+
+impl LightningLiveUniformSlot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn stage(&self, uniform: LightningArcUniform) {
+        if let Ok(mut inner) = self.0.write() {
+            inner.latest_uniform = Some(uniform);
+        }
+    }
+
+    pub fn latest_uniform(&self) -> Option<LightningArcUniform> {
+        self.0.read().ok().and_then(|inner| inner.latest_uniform)
+    }
+
+    fn bind_buffer(&self, buffer: Buffer) {
+        if let Ok(mut inner) = self.0.write() {
+            inner.buffer = Some(buffer);
+        }
+    }
+
+    fn buffer(&self) -> Option<Buffer> {
+        self.0.read().ok().and_then(|inner| inner.buffer.clone())
+    }
+}
+
+/// Per-frame queue of in-place `LightningArcUniform` GPU writes collected in the Main World
+/// and flushed via `RenderQueue::write_buffer` in `RenderSystems::PrepareResources`.
+#[derive(Resource, Default)]
+pub struct LightningPendingUniformWrites {
+    updates: Vec<(LightningLiveUniformSlot, LightningArcUniform)>,
+}
+
+impl LightningPendingUniformWrites {
+    pub fn push(&mut self, slot: &LightningLiveUniformSlot, uniform: LightningArcUniform) {
+        slot.stage(uniform);
+        self.updates.push((slot.clone(), uniform));
+    }
+
+    pub fn clear(&mut self) {
+        self.updates.clear();
+    }
+}
+
+#[derive(Resource, Default)]
+struct ExtractedLightningUniformWrites {
+    updates: Vec<(LightningLiveUniformSlot, LightningArcUniform)>,
+}
+
+fn clear_lightning_pending_uniform_writes(mut pending: ResMut<LightningPendingUniformWrites>) {
+    pending.clear();
+}
+
+fn extract_lightning_live_uniforms(
+    pending: Extract<Option<Res<LightningPendingUniformWrites>>>,
+    mut extracted: ResMut<ExtractedLightningUniformWrites>,
+) {
+    extracted.updates.clear();
+    if let Some(pending) = pending.as_ref() {
+        extracted.updates.extend(pending.updates.iter().cloned());
+    }
+}
+
+fn flush_lightning_live_uniforms(
+    extracted: Res<ExtractedLightningUniformWrites>,
+    queue: Res<RenderQueue>,
+    mut scratch: Local<Vec<u8>>,
+) {
+    for (slot, uniform) in &extracted.updates {
+        let Some(buffer) = slot.buffer() else {
+            continue;
+        };
+        scratch.clear();
+        let mut writer = encase::UniformBuffer::new(std::mem::take(&mut *scratch));
+        if writer.write(uniform).is_ok() {
+            let bytes = writer.into_inner();
+            queue.write_buffer(&buffer, 0, &bytes);
+            *scratch = bytes;
+        }
+    }
+}
+
 /// Dedicated additive HDR plasma ribbon material with GPU camera-facing ribbon expansion
 /// and continuous 3-lobe radial optical profile (white-hot Gaussian core -> ionized sheath -> soft corona).
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+#[derive(Asset, TypePath, Debug, Clone)]
 pub struct LightningArcMaterial {
-    #[uniform(0)]
     pub uniform: LightningArcUniform,
+    pub live_uniform: Option<LightningLiveUniformSlot>,
+}
+
+impl AsBindGroup for LightningArcMaterial {
+    type Data = ();
+    type Param = ();
+
+    fn label() -> &'static str {
+        "LightningArcMaterial"
+    }
+
+    fn bind_group_data(&self) -> Self::Data {}
+
+    fn build_bind_group(
+        &self,
+        _layout: &BindGroupLayout,
+        render_device: &RenderDevice,
+        _param: &mut SystemParamItem<'_, '_, Self::Param>,
+        _force_no_bindless: bool,
+        builder: &mut BindGroupBuilder,
+    ) -> Result<(), AsBindGroupError> {
+        let initial_uniform = self
+            .live_uniform
+            .as_ref()
+            .and_then(LightningLiveUniformSlot::latest_uniform)
+            .unwrap_or(self.uniform);
+        let mut uniform = encase::UniformBuffer::new(Vec::new());
+        uniform.write(&initial_uniform).unwrap();
+        let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
+            label: None,
+            usage: BufferUsages::COPY_DST | BufferUsages::UNIFORM,
+            contents: uniform.as_ref(),
+        });
+        if let Some(slot) = &self.live_uniform {
+            slot.bind_buffer(buffer.clone());
+        }
+        builder
+            .binding_resources
+            .push((0, UnpreparedBindingResource::Buffer(buffer)));
+        Ok(())
+    }
+
+    fn bind_group_layout_entries(
+        _render_device: &RenderDevice,
+        _force_no_bindless: bool,
+    ) -> Vec<BindGroupLayoutEntry> {
+        BindGroupLayoutEntries::sequential(
+            ShaderStages::VERTEX_FRAGMENT,
+            (uniform_buffer::<LightningArcUniform>(false),),
+        )
+        .to_vec()
+    }
 }
 
 impl Material for LightningArcMaterial {
@@ -187,9 +341,21 @@ impl Plugin for LightningMaterialPlugin {
             "shaders/lightning_flare.wesl",
             include_bytes!("shaders/lightning_flare.wesl"),
         );
-        app.add_plugins((
-            MaterialPlugin::<LightningArcMaterial>::default(),
-            MaterialPlugin::<LightningFlareMaterial>::default(),
-        ));
+        app.init_resource::<LightningPendingUniformWrites>()
+            .add_plugins((
+                MaterialPlugin::<LightningArcMaterial>::default(),
+                MaterialPlugin::<LightningFlareMaterial>::default(),
+            ))
+            .add_systems(First, clear_lightning_pending_uniform_writes);
+
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .init_resource::<ExtractedLightningUniformWrites>()
+                .add_systems(ExtractSchedule, extract_lightning_live_uniforms)
+                .add_systems(
+                    Render,
+                    flush_lightning_live_uniforms.in_set(RenderSystems::PrepareResources),
+                );
+        }
     }
 }

@@ -18,7 +18,10 @@ use bevy_ecs::{
     system::{Res, ResMut},
 };
 use bevy_log::error;
-use bevy_platform::collections::{HashMap, hash_map::RawEntryMut};
+use bevy_platform::{
+    collections::{HashMap, hash_map::RawEntryMut},
+    time::Instant,
+};
 use bevy_shader::{
     CachedPipelineId, Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal,
     ValidateShader,
@@ -225,6 +228,7 @@ pub struct PipelineCache {
     pipelines: Vec<CachedPipeline>,
     waiting_pipelines: PipelineCreationQueue,
     creation_budget: PipelineCreationBudget,
+    budget_clock_origin: Instant,
     new_pipelines: Mutex<Vec<CachedPipeline>>,
     global_shader_defs: Vec<ShaderDefVal>,
     /// If `true`, disables asynchronous pipeline compilation.
@@ -282,6 +286,7 @@ impl PipelineCache {
             bindgroup_layout_cache: default(),
             waiting_pipelines: default(),
             creation_budget: default(),
+            budget_clock_origin: Instant::now(),
             new_pipelines: default(),
             pipelines: default(),
             global_shader_defs,
@@ -301,9 +306,23 @@ impl PipelineCache {
         self.creation_budget.set_limit(limit);
     }
 
+    /// Limits total synchronous pipeline creation time per render frame (Dojo patch).
+    ///
+    /// At least one pipeline attempt is still permitted per frame unless the count
+    /// limit is `Some(0)`, preventing starvation on slow cold compiles while letting
+    /// fast cache hits batch cleanly within a single frame.
+    pub fn set_pipeline_creation_time_budget_ms(&mut self, budget_ms: Option<f64>) {
+        self.creation_budget.set_time_budget_ms(budget_ms);
+    }
+
+    #[inline]
+    fn budget_now_ms(&self) -> f64 {
+        self.budget_clock_origin.elapsed().as_secs_f64() * 1000.0
+    }
+
     /// Replenishes the creation allowance. Queue processing never resets it.
     pub fn begin_pipeline_frame(&mut self) {
-        self.creation_budget.begin_frame();
+        self.creation_budget.begin_frame_at(self.budget_now_ms());
     }
 
     /// Get the state of a cached render pipeline.
@@ -905,7 +924,7 @@ impl PipelineCache {
         for _ in 0..self.waiting_pipelines.len() {
             let id = self.waiting_pipelines.pop_front().unwrap();
             if matches!(pipelines[id].state, CachedPipelineState::Queued)
-                && !self.creation_budget.can_start()
+                && !self.creation_budget.can_start_at(self.budget_now_ms())
             {
                 self.waiting_pipelines.prioritize(id);
                 break;

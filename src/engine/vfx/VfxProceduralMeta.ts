@@ -51,6 +51,21 @@ export const BUILTIN_SHARP_BOLT_META: VfxProceduralLayerMeta = {
   },
 };
 
+export const CEL_THUNDER_META: VfxProceduralLayerMeta = {
+  type: 'builtin/cel_thunder',
+  label: 'Cel Thunder · 等密度等离子闪电',
+  description: '世界米尺度等密度主电弧 + 双条缠绕汇合副环 + 树枝状细电须与离子微火花，支持单道双色放电（midColor + secondaryColor），长短一致不失真。',
+  defaultProps: {
+    start: [0.35, 11.5, -0.2],
+    end: [0, 0.04, 0],
+    width: 0.175,
+    jaggedness: 1.0,
+    seedOffset: 0,
+    midColor: '#1458ff',
+    secondaryColor: '#ff2020',
+  },
+};
+
 export const FULGUR_META: VfxProceduralLayerMeta = {
   type: 'builtin/fulgur',
   label: 'Fulgur · 霜电',
@@ -59,6 +74,7 @@ export const FULGUR_META: VfxProceduralLayerMeta = {
 };
 
 const proceduralMetaRegistry = new Map<string, VfxProceduralLayerMeta>([
+  [CEL_THUNDER_META.type, CEL_THUNDER_META],
   [FULGUR_META.type, FULGUR_META],
   [BUILTIN_SHARP_BOLT_META.type, BUILTIN_SHARP_BOLT_META],
   [BUILTIN_LIGHTNING_ARC_META.type, BUILTIN_LIGHTNING_ARC_META],

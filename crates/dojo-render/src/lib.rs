@@ -6,9 +6,11 @@
 pub mod camera;
 pub mod damage_text;
 pub mod debug_draw;
+pub mod elemental_surface;
 pub mod fire_magic_flame_mask;
 pub mod gizmo;
 pub mod lfp_style;
+pub mod light_culling;
 pub mod material_reader;
 pub mod mesh_overlay;
 pub mod lightning_material;
@@ -18,6 +20,7 @@ pub mod render_features;
 pub mod procedural_sky;
 pub mod scene_spawner;
 mod selection_outline;
+pub mod static_batch;
 pub mod sword_slash_masks;
 pub mod vfx_builtins;
 pub mod vfx_gizmo;
@@ -53,17 +56,23 @@ pub use damage_text::{
     DEFAULT_DAMAGE_SPREAD_X_PX, DEFAULT_DAMAGE_SPREAD_Y_PX,
 };
 pub use debug_draw::{DebugDrawBuffer, DebugDrawPlugin, PreviewDebugDrawBuffer};
+pub use elemental_surface::{
+    create_surface_field_image, create_surface_patch_mesh, ElementalSurfaceLiveSlot,
+    ElementalSurfaceMaterial, ElementalSurfacePendingWrites, ElementalSurfacePlugin,
+    ElementalSurfaceUniform, FieldTexSubRectUpload, SurfacePatchMeshWriter,
+    SURFACE_FIELD_TEX_SIZE,
+};
 pub use gizmo::{
     begin_gizmo_drag_session, evaluate_gizmo_drag, hit_test_gizmo, DojoGizmoPlugin, GizmoAxis,
     GizmoDragSession, GizmoHitSnapshot, GizmoState,
 };
 pub use lfp_style::{
-    KeepStandardMaterial, LfpEnvironmentLighting, LfpStyleExtension, LfpStyleGlobalSettings,
-    LfpStyleMaterial, LfpStylePlugin,
+    KeepStandardMaterial, LfpEnvironmentLighting, LfpLiveParametersSlot, LfpPendingParameterWrites,
+    LfpStyleExtension, LfpStyleGlobalSettings, LfpStyleMaterial, LfpStylePlugin,
 };
 pub use lightning_material::{
     LightningArcMaterial, LightningArcUniform, LightningFlareMaterial, LightningFlareUniform,
-    LightningMaterialPlugin,
+    LightningLiveUniformSlot, LightningMaterialPlugin, LightningPendingUniformWrites,
 };
 pub use picking::{
     find_orbit_surface_pivot, pick_entities_along_ray, pick_entities_along_ray_in_domain,
@@ -76,6 +85,10 @@ pub use scene_spawner::{
     ModelMeshReady, NormalizedSkinWeights, SpawnedSceneSummary, WindZoneComponent,
 };
 pub use selection_outline::SelectionOutline;
+pub use static_batch::{
+    ModelMaterialsReady, StaticBatchExcluded, StaticBatchMesh, StaticBatchPlugin, StaticBatchRoot,
+    DEFAULT_STATIC_BATCH_CELL_SIZE,
+};
 pub use vfx_builtins::VfxBuiltinAssets;
 pub use vfx_material::{
     VfxBlendMode, VfxLiveUniformSlot, VfxPendingUniformWrites, VfxUberMaterial, VfxUberPlugin,
@@ -85,7 +98,8 @@ pub use vfx_material::{
 };
 
 /// Shared directional-shadow budget for scene/PIE and asset-preview lights.
-pub const DOJO_SHADOW_CASCADES: usize = 2;
+/// Android mobile GPUs use 1 focused cascade to halve shadow-pass draw calls.
+pub const DOJO_SHADOW_CASCADES: usize = if cfg!(target_os = "android") { 1 } else { 2 };
 
 pub struct DojoRenderPlugin;
 
@@ -105,6 +119,9 @@ impl Plugin for DojoRenderPlugin {
                 damage_text::DamageTextPlugin,
                 VfxUberPlugin,
                 LightningMaterialPlugin,
+                ElementalSurfacePlugin,
+                StaticBatchPlugin,
+                light_culling::PointLightCullingPlugin,
             ))
             .add_systems(
                 Update,

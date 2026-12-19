@@ -62,6 +62,7 @@ import {
   TelemetrySlot,
 } from './runtime/RuntimeProtocol';
 import { PieScriptCoordinator } from './runtime/BrowserPieScripts';
+import type { PiePlayerHudStore } from './runtime/PiePlayerHudStore';
 import {
   WasmAssetBridge,
   ensureSharedWasmAssetBridge,
@@ -97,10 +98,15 @@ import type {
   GizmoSpace,
   TouchGizmoDrag,
 } from './world/ViewportToolTypes';
+import { editorPreferences } from './settings/EditorPreferencesStore';
+import {
+  isDamageTextStyleCustomized,
+  projectSettings,
+} from './settings/ProjectSettingsStore';
 
 export type { CharacterRotationMode, MotionGait };
 
-export const DEFAULT_SCENE_PATH = 'scenes/Playground.dscene.json';
+export { DEFAULT_SCENE_PATH } from './runtime/WasmAssetBridge';
 export const DEFAULT_PLAYGROUND_MODEL_PATH = 'models/SKM_UEFN_Mannequin.glb';
 export const DEFAULT_ANIM_BLUEPRINT_PATH =
   'motion/ABP_GASP_Locomotion.dabp.json';
@@ -567,28 +573,30 @@ function resolvePreviewAssetKind(mode: WorkspaceMode): string {
   }
 }
 
+export const DEFAULT_DEBUG_FLAGS: Readonly<DebugFlags> = Object.freeze({
+  showMesh: true,
+  showSkeleton: false,
+  showJointAxes: false,
+  showSockets: false,
+  showCapsule: false,
+  showRootMotionTrail: false,
+  showRootTrajectory: true,
+  showIKRays: false,
+  showFootLockDebug: false,
+  showMMTrajectory: true,
+  showMMPoseFeatures: true,
+  showMMChooserDebug: false,
+  showMMSpeedGraph: false,
+  showMMBlockTransition: false,
+});
+
 /**
  * Pure-TS, Three.js-free WASM-backed engine facade.
  * Routes all 3D viewport rendering, scene/PIE simulation, gizmos, picking, and
  * AssetPreviewWorld operations to the shared Rust/Bevy WebGPU WASM kernel (`crates/dojo-web`).
  */
 export class DojoEngine {
-  public debugFlags: DebugFlags = {
-    showMesh: true,
-    showSkeleton: false,
-    showJointAxes: false,
-    showSockets: false,
-    showCapsule: false,
-    showRootMotionTrail: false,
-    showRootTrajectory: true,
-    showIKRays: false,
-    showFootLockDebug: false,
-    showMMTrajectory: true,
-    showMMPoseFeatures: true,
-    showMMChooserDebug: false,
-    showMMSpeedGraph: false,
-    showMMBlockTransition: false,
-  };
+  public debugFlags: DebugFlags = { ...DEFAULT_DEBUG_FLAGS };
 
   private readonly listeners = new Set<() => void>();
   private readonly fpsListeners = new Set<() => void>();
@@ -605,8 +613,8 @@ export class DojoEngine {
   private unsubscribeWasmMounted: (() => void) | null = null;
   private unsubscribeMotionProgress: (() => void) | null = null;
   private unsubscribeAssetChanges: (() => void) | null = null;
-  private damageTextStyle: DamageTextStyle = { ...DEFAULT_DAMAGE_TEXT_STYLE };
-  private damageTextStyleCustomized = false;
+  private damageTextStyle: DamageTextStyle = { ...projectSettings.get().damageText };
+  private damageTextStyleCustomized = isDamageTextStyleCustomized(this.damageTextStyle);
   private readonly damageTextStyleListeners = new Set<() => void>();
   private pollRafId = 0;
   private lastPollTimeMs = 0;
@@ -623,8 +631,8 @@ export class DojoEngine {
 
   // Gizmo & playback controls
   private gizmoMode: GizmoMode = 'translate';
-  private gizmoSpace: GizmoSpace = 'world';
-  private gizmoSnap = false;
+  private gizmoSpace: GizmoSpace = editorPreferences.get().defaultGizmoSpace;
+  private gizmoSnap = editorPreferences.get().defaultGizmoSnap;
   private gizmoDragging = false;
   private gizmoJustEndedDrag = false;
   private gizmoHoveredAxis: string | null = null;
@@ -714,6 +722,8 @@ export class DojoEngine {
   // Parsed GLB model metadata cache + model load progress debounce
   private readonly modelAssetCache = new Map<string, DojoCharacterAsset>();
   private readonly modelLoadInFlight = new Map<string, Promise<DojoCharacterAsset>>();
+  private readonly deferredPieInvalidations = new Set<string>();
+  private deferredPieFullInvalidate = false;
   private modelLoadProgressTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingModelLoadStatus: { pending: number; activePath: string | null } = {
     pending: 0,
@@ -739,6 +749,12 @@ export class DojoEngine {
           style: { ...this.damageTextStyle },
         });
       }
+      if (this.gizmoSpace !== 'world') {
+        this.kernel.sendCommand({ type: 'SetGizmoSpace', space: this.gizmoSpace });
+      }
+      if (this.gizmoSnap) {
+        this.kernel.sendCommand({ type: 'SetGizmoSnap', enabled: true });
+      }
     });
     this.unsubscribeMotionProgress = this.motionLoader.onProgress((ev) => {
       this.handleWasmEvent(ev);
@@ -747,8 +763,13 @@ export class DojoEngine {
     this.unsubscribeAssetChanges = dojoAssetManager.subscribeAssetChanges(
       (event) => {
         const changedPaths = event.paths;
-        dojoMotionAssetCache.invalidateByAssetPaths(changedPaths);
+        const pieActive = this.isAnyPieActive();
         if (changedPaths.length === 0) {
+          if (pieActive) {
+            this.deferredPieFullInvalidate = true;
+            return;
+          }
+          dojoMotionAssetCache.invalidateByAssetPaths(changedPaths);
           dojoVfxDocCache.invalidate();
           this.modelAssetCache.clear();
           this.modelLoadInFlight.clear();
@@ -756,23 +777,19 @@ export class DojoEngine {
           this.assetBridge.invalidateAsset('');
           return;
         }
+        const immediatePaths: string[] = [];
         for (const p of changedPaths) {
           const norm = p.replace(/\\/g, '/').replace(/^\/+/, '');
           const lower = norm.toLowerCase();
-          if (lower.endsWith('.dvfx.json')) {
-            dojoVfxDocCache.invalidate(norm);
-          } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
-            this.modelAssetCache.delete(norm);
-            this.modelLoadInFlight.delete(norm);
-          } else if (lower.endsWith('.dmesh.json')) {
-            const stem = norm.slice(0, -'.dmesh.json'.length);
-            for (const modelPath of [`${stem}.glb`, `${stem}.gltf`]) {
-              this.modelAssetCache.delete(modelPath);
-              this.modelLoadInFlight.delete(modelPath);
-            }
+          if (pieActive && this.isDestructivePieAssetPath(lower)) {
+            this.deferredPieInvalidations.add(norm);
+            continue;
           }
-          this.motionLoader.invalidateAsset(norm);
-          this.assetBridge.invalidateAsset(norm);
+          immediatePaths.push(norm);
+          this.applyAssetInvalidation(norm);
+        }
+        if (immediatePaths.length > 0) {
+          dojoMotionAssetCache.invalidateByAssetPaths(immediatePaths);
         }
       },
     );
@@ -873,6 +890,18 @@ export class DojoEngine {
 
   public clearPieScriptKeys(): void {
     this.pieScripts.clearKeys();
+  }
+
+  public getPlayerHudStore(): PiePlayerHudStore {
+    return this.pieScripts.getHudStore();
+  }
+
+  public isPieUiInputCaptured(): boolean {
+    return this.pieScripts.isUiInputCaptured();
+  }
+
+  public setPieHudMobileMode(enabled: boolean): void {
+    this.kernel.sendCommand({ type: 'SetPieHudMobileMode', enabled });
   }
 
   public setWorkspaceMode(mode: WorkspaceMode): void {
@@ -1048,6 +1077,7 @@ export class DojoEngine {
     if (this.activeSceneSessionId === sessionId) {
       this.activeSceneSessionId = null;
     }
+    this.flushDeferredPieInvalidations();
     this.rebuildAndNotifySnapshot();
   }
 
@@ -1334,6 +1364,82 @@ export class DojoEngine {
 
   // ==================== PIE Lifecycle ====================
 
+  private isAnyPieActive(): boolean {
+    for (const session of this.sceneSessions.values()) {
+      if (session.playState !== 'edit') return true;
+    }
+    return false;
+  }
+
+  private isDestructivePieAssetPath(lower: string): boolean {
+    return (
+      lower.endsWith('.danim') ||
+      lower.endsWith('.dabp.json') ||
+      lower.endsWith('.dchooser.json') ||
+      lower.endsWith('.dmm.json') ||
+      lower.endsWith('.dnorm.json') ||
+      lower.endsWith('.dschema.json') ||
+      lower.endsWith('.glb') ||
+      lower.endsWith('.gltf') ||
+      lower.endsWith('.dcloth.json')
+    );
+  }
+
+  private applyAssetInvalidation(norm: string): void {
+    const lower = norm.toLowerCase();
+    if (lower.endsWith('.dvfx.json')) {
+      dojoVfxDocCache.invalidate(norm);
+    } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+      this.modelAssetCache.delete(norm);
+      this.modelLoadInFlight.delete(norm);
+    } else if (lower.endsWith('.dmesh.json')) {
+      const stem = norm.slice(0, -'.dmesh.json'.length);
+      for (const modelPath of [`${stem}.glb`, `${stem}.gltf`]) {
+        this.modelAssetCache.delete(modelPath);
+        this.modelLoadInFlight.delete(modelPath);
+      }
+    }
+    this.motionLoader.invalidateAsset(norm);
+    this.assetBridge.invalidateAsset(norm);
+  }
+
+  private flushDeferredPieInvalidations(): void {
+    if (this.isAnyPieActive()) return;
+    if (this.deferredPieFullInvalidate) {
+      this.deferredPieFullInvalidate = false;
+      this.deferredPieInvalidations?.clear();
+      dojoMotionAssetCache.invalidateByAssetPaths([]);
+      dojoVfxDocCache.invalidate();
+      this.modelAssetCache?.clear();
+      this.modelLoadInFlight?.clear();
+      this.motionLoader?.invalidateAsset('');
+      this.assetBridge?.invalidateAsset('');
+      return;
+    }
+    if (!this.deferredPieInvalidations || this.deferredPieInvalidations.size === 0) return;
+    const pending = Array.from(this.deferredPieInvalidations);
+    this.deferredPieInvalidations.clear();
+    dojoMotionAssetCache.invalidateByAssetPaths(pending);
+    for (const norm of pending) {
+      this.applyAssetInvalidation(norm);
+    }
+  }
+
+  private releaseButtonFocusForPlayMode(): void {
+    if (typeof document === 'undefined') return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active.closest('button, summary, [role="button"], [role="menuitem"]')
+    ) {
+      active.blur();
+    }
+    const canvas = this.getCanvasElement();
+    if (canvas && canvas.tabIndex >= 0) {
+      canvas.focus({ preventScroll: true });
+    }
+  }
+
   public async enterPlayMode(sessionId?: string): Promise<void> {
     const id = sessionId ?? this.activeSceneSessionId;
     if (!id) return;
@@ -1343,6 +1449,7 @@ export class DojoEngine {
     if (session.playState === 'paused') {
       session.playState = 'playing';
       this.paused = false;
+      this.releaseButtonFocusForPlayMode();
       this.kernel.sendCommand({ type: 'SetPaused', paused: false });
       this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'pie', id });
       this.rebuildAndNotifySnapshot();
@@ -1353,6 +1460,7 @@ export class DojoEngine {
     session.playState = 'playing';
     session.pieElapsedTime = 0;
     this.paused = false;
+    this.releaseButtonFocusForPlayMode();
     const scriptRunId = this.pieScripts.beginSession(id);
     // A file change can evict prefab docs after the scene opens. Resolve the motion source
     // only after refilling that cache, just as we do for the Rust world and script bindings.
@@ -1404,6 +1512,7 @@ export class DojoEngine {
     this.kernel.sendCommand({ type: 'ExitPlayMode', sessionId: id });
     this.kernel.sendCommand({ type: 'SetActiveViewport', target: 'edit', id });
     this.kernel.sendCommand({ type: 'SetPaused', paused: false });
+    this.flushDeferredPieInvalidations();
     this.rebuildAndNotifySnapshot();
   }
 
@@ -2319,6 +2428,10 @@ export class DojoEngine {
     this.rebuildAndNotifySnapshot();
   }
 
+  public resetDebugFlags(): void {
+    this.setDebugFlags({ ...DEFAULT_DEBUG_FLAGS });
+  }
+
   public setLFPStyleSettings(partial: Partial<LFPStyleSettings>): void {
     if (this.isInPreviewMode()) {
       this.previewLfpSettings = { ...this.previewLfpSettings, ...partial };
@@ -2441,7 +2554,8 @@ export class DojoEngine {
         ctx2d.strokeStyle = 'rgba(255, 255, 255, 0.16)';
         ctx2d.strokeRect(ox + 10, oy + 10, 146, 26);
         ctx2d.fillStyle = '#f3f6fc';
-        ctx2d.font = '600 13px monospace';
+        ctx2d.font =
+          "600 13px 'JetBrains Mono', 'Cascadia Mono', Consolas, 'SF Mono', Menlo, monospace";
         ctx2d.fillText(`#${i + 1}  t = ${t.toFixed(3)}s`, ox + 18, oy + 27);
       }
     } finally {

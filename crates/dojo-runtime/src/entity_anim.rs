@@ -7,13 +7,73 @@
 //! - Decoded `Arc<DanimClip>` assets live read-only in `MotionAssetBank`.
 
 use crate::player_anim::{capture_gltf_skeleton_from_entity, normalize_motion_rel, MotionAssetBank};
-use bevy::prelude::*;
+use bevy::{
+    camera::visibility::ViewVisibility,
+    mesh::skinning::SkinnedMesh,
+    prelude::*,
+};
 use dojo_anim::{
     AnimNotifyRunner, CompiledBinding, DanimClip, DojoSkeleton, FiredNotifyEvent, Pose,
 };
 use dojo_schema::PieEntityAnimEvent;
 use glam::{Mat4 as GlamMat4, Quat as GlamQuat, Vec3 as GlamVec3};
 use std::{collections::HashMap, sync::Arc};
+
+/// Distance (meters) within which visible non-player skeletal meshes evaluate every frame.
+pub const SKELETAL_NEAR_DISTANCE: f32 = 30.0;
+/// Distance (meters) beyond which skeletal meshes stop updating poses even if inside frustum.
+pub const SKELETAL_MAX_ANIM_DISTANCE: f32 = 75.0;
+/// Pose evaluation cadence (seconds) for visible distant skeletal meshes (~30 Hz).
+pub const SKELETAL_FAR_EVAL_INTERVAL_SECS: f32 = 1.0 / 30.0;
+
+/// Skeletal animation evaluation priority derived from camera visibility and distance.
+///
+/// Clip clocks, crossfade timers, `AnimNotify`, `finished` events, and `Unselectable`
+/// windows always advance every tick so gameplay stays deterministic. Only pose sampling,
+/// FK matrix evaluation, and ECS bone `Transform` writes are throttled or skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkeletalSignificance {
+    /// Visible and close to the active camera: sample pose and write bones every tick.
+    VisibleNear,
+    /// Visible but distant: sample pose and write bones at ~30 Hz.
+    VisibleFar,
+    /// Outside camera/shadow view frustums or beyond max distance: skip pose eval & bone writes.
+    Offscreen,
+}
+
+#[inline]
+pub fn classify_skeletal_significance(
+    any_skinned_visible: bool,
+    dist_sq: f32,
+) -> SkeletalSignificance {
+    if !any_skinned_visible || dist_sq > SKELETAL_MAX_ANIM_DISTANCE * SKELETAL_MAX_ANIM_DISTANCE {
+        SkeletalSignificance::Offscreen
+    } else if dist_sq > SKELETAL_NEAR_DISTANCE * SKELETAL_NEAR_DISTANCE {
+        SkeletalSignificance::VisibleFar
+    } else {
+        SkeletalSignificance::VisibleNear
+    }
+}
+
+fn collect_descendant_skinned_meshes(
+    root: Entity,
+    children_q: &Query<&Children>,
+    skinned_visibility: &Query<&ViewVisibility, With<SkinnedMesh>>,
+    out: &mut Vec<Entity>,
+) {
+    out.clear();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if skinned_visibility.contains(node) {
+            out.push(node);
+        }
+        if let Ok(children) = children_q.get(node) {
+            for c in children.iter() {
+                stack.push(c);
+            }
+        }
+    }
+}
 
 #[inline]
 fn hermite_cubic(t: f32) -> f32 {
@@ -128,6 +188,21 @@ impl PieBonePoseCache {
         }
     }
 
+    /// Updates only the actor's world transform matrix in-place without rewriting bone poses.
+    /// Used when an off-screen or throttled skeleton skips pose evaluation for this tick.
+    pub fn update_world_transform(
+        &mut self,
+        entity_id: &str,
+        world_pos: GlamVec3,
+        world_rot: GlamQuat,
+        world_scale: GlamVec3,
+    ) {
+        if let Some(entry) = self.entries.get_mut(entity_id) {
+            entry.entity_world_mat =
+                GlamMat4::from_scale_rotation_translation(world_scale, world_rot, world_pos);
+        }
+    }
+
     pub fn remove_entity(&mut self, entity_id: &str) {
         self.entries.remove(entity_id);
     }
@@ -157,6 +232,19 @@ impl PieBonePoseCache {
         let world_mat = entry.entity_world_mat * entry.armature_to_entity * *comp;
         let (_, rot, pos) = world_mat.to_scale_rotation_translation();
         Some((pos, rot.normalize()))
+    }
+
+    /// Queries a bone's world-space `([x, y, z], [qx, qy, qz, qw])` with an optional local offset in meters.
+    pub fn query_bone_world_pose_with_offset(
+        &self,
+        entity_id: &str,
+        bone_name: &str,
+        local_offset: [f32; 3],
+    ) -> Option<([f32; 3], [f32; 4])> {
+        let (pos, rot) = self.query_bone_world_pose(entity_id, bone_name)?;
+        let off = GlamVec3::from_array(local_offset);
+        let wp = pos + rot * off;
+        Some(([wp.x, wp.y, wp.z], [rot.x, rot.y, rot.z, rot.w]))
     }
 }
 
@@ -189,6 +277,7 @@ pub struct EntityAnimPlayer {
     pub entity_id: String,
     pub root_entity: Entity,
     captured_skeleton: Option<(Arc<DojoSkeleton>, Vec<Option<Entity>>)>,
+    skinned_meshes: Vec<Entity>,
     armature_to_entity: GlamMat4,
     compiled_bindings: HashMap<String, Arc<CompiledBinding>>,
     active: Option<ClipTrackState>,
@@ -200,7 +289,31 @@ pub struct EntityAnimPlayer {
     outgoing_pose: Pose,
     blended_pose: Pose,
     notify_scratch: Vec<FiredNotifyEvent>,
+    unselectable: bool,
+    overlay_unselectable_synced: bool,
+    has_evaluated_pose: bool,
+    pose_stale: bool,
+    eval_accum: f32,
+    last_significance: SkeletalSignificance,
     pub needs_pose_sync: bool,
+}
+
+fn sample_entity_unselectable_window(
+    states: &[dojo_anim::danim::DanimNotifyState],
+    clip_time: f32,
+    weight: f32,
+) -> bool {
+    for state in states {
+        if state.kind == "Unselectable"
+            && state.duration > 0.0
+            && clip_time >= state.start_time
+            && clip_time < state.start_time + state.duration
+            && weight >= state.min_weight
+        {
+            return true;
+        }
+    }
+    false
 }
 
 impl EntityAnimPlayer {
@@ -209,6 +322,7 @@ impl EntityAnimPlayer {
             entity_id,
             root_entity,
             captured_skeleton: None,
+            skinned_meshes: Vec::new(),
             armature_to_entity: GlamMat4::IDENTITY,
             compiled_bindings: HashMap::new(),
             active: None,
@@ -220,6 +334,12 @@ impl EntityAnimPlayer {
             outgoing_pose: Pose::new(0),
             blended_pose: Pose::new(0),
             notify_scratch: Vec::with_capacity(8),
+            unselectable: false,
+            overlay_unselectable_synced: false,
+            has_evaluated_pose: false,
+            pose_stale: false,
+            eval_accum: 0.0,
+            last_significance: SkeletalSignificance::VisibleNear,
             needs_pose_sync: false,
         }
     }
@@ -280,6 +400,7 @@ impl EntityAnimPlayer {
 
     pub fn stop(&mut self, blend_out: f32) {
         if self.active.is_none() {
+            self.unselectable = false;
             return;
         }
         self.needs_pose_sync = true;
@@ -288,6 +409,7 @@ impl EntityAnimPlayer {
             self.active = None;
             self.outgoing = None;
             self.stopping = false;
+            self.unselectable = false;
         } else {
             self.stopping = true;
             self.stop_elapsed = 0.0;
@@ -299,6 +421,48 @@ impl EntityAnimPlayer {
         if let Some(ref mut act) = self.active {
             act.play_rate = play_rate.max(0.0);
         }
+    }
+
+    pub fn is_unselectable(&self) -> bool {
+        self.unselectable
+    }
+
+    /// Returns `Some(active)` only when this entity's `Unselectable` window state changes,
+    /// avoiding redundant ECS component mutations on steady frames.
+    pub fn take_unselectable_overlay_change(&mut self) -> Option<bool> {
+        if self.unselectable != self.overlay_unselectable_synced {
+            self.overlay_unselectable_synced = self.unselectable;
+            Some(self.unselectable)
+        } else {
+            None
+        }
+    }
+
+    /// Computes this actor's current `SkeletalSignificance` in O(skinned_prim_count) using
+    /// cached descendant `SkinnedMesh` handles and their Bevy `ViewVisibility`.
+    pub fn evaluate_significance(
+        &self,
+        entity_world_pos: GlamVec3,
+        camera_world_pos: Option<GlamVec3>,
+        skinned_visibility: &Query<&ViewVisibility, With<SkinnedMesh>>,
+    ) -> SkeletalSignificance {
+        if self.skinned_meshes.is_empty() {
+            return SkeletalSignificance::VisibleNear;
+        }
+        let any_visible = self
+            .skinned_meshes
+            .iter()
+            .any(|&e| skinned_visibility.get(e).is_ok_and(|v| v.get()));
+        let dist_sq = camera_world_pos.map_or(0.0, |cam| entity_world_pos.distance_squared(cam));
+        classify_skeletal_significance(any_visible, dist_sq)
+    }
+
+    pub fn last_significance(&self) -> SkeletalSignificance {
+        self.last_significance
+    }
+
+    pub fn is_pose_stale(&self) -> bool {
+        self.pose_stale
     }
 
     fn resolve_binding(
@@ -314,6 +478,10 @@ impl EntityAnimPlayer {
     }
 
     /// Steps animation evaluation, crossfade, notifies, Bevy bone transforms, and `PieBonePoseCache`.
+    ///
+    /// Respects `significance` so off-screen or distant actors still advance clip clocks and fire
+    /// gameplay notifies/windows deterministically while skipping expensive pose sampling and bone
+    /// transform writes until visible again (or when a throttled tick fires).
     #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
@@ -321,10 +489,12 @@ impl EntityAnimPlayer {
         world_pos: GlamVec3,
         world_rot: GlamQuat,
         world_scale: GlamVec3,
+        significance: SkeletalSignificance,
         asset_bank: &MotionAssetBank,
         children_q: &Query<&Children>,
         names_q: &Query<&Name>,
         parents_q: &Query<&ChildOf>,
+        skinned_visibility: &Query<&ViewVisibility, With<SkinnedMesh>>,
         bone_transforms: &mut Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
         entity_transforms: &Query<&mut Transform, With<dojo_render::DojoEntityMarker>>,
         events_out: &mut Vec<PieEntityAnimEvent>,
@@ -348,6 +518,12 @@ impl EntityAnimPlayer {
                         entity_transforms,
                     );
                 }
+                collect_descendant_skinned_meshes(
+                    self.root_entity,
+                    children_q,
+                    skinned_visibility,
+                    &mut self.skinned_meshes,
+                );
                 self.current_pose = Pose::new(bone_count);
                 self.current_pose.reset_to_bind_pose(&skel);
                 self.current_pose.compute_component_space(&skel);
@@ -357,6 +533,13 @@ impl EntityAnimPlayer {
                 self.blended_pose.reset_to_bind_pose(&skel);
                 self.captured_skeleton = Some((skel, ents));
             }
+        } else if self.skinned_meshes.is_empty() {
+            collect_descendant_skinned_meshes(
+                self.root_entity,
+                children_q,
+                skinned_visibility,
+                &mut self.skinned_meshes,
+            );
         }
 
         let Some((ref skel, ref bone_entities)) = self.captured_skeleton else {
@@ -364,6 +547,7 @@ impl EntityAnimPlayer {
         };
 
         let Some(ref mut act) = self.active else {
+            self.unselectable = false;
             return false;
         };
 
@@ -395,6 +579,7 @@ impl EntityAnimPlayer {
         };
 
         let dur = clip.duration().max(0.0);
+        let mut fired_any_notify = false;
         let (curr_time, reached_end) = if dt > 0.0 {
             let (prev_time, next_t, reached_end) =
                 advance_clip_time(act.time, dt, act.play_rate, dur, act.looping);
@@ -409,6 +594,7 @@ impl EntityAnimPlayer {
             self.notify_scratch.clear();
             act.notify_runner
                 .collect_fired(clip, notify_prev, next_t, &mut self.notify_scratch);
+            fired_any_notify = !self.notify_scratch.is_empty();
             for ev in self.notify_scratch.drain(..) {
                 events_out.push(PieEntityAnimEvent {
                     entity_id: self.entity_id.clone(),
@@ -441,13 +627,10 @@ impl EntityAnimPlayer {
         } else {
             (act.time, false)
         };
-        self.needs_pose_sync = false;
 
-        self.current_pose
-            .sample_clip(clip, binding, skel, curr_time, false);
-
-        // Advance and Hermite-blend outgoing clip if crossfading.
-        let mut use_blended = false;
+        // Advance crossfade & stop clocks unconditionally so gameplay windows and resume poses stay exact.
+        let mut outgoing_alpha: Option<f32> = None;
+        let mut active_weight = 1.0_f32;
         if let Some(ref mut out) = self.outgoing {
             out.blend_elapsed += dt;
             if out.blend_elapsed >= out.blend_duration {
@@ -462,24 +645,99 @@ impl EntityAnimPlayer {
                     out.looping,
                 );
                 out.time = next_out_t;
-                self.outgoing_pose.sample_clip(
-                    &out.clip,
-                    &out.binding,
-                    skel,
-                    next_out_t,
-                    false,
-                );
                 let alpha = hermite_cubic(out.blend_elapsed / out.blend_duration.max(1e-4));
-                self.blended_pose
-                    .blend_into(&self.outgoing_pose, &self.current_pose, alpha);
-                use_blended = true;
+                active_weight = alpha;
+                outgoing_alpha = Some(alpha);
             }
         }
 
+        let unselectable_sample =
+            sample_entity_unselectable_window(&clip.doc.notify_states, curr_time, active_weight);
+
+        let mut clip_finished = false;
+        let mut stop_alpha: Option<f32> = None;
         if self.stopping {
             self.stop_elapsed += dt;
             let t = (self.stop_elapsed / self.stop_duration.max(1e-4)).clamp(0.0, 1.0);
             let alpha = 1.0 - hermite_cubic(t);
+            let stop_weight = active_weight * alpha;
+            stop_alpha = Some(alpha);
+            if t >= 1.0 - 1e-4 {
+                self.outgoing = None;
+                self.stopping = false;
+                clip_finished = true;
+            } else {
+                self.unselectable = sample_entity_unselectable_window(
+                    &clip.doc.notify_states,
+                    curr_time,
+                    stop_weight,
+                );
+            }
+        } else if reached_end && !act.looping && !act.hold_end {
+            clip_finished = true;
+        }
+
+        if clip_finished {
+            self.unselectable = false;
+        } else if !self.stopping {
+            self.unselectable = unselectable_sample;
+        }
+
+        let forced_eval =
+            !self.has_evaluated_pose || self.needs_pose_sync || fired_any_notify || clip_finished;
+        let should_evaluate_pose = if forced_eval {
+            self.eval_accum = 0.0;
+            true
+        } else {
+            match significance {
+                SkeletalSignificance::VisibleNear => {
+                    self.eval_accum = 0.0;
+                    true
+                }
+                SkeletalSignificance::VisibleFar => {
+                    self.eval_accum += dt;
+                    if self.last_significance == SkeletalSignificance::Offscreen
+                        || self.eval_accum >= SKELETAL_FAR_EVAL_INTERVAL_SECS
+                    {
+                        self.eval_accum = 0.0;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                SkeletalSignificance::Offscreen => {
+                    self.eval_accum = 0.0;
+                    false
+                }
+            }
+        };
+        self.last_significance = significance;
+        self.needs_pose_sync = false;
+
+        if !should_evaluate_pose {
+            self.pose_stale = true;
+            if let Some(cache) = bone_cache {
+                cache.update_world_transform(&self.entity_id, world_pos, world_rot, world_scale);
+            }
+            return false;
+        }
+
+        self.current_pose
+            .sample_clip(clip, binding, skel, curr_time, false);
+        if clip_finished {
+            self.active = None;
+        }
+
+        let mut use_blended = false;
+        if let (Some(alpha), Some(out)) = (outgoing_alpha, self.outgoing.as_ref()) {
+            self.outgoing_pose
+                .sample_clip(&out.clip, &out.binding, skel, out.time, false);
+            self.blended_pose
+                .blend_into(&self.outgoing_pose, &self.current_pose, alpha);
+            use_blended = true;
+        }
+
+        if let Some(alpha) = stop_alpha {
             self.outgoing_pose.reset_to_bind_pose(skel);
             if use_blended {
                 self.current_pose.copy_from(&self.blended_pose);
@@ -487,13 +745,6 @@ impl EntityAnimPlayer {
             self.blended_pose
                 .blend_into(&self.outgoing_pose, &self.current_pose, alpha);
             use_blended = true;
-            if t >= 1.0 - 1e-4 {
-                self.active = None;
-                self.outgoing = None;
-                self.stopping = false;
-            }
-        } else if reached_end && !act.looping && !act.hold_end {
-            self.active = None;
         }
 
         let final_pose = if use_blended {
@@ -502,6 +753,8 @@ impl EntityAnimPlayer {
             &mut self.current_pose
         };
         final_pose.compute_component_space(skel);
+        self.has_evaluated_pose = true;
+        self.pose_stale = false;
 
         if let Some(cache) = bone_cache {
             cache.upsert_pose(
@@ -695,5 +948,226 @@ mod tests {
         runner.collect_fired(&clip_b, 0.20, 0.30, &mut fired);
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].kind, "AttackStrike");
+    }
+
+    #[test]
+    fn entity_anim_unselectable_window_samples_and_tracks_edge_changes() {
+        let states = vec![dojo_anim::danim::DanimNotifyState {
+            id: "ns_uns".into(),
+            track_id: "trk_action".into(),
+            start_time: 0.125,
+            duration: 0.25,
+            kind: "Unselectable".into(),
+            label: Some("Unselectable".into()),
+            min_weight: 0.25,
+            payload: serde_json::Value::Null,
+        }];
+        assert!(!sample_entity_unselectable_window(&states, 0.05, 1.0));
+        assert!(!sample_entity_unselectable_window(&states, 0.20, 0.10));
+        assert!(sample_entity_unselectable_window(&states, 0.125, 0.50));
+        assert!(sample_entity_unselectable_window(&states, 0.37, 1.0));
+        assert!(!sample_entity_unselectable_window(&states, 0.375, 1.0));
+
+        let mut player = EntityAnimPlayer::new("npc_1".into(), Entity::from_bits(7));
+        assert_eq!(player.take_unselectable_overlay_change(), None);
+        player.unselectable = true;
+        assert_eq!(player.take_unselectable_overlay_change(), Some(true));
+        assert_eq!(player.take_unselectable_overlay_change(), None);
+        player.stop(0.0);
+        assert!(!player.is_unselectable());
+        assert_eq!(player.take_unselectable_overlay_change(), Some(false));
+        assert_eq!(player.take_unselectable_overlay_change(), None);
+    }
+
+    #[test]
+    fn skeletal_significance_skips_offscreen_pose_writes_but_fires_notifies_and_resumes_cleanly() {
+        assert_eq!(
+            classify_skeletal_significance(true, 10.0 * 10.0),
+            SkeletalSignificance::VisibleNear
+        );
+        assert_eq!(
+            classify_skeletal_significance(true, 45.0 * 45.0),
+            SkeletalSignificance::VisibleFar
+        );
+        assert_eq!(
+            classify_skeletal_significance(true, 80.0 * 80.0),
+            SkeletalSignificance::Offscreen
+        );
+        assert_eq!(
+            classify_skeletal_significance(false, 2.0 * 2.0),
+            SkeletalSignificance::Offscreen
+        );
+
+        let mut world = World::new();
+        let root_ent = world
+            .spawn((
+                dojo_render::DojoEntityMarker {
+                    domain_id: "pie:test".into(),
+                    entity_id: "bot_1".into(),
+                },
+                Transform::default(),
+            ))
+            .id();
+        let bone_root = world.spawn((Name::new("root"), Transform::default())).id();
+        let bone_hand = world
+            .spawn((Name::new("hand_r"), Transform::from_xyz(0.0, 0.0, 0.0)))
+            .id();
+        world.entity_mut(root_ent).add_child(bone_root);
+        world.entity_mut(bone_root).add_child(bone_hand);
+
+        let clip = make_constant_clip(
+            "attack",
+            1.0,
+            false,
+            [2.0, 1.5, 0.0],
+            vec![DanimNotify {
+                id: "hit".into(),
+                track_id: String::new(),
+                time: 0.25,
+                kind: "AttackStrike".into(),
+                label: Some("Hit".into()),
+                min_weight: 0.0,
+                payload: serde_json::Value::Null,
+            }],
+        );
+        let mut bank = MotionAssetBank::default();
+        bank.clips.insert("bot/attack.danim".into(), clip);
+
+        let mut player = EntityAnimPlayer::new("bot_1".into(), root_ent);
+        player.captured_skeleton = Some((
+            make_test_skeleton(),
+            vec![Some(bone_root), Some(bone_hand)],
+        ));
+        player.current_pose = Pose::new(2);
+        player.outgoing_pose = Pose::new(2);
+        player.blended_pose = Pose::new(2);
+        player.play(1, "bot/attack.danim".into(), false, 1.0, 0.0, 0.0, true);
+
+        let mut system_state: bevy::ecs::system::SystemState<(
+            Query<&Children>,
+            Query<&Name>,
+            Query<&ChildOf>,
+            Query<&ViewVisibility, With<SkinnedMesh>>,
+            Query<&mut Transform, Without<dojo_render::DojoEntityMarker>>,
+            Query<&mut Transform, With<dojo_render::DojoEntityMarker>>,
+        )> = bevy::ecs::system::SystemState::new(&mut world);
+
+        let mut events = Vec::new();
+        let mut cache = PieBonePoseCache::default();
+
+        // First step forces initial pose sync even if offscreen.
+        {
+            let (children_q, names_q, parents_q, skin_vis, mut bone_tr, ent_tr) =
+                system_state.get_mut(&mut world).unwrap();
+            let wrote = player.step(
+                0.05,
+                GlamVec3::ZERO,
+                GlamQuat::IDENTITY,
+                GlamVec3::ONE,
+                SkeletalSignificance::Offscreen,
+                &bank,
+                &children_q,
+                &names_q,
+                &parents_q,
+                &skin_vis,
+                &mut bone_tr,
+                &ent_tr,
+                &mut events,
+                Some(&mut cache),
+            );
+            assert!(wrote);
+            assert!(!player.is_pose_stale());
+        }
+
+        // Subsequent offscreen step with no notify skips pose eval & bone writes.
+        {
+            let (children_q, names_q, parents_q, skin_vis, mut bone_tr, ent_tr) =
+                system_state.get_mut(&mut world).unwrap();
+            let wrote = player.step(
+                0.10,
+                GlamVec3::new(5.0, 0.0, 0.0),
+                GlamQuat::IDENTITY,
+                GlamVec3::ONE,
+                SkeletalSignificance::Offscreen,
+                &bank,
+                &children_q,
+                &names_q,
+                &parents_q,
+                &skin_vis,
+                &mut bone_tr,
+                &ent_tr,
+                &mut events,
+                Some(&mut cache),
+            );
+            assert!(!wrote);
+            assert!(player.is_pose_stale());
+            assert!(events.is_empty());
+        }
+
+        // Offscreen step crossing notify at t=0.25 still fires the gameplay notify!
+        {
+            let (children_q, names_q, parents_q, skin_vis, mut bone_tr, ent_tr) =
+                system_state.get_mut(&mut world).unwrap();
+            let wrote = player.step(
+                0.15,
+                GlamVec3::new(5.0, 0.0, 0.0),
+                GlamQuat::IDENTITY,
+                GlamVec3::ONE,
+                SkeletalSignificance::Offscreen,
+                &bank,
+                &children_q,
+                &names_q,
+                &parents_q,
+                &skin_vis,
+                &mut bone_tr,
+                &ent_tr,
+                &mut events,
+                Some(&mut cache),
+            );
+            assert!(wrote, "notify tick refreshes pose for accurate bone queries");
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].notify_type.as_deref(), Some("AttackStrike"));
+        }
+
+        // Offscreen again -> stale, then returning to VisibleNear evaluates immediately.
+        {
+            let (children_q, names_q, parents_q, skin_vis, mut bone_tr, ent_tr) =
+                system_state.get_mut(&mut world).unwrap();
+            assert!(!player.step(
+                0.05,
+                GlamVec3::ZERO,
+                GlamQuat::IDENTITY,
+                GlamVec3::ONE,
+                SkeletalSignificance::Offscreen,
+                &bank,
+                &children_q,
+                &names_q,
+                &parents_q,
+                &skin_vis,
+                &mut bone_tr,
+                &ent_tr,
+                &mut events,
+                Some(&mut cache),
+            ));
+            assert!(player.is_pose_stale());
+
+            assert!(player.step(
+                0.016,
+                GlamVec3::ZERO,
+                GlamQuat::IDENTITY,
+                GlamVec3::ONE,
+                SkeletalSignificance::VisibleNear,
+                &bank,
+                &children_q,
+                &names_q,
+                &parents_q,
+                &skin_vis,
+                &mut bone_tr,
+                &ent_tr,
+                &mut events,
+                Some(&mut cache),
+            ));
+            assert!(!player.is_pose_stale());
+        }
     }
 }

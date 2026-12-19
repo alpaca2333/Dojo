@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -16,7 +17,7 @@ import type {
 
 type Entry = { stamp: string; edges: ReferenceLocation[]; deps: string[]; warnings: string[] };
 type Adj = Map<string, Map<string, ReferenceLocation[]>>;
-const VERSION = 2;
+const VERSION = 3;
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export class QueryError extends Error {
   constructor(
@@ -197,12 +198,22 @@ export class AssetReferenceIndex {
       throw e;
     }
   }
+  private fileExistsSync(p: string): boolean {
+    if (assetPath(p) !== p) return false;
+    try {
+      return fsSync.lstatSync(path.join(this.root, p)).isFile();
+    } catch {
+      return false;
+    }
+  }
   private async read(p: string, stamp: string) {
     const file = path.join(this.root, p);
     this.metrics.metadataReads++;
     if (p.toLowerCase().endsWith('.danim')) return readDanimMetadata(file, Number(stamp.split(':')[0]));
     const text = await fs.readFile(file, 'utf8');
-    return p.toLowerCase().endsWith('.ts') ? scriptFields(p, text) : JSON.parse(text);
+    return p.toLowerCase().endsWith('.ts')
+      ? scriptFields(p, text, undefined, (cand) => this.fileExistsSync(cand))
+      : JSON.parse(text);
   }
   private definition(p: string) {
     if (!assetPath(p) || !/(?:\.dprefab\.json|\.ts)$/i.test(p)) throw Error('Invalid definition');

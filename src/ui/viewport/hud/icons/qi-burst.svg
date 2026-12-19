@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="aura" cx="56%" cy="42%" r="68%">
+      <stop stop-color="#fff5ff"/><stop offset=".36" stop-color="#ef55ff"/><stop offset=".57" stop-color="#7823cb"/><stop offset=".82" stop-color="#290f58"/><stop offset="1" stop-color="#100922"/>
+    </radialGradient>
+    <linearGradient id="flare" x2=".28" y2="1">
+      <stop stop-color="#fffdfb"/><stop offset=".24" stop-color="#ffbafd"/><stop offset=".52" stop-color="#ee53ff"/><stop offset="1" stop-color="#5620f4"/>
+    </linearGradient>
+    <linearGradient id="shade" x1=".2" x2=".8" y2="1">
+      <stop stop-color="#8c41ef"/><stop offset=".5" stop-color="#391075"/><stop offset="1" stop-color="#1f124e"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".2" y1="1" x2="1" y2=".3">
+      <stop stop-color="#7f3bff"/><stop offset=".4" stop-color="#ff84fb"/><stop offset=".69" stop-color="#fffaff"/><stop offset="1" stop-color="#ff98f9"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#aura)" d="M0 0H128V128H0Z"/>
+  <!-- Radial pressure fractures, behind the silhouette -->
+  <path fill="#200941" d="M0 10L43 43 28 24 59 38 54 0 69 29 82 1 81 24 120 0 97 29 128 23 98 44 128 51 112 55 128 64 94 61 128 110 95 98 82 128H2L25 86 0 94 30 68 0 68 23 58 0 46Z"/>
+  <path fill="#b83bff" d="M0 102L42 65 24 69 41 54 1 39 35 46 21 19 50 41 38 1 62 38 98 0 91 22 128 12 94 42 128 35 110 52 128 75 96 68 115 99 83 85 82 126 61 100 17 123 29 94Z"/>
+  <path fill="url(#flare)" d="M0 49L30 54 18 38 44 47 30 13 44 28 41 7 66 30 69 3 77 18 112 0 97 23 131 13 114 27 101 26 118 33 103 46 135 55 114 57 128 78 99 65 112 92 72 78 6 98 25 72 3 82 24 60Z"/>
+  <path fill="#fff4ff" d="M4 47L45 58 30 39 45 45 38 25 62 40 76 11 76 22 104 9 96 28 119 23 100 37 124 34 108 47 126 52 101 53 117 75 88 67 31 78 13 89 29 63Z"/>
+  <g transform="rotate(23 64 64)">
+    <!-- Closed fingers. The breaks between the lit facets carry the silhouette at 48px. -->
+    <path fill="#180727" stroke="#180727" stroke-width="5" stroke-linejoin="round" d="M34 138L40 84 24 62 21 43 29 34 36 35 41 24 53 22 59 16 73 14 82 20 94 20 103 28 103 48 111 56 107 77 94 96 91 138Z"/>
+    <path fill="url(#shade)" d="M37 138L41 88 31 67 61 63 89 77 103 68 91 94 88 138Z"/>
+    <path fill="url(#flare)" d="M24 45L30 36 37 38 40 61 36 68 28 62ZM39 37L43 26 54 24 57 30 57 54 50 64 42 61ZM58 27L62 18 74 16 81 23 77 46 69 53 60 51ZM83 23L94 22 101 29 99 42 91 39 77 46Z"/>
+    <path fill="#fffaff" d="M24 45L30 36 37 38 34 44 27 47ZM39 37L43 26 54 24 57 30 45 34 41 45ZM58 27L62 18 74 16 81 23 66 26 60 37ZM83 23L94 22 101 29 87 29 81 37Z"/>
+    <path fill="#a33be4" d="M28 50L35 45 38 58 34 64ZM44 45L55 35 54 53 49 59 44 57ZM64 35L78 26 75 43 69 48 64 46ZM84 36L99 31 96 38 91 36 82 41Z"/>
+    <path fill="#6315b2" d="M38 53L36 66 31 61ZM55 46L53 58 47 63 44 59ZM76 36L74 46 68 51 62 49Z"/>
+    <!-- Thumb locks across the fingers, wrapping into the heel of the palm. -->
+    <path fill="#1d092e" d="M50 58L62 51 77 47 92 39 105 48 109 57 97 77 84 83 65 74 48 67Z"/>
+    <path fill="url(#flare)" d="M53 59L68 54 77 54 92 42 101 46 108 56 102 76 91 91 80 91 64 78 74 68 59 69 53 65Z"/>
+    <path fill="#fff6ff" d="M53 59L68 54 77 54 92 42 101 46 108 56 96 51 83 58 70 58 54 64Z"/>
+    <path fill="#7120c3" d="M56 66L72 61 86 60 71 74 83 82 94 78 106 59 102 75 91 89 80 89 64 78 76 67Z"/>
+    <path fill="#37105b" d="M82 67L92 60 83 76 76 74ZM37 69L46 74 62 72 53 79 44 78 50 87Z"/>
+    <path fill="url(#edge)" d="M27 60L44 80 48 94 40 128 42 89ZM45 83L57 85 70 81 60 89 49 91ZM91 84L83 112 81 137 88 137 94 91 103 74Z"/>
+    <path fill="#130827" d="M40 90Q59 103 93 91L92 134 36 144Z"/>
+    <path fill="url(#edge)" d="M39 91Q61 103 92 90L91 98Q63 107 39 96ZM38 101L79 106 40 109Z"/>
+  </g>
+  <!-- The qi stream curls across the wrist, not the knuckles. -->
+  <path fill="url(#flare)" d="M-4 116Q77 111 114 63L105 86 128 69Q106 103 61 111L84 98Q58 113 21 116L35 112ZM-5 92L25 69 16 83 40 72 17 100 21 89Z"/>
+  <path fill="#dc60ff" d="M-2 107L21 84 13 86 25 62 22 77 38 70ZM70 134L80 107 86 113 105 86 98 108 113 103 84 128 88 118Z"/>
+  <path fill="#ffe3fc" d="M0 104L20 84 15 85 22 70 20 80 31 76ZM77 125L81 110 85 116 102 92 88 121 83 118Z"/>
+  <path fill="#fff6ff" d="M1 113Q67 110 108 74L96 90 116 78Q99 96 75 102L83 95Q41 113 1 113M17 72L24 62 20 70ZM107 96L122 84 119 91ZM17 18L27 24 26 29ZM51 14L49 5 55 12Z"/>
+</svg>

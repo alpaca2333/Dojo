@@ -29,7 +29,7 @@
   - `sim_time` 绑定单次 PIE 的虚拟时间，自动支持暂停冻结与 `timeScale` 慢动作。
 - **实时可定制字体样式（`DamageTextStyle`）**：
   - `fontSizePx`（默认 `36`，`12..128`）、`fontWeight`（默认 `0`，`-0.09..0.09`）、`italicShear`（默认 `0`，`-0.35..0.45`）、`outlineWidth`（默认 `0.145`，`0..0.28`）、`defaultOutlineRgba`（默认 `0x0A0A0FF2`）、`letterSpacing`（默认 `1.0`，`0.60..1.50`）、`risePx`（默认 `56`，`10..240`）、`spreadXPx`（默认 `48`，`0..200`）、`spreadYPx`（默认 `28`，`0..160`）。
-  - 样式参数通过既有帧 Uniform 实时下发（零 GPU Buffer / Pipeline / BindGroup 重建），且在 PIE 进入/退出清理活跃跳字时持久保留；编辑器视口顶栏提供独立的「跳字样式」浮层（`DamageTextStylePopover.tsx`，叶子订阅零快照广播），支持实时调节、一键重置与 PIE 测试连发。
+  - 样式参数通过既有帧 Uniform 实时下发（零 GPU Buffer / Pipeline / BindGroup 重建），且在 PIE 进入/退出清理活跃跳字时持久保留；统一收口至顶栏 **`Options → Project Settings → Combat & HUD → Floating Damage Numbers`**（`SettingsModal.tsx` + `ProjectSettingsStore.ts`，叶子订阅零快照广播），支持实时调节、本地持久化、一键重置与 PIE 测试连发（不再占据主视口工具栏）。
 
 ### 2.2 零 GC 跨边界桥接（JS / WASM / Native QuickJS）
 
@@ -74,4 +74,4 @@
 ## 4. 影响范围
 
 - **Rust 渲染与运行时**：`crates/dojo-render/src/{damage_text.rs, lib.rs}`、`crates/dojo-render/src/shaders/damage_text.wesl`、`crates/dojo-render/icons/damage-digits-sdf.png`、`crates/dojo-runtime/src/lib.rs`、`crates/dojo-web/src/lib.rs`、`crates/dojo-script-abi/src/{lib.rs, host_js.rs}`。
-- **TypeScript 引擎、脚本与编辑器 UI**：`src/engine/runtime/{RuntimeProtocol.ts, WasmRuntimeKernel.ts, BrowserPieScripts.ts}`、`src/engine/scripting/{sdk.ts, ScriptRunner.ts}`、`src/engine/DojoEngine.ts`、`src/ui/viewport/{DamageTextStylePopover.tsx, ViewportPanel.tsx}`、`src/styles.css`、`assets/scripts/Health.ts`。
+- **TypeScript 引擎、脚本与编辑器 UI**：`src/engine/runtime/{RuntimeProtocol.ts, WasmRuntimeKernel.ts, BrowserPieScripts.ts}`、`src/engine/settings/ProjectSettingsStore.ts`、`src/engine/scripting/{sdk.ts, ScriptRunner.ts}`、`src/engine/DojoEngine.ts`、`src/ui/settings/SettingsModal.tsx`、`src/styles.css`、`assets/scripts/Health.ts`。

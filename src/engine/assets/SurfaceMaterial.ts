@@ -56,7 +56,7 @@ export function parseSurfaceMaterial(text: string): SurfaceMaterial {
   return d;
 }
 export const MATERIAL_RANGES = {
-  intensity: [0, 32], rimPower: [0.25, 16], amplitude: [0, 0.2], frequency: [0.1, 80], speed: [0, 20],
+  intensity: [0, 32], rimPower: [0.25, 16], amplitude: [0, 2], frequency: [0.1, 80], speed: [0, 20],
 } as const;
 export function newMaterial(): SurfaceMaterial {
   return { version: 2, shader: 'builtin:lfp', textures: [], material: { pbrMetallicRoughness: { metallicFactor: 0, roughnessFactor: 0.5 } } };

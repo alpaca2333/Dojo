@@ -6,11 +6,46 @@
   z-index: 20;
   pointer-events: none;
   container: player-touch / size;
+  contain: layout style paint;
 }
 
 .dojo-mobile-player-controls > .dojo-touch-stick,
-.dojo-mobile-player-controls > .dojo-mobile-right-controls {
+.dojo-mobile-player-controls > .dojo-mobile-right-controls,
+.dojo-mobile-player-controls > .dojo-mobile-top-bar {
   pointer-events: auto;
+}
+
+.dojo-mobile-top-bar {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dojo-mobile-top-bar .dojo-mobile-gait {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+
+.dojo-mobile-top-bar .dojo-mobile-gait-title {
+  display: none;
+}
+
+.dojo-mobile-top-bar .dojo-mobile-gait-btn,
+.dojo-mobile-top-bar .dojo-mobile-lock-btn {
+  min-width: 58px;
+  height: 32px;
+  padding: 0 8px;
+  font-size: 9px;
 }
 
 /* ==================== On-screen Movement Stick ==================== */
@@ -39,13 +74,11 @@
       rgba(255, 255, 255, 0.015) 62%,
       rgba(0, 0, 0, 0.2) 100%
     ),
-    rgba(14, 14, 17, 0.42);
+    rgba(14, 14, 17, 0.56);
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.09),
-    inset 0 8px 22px rgba(0, 0, 0, 0.38),
-    0 6px 18px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    inset 0 8px 22px rgba(0, 0, 0, 0.42),
+    0 6px 18px rgba(0, 0, 0, 0.3);
   touch-action: none;
   transition:
     background 0.14s ease,
@@ -207,7 +240,7 @@
   padding: 0 12px;
   border: none;
   border-radius: 10px;
-  background: rgba(20, 20, 24, 0.56);
+  background: rgba(18, 19, 24, 0.78);
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 9.5px;
@@ -216,10 +249,8 @@
   cursor: pointer;
   touch-action: manipulation;
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
-    0 4px 12px rgba(0, 0, 0, 0.26);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 4px 12px rgba(0, 0, 0, 0.3);
   transition:
     background 0.12s ease,
     color 0.12s ease,
@@ -268,7 +299,7 @@
   padding: 0 12px;
   border: none;
   border-radius: 8px;
-  background: rgba(20, 20, 24, 0.56);
+  background: rgba(18, 19, 24, 0.78);
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -277,10 +308,8 @@
   cursor: pointer;
   touch-action: manipulation;
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
-    0 4px 12px rgba(0, 0, 0, 0.26);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 4px 12px rgba(0, 0, 0, 0.3);
   transition:
     background 0.12s ease,
     color 0.12s ease,
@@ -338,7 +367,7 @@
       rgba(255, 255, 255, 0.03) 58%,
       rgba(0, 0, 0, 0.18) 100%
     ),
-    rgba(22, 26, 34, 0.72);
+    rgba(22, 26, 34, 0.84);
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 8.5px;
@@ -347,11 +376,9 @@
   cursor: pointer;
   touch-action: manipulation;
   box-shadow:
-    inset 0 0 0 1px rgba(133, 194, 255, 0.4),
+    inset 0 0 0 1px rgba(133, 194, 255, 0.42),
     0 0 18px rgba(47, 129, 247, 0.16),
-    0 6px 18px rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+    0 6px 18px rgba(0, 0, 0, 0.34);
   transition:
     transform 0.08s ease,
     background 0.12s ease,

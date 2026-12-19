@@ -220,12 +220,25 @@ pub fn spawn_dojo_camera_with_projection(
     is_active: bool,
     projection: PerspectiveProjection,
 ) -> Entity {
+    let shadow_filter = if cfg!(target_os = "android") {
+        ShadowFilteringMethod::Hardware2x2
+    } else {
+        ShadowFilteringMethod::Gaussian
+    };
     let transform = orbit.compute_transform();
     commands
         .spawn((
             Camera3d::default(),
             crate::render_features::RenderFeatureCamera { overlay: false },
-            ShadowFilteringMethod::Gaussian,
+            // 1024 clusters (12 Z slices) is 4x lighter than Bevy's 4096 default while
+            // remaining visually identical with Dojo's <=16 active point light budget.
+            ClusterConfig::FixedZ {
+                total: 1024,
+                z_slices: 12,
+                z_config: default(),
+                dynamic_resizing: true,
+            },
+            shadow_filter,
             Msaa::Off,
             Hdr,
             ScreenSpaceTransmission::default(),
@@ -253,7 +266,7 @@ pub(crate) fn dojo_bloom() -> Bloom {
         high_pass_frequency: 1.0,
         prefilter: BloomPrefilter { threshold: 2.35, threshold_softness: 0.35 },
         composite_mode: BloomCompositeMode::Additive,
-        max_mip_dimension: 256,
+        max_mip_dimension: 128,
         ..default()
     }
 }

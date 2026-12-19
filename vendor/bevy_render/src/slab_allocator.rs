@@ -986,6 +986,107 @@ where
         self.slabs.iter().map(|slab| slab.1.buffer_size()).sum()
     }
 
+    /// Returns `true` if `key` already has a resident GPU allocation whose slab
+    /// layout and allocated size exactly match `(data_byte_len, layout)`, so its
+    /// contents can be overwritten in place without freeing or reallocating.
+    pub fn can_reuse_resident(
+        &self,
+        key: &I::Key,
+        data_byte_len: u64,
+        layout: &I::Layout,
+        force_large: bool,
+        settings: &SlabAllocatorSettings,
+    ) -> bool {
+        if data_byte_len == 0 {
+            return false;
+        }
+        let Some(slab_id) = self.key_to_slab.get(key) else {
+            return false;
+        };
+        let Some(slab) = self.slabs.get(slab_id) else {
+            return false;
+        };
+        let data_element_count = data_byte_len.div_ceil(layout.size()) as u32;
+        let data_slot_count = data_element_count.div_ceil(layout.elements_per_slot());
+        let padding = data_slot_count * layout.elements_per_slot() - data_element_count;
+        let is_large = force_large
+            || data_slot_count as u64 * layout.slot_size()
+                >= settings.large_threshold.min(settings.max_slab_size);
+
+        match (slab, is_large) {
+            (Slab::General(general_slab), false) => {
+                general_slab.buffer.is_some()
+                    && general_slab.element_layout == *layout
+                    && general_slab
+                        .resident_allocations
+                        .get(key)
+                        .is_some_and(|alloc| {
+                            alloc.slot_count == data_slot_count && alloc.padding == padding
+                        })
+            }
+            (Slab::LargeObject(large_slab), true) => {
+                data_byte_len.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+                    && large_slab.element_layout == *layout
+                    && large_slab
+                        .buffer
+                        .as_ref()
+                        .is_some_and(|buffer| buffer.size() == data_byte_len)
+            }
+            _ => false,
+        }
+    }
+
+    /// Overwrites an existing resident allocation in place via `render_queue.write_buffer_with`,
+    /// avoiding `offset_allocator` free/alloc churn and GPU buffer recreation.
+    pub fn overwrite_resident_data(
+        &self,
+        key: &I::Key,
+        len: usize,
+        fill_data: impl Fn(WriteOnly<[u8]>),
+        render_queue: &RenderQueue,
+    ) -> bool {
+        let Some(slab_id) = self.key_to_slab.get(key) else {
+            return false;
+        };
+        let Some(slab) = self.slabs.get(slab_id) else {
+            return false;
+        };
+        match slab {
+            Slab::General(general_slab) => {
+                let (Some(buffer), Some(allocated_range)) = (
+                    &general_slab.buffer,
+                    general_slab.resident_allocations.get(key),
+                ) else {
+                    return false;
+                };
+                let slot_size = general_slab.element_layout.slot_size();
+                if let Some(size) = BufferSize::new((len as u64).next_multiple_of(slot_size)) {
+                    if let Some(mut buffer) = render_queue.write_buffer_with(
+                        buffer,
+                        allocated_range.allocation.offset as u64 * slot_size,
+                        size,
+                    ) {
+                        let slice = buffer.slice(..len);
+                        fill_data(slice);
+                    }
+                }
+                true
+            }
+            Slab::LargeObject(large_slab) => {
+                let Some(buffer) = &large_slab.buffer else {
+                    return false;
+                };
+                if let Some(size) = BufferSize::new(buffer.size()) {
+                    if let Some(mut mapped) = render_queue.write_buffer_with(buffer, 0, size) {
+                        let slice = mapped.slice(..len);
+                        fill_data(slice);
+                    }
+                }
+                true
+            }
+        }
+    }
+
     /// Copies data into an allocated slab.
     ///
     /// `len` specifies the size of the data to be copied *in bytes*. The given

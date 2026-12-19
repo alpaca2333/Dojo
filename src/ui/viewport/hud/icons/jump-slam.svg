@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="sky" cx="50%" cy="65%" r="69%">
+      <stop stop-color="#ecffff"/><stop offset=".22" stop-color="#0ef4ff"/><stop offset=".48" stop-color="#006cdf"/><stop offset=".74" stop-color="#082466"/><stop offset="1" stop-color="#060f2a"/>
+    </radialGradient>
+    <linearGradient id="tail" x2="0" y2="1">
+      <stop stop-color="#1455ff" stop-opacity="0"/><stop offset=".46" stop-color="#27dcff"/><stop offset=".85" stop-color="#bbfff9"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".12" y2="1">
+      <stop stop-color="#cafaff"/><stop offset=".4" stop-color="#1afcff"/><stop offset="1" stop-color="#1377ff"/>
+    </linearGradient>
+    <radialGradient id="flash"><stop stop-color="#fff"/><stop offset=".33" stop-color="#afffff" stop-opacity=".75"/><stop offset="1" stop-color="#04ebff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="ground" x2="0" y2="1">
+      <stop stop-color="#5efefe"/><stop offset=".32" stop-color="#128bfb"/><stop offset="1" stop-color="#121758"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H128V128H0Z"/>
+  <!-- Descending current and air cuts -->
+  <path fill="#043da8" d="M35 0L48 45 30 34 52 75 70 79 106 13 83 29 93 0ZM0 64L38 82 13 43 46 69 29 18 5 7 21 52 0 36ZM98 58L122 31 117 52 129 40V83L89 79Z"/>
+  <path fill="url(#tail)" d="M29 0L48 39 45 0H92L78 35 103 4 80 57 64 81 41 50Z"/>
+  <path fill="#0de2ff" d="M7 16L21 36 22 43ZM28 7L37 19 44 41ZM109 7L93 41 98 23ZM116 29L113 39 106 47ZM24 40L54 62 49 65ZM82 63L109 38 89 65Z"/>
+  <path fill="#052562" d="M34 22L63 43 95 18 77 57 64 76 49 56Z"/>
+  <path fill="url(#ice)" d="M34 17L63 37 95 14 82 39 64 57 46 40ZM35 42L64 65 94 40 65 83Z"/>
+  <path fill="#f2ffff" d="M34 17L64 37 95 14 65 44ZM35 42L64 62 94 40 64 72Z"/>
+  <path fill="url(#tail)" d="M53 0H80L67 42 64 54 57 37Z"/>
+  <path fill="white" d="M65 0L68 30 71 28 64 52 57 28 61 31Z"/>
+  <path fill="#084098" d="M34 34L64 57 94 32 64 65Z"/>
+  <!-- Broken stone kicked up by the shock front -->
+  <path fill="#071033" d="M-2 48L14 64 21 65 34 81 29 57 43 68 49 82 78 85 86 69 100 57 95 78 113 57 133 46V128H-2Z"/>
+  <path fill="#0f60c0" d="M0 57L14 64 30 82 10 74ZM30 58L43 69 48 81 39 75ZM97 60L92 78 81 84 86 69ZM105 73L117 57 129 50 120 68Z"/>
+  <path fill="url(#ice)" d="M0 47L16 58 27 76 14 64ZM28 54L42 65 49 82 38 67ZM100 54L95 72 90 75 94 65 80 81 86 67ZM129 42L115 63 101 76 111 59Z"/>
+  <path fill="#080d2c" d="M9 40L18 43 26 58 14 54ZM24 20L29 22 33 35 27 32ZM105 53L110 40 121 35 116 48ZM82 54L89 51 85 59ZM108 20L114 12 117 18 110 27Z"/>
+  <path fill="#75ffff" d="M18 43L24 46 26 58ZM29 22L33 26 33 35ZM104 53L106 42 121 35 111 42ZM110 27L107 20 114 12 110 21Z"/>
+  <!-- Fault lines use perspective instead of a concentric reticle. -->
+  <path fill="url(#ground)" d="M0 88L64 80 128 86V128H0Z"/>
+  <path fill="#050c27" d="M0 77L39 85 24 91 0 93ZM0 103L32 94 46 97 29 123 0 131ZM32 131L54 103 47 99 62 88 70 105 59 113 66 132ZM75 131L72 111 79 103 70 89 98 104 91 109 116 129ZM130 123L99 110 108 104 84 94 110 96 128 101ZM129 78L88 87 112 91 128 90Z"/>
+  <path fill="url(#ice)" d="M0 95L35 84 52 86 27 90 33 92ZM13 123L37 103 29 101 59 86 42 100 48 101ZM53 111L63 89 65 105 59 108 61 122ZM106 125L84 107 90 105 69 88 100 104 93 107ZM130 99L84 91 92 88 117 90 108 92Z"/>
+  <path fill="#afffff" d="M0 90Q15 73 63 76 21 77 8 89L42 84 21 90 30 91 1 93ZM128 88Q116 73 76 75 99 76 119 86L98 85 128 92Z"/>
+  <circle cx="64" cy="81" r="29" fill="url(#flash)"/>
+  <path fill="white" d="M5 84L48 79 26 68 53 75 43 59 60 76 64 63 69 76 88 57 80 74 109 66 85 79 122 82 78 86 89 95 68 87 64 102 59 87 34 98 49 86Z"/>
+  <path fill="#040c26" d="M9 63L20 66 29 79 16 76ZM97 76L102 63 117 55 112 69 104 75ZM24 43L32 48 34 58 26 55ZM92 48L100 39 99 50 94 54Z"/>
+  <path fill="#237bf2" d="M9 63L17 61 24 65 29 79 20 66ZM97 76L108 67 117 55 112 69 104 75ZM24 43L28 42 35 47 34 58 31 48Z"/>
+  <path fill="#b0ffff" d="M20 66L24 65 29 79ZM97 76L102 63 117 55 105 66ZM34 58L35 47 38 53Z"/>
+</svg>

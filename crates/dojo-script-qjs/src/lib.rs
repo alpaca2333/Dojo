@@ -2,8 +2,9 @@
 
 use dojo_schema::PhysicsQueryRequest;
 use dojo_script_abi::{
-    host_js::DOJO_SCRIPT_HOST_JS, MountedScriptSpec, PhysicsQueryHandler, ScriptEntitySnapshot,
-    ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm, ScriptVmError, ScriptWorldMutation,
+    host_js::DOJO_SCRIPT_HOST_JS, BonePoseQueryHandler, MountedScriptSpec, PhysicsQueryHandler,
+    ScriptEntitySnapshot, ScriptInputSnapshot, ScriptTriggerEvent, ScriptVm, ScriptVmError,
+    ScriptWorldMutation,
 };
 use rquickjs::{Context, Function, Object, Runtime};
 use std::sync::{Arc, RwLock};
@@ -12,6 +13,7 @@ pub struct QuickJsScriptVm {
     _runtime: Runtime,
     context: Context,
     physics_handler: Arc<RwLock<Option<PhysicsQueryHandler>>>,
+    bone_pose_handler: Arc<RwLock<Option<BonePoseQueryHandler>>>,
 }
 
 // SAFETY: `QuickJsScriptVm` is strictly owned by `PieRuntimeState` and only accessed from one
@@ -25,8 +27,10 @@ impl QuickJsScriptVm {
         let context = Context::full(&runtime)
             .map_err(|e| ScriptVmError::BackendUnavailable(format!("QuickJS Context init: {e}")))?;
         let physics_handler: Arc<RwLock<Option<PhysicsQueryHandler>>> = Arc::new(RwLock::new(None));
+        let bone_pose_handler: Arc<RwLock<Option<BonePoseQueryHandler>>> = Arc::new(RwLock::new(None));
         let handler_for_has = Arc::clone(&physics_handler);
         let handler_for_query = Arc::clone(&physics_handler);
+        let handler_for_bone = Arc::clone(&bone_pose_handler);
 
         context.with(|ctx| -> Result<(), ScriptVmError> {
             let has_fn = Function::new(ctx.clone(), move || -> bool {
@@ -74,6 +78,38 @@ impl QuickJsScriptVm {
                     message: format!("{e}"),
                 })?;
 
+            let bone_fn = Function::new(
+                ctx.clone(),
+                move |entity_id: String, bone_name: String, ox: f32, oy: f32, oz: f32, has_off: bool| -> String {
+                    let guard = match handler_for_bone.read() {
+                        Ok(g) => g,
+                        Err(_) => return String::new(),
+                    };
+                    let Some(ref handler) = *guard else {
+                        return String::new();
+                    };
+                    let offset = has_off.then_some([ox, oy, oz]);
+                    match handler(&entity_id, &bone_name, offset) {
+                        Some((pos, rot)) => serde_json::json!({
+                            "position": { "x": pos[0], "y": pos[1], "z": pos[2] },
+                            "rotation": { "x": rot[0], "y": rot[1], "z": rot[2], "w": rot[3] }
+                        })
+                        .to_string(),
+                        None => String::new(),
+                    }
+                },
+            )
+            .map_err(|e| ScriptVmError::LoadError {
+                path: "<dojo-host>".to_string(),
+                message: format!("{e}"),
+            })?;
+            ctx.globals()
+                .set("__dojoBonePoseQuery", bone_fn)
+                .map_err(|e| ScriptVmError::LoadError {
+                    path: "<dojo-host>".to_string(),
+                    message: format!("{e}"),
+                })?;
+
             ctx.eval::<(), _>(DOJO_SCRIPT_HOST_JS).map_err(|e| {
                 ScriptVmError::LoadError {
                     path: "<dojo-host>".to_string(),
@@ -86,6 +122,7 @@ impl QuickJsScriptVm {
             _runtime: runtime,
             context,
             physics_handler,
+            bone_pose_handler,
         })
     }
 
@@ -134,6 +171,12 @@ impl ScriptVm for QuickJsScriptVm {
 
     fn set_physics_query_handler(&mut self, handler: Option<PhysicsQueryHandler>) {
         if let Ok(mut guard) = self.physics_handler.write() {
+            *guard = handler;
+        }
+    }
+
+    fn set_bone_pose_query_handler(&mut self, handler: Option<BonePoseQueryHandler>) {
+        if let Ok(mut guard) = self.bone_pose_handler.write() {
             *guard = handler;
         }
     }
@@ -271,6 +314,7 @@ mod tests {
                 rotation_deg: [0.0, 0.0, 0.0],
                 quaternion: [0.0, 0.0, 0.0, 1.0],
                 scale: [1.0, 1.0, 1.0],
+                components: vec![],
             },
             ScriptEntitySnapshot {
                 id: "demo_sliding_gate/door_panel".into(),
@@ -283,6 +327,7 @@ mod tests {
                 rotation_deg: [0.0, 0.0, 0.0],
                 quaternion: [0.0, 0.0, 0.0, 1.0],
                 scale: [1.0, 1.0, 1.0],
+                components: vec![],
             },
             ScriptEntitySnapshot {
                 id: "demo_sliding_gate/trigger_zone".into(),
@@ -295,6 +340,7 @@ mod tests {
                 rotation_deg: [0.0, 0.0, 0.0],
                 quaternion: [0.0, 0.0, 0.0, 1.0],
                 scale: [1.0, 1.0, 1.0],
+                components: vec![],
             },
         ];
 
@@ -382,6 +428,7 @@ mod tests {
             rotation_deg: [0.0; 3],
             quaternion: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0; 3],
+            components: vec![],
         }];
         let mounts = vec![MountedScriptSpec {
             entity_id: "actor".into(),
@@ -456,6 +503,7 @@ mod tests {
             rotation_deg: [0.0; 3],
             quaternion: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0; 3],
+            components: vec![],
         }];
         let mounts = vec![MountedScriptSpec {
             entity_id: "actor".into(),
@@ -519,6 +567,72 @@ mod tests {
             }
             other => panic!("expected SpawnDamageNumber, got {other:?}"),
         }
+        vm.dispose();
+    }
+
+    #[test]
+    fn host_surface_field_api_is_safe_and_emits_mutations() {
+        let mut vm = QuickJsScriptVm::new().expect("init quickjs");
+        let bundle = r#"
+          const { defineScript } = globalThis.__DOJO_SDK__;
+          globalThis.__DOJO_SCRIPTS__['scripts/SurfaceFieldTest.ts'] = defineScript({
+            props: {},
+            onStart({ world }) {
+              world.surfaceField.configure(0.4);
+              const ground = new Uint32Array(4);
+              const f32 = new Float32Array(ground.buffer);
+              f32[0] = 1.0;
+              f32[1] = 0.5;
+              f32[2] = -2.0;
+              f32[3] = 1.5;
+              const sampled = world.surfaceField.sampleGroundBatch(ground, 1);
+              if (sampled !== 0 || ground[3] !== 0) {
+                throw new Error('expected 0 ground hits when physics handler is unbound');
+              }
+              const deltas = new Uint32Array([0x00020001, 0x3f800000, 0x01000001, 0x000000ff]);
+              world.surfaceField.commitCellDeltas(deltas, 0);
+              world.surfaceField.commitCellDeltas(deltas, 1);
+              const bursts = new Uint32Array([1, 0, 0, 0, 0, 0, 0, 0x3f800000]);
+              world.surfaceField.commitBursts(bursts, 1);
+              world.surfaceField.clear();
+            },
+          });
+        "#;
+        vm.load_bundle(bundle).expect("loadBundle");
+        let entities = vec![ScriptEntitySnapshot {
+            id: "actor".into(),
+            name: "Actor".into(),
+            parent_id: None,
+            enabled: true,
+            mobility: dojo_schema::EntityMobility::Movable,
+            tags: vec![],
+            position: [0.0; 3],
+            rotation_deg: [0.0; 3],
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            components: vec![],
+        }];
+        let mounts = vec![MountedScriptSpec {
+            entity_id: "actor".into(),
+            script_path: "scripts/SurfaceFieldTest.ts".into(),
+            props: serde_json::json!({}),
+        }];
+        vm.mount_scripts(&entities, &mounts).expect("mount");
+        let start_muts = vm.start_all().expect("startAll");
+        assert_eq!(start_muts.len(), 4);
+        assert!(matches!(
+            &start_muts[0],
+            ScriptWorldMutation::SurfaceConfigure { cell_size } if (*cell_size - 0.4).abs() < 1e-6
+        ));
+        assert!(matches!(
+            &start_muts[1],
+            ScriptWorldMutation::SurfaceCommitDeltas { words } if words == &[0x00020001, 0x3f800000, 0x01000001, 0x000000ff]
+        ));
+        assert!(matches!(
+            &start_muts[2],
+            ScriptWorldMutation::SurfaceCommitBursts { words } if words.len() == 8 && words[0] == 1
+        ));
+        assert!(matches!(&start_muts[3], ScriptWorldMutation::SurfaceClear));
         vm.dispose();
     }
 }

@@ -68,7 +68,7 @@ impl SurfaceMaterialDoc {
         if let Some(p) = &self.parameters {
             if !(0.0..=32.0).contains(&p.intensity)
                 || !(0.25..=16.0).contains(&p.rim_power)
-                || !(0.0..=0.2).contains(&p.amplitude)
+                || !(0.0..=2.0).contains(&p.amplitude)
                 || !(0.1..=80.0).contains(&p.frequency)
                 || !(0.0..=20.0).contains(&p.speed)
             {

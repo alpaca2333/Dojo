@@ -4,7 +4,12 @@ import type { MotionMatchingDebugSnapshot } from '../motionmatching/schema';
 import type { LFPStyleSettings } from '../render/LFPStyleSettings';
 import type { RenderFeatures } from '../render/RenderFeatures';
 import type { CollisionChannel, EntityDoc, EntityTransformDoc, SceneDocument, Vec3Tuple } from '../scene/SceneTypes';
-import type { ScriptPlayerActionStatus } from '../scripting/sdk';
+import type {
+  ScriptMeshOverlayParams,
+  ScriptPlayerActionStatus,
+  ScriptUiLayer,
+  ScriptUiPointerEvent,
+} from '../scripting/sdk';
 import type { GizmoMode, GizmoSpace, TouchGizmoDrag } from '../world/ViewportToolTypes';
 
 export type { GizmoMode, GizmoSpace, TouchGizmoDrag };
@@ -241,6 +246,10 @@ export interface PieScriptStep {
   actionState?: PiePlayerActionStatus | null;
   dynamicEntities?: PieScriptTransform[];
   entityAnimEvents?: PieEntityAnimEvent[];
+  uiEvents?: ScriptUiPointerEvent[];
+  uiPointer?: [number, number, number, number] | null;
+  uiInputCaptured?: boolean;
+  uiTouchLayout?: boolean;
 }
 
 export interface MotionMatchingProgressEvent {
@@ -313,6 +322,87 @@ export function sanitizeDamageTextStyle(
  * Structured low-frequency commands sent from the TypeScript Editor Shell / CommandBus
  * into the Rust `dojo-runtime` kernel (1:1 Serde mirror in `crates/dojo-schema`).
  */
+export interface PiePlayerHudHealthDoc {
+  current: number;
+  max: number;
+  ratio: number;
+  isDead: boolean;
+  lastDamageTime: number;
+  lastDamageAmount: number;
+  respawnRemaining: number;
+}
+
+export interface PiePlayerHudResourceDoc {
+  mana: number;
+  maxMana: number;
+}
+
+export interface PiePlayerHudSkillDoc {
+  slot: string;
+  keyLabel: string;
+  rowName: string;
+  displayName: string;
+  iconId: string;
+  cooldownRemaining: number;
+  cooldownTotal: number;
+  manaCost: number;
+  canAfford: boolean;
+  active: boolean;
+  pressed: boolean;
+  stacks: number;
+  isUltimate: boolean;
+  accentColor: string;
+}
+
+export interface PiePlayerHudDamageIndicatorDoc {
+  id: number;
+  angleDeg: number;
+  ageSec: number;
+  durationSec: number;
+  intensity: number;
+  hitCount: number;
+  isOmnidirectional: boolean;
+}
+
+export interface PiePlayerHudShieldDoc {
+  current: number;
+  max: number;
+  ratio: number;
+  regenerating: boolean;
+  regenDelayRemaining: number;
+  regenDelayTotal: number;
+  lastHitTime: number;
+}
+
+export interface PiePlayerHudStateDoc {
+  active: boolean;
+  elapsedTime: number;
+  health: PiePlayerHudHealthDoc | null;
+  shield?: PiePlayerHudShieldDoc | null;
+  resource: PiePlayerHudResourceDoc | null;
+  skills: PiePlayerHudSkillDoc[];
+  damageIndicators: PiePlayerHudDamageIndicatorDoc[];
+}
+
+export interface ScriptUiPointerInputDoc {
+  kind: 'move' | 'down' | 'up' | 'leave';
+  button: number;
+  x: number;
+  y: number;
+  viewportW: number;
+  viewportH: number;
+  shiftKey: boolean;
+}
+
+export interface PieHudPointerInputDoc {
+  pointerId: number;
+  phase: 'down' | 'move' | 'up' | 'cancel';
+  x: number;
+  y: number;
+  viewportW: number;
+  viewportH: number;
+}
+
 export type RuntimeCommand =
   | { type: 'LoadScene'; sessionId: string; doc: SceneDocument }
   | { type: 'SetActiveViewport'; target: 'edit' | 'pie' | 'preview'; id: string }
@@ -362,6 +452,7 @@ export type RuntimeCommand =
   | { type: 'StopPieEntityAnim'; runId: number; entityId: string; blendOut?: number }
   | { type: 'SetPieEntityAnimRate'; runId: number; entityId: string; playRate: number }
   | { type: 'SetPieHealthBar'; runId: number; entityId: string; fraction: number; height: number }
+  | { type: 'SetPiePlayerHud'; runId: number; hud: PiePlayerHudStateDoc }
   | { type: 'SetPieSpaceJumpEnabled'; runId: number; enabled: boolean }
   | { type: 'ApplyPieEntityImpulse'; runId: number; entityId: string; displacement: Vec3Tuple; duration: number }
   | {
@@ -416,6 +507,38 @@ export type RuntimeCommand =
       visible?: boolean;
     }
   | { type: 'DestroyPieDynamicEntity'; runId: number; entityId: string }
+  | { type: 'PreloadPieModel'; runId: number; modelPath: string }
+  | {
+      type: 'SpawnPieDynamicModel';
+      runId: number;
+      entityId: string;
+      modelPath: string;
+      position: Vec3Tuple;
+      rotation?: [number, number, number, number];
+      scale?: Vec3Tuple;
+      velocity?: Vec3Tuple;
+      angularVelocity?: Vec3Tuple;
+      colliderSize?: Vec3Tuple;
+      colliderOffset?: Vec3Tuple;
+      mass?: number;
+      friction?: number;
+      restitution?: number;
+      linearDamping?: number;
+      angularDamping?: number;
+      gravityScale?: number;
+      worldOnlyCollision?: boolean;
+      castShadow?: boolean;
+      receiveShadow?: boolean;
+      visible?: boolean;
+      materialOverrides?: ReadonlyArray<{ slot: string; material: string }>;
+    }
+  | {
+      type: 'SetPieEntityPresentation';
+      runId: number;
+      entityId: string;
+      visible: boolean;
+      physicsEnabled: boolean;
+    }
   | { type: 'SetPaused'; paused: boolean }
   | { type: 'StepPieFrame'; dt?: number }
   | { type: 'SetTimeScale'; scale: number }
@@ -449,6 +572,12 @@ export type RuntimeCommand =
   | { type: 'SeekPreview'; ownerId: string; timeSec: number }
   | { type: 'GetClothDiagnostics'; requestId: number }
   | { type: 'SetPieMeshOverlay'; runId: number; entityId: string; selection: import('../assets/MeshOverlay').MeshOverlayOverride }
+  | { type: 'SetPieOverlayParams'; runId: number; entityId: string; params: ScriptMeshOverlayParams }
+  | { type: 'SetPieScriptUiLayer'; runId: number; layer: ScriptUiLayer }
+  | { type: 'RemovePieScriptUiLayer'; runId: number; layerId: string }
+  | { type: 'PieUiPointer'; input: ScriptUiPointerInputDoc }
+  | { type: 'PieHudPointer'; input: PieHudPointerInputDoc }
+  | { type: 'SetPieHudMobileMode'; enabled: boolean }
   | { type: 'ConfigureClothPreview'; ownerId: string; cloth: import('../assets/ClothAsset').ClothDocument | null; physics: import('../assets/ClothAsset').PhysicsAsset | null; showProxy: boolean; showColliders: boolean; simulate: boolean; reset?: boolean }
   | { type: 'SetPreviewModel'; ownerId: string; modelPath: string | null; rootBone: string }
   | { type: 'SetAnimationPreview'; ownerId: string; clip: AnimationPreviewClipDoc | null }
@@ -473,6 +602,7 @@ export type RuntimeEvent =
   | { type: 'PlayerPoseSummary'; position: Vec3Tuple; grounded: boolean }
   | { type: 'PieScriptMount'; runId: number; entities: EntityDoc[] }
   | PieScriptStep
+  | { type: 'PieVirtualKey'; code: string; down: boolean }
   | { type: 'MotionMatchingSnapshot'; snapshot: MotionMatchingDebugSnapshot }
   | MotionMatchingProgressEvent
   | {

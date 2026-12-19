@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import ts from 'typescript';
 import { getComponentDef } from '../../src/engine/scene/ComponentRegistry';
 import {
@@ -47,6 +48,198 @@ export async function readDanimMetadata(file: string, size: number) {
   }
 }
 
+export type TsImportStyle = 'extensionless' | 'dirIndex' | 'jsExt' | 'exact';
+
+export interface TsImportLocation {
+  fieldPath: string;
+  specifier: string;
+  start: number;
+  end: number;
+  quote: "'" | '"';
+  targetPath?: string;
+  externalBase?: string;
+  style: TsImportStyle;
+  jsExt?: string;
+  suffix: string;
+}
+
+export const TS_IMPORTS = Symbol('dojoTsImports');
+
+const TS_EXT_CANDIDATES = ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs'] as const;
+const TS_INDEX_CANDIDATES = ['index.ts', 'index.tsx', 'index.mts', 'index.cts', 'index.js'] as const;
+const JS_TO_TS_EXT: Record<string, string> = {
+  '.js': '.ts',
+  '.jsx': '.tsx',
+  '.mjs': '.mts',
+  '.cjs': '.cts',
+};
+
+export function resolveTsImportTarget(
+  sourcePath: string,
+  specifier: string,
+  fileExists: (candidate: string) => boolean = () => false,
+): Pick<TsImportLocation, 'targetPath' | 'externalBase' | 'style' | 'jsExt' | 'suffix'> | null {
+  const match = specifier.match(/^([^?#]+)([?#].*)?$/);
+  if (!match) return null;
+  const bare = match[1];
+  const suffix = match[2] ?? '';
+  if (bare !== '.' && bare !== '..' && !bare.startsWith('./') && !bare.startsWith('../')) {
+    return null;
+  }
+  const fromDir = path.posix.dirname(sourcePath);
+  const rawJoined = path.posix.join(fromDir, bare);
+  const normalized = path.posix.normalize(rawJoined);
+  if (normalized === '..' || normalized.startsWith('../')) {
+    return { externalBase: normalized, style: 'exact', suffix };
+  }
+  const cleanBase = normalized === '.' ? '.' : normalized.replace(/\/+$/, '');
+  const jsMatch = cleanBase.match(/\.(?:[mc]?js|jsx)$/i);
+  const jsExt = jsMatch?.[0];
+  const jsMapped = jsExt
+    ? cleanBase.slice(0, -jsExt.length) + JS_TO_TS_EXT[jsExt.toLowerCase()]
+    : undefined;
+
+  if (cleanBase !== '.' && assetPath(cleanBase) === cleanBase && fileExists(cleanBase)) {
+    return { targetPath: cleanBase, style: 'exact', suffix };
+  }
+  if (jsMapped && assetPath(jsMapped) === jsMapped && fileExists(jsMapped)) {
+    return { targetPath: jsMapped, style: 'jsExt', jsExt, suffix };
+  }
+  if (cleanBase !== '.') {
+    for (const ext of TS_EXT_CANDIDATES) {
+      const cand = cleanBase + ext;
+      if (assetPath(cand) === cand && fileExists(cand)) {
+        return { targetPath: cand, style: 'extensionless', suffix };
+      }
+    }
+  }
+  const indexPrefix = cleanBase === '.' ? '' : `${cleanBase}/`;
+  for (const idx of TS_INDEX_CANDIDATES) {
+    const cand = indexPrefix + idx;
+    if (assetPath(cand) === cand && fileExists(cand)) {
+      return { targetPath: cand, style: 'dirIndex', suffix };
+    }
+  }
+  // Unresolved target (broken/unsaved): infer canonical asset path so broken links are still indexed.
+  if (jsMapped && assetPath(jsMapped) === jsMapped) {
+    return { targetPath: jsMapped, style: 'jsExt', jsExt, suffix };
+  }
+  if (cleanBase !== '.' && /\.(?:[mc]?ts|tsx|json|d\.ts)$/i.test(cleanBase) && assetPath(cleanBase) === cleanBase) {
+    return { targetPath: cleanBase, style: 'exact', suffix };
+  }
+  if (cleanBase === '.' || bare.endsWith('/')) {
+    const inferred = `${indexPrefix}index.ts`;
+    return assetPath(inferred) === inferred ? { targetPath: inferred, style: 'dirIndex', suffix } : null;
+  }
+  const inferred = `${cleanBase}.ts`;
+  return assetPath(inferred) === inferred ? { targetPath: inferred, style: 'extensionless', suffix } : null;
+}
+
+export function formatTsImportSpecifier(
+  newSourcePath: string,
+  loc: TsImportLocation,
+  moves: ReadonlyMap<string, string>,
+): string {
+  const fromDirRaw = path.posix.dirname(newSourcePath);
+  const fromDir = fromDirRaw === '.' ? '' : fromDirRaw;
+  let targetForRel: string;
+  if (loc.externalBase) {
+    targetForRel = loc.externalBase;
+  } else if (loc.targetPath) {
+    const nextTarget = moves.get(loc.targetPath) ?? loc.targetPath;
+    if (loc.style === 'extensionless') {
+      targetForRel = nextTarget.replace(/\.(?:[mc]?[tj]s|[tj]sx)$/i, '');
+    } else if (loc.style === 'dirIndex') {
+      const stripped = nextTarget.replace(/(?:^|\/)index\.(?:[mc]?[tj]s|[tj]sx)$/i, '');
+      targetForRel = stripped !== nextTarget
+        ? stripped
+        : nextTarget.replace(/\.(?:[mc]?[tj]s|[tj]sx)$/i, '');
+    } else if (loc.style === 'jsExt' && loc.jsExt) {
+      targetForRel = nextTarget.replace(/\.(?:[mc]?ts|tsx)$/i, loc.jsExt);
+    } else {
+      targetForRel = nextTarget;
+    }
+  } else {
+    return loc.specifier;
+  }
+  let rel = path.posix.relative(fromDir, targetForRel);
+  if (!rel) rel = '.';
+  else if (rel !== '.' && rel !== '..' && !rel.startsWith('./') && !rel.startsWith('../')) {
+    rel = `./${rel}`;
+  }
+  return rel + loc.suffix;
+}
+
+export function serializeTsStringLiteral(value: string, quote: "'" | '"'): string {
+  if (quote === "'") {
+    return `'${value
+      .replaceAll('\\', '\\\\')
+      .replaceAll("'", "\\'")
+      .replaceAll('\r', '\\r')
+      .replaceAll('\n', '\\n')}'`;
+  }
+  return JSON.stringify(value);
+}
+
+function collectTsImportsFromAst(
+  file: string,
+  text: string,
+  ast: ts.SourceFile,
+  fileExists: (candidate: string) => boolean = () => false,
+): TsImportLocation[] {
+  const imports: TsImportLocation[] = [];
+  const pushLiteral = (lit: ts.StringLiteralLike) => {
+    const resolved = resolveTsImportTarget(file, lit.text, fileExists);
+    if (!resolved) return;
+    const start = lit.getStart(ast);
+    const end = lit.end;
+    const quote: "'" | '"' = text[start] === "'" ? "'" : '"';
+    imports.push({
+      fieldPath: `/imports/${imports.length}`,
+      specifier: lit.text,
+      start,
+      end,
+      quote,
+      ...resolved,
+    });
+  };
+  const visit = (node: ts.Node) => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      pushLiteral(node.moduleSpecifier);
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      pushLiteral(node.moduleSpecifier);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      pushLiteral(node.argument.literal);
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length >= 1 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      pushLiteral(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
+  return imports;
+}
+
+export function extractTsImports(
+  file: string,
+  text: string,
+  fileExists: (candidate: string) => boolean = () => false,
+): TsImportLocation[] {
+  const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const syntax = (ast as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] })
+    .parseDiagnostics;
+  if (syntax?.length) throw Error(ts.flattenDiagnosticMessageText(syntax[0].messageText, '\n'));
+  return collectTsImportsFromAst(file, text, ast, fileExists);
+}
+
 type DataFieldRefNode =
   | { kind: 'asset'; defaultValue?: string }
   | { kind: 'struct'; fields: Record<string, DataFieldRefNode> }
@@ -57,12 +250,18 @@ export function scriptFields(
   file: string,
   text: string,
   onDefault?: (pointer: string, value: string, start: number, end: number) => void,
+  fileExists?: (candidate: string) => boolean,
 ) {
   const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   // The parser can recover a partial object even from broken TypeScript; don't publish that as complete.
   const syntax = (ast as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] })
     .parseDiagnostics;
   if (syntax?.length) throw Error(ts.flattenDiagnosticMessageText(syntax[0].messageText, '\n'));
+  const tsImports = collectTsImportsFromAst(file, text, ast, fileExists);
+  const attach = <T extends Record<string, any>>(obj: T): T => {
+    (obj as Record<symbol, unknown>)[TS_IMPORTS] = tsImports;
+    return obj;
+  };
   const fields: Record<string, string> = Object.create(null);
   const member = (obj: ts.Node | undefined, key: string) => {
     if (!obj) return;
@@ -165,7 +364,7 @@ export function scriptFields(
               onDefault?.(`/props/${esc(key)}/default`, d.text, d.getStart(ast), d.end);
           }
         }
-      return fields;
+      return attach(fields);
     }
 
   const dataSchemas: Record<string, Record<string, DataFieldRefNode>> = Object.create(null);
@@ -203,7 +402,16 @@ export function scriptFields(
   }
   const normFile = file.replaceAll('\\', '/').toLowerCase();
   if (foundDataSchema || normFile.startsWith('schemas/') || normFile.endsWith('.dschema.ts')) {
-    return { __dojoDataSchemas: dataSchemas } as unknown as Record<string, string>;
+    return attach({ __dojoDataSchemas: dataSchemas } as unknown as Record<string, string>);
+  }
+  const hasExportDefault = ast.statements.some(
+    (s) =>
+      ts.isExportAssignment(s) ||
+      (ts.canHaveModifiers(s) &&
+        ts.getModifiers(s)?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)),
+  );
+  if (!defineNames.size && !hasExportDefault) {
+    return attach(Object.create(null) as Record<string, string>);
   }
 
   throw Error('Script schema is not statically resolvable');
@@ -247,6 +455,12 @@ export async function extractReferences(
   };
 
   if (suffix.endsWith('.ts')) {
+    const tsImports = (doc as Record<symbol, unknown>)[TS_IMPORTS] as TsImportLocation[] | undefined;
+    if (tsImports) {
+      for (const imp of tsImports) {
+        if (imp.targetPath) add(imp.targetPath, imp.fieldPath, 'tsImport');
+      }
+    }
     const schemas = (doc as Json).__dojoDataSchemas as
       | Record<string, Record<string, DataFieldRefNode>>
       | undefined;

@@ -39,7 +39,11 @@ export class RenameParticipants {
     if (!pending.waiting.size) pending.resolve();
   }
 
-  async prepare(from: string, to: string, requester: string, own: RenameDocument[]) {
+  async prepare(
+    details: { from?: string; to?: string; items?: readonly string[]; targetDir?: string },
+    requester: string,
+    own: RenameDocument[],
+  ) {
     if (this.pending) throw new QueryError(409, 'Another rename is running');
     validateDocuments(own);
     const id = randomUUID();
@@ -51,7 +55,7 @@ export class RenameParticipants {
       await new Promise<void>((resolve, reject) => {
         this.pending = { id, waiting, replies, resolve, reject };
         timeout = setTimeout(() => reject(new QueryError(409, 'An editor did not respond to rename preparation; refresh that editor and retry.')), 8000);
-        for (const client of waiting) enrolled.get(client)!('rename-prepare', { id, from, to });
+        for (const client of waiting) enrolled.get(client)!('rename-prepare', { id, ...details });
         if (!waiting.size) resolve();
       });
     } catch (error) {

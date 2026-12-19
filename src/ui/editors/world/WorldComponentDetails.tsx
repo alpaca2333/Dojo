@@ -2,7 +2,10 @@ import { useEffect, useMemo } from 'react';
 import { MeshComponentMaterials } from './MeshComponentMaterials';
 import type { AssetCatalog, AssetEntry } from '../../../engine/assets/DojoAssetManager';
 import type { SceneCommand } from '../../../engine/commands/CommandBus';
-import { getComponentDef } from '../../../engine/scene/ComponentRegistry';
+import {
+  getComponentDef,
+  inspectSpringArmDistanceRange,
+} from '../../../engine/scene/ComponentRegistry';
 import {
   COLLISION_CHANNEL_OPTIONS,
   type CollisionChannel,
@@ -52,7 +55,12 @@ export function WorldComponentDetails({
   const props = component.props ?? EMPTY_PROPS;
   const isMesh = component.type === 'modelMesh';
   const isCollider = component.type === 'collider';
+  const isSpringArm = component.type === 'springArmCamera';
   const isCustomCollider = isCollider && props.collisionPreset === 'custom';
+  const springArmRange = useMemo(
+    () => (isSpringArm ? inspectSpringArmDistanceRange(props) : undefined),
+    [isSpringArm, props],
+  );
   const visibleSchema = useMemo(() => {
     if (!schema) return schema;
     if (isMesh) {
@@ -166,6 +174,13 @@ export function WorldComponentDetails({
         </PropertyRow>
       )}
       {record?.error && <div className="dojo-field-error">Load error: {record.error}</div>}
+      {springArmRange && (springArmRange.isClamped || springArmRange.isInverted) && (
+        <div className="dojo-field-warning">
+          {springArmRange.isInverted
+            ? `Min Distance (${springArmRange.minDistance}m) exceeds Max Distance (${springArmRange.maxDistance}m); Play Mode swaps them to [${springArmRange.effectiveMin}m, ${springArmRange.effectiveMax}m] and clamps Arm Distance to ${springArmRange.effectiveDistance}m.`
+            : `Arm Distance (${springArmRange.distance}m) is outside [${springArmRange.effectiveMin}m, ${springArmRange.effectiveMax}m] and clamps to ${springArmRange.effectiveDistance}m in Play Mode.`}
+        </div>
+      )}
       {visibleSchema ? (
         <SchemaPropertyRenderer
           schema={visibleSchema}

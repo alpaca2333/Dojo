@@ -75,10 +75,44 @@ fn apply_flipbook(uv: vec2<f32>, cols: f32, rows: f32, frame: f32) -> vec2<f32> 
     return vec2<f32>((uv.x + col) / cols, (uv.y + row) / rows);
 }
 
+@if(DEPTH_PREPASS)
 fn linearize_reverse_z(ndc_z: f32) -> f32 {
     // Bevy uses infinite Reverse-Z perspective: z_ndc = near / view_z
     let near = view.clip_from_view[3][2];
     return near / max(ndc_z, 1e-6);
+}
+
+// Batch-local time and seed advect two octaves upward through a rooted flame.
+// The envelope bends progressively toward the tip, leaving the foot stationary.
+@if(DOJO_VFX_BILLBOARD_BATCH)
+fn rising_flame(uv: vec2<f32>, age: f32, life_t: f32, seed: f32, tint: vec3<f32>, opacity: f32) -> vec4<f32> {
+    let y = 1.0 - uv.y;
+    let phase = seed * 6.283185;
+    let clock = age * (0.86 + 0.32 * seed);
+    let bend = y * (0.31 * sin(phase + y * 6.8 - clock * 13.0)
+                  + 0.16 * sin(phase * 3.0 - clock * 8.0 + y * 2.2));
+    let x = 2.0 * uv.x - 1.0 - bend;
+    let plume = vec2<f32>(x * 0.58 + seed, y * 0.78 - clock * 1.13);
+    let billow = textureSampleLevel(dissolve_tex, dissolve_sampler, plume, 0.0).r - 0.5;
+    let curl = textureSampleLevel(distortion_tex, distortion_sampler,
+        plume * vec2<f32>(1.24, 0.91) + vec2<f32>(0.17 * billow, seed - clock * 0.31), 0.0).r - 0.5;
+    let tear = smoothstep(0.64, 0.98, life_t);
+    let width = 0.47 - 0.42 * y - 0.16 * tear + 0.08 * sin(5.8 * y);
+    let spine = width - abs(x + (0.15 + 0.29 * y) * billow);
+    let fork = 0.26 - 0.43 * y - abs(x - 0.34 + 0.19 * sin(phase + y * 9.0 - clock * 16.0));
+    let fuel = max(spine, fork - 0.18 * tear) + (0.59 + 0.55 * y) * billow
+             + (0.29 + 0.32 * y) * curl - 0.22 * (1.0 - smoothstep(0.03, 0.21, y));
+    let border = smoothstep(0.0, 0.11, min(uv.x, 1.0 - uv.x))
+               * smoothstep(0.0, 0.17, y + 0.085 * billow - 0.10 * x * x) * (1.0 - smoothstep(0.80, 1.0, y));
+    let body = smoothstep(-0.085, 0.095, fuel);
+    let amber = mix(vec3<f32>(1.85, 0.12, 0.006), vec3<f32>(2.70, 0.89, 0.035),
+                    smoothstep(-0.04, 0.23, fuel));
+    let core = smoothstep(0.21, 0.55, fuel + 0.29 * curl - 0.12 * y);
+    let flame = mix(amber, vec3<f32>(3.55, 2.57, 0.51), core);
+    let halo = smoothstep(-0.52, 0.09, fuel) * (1.0 - y);
+    let alpha = max(body, 0.14 * halo);
+    let rgb = flame * body + vec3<f32>(0.48, 0.078, 0.004) * halo;
+    return vec4<f32>(rgb * tint, alpha) * (opacity * border);
 }
 
 @fragment
@@ -168,6 +202,10 @@ fn fragment(in: VfxVertexOutput) -> @location(0) vec4<f32> {
     let shape_mask = smoothstep(0.015, 0.14, mask);
     let diss_field = mix(diss_sample.r, diss_sample.r * mask, 0.55) * shape_mask;
     let diss_aa = fwidth(diss_field) * 0.85;
+    // Branch only after all implicit derivatives: a burst and a flame may share a draw.
+    @if(DOJO_VFX_BILLBOARD_BATCH) if ((flags & 256u) != 0u && dissolve_progress >= 0.0) {
+        return rising_flame(in.uv, uv_shift.x, dissolve_progress, diss_seed, base_color.rgb, opacity);
+    }
     var diss_alpha = 1.0;
     var edge_band = 0.0;
     if (use_dissolve) {

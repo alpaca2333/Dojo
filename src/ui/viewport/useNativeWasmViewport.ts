@@ -13,6 +13,7 @@ import {
 import { ViewportInputController } from './ViewportInputController';
 import { startupGpuDiagnostics } from '../../engine/runtime/StartupGpuDiagnostics';
 import { startupProgress } from '../../engine/runtime/StartupProgress';
+import { projectSettings } from '../../engine/settings/ProjectSettingsStore';
 
 const WASM_BOOT_MESSAGE_KEY = 'native_wasm_boot';
 const WASM_ERROR_MESSAGE_KEY = 'native_wasm_error';
@@ -142,6 +143,7 @@ export function useNativeWasmViewport(
         const preparePromise = assetBridge.prepareInitialAssets(
           base,
           activeSession ? { id: activeSession.id, doc: activeSession.doc } : null,
+          projectSettings.get().defaultScenePath,
         );
         let prepared: Awaited<typeof preparePromise> | undefined;
 

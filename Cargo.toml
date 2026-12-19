@@ -71,6 +71,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
   "bevy_state",
   "bevy_ui",
   "bevy_ui_render",
+  "bevy_text",
   "bevy_winit",
   "bevy_gizmos",
   "tonemapping_luts",
@@ -91,13 +92,17 @@ dojo-cloth = { path = "crates/dojo-cloth" }
 dojo-vfx-sim = { path = "crates/dojo-vfx-sim" }
 dojo-script-abi = { path = "crates/dojo-script-abi" }
 dojo-script-qjs = { path = "crates/dojo-script-qjs" }
+dojo-script-v8 = { path = "crates/dojo-script-v8" }
 dojo-vfs = { path = "crates/dojo-vfs" }
 dojo-render = { path = "crates/dojo-render" }
 dojo-runtime = { path = "crates/dojo-runtime" }
 
-# Bevy 0.20.1 + opt-in per-frame pipeline creation budget; see docs/engine/tech/pipeline-creation-budget.md.
+# Bevy 0.20.1 + opt-in per-frame pipeline creation budget & persistent WESL->WGSL cache.
+# See docs/engine/tech/pipeline-creation-budget.md.
 [patch.crates-io]
+bevy_pbr = { path = "vendor/bevy_pbr" }
 bevy_render = { path = "vendor/bevy_render" }
+bevy_shader = { path = "vendor/bevy_shader" }
 
 # Fast incremental dev builds with optimized third-party dependencies (Bevy/Rapier 60fps in dev)
 [profile.dev]
@@ -117,3 +122,10 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+
+# Keep WESL parser/compiler hot path fast on cold compile (especially mobile Safari/iPad).
+[profile.wasm-release.package.wesl]
+opt-level = 3
+
+[profile.wasm-release.package.bevy_shader]
+opt-level = 3

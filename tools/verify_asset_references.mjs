@@ -151,6 +151,17 @@ try {
   idx.change(scene);
   await idx.idle();
   assert.equal(query(prefab).files, 0);
+  await write('scripts/Util.ts', 'export const K = 1;\n');
+  await write('scripts/Caller.ts', "import { K } from './Util';\nexport const V = K;\n");
+  idx.change('scripts/Util.ts');
+  idx.change('scripts/Caller.ts');
+  await idx.idle();
+  assert.deepEqual(query('scripts/Util.ts').peers, [
+    { path: 'scripts/Caller.ts', count: 1, missing: false },
+  ]);
+  assert.deepEqual(query('scripts/Caller.ts', { direction: 'out' }).peers, [
+    { path: 'scripts/Util.ts', count: 1, missing: false },
+  ]);
   const size = process.argv.includes('--scale') ? 10000 : 120;
   await fs.mkdir(path.join(root, 'many'));
   for (let i = 0; i < size; i += 100)

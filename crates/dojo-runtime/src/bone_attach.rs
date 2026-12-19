@@ -72,7 +72,12 @@ pub struct BoneAttachScratch {
 
 /// Synchronizes `BoneAttachComponent` child transforms to their parent's skeleton bones in Edit & PIE.
 pub fn sync_bone_attachments(
-    mut attaches: Query<(Entity, &mut BoneAttachComponent, &ChildOf)>,
+    mut attaches: Query<(
+        Entity,
+        &mut BoneAttachComponent,
+        &ChildOf,
+        Option<&InheritedVisibility>,
+    )>,
     children_q: Query<&Children>,
     names_q: Query<&Name>,
     parents_q: Query<&ChildOf>,
@@ -84,7 +89,10 @@ pub fn sync_bone_attachments(
 
     {
         let ro_transforms = transform_sets.p0();
-        for (entity, mut attach, child_of) in &mut attaches {
+        for (entity, mut attach, child_of, inherited_vis) in &mut attaches {
+            if inherited_vis.is_some_and(|v| !v.get()) {
+                continue;
+            }
             let parent_entity = child_of.parent();
             let valid_cache = attach
                 .cached_bone_entity

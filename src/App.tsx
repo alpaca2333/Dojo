@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { DEFAULT_SCENE_PATH, DojoEngine, type EngineSnapshot } from './engine/DojoEngine';
+import { projectSettings } from './engine/settings/ProjectSettingsStore';
 import { startupProgress } from './engine/runtime/StartupProgress';
 import { describeConsoleError, dojoConsole } from './engine/ConsoleStore';
 import { useEngineSelector } from './engine/useEngineSelector';
@@ -25,6 +26,7 @@ import { AssetEditorDraftContext, TabActivityContext } from './ui/editors/useAss
 import { AssetEditorDraftStore } from './ui/browser/AssetEditorDraftStore';
 import { DockToolPanelsContext, type DockPanelDef, type DojoDockHandle } from './ui/dock/DojoDockWorkspace';
 import { RenderPerformancePanel } from './ui/panels/RenderPerformancePanel';
+import { WasmBuildBadge } from './ui/primitives/WasmBuildBadge';
 import { OPEN_RENDER_PERFORMANCE, RENDER_PERFORMANCE_PANEL } from './engine/render/RenderPerformance';
 
 const RENDER_TOOL_PANELS: DockPanelDef[] = [{
@@ -47,8 +49,11 @@ import {
   IconReset,
   IconScene,
   IconSchema,
+  IconSliders,
   IconSparkles,
+  IconWorld,
 } from './ui/icons/DojoIcons';
+import { SettingsModal, type SettingsMode } from './ui/settings/SettingsModal';
 import { PopoverMenu, PopoverMenuSection } from './ui/primitives/PopoverMenu';
 import { FullscreenToggle } from './ui/primitives/FullscreenToggle';
 import { ReloadButton } from './ui/primitives/ReloadButton';
@@ -207,6 +212,7 @@ export function App() {
   });
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [settingsMode, setSettingsMode] = useState<SettingsMode | null>(null);
   const [referenceRequest, setReferenceRequest] = useState<{ path: string; seq: number } | null>(null);
   const viewReferences = useCallback((entry: AssetEntry) => {
     setDrawerOpen(false);
@@ -323,7 +329,9 @@ export function App() {
 
   const openDefaultScene = useCallback(
     (entries: readonly AssetEntry[]) => {
+      const configuredScene = projectSettings.get().defaultScenePath;
       const defaultEntry =
+        entries.find((e) => e.path === configuredScene) ??
         entries.find((e) => e.path === DEFAULT_SCENE_PATH) ??
         entries.find((e) => e.kind === 'scene');
       if (!defaultEntry) {
@@ -695,8 +703,11 @@ export function App() {
             setOpenTabs(tabs => tabs.map(tab => {
               const path = remap(tab.path);
               if (path === tab.path) return tab;
-              const fileName = path.split('/').pop()!;
-              return { ...tab, path, fileName, name: fileName.slice(0, -tab.ext.length) };
+              const slash = path.lastIndexOf('/');
+              const dir = slash >= 0 ? path.slice(0, slash) : '';
+              const fileName = slash >= 0 ? path.slice(slash + 1) : path;
+              const metaPath = tab.metaPath ? remap(tab.metaPath) : tab.metaPath;
+              return { ...tab, path, dir, fileName, name: fileName.slice(0, -tab.ext.length), metaPath };
             }));
             setEditorRevisions(prev => {
               const next = { ...prev };
@@ -717,6 +728,7 @@ export function App() {
   }, [engine]);
 
   const renameAsset = useCallback((from: string, to: string) => dojoAssetManager.renamePath(from, to), []);
+  const moveAssets = useCallback((items: readonly string[], targetDir: string) => dojoAssetManager.movePaths(items, targetDir), []);
 
   const reloadAsset = useCallback(async (entry: AssetEntry) => {
     if (!engine) return;
@@ -752,6 +764,7 @@ export function App() {
         openAssetPath={activeEditorAsset?.path ?? null}
         mode="docked"
         onRename={renameAsset}
+        onMove={moveAssets}
         onReload={reloadAsset}
         onViewReferences={viewReferences}
         onOpenAsset={handleOpenAsset}
@@ -765,6 +778,7 @@ export function App() {
       activeEditorAsset?.path,
       viewReferences,
       renameAsset,
+      moveAssets,
       reloadAsset,
       handleOpenAsset,
       refreshCatalog,
@@ -806,6 +820,58 @@ export function App() {
       },
     ];
   }, [dockRevision, activeTabId, getActiveDock]);
+
+  const optionsMenuSections = useMemo<PopoverMenuSection[]>(
+    () => [
+      {
+        items: [
+          {
+            id: 'editor_preferences',
+            label: 'Editor Preferences',
+            icon: <IconSliders size={11} />,
+            onSelect: () => setSettingsMode('editor'),
+          },
+          {
+            id: 'project_settings',
+            label: 'Project Settings',
+            icon: <IconWorld size={11} />,
+            onSelect: () => setSettingsMode('project'),
+          },
+        ],
+      },
+    ],
+    [],
+  );
+
+  const sceneEntries = useMemo(
+    () => catalog.entries.filter((e) => e.kind === 'scene'),
+    [catalog.entries],
+  );
+
+  const handleResetActiveLayout = useCallback(() => {
+    getActiveDock()?.resetLayout();
+  }, [getActiveDock]);
+
+  const handleResetAllLayouts = useCallback(() => {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith('dojo.layout.')) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        window.localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    for (const ref of dockRefsMap.current.values()) {
+      ref.current?.resetLayout();
+    }
+    showToast('Reset all saved workspace layouts.', 'info');
+  }, [showToast]);
 
   const startContentDrawerResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -852,15 +918,15 @@ export function App() {
       <dialog
         ref={renameDialog}
         className="dojo-modal"
-        aria-label="Renaming asset"
+        aria-label="Updating asset paths"
         onCancel={e => e.preventDefault()}
       >
         <header className="dojo-modal-header">
-          <h2>Renaming Asset</h2>
+          <h2>Updating Asset Paths</h2>
         </header>
         <div className="dojo-modal-body">
           <p className="dojo-modal-message">
-            Renaming asset and updating references. Unsaved edits stay unsaved…
+            Moving or renaming assets and updating references. Unsaved edits stay unsaved…
           </p>
         </div>
       </dialog>
@@ -883,6 +949,21 @@ export function App() {
               >
                 <IconLayout size={13} />
                 <span>Window</span>
+                <IconChevronDown size={10} />
+              </button>
+            )}
+          />
+
+          <PopoverMenu
+            sections={optionsMenuSections}
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                className={`dojo-btn subtle ${open ? 'active' : ''}`}
+                onClick={toggle}
+              >
+                <IconSliders size={13} />
+                <span>Options</span>
                 <IconChevronDown size={10} />
               </button>
             )}
@@ -982,7 +1063,7 @@ export function App() {
                 const entry =
                   activeTab?.kind === 'scene'
                     ? activeTab.path
-                    : DEFAULT_SCENE_PATH;
+                    : projectSettings.get().defaultScenePath;
                 const appName =
                   activeTab?.kind === 'scene'
                     ? activeTab.name.replace(/[^a-zA-Z0-9_-]/g, '') || 'DojoGame'
@@ -1120,6 +1201,7 @@ export function App() {
               openAssetPath={activeEditorAsset?.path ?? null}
               mode="drawer"
               onRename={renameAsset}
+              onMove={moveAssets}
               onReload={reloadAsset}
               onViewReferences={viewReferences}
               onOpenAsset={handleOpenAsset}
@@ -1146,6 +1228,7 @@ export function App() {
               <span className="dojo-pill-badge">{catalog.entries.length}</span>
             </button>
           </RichTooltip>
+          <WasmBuildBadge />
         </div>
 
         <div className="dojo-status-right">
@@ -1171,6 +1254,17 @@ export function App() {
       </div>
 
       {meshDialog}
+      <SettingsModal
+        mode={settingsMode}
+        engine={engine}
+        scenes={sceneEntries}
+        isPieActive={Boolean(activeIsPlaying)}
+        onModeChange={setSettingsMode}
+        onClose={() => setSettingsMode(null)}
+        onResetActiveLayout={handleResetActiveLayout}
+        onResetAllLayouts={handleResetAllLayouts}
+        onToast={showToast}
+      />
       {isDraggingFile && (
         <div className="dojo-drop-overlay">Drop files to import into assets/</div>
       )}

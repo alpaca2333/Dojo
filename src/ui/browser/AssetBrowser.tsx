@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AssetCatalog,
   AssetEntry,
   type AssetKind,
   dojoAssetManager,
 } from '../../engine/assets/DojoAssetManager';
+import { editorPreferences } from '../../engine/settings/EditorPreferencesStore';
 import {
   dataSchemaRegistry,
   type RegisteredDataSchema,
@@ -26,6 +27,7 @@ import {
   IconFile,
   IconFilter,
   IconFolder,
+  IconMove,
   IconPlus,
   IconPrefab,
   IconRefresh,
@@ -44,6 +46,7 @@ import { useDialog } from '../primitives/Dialog';
 import { Modal } from '../primitives/Modal';
 import { PopoverMenu, type PopoverMenuSection } from '../primitives/PopoverMenu';
 import { RichTooltip } from '../primitives/RichTooltip';
+import { VirtualList } from '../primitives/VirtualList';
 import { useAnimationImportMesh } from './useAnimationImportMesh';
 
 export interface AssetBrowserProps {
@@ -54,6 +57,15 @@ export interface AssetBrowserProps {
   onOpenAsset: (entry: AssetEntry) => void;
   onViewReferences?: (entry: AssetEntry) => void;
   onRename: (from: string, to: string) => Promise<{ files: number; positions: number }>;
+  onMove?: (
+    items: readonly string[],
+    targetDir: string,
+  ) => Promise<{
+    files: number;
+    positions: number;
+    moves: [string, string][];
+    folderMoves?: [string, string][];
+  }>;
   onReload: (entry: AssetEntry) => Promise<void>;
   onRefresh: () => Promise<void>;
   onToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
@@ -69,27 +81,39 @@ function getGridItemKey(item: BrowserGridItem): string {
   return item.type === 'folder' ? `folder:${item.path}` : `asset:${item.entry.path}`;
 }
 
+function keyToRelPath(key: string): string {
+  return key.startsWith('folder:') ? key.slice('folder:'.length) : key.slice('asset:'.length);
+}
+
+function parentDirOf(relPath: string): string {
+  const slash = relPath.lastIndexOf('/');
+  return slash >= 0 ? relPath.slice(0, slash) : '';
+}
+
+function canMoveItemsToDir(
+  items: readonly string[],
+  targetDir: string,
+  folderSet: ReadonlySet<string>,
+): { valid: boolean; reason?: string } {
+  if (!items.length) return { valid: false, reason: 'No items selected' };
+  let hasMovable = false;
+  for (const item of items) {
+    if (folderSet.has(item) && (targetDir === item || targetDir.startsWith(`${item}/`))) {
+      return { valid: false, reason: 'Inside moved folder' };
+    }
+    if (parentDirOf(item) !== targetDir) {
+      hasMovable = true;
+    }
+  }
+  if (!hasMovable) return { valid: false, reason: 'Current folder' };
+  return { valid: true };
+}
+
 type ZoomTier = 'compact' | 'medium' | 'large';
 
-const ZOOM_STORAGE_KEY = 'dojo.assetBrowser.zoom';
 const GRID_GAP = 6;
 const GRID_PADDING = 8;
 const OVERSCAN_ROWS = 2;
-
-function readInitialZoom(): number {
-  try {
-    const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY);
-    if (raw !== null) {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed)) {
-        return Math.max(0, Math.min(100, Math.round(parsed)));
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return 50;
-}
 
 function getZoomMetrics(zoom: number): {
   tier: ZoomTier;
@@ -137,6 +161,9 @@ function formatSize(bytes: number): string {
 import { newMaterial } from '../../engine/assets/SurfaceMaterial';
 
 export const DOJO_ASSET_DRAG_MIME = 'application/x-dojo-asset';
+export const DOJO_BROWSER_MOVE_MIME = 'application/x-dojo-browser-move';
+
+const EMPTY_SELECTION: ReadonlySet<string> = new Set();
 
 const ASSET_FILTERS = [
   { id: 'world', label: 'Worlds' },
@@ -185,6 +212,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   onOpenAsset,
   onViewReferences,
   onRename,
+  onMove,
   onReload,
   onRefresh,
   onToast,
@@ -225,12 +253,30 @@ export const AssetBrowser = memo(function AssetBrowser({
     },
   ], [kindFilters]);
   const [query, setQuery] = useState('');
-  const [zoom, setZoom] = useState<number>(readInitialZoom);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const zoom = useSyncExternalStore(
+    editorPreferences.subscribe,
+    () => editorPreferences.get().assetBrowserZoom,
+  );
+  const setZoom = useCallback((next: number | ((prev: number) => number)) => {
+    const resolved =
+      typeof next === 'function' ? next(editorPreferences.get().assetBrowserZoom) : next;
+    editorPreferences.update({ assetBrowserZoom: resolved });
+  }, []);
+  const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(EMPTY_SELECTION);
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const [anchorKey, setAnchorKey] = useState<string | null>(null);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(['']));
   const [isDragOver, setIsDragOver] = useState(false);
+  const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [moveModal, setMoveModal] = useState<{
+    items: string[];
+    targetDir: string;
+    filter: string;
+    submitting: boolean;
+  } | null>(null);
 
+  const dragMoveItemsRef = useRef<string[] | null>(null);
   const gridId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -249,14 +295,6 @@ export const AssetBrowser = memo(function AssetBrowser({
     cardHeight: baseCardHeight,
     metaHeight,
   } = useMemo(() => getZoomMetrics(zoom), [zoom]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(ZOOM_STORAGE_KEY, String(zoom));
-    } catch {
-      // ignore storage errors
-    }
-  }, [zoom]);
 
   // Keep selectedDir valid if folder is deleted externally
   useEffect(() => {
@@ -335,6 +373,24 @@ export const AssetBrowser = memo(function AssetBrowser({
     });
   }, []);
 
+  const clearSelection = useCallback(() => {
+    setSelectedKeys(EMPTY_SELECTION);
+    setFocusedKey(null);
+    setAnchorKey(null);
+  }, []);
+
+  const selectOnly = useCallback((key: string | null) => {
+    if (!key) {
+      setSelectedKeys(EMPTY_SELECTION);
+      setFocusedKey(null);
+      setAnchorKey(null);
+    } else {
+      setSelectedKeys(new Set([key]));
+      setFocusedKey(key);
+      setAnchorKey(key);
+    }
+  }, []);
+
   const navigateToDir = useCallback((dir: string) => {
     setNavHistory((prev) => {
       const cur = prev.stack[prev.index] ?? '';
@@ -352,8 +408,8 @@ export const AssetBrowser = memo(function AssetBrowser({
       }
       return { stack: nextStack, index: nextStack.length - 1 };
     });
-    setSelectedKey(null);
-  }, []);
+    clearSelection();
+  }, [clearSelection]);
 
   const goBack = useCallback(() => {
     setNavHistory((prev) => {
@@ -369,8 +425,8 @@ export const AssetBrowser = memo(function AssetBrowser({
       }
       return { stack: prev.stack, index: nextIdx };
     });
-    setSelectedKey(null);
-  }, []);
+    clearSelection();
+  }, [clearSelection]);
 
   const goForward = useCallback(() => {
     setNavHistory((prev) => {
@@ -390,8 +446,8 @@ export const AssetBrowser = memo(function AssetBrowser({
       }
       return { stack: prev.stack, index: nextIdx };
     });
-    setSelectedKey(null);
-  }, []);
+    clearSelection();
+  }, [clearSelection]);
 
   // Intercept mouse Back/Forward (buttons 3 & 4) & Alt+Arrow navigation inside Content Browser
   useEffect(() => {
@@ -601,11 +657,272 @@ export const AssetBrowser = memo(function AssetBrowser({
     return items;
   }, [catalog.folders, catalog.entries, selectedDir, kindFilters, query, folderCounts]);
 
+  const folderSet = useMemo(() => new Set(catalog.folders), [catalog.folders]);
+
   const indexByKey = useMemo(
     () => new Map(gridItems.map((item, index) => [getGridItemKey(item), index])),
     [gridItems],
   );
-  const selectedIndex = selectedKey === null ? -1 : indexByKey.get(selectedKey) ?? -1;
+  const selectedIndex = focusedKey === null ? -1 : indexByKey.get(focusedKey) ?? -1;
+
+  // Drop stale selection keys when catalog/filter changes
+  useEffect(() => {
+    if (selectedKeys.size === 0) return;
+    let changed = false;
+    for (const k of selectedKeys) {
+      if (!indexByKey.has(k)) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+    const next = new Set<string>();
+    for (const k of selectedKeys) {
+      if (indexByKey.has(k)) next.add(k);
+    }
+    setSelectedKeys(next.size ? next : EMPTY_SELECTION);
+    if (focusedKey && !indexByKey.has(focusedKey)) setFocusedKey(null);
+    if (anchorKey && !indexByKey.has(anchorKey)) setAnchorKey(null);
+  }, [indexByKey, selectedKeys, focusedKey, anchorKey]);
+
+  const selectedItemPaths = useMemo(() => {
+    const out: string[] = [];
+    for (const item of gridItems) {
+      const k = getGridItemKey(item);
+      if (selectedKeys.has(k)) out.push(keyToRelPath(k));
+    }
+    return out;
+  }, [gridItems, selectedKeys]);
+
+  const handleItemClick = useCallback(
+    (key: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      const targetIdx = indexByKey.get(key) ?? -1;
+      if (e.shiftKey && anchorKey !== null && targetIdx >= 0) {
+        const anchorIdx = indexByKey.get(anchorKey) ?? -1;
+        if (anchorIdx >= 0) {
+          const lo = Math.min(anchorIdx, targetIdx);
+          const hi = Math.max(anchorIdx, targetIdx);
+          setSelectedKeys((prev) => {
+            const next = e.ctrlKey || e.metaKey ? new Set(prev) : new Set<string>();
+            for (let i = lo; i <= hi; i++) {
+              next.add(getGridItemKey(gridItems[i]));
+            }
+            return next;
+          });
+          setFocusedKey(key);
+          return;
+        }
+      }
+      if (e.ctrlKey || e.metaKey) {
+        setSelectedKeys((prev) => {
+          const next = new Set(prev);
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
+          return next.size ? next : EMPTY_SELECTION;
+        });
+        setFocusedKey(key);
+        setAnchorKey(key);
+        return;
+      }
+      selectOnly(key);
+    },
+    [anchorKey, gridItems, indexByKey, selectOnly],
+  );
+
+  const canMove = Boolean(import.meta.env.DEV && onMove);
+
+  const executeMove = useCallback(
+    async (items: readonly string[], targetDir: string) => {
+      if (!onMove || items.length === 0) return false;
+      const check = canMoveItemsToDir(items, targetDir, folderSet);
+      if (!check.valid) {
+        if (check.reason) onToast(`Cannot move: ${check.reason}`, 'info');
+        return false;
+      }
+      setBusy(true);
+      try {
+        const result = await onMove(items, targetDir);
+        const folderMoves = result.folderMoves ?? [];
+        if (folderMoves.length > 0 && selectedDir) {
+          const movedCurrent = folderMoves.find(
+            ([oldDir]) => selectedDir === oldDir || selectedDir.startsWith(`${oldDir}/`),
+          );
+          if (movedCurrent) {
+            const [oldDir, newDir] = movedCurrent;
+            const mapped =
+              selectedDir === oldDir ? newDir : `${newDir}${selectedDir.slice(oldDir.length)}`;
+            setNavHistory((prev) => {
+              const nextStack = [...prev.stack];
+              nextStack[prev.index] = mapped;
+              return { stack: nextStack, index: prev.index };
+            });
+          }
+        }
+        clearSelection();
+        await onRefresh();
+        const label =
+          items.length === 1 ? items[0] : `${items.length} items`;
+        const destLabel = targetDir ? `assets/${targetDir}` : 'assets/';
+        onToast(
+          `Moved ${label} to ${destLabel} · updated ${result.positions} reference(s) in ${result.files} file(s)`,
+          'success',
+        );
+        return true;
+      } catch (err) {
+        onToast(
+          `Move failed: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+        );
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [clearSelection, folderSet, onMove, onRefresh, onToast, selectedDir],
+  );
+
+  const openMoveModal = useCallback(
+    (items: readonly string[]) => {
+      if (!canMove || items.length === 0) return;
+      const allDirs = ['', ...catalog.folders].sort((a, b) => a.localeCompare(b));
+      const firstValid =
+        allDirs.find((dir) => canMoveItemsToDir(items, dir, folderSet).valid) ?? '';
+      setMoveModal({
+        items: [...items],
+        targetDir: firstValid,
+        filter: '',
+        submitting: false,
+      });
+    },
+    [canMove, catalog.folders, folderSet],
+  );
+
+  const moveModalDirs = useMemo(() => {
+    if (!moveModal) return [];
+    const q = moveModal.filter.trim().toLowerCase();
+    const allDirs = ['', ...catalog.folders].sort((a, b) => a.localeCompare(b));
+    const rows: Array<{ dir: string; label: string; valid: boolean; reason?: string }> = [];
+    for (const dir of allDirs) {
+      const label = dir ? `assets/${dir}` : 'assets/ (Content Root)';
+      if (q && !label.toLowerCase().includes(q) && !dir.toLowerCase().includes(q)) continue;
+      const check = canMoveItemsToDir(moveModal.items, dir, folderSet);
+      rows.push({ dir, label, valid: check.valid, reason: check.reason });
+    }
+    return rows;
+  }, [moveModal, catalog.folders, folderSet]);
+
+  const moveModalHasSchemaWarning = useMemo(() => {
+    if (!moveModal) return false;
+    if (moveModal.targetDir === 'schemas' || moveModal.targetDir.startsWith('schemas/')) {
+      return false;
+    }
+    return moveModal.items.some((item) => {
+      if (item === 'schemas' || item.startsWith('schemas/')) return true;
+      return item.toLowerCase().endsWith('.dschema.ts');
+    });
+  }, [moveModal]);
+
+  const submitMoveModal = useCallback(async () => {
+    if (!moveModal || moveModal.submitting) return;
+    const check = canMoveItemsToDir(moveModal.items, moveModal.targetDir, folderSet);
+    if (!check.valid) return;
+    setMoveModal((prev) => (prev ? { ...prev, submitting: true } : null));
+    const ok = await executeMove(moveModal.items, moveModal.targetDir);
+    if (ok) {
+      setMoveModal(null);
+    } else {
+      setMoveModal((prev) => (prev ? { ...prev, submitting: false } : null));
+    }
+  }, [executeMove, folderSet, moveModal]);
+
+  const renderMoveDirRow = useCallback(
+    (row: { dir: string; label: string; valid: boolean; reason?: string }) => {
+      const selected = moveModal?.targetDir === row.dir;
+      return (
+        <button
+          type="button"
+          className={`dojo-move-dir-row ${selected ? 'selected' : ''}`}
+          disabled={!row.valid || Boolean(moveModal?.submitting)}
+          onClick={() =>
+            setMoveModal((prev) => (prev ? { ...prev, targetDir: row.dir } : null))
+          }
+          onDoubleClick={() => {
+            if (!row.valid || !moveModal || moveModal.submitting) return;
+            setMoveModal((prev) => (prev ? { ...prev, targetDir: row.dir, submitting: true } : null));
+            void executeMove(moveModal.items, row.dir).then((ok) => {
+              if (ok) setMoveModal(null);
+              else setMoveModal((prev) => (prev ? { ...prev, submitting: false } : null));
+            });
+          }}
+        >
+          <IconFolder size={12} />
+          <span className="dojo-move-dir-path">{row.label}</span>
+          {row.reason && <span className="dojo-move-dir-note">{row.reason}</span>}
+        </button>
+      );
+    },
+    [executeMove, moveModal],
+  );
+
+  const isInternalMoveDrag = (e: React.DragEvent): boolean => {
+    if (dragMoveItemsRef.current && dragMoveItemsRef.current.length > 0) return true;
+    const types = e.dataTransfer?.types;
+    return Boolean(types && Array.from(types).includes(DOJO_BROWSER_MOVE_MIME));
+  };
+
+  const handleFolderDragOver = useCallback(
+    (targetDir: string, e: React.DragEvent) => {
+      if (!canMove || !isInternalMoveDrag(e)) return;
+      const dragging = dragMoveItemsRef.current;
+      if (dragging && !canMoveItemsToDir(dragging, targetDir, folderSet).valid) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      setDropTargetDir((prev) => (prev === targetDir ? prev : targetDir));
+    },
+    [canMove, folderSet],
+  );
+
+  const handleFolderDragLeave = useCallback(
+    (targetDir: string, e: React.DragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setDropTargetDir((prev) => (prev === targetDir ? null : prev));
+      }
+    },
+    [],
+  );
+
+  const handleFolderDrop = useCallback(
+    (targetDir: string, e: React.DragEvent) => {
+      if (!canMove || !isInternalMoveDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setDropTargetDir(null);
+      let items = dragMoveItemsRef.current;
+      dragMoveItemsRef.current = null;
+      if (!items || items.length === 0) {
+        const raw = e.dataTransfer.getData(DOJO_BROWSER_MOVE_MIME);
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as { items?: string[] };
+            if (Array.isArray(parsed.items)) items = parsed.items;
+          } catch {
+            // ignore invalid payload
+          }
+        }
+      }
+      if (items && items.length > 0) {
+        void executeMove(items, targetDir);
+      }
+    },
+    [canMove, executeMove],
+  );
+
+  const clearInternalDrag = useCallback(() => {
+    dragMoveItemsRef.current = null;
+    setDropTargetDir(null);
+  }, []);
 
   // Breadcrumb segments for quick upward navigation
   const breadcrumbs = useMemo(() => {
@@ -1124,7 +1441,15 @@ export const AssetBrowser = memo(function AssetBrowser({
     const to = entry.dir ? `${entry.dir}/${nextFile}` : nextFile;
     try {
       const { files, positions } = await onRename(entry.path, to);
-      setSelectedKey((key) => (key === `asset:${entry.path}` ? `asset:${to}` : key));
+      setSelectedKeys((prev) => {
+        if (!prev.has(`asset:${entry.path}`)) return prev;
+        const next = new Set(prev);
+        next.delete(`asset:${entry.path}`);
+        next.add(`asset:${to}`);
+        return next;
+      });
+      setFocusedKey((key) => (key === `asset:${entry.path}` ? `asset:${to}` : key));
+      setAnchorKey((key) => (key === `asset:${entry.path}` ? `asset:${to}` : key));
       await onRefresh();
       onToast(`Renamed to ${to} · updated ${positions} reference(s) in ${files} file(s)`, 'success');
     } catch (err) {
@@ -1145,7 +1470,14 @@ export const AssetBrowser = memo(function AssetBrowser({
     if (!confirmed) return;
     try {
       await dojoAssetManager.deletePath(entry.path);
-      setSelectedKey((key) => (key === `asset:${entry.path}` ? null : key));
+      setSelectedKeys((prev) => {
+        if (!prev.has(`asset:${entry.path}`)) return prev;
+        const next = new Set(prev);
+        next.delete(`asset:${entry.path}`);
+        return next.size ? next : EMPTY_SELECTION;
+      });
+      setFocusedKey((key) => (key === `asset:${entry.path}` ? null : key));
+      setAnchorKey((key) => (key === `asset:${entry.path}` ? null : key));
       await onRefresh();
       onToast(`Deleted ${entry.path}`, 'info');
     } catch (err) {
@@ -1166,7 +1498,14 @@ export const AssetBrowser = memo(function AssetBrowser({
     if (!confirmed) return;
     try {
       await dojoAssetManager.deletePath(folderPath);
-      setSelectedKey((key) => (key === `folder:${folderPath}` ? null : key));
+      setSelectedKeys((prev) => {
+        if (!prev.has(`folder:${folderPath}`)) return prev;
+        const next = new Set(prev);
+        next.delete(`folder:${folderPath}`);
+        return next.size ? next : EMPTY_SELECTION;
+      });
+      setFocusedKey((key) => (key === `folder:${folderPath}` ? null : key));
+      setAnchorKey((key) => (key === `folder:${folderPath}` ? null : key));
       await onRefresh();
       onToast(`Deleted assets/${folderPath}`, 'info');
     } catch (err) {
@@ -1182,8 +1521,27 @@ export const AssetBrowser = memo(function AssetBrowser({
     if (
       e.target !== grid || grid.ownerDocument.activeElement !== grid ||
       contextMenuOpen || e.defaultPrevented || e.nativeEvent.isComposing ||
-      e.altKey || e.ctrlKey || e.metaKey || e.shiftKey
+      e.altKey
     ) return;
+
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (gridItems.length === 0) return;
+      setSelectedKeys(new Set(gridItems.map(getGridItemKey)));
+      if (!focusedKey) setFocusedKey(getGridItemKey(gridItems[0]));
+      if (!anchorKey) setAnchorKey(getGridItemKey(gridItems[0]));
+      return;
+    }
+
+    if (e.key === 'Escape' && selectedKeys.size > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearSelection();
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) return;
 
     const item = gridItems[selectedIndex];
     const lastIndex = gridItems.length - 1;
@@ -1213,6 +1571,7 @@ export const AssetBrowser = memo(function AssetBrowser({
       case 'Enter':
       case 'F2':
       case 'Delete':
+        if (e.shiftKey) return;
         // Do not let a grid shortcut also act on the scene/timeline selection.
         e.preventDefault();
         e.stopPropagation();
@@ -1235,7 +1594,18 @@ export const AssetBrowser = memo(function AssetBrowser({
     e.stopPropagation();
     const next = gridItems[nextIndex];
     if (!next) return;
-    setSelectedKey(getGridItemKey(next));
+    const nextKey = getGridItemKey(next);
+    if (e.shiftKey && anchorKey !== null) {
+      const anchorIdx = indexByKey.get(anchorKey) ?? nextIndex;
+      const lo = Math.min(anchorIdx, nextIndex);
+      const hi = Math.max(anchorIdx, nextIndex);
+      const range = new Set<string>();
+      for (let i = lo; i <= hi; i++) range.add(getGridItemKey(gridItems[i]));
+      setSelectedKeys(range);
+      setFocusedKey(nextKey);
+    } else {
+      selectOnly(nextKey);
+    }
 
     // Scroll using virtual row geometry; the target card need not be mounted yet.
     const top = GRID_PADDING + Math.floor(nextIndex / columns) * rowStride;
@@ -1249,6 +1619,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   };
 
   const isExternalFileDrag = (e: React.DragEvent): boolean => {
+    if (isInternalMoveDrag(e)) return false;
     const dt = e.dataTransfer;
     if (!dt) return false;
     if (dt.types && Array.from(dt.types).includes('Files')) return true;
@@ -1271,7 +1642,10 @@ export const AssetBrowser = memo(function AssetBrowser({
           setIsDragOver(false);
         }
       }}
-      onDragEnd={() => setIsDragOver(false)}
+      onDragEnd={() => {
+        setIsDragOver(false);
+        clearInternalDrag();
+      }}
       onDrop={(e) => {
         setIsDragOver(false);
         if (!isExternalFileDrag(e)) return;
@@ -1442,13 +1816,17 @@ export const AssetBrowser = memo(function AssetBrowser({
           <div className="dojo-browser-breadcrumbs" aria-label="Folder Path">
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
+              const isDropTarget = dropTargetDir === crumb.dir;
               return (
                 <span key={crumb.dir || '__root__'} className="dojo-crumb-item">
                   {idx > 0 && <span className="dojo-crumb-sep">/</span>}
                   <button
                     type="button"
-                    className={`dojo-crumb-btn ${isLast ? 'active' : ''}`}
+                    className={`dojo-crumb-btn ${isLast ? 'active' : ''} ${isDropTarget ? 'drop-target' : ''}`}
                     onClick={() => navigateToDir(crumb.dir)}
+                    onDragOver={(e) => handleFolderDragOver(crumb.dir, e)}
+                    onDragLeave={(e) => handleFolderDragLeave(crumb.dir, e)}
+                    onDrop={(e) => handleFolderDrop(crumb.dir, e)}
                   >
                     {crumb.label}
                   </button>
@@ -1459,6 +1837,30 @@ export const AssetBrowser = memo(function AssetBrowser({
         </div>
 
         <div className="dojo-browser-right">
+          {selectedKeys.size > 1 && (
+            <div className="dojo-browser-selection-pill">
+              <span>{selectedKeys.size} selected</span>
+              {canMove && (
+                <button
+                  type="button"
+                  className="dojo-btn compact"
+                  disabled={busy}
+                  onClick={() => openMoveModal(selectedItemPaths)}
+                >
+                  <IconMove size={11} />
+                  <span>Move...</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="dojo-icon-btn sm"
+                aria-label="Clear selection"
+                onClick={clearSelection}
+              >
+                <IconClose size={10} />
+              </button>
+            </div>
+          )}
           <PopoverMenu
             align="right"
             closeOnSelect={false}
@@ -1585,11 +1987,26 @@ export const AssetBrowser = memo(function AssetBrowser({
           {visibleTreeRows.map(({ folder, depth, label, hasChildren, expanded }) => {
             const count = folderCounts.get(folder) ?? 0;
             const active = selectedDir === folder;
+            const isDropTarget = dropTargetDir === folder;
             return (
               <div
                 key={folder || '__root__'}
-                className={`dojo-tree-node ${active ? 'active' : ''}`}
+                className={`dojo-tree-node ${active ? 'active' : ''} ${isDropTarget ? 'drop-target' : ''}`}
                 style={{ paddingLeft: 6 + depth * 14 }}
+                draggable={Boolean(canMove && folder)}
+                onDragStart={(e) => {
+                  if (!canMove || !folder) return;
+                  dragMoveItemsRef.current = [folder];
+                  e.dataTransfer.setData(
+                    DOJO_BROWSER_MOVE_MIME,
+                    JSON.stringify({ items: [folder] }),
+                  );
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragEnd={clearInternalDrag}
+                onDragOver={(e) => handleFolderDragOver(folder, e)}
+                onDragLeave={(e) => handleFolderDragLeave(folder, e)}
+                onDrop={(e) => handleFolderDrop(folder, e)}
                 onClick={() => navigateToDir(folder)}
                 onDoubleClick={() => {
                   if (hasChildren) toggleFolderExpanded(folder);
@@ -1608,6 +2025,12 @@ export const AssetBrowser = memo(function AssetBrowser({
                             icon: <IconPlus size={11} />,
                             onSelect: () => void handleCreateFolder(folder),
                           },
+                          ...(canMove && folder ? [{
+                            id: 'move_tree_folder',
+                            label: 'Move Folder to...',
+                            icon: <IconMove size={11} />,
+                            onSelect: () => openMoveModal([folder]),
+                          }] : []),
                           {
                             id: 'import_here',
                             label: 'Import Assets...',
@@ -1667,9 +2090,13 @@ export const AssetBrowser = memo(function AssetBrowser({
           className="dojo-browser-grid-wrap"
           role="listbox"
           aria-label="Content Browser assets and folders"
+          aria-multiselectable="true"
           aria-activedescendant={activeOptionId}
           tabIndex={0}
-          onClick={(e) => e.currentTarget.focus({ preventScroll: true })}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) clearSelection();
+            e.currentTarget.focus({ preventScroll: true });
+          }}
           onKeyDown={handleGridKeyDown}
           onScroll={handleGridScroll}
           onContextMenu={(e) => {
@@ -1826,7 +2253,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               >
                 {visibleSlice.map((item, offset) => {
                   const key = getGridItemKey(item);
-                  const isSelected = selectedKey === key;
+                  const isSelected = selectedKeys.has(key);
                   const index = startIndex + offset;
                   const optionProps = {
                     id: optionId(index),
@@ -1836,10 +2263,51 @@ export const AssetBrowser = memo(function AssetBrowser({
                     'aria-posinset': index + 1,
                   };
                   if (item.type === 'folder') {
+                    const isDropTarget = dropTargetDir === item.path;
+                    const onFolderDragStart = (e: React.DragEvent) => {
+                      if (!canMove) return;
+                      const dragItems =
+                        selectedKeys.has(key) && selectedKeys.size > 1
+                          ? selectedItemPaths
+                          : [item.path];
+                      dragMoveItemsRef.current = dragItems;
+                      e.dataTransfer.setData(
+                        DOJO_BROWSER_MOVE_MIME,
+                        JSON.stringify({ items: dragItems }),
+                      );
+                      e.dataTransfer.effectAllowed = 'move';
+                    };
 
                     const onFolderCtxMenu = (e: React.MouseEvent) => {
                       e.stopPropagation();
-                      setSelectedKey(key);
+                      const batchItems =
+                        selectedKeys.has(key) && selectedKeys.size > 1
+                          ? selectedItemPaths
+                          : null;
+                      if (!batchItems) selectOnly(key);
+                      if (batchItems) {
+                        openContextMenu(e, {
+                          sections: [
+                            {
+                              title: `${batchItems.length} items selected`,
+                              items: [
+                                ...(canMove ? [{
+                                  id: 'move_batch',
+                                  label: `Move ${batchItems.length} items to...`,
+                                  icon: <IconMove size={11} />,
+                                  onSelect: () => openMoveModal(batchItems),
+                                }] : []),
+                                {
+                                  id: 'clear_selection',
+                                  label: 'Clear Selection',
+                                  onSelect: () => clearSelection(),
+                                },
+                              ],
+                            },
+                          ],
+                        });
+                        return;
+                      }
                       openContextMenu(e, {
                         sections: [
                           {
@@ -1859,6 +2327,12 @@ export const AssetBrowser = memo(function AssetBrowser({
                                 onSelect: () =>
                                   void handleCreateFolder(item.path),
                               },
+                              ...(canMove ? [{
+                                id: 'move_folder',
+                                label: 'Move Folder to...',
+                                icon: <IconMove size={11} />,
+                                onSelect: () => openMoveModal([item.path]),
+                              }] : []),
                               {
                                 id: 'copy_folder_path',
                                 label: 'Copy Folder Path',
@@ -1888,10 +2362,16 @@ export const AssetBrowser = memo(function AssetBrowser({
                         <div
                           key={key}
                           {...optionProps}
-                          className={`dojo-folder-tile compact ${isSelected ? 'selected' : ''}`}
+                          draggable={canMove}
+                          onDragStart={onFolderDragStart}
+                          onDragEnd={clearInternalDrag}
+                          onDragOver={(e) => handleFolderDragOver(item.path, e)}
+                          onDragLeave={(e) => handleFolderDragLeave(item.path, e)}
+                          onDrop={(e) => handleFolderDrop(item.path, e)}
+                          className={`dojo-folder-tile compact ${isSelected ? 'selected' : ''} ${isDropTarget ? 'drop-target' : ''}`}
                           style={{ height: cardHeight }}
                           title={`assets/${item.path} (${item.count} items · Double-click to open)`}
-                          onClick={() => setSelectedKey(key)}
+                          onClick={(e) => handleItemClick(key, e)}
                           onDoubleClick={() => navigateToDir(item.path)}
                           onContextMenu={onFolderCtxMenu}
                         >
@@ -1913,10 +2393,16 @@ export const AssetBrowser = memo(function AssetBrowser({
                       <div
                         key={key}
                         {...optionProps}
-                        className={`dojo-folder-tile ${tier} ${isSelected ? 'selected' : ''}`}
+                        draggable={canMove}
+                        onDragStart={onFolderDragStart}
+                        onDragEnd={clearInternalDrag}
+                        onDragOver={(e) => handleFolderDragOver(item.path, e)}
+                        onDragLeave={(e) => handleFolderDragLeave(item.path, e)}
+                        onDrop={(e) => handleFolderDrop(item.path, e)}
+                        className={`dojo-folder-tile ${tier} ${isSelected ? 'selected' : ''} ${isDropTarget ? 'drop-target' : ''}`}
                         style={{ height: cardHeight }}
                         title={`assets/${item.path} (${item.count} items · Double-click to open)`}
-                        onClick={() => setSelectedKey(key)}
+                        onClick={(e) => handleItemClick(key, e)}
                         onDoubleClick={() => navigateToDir(item.path)}
                         onContextMenu={onFolderCtxMenu}
                       >
@@ -1941,7 +2427,34 @@ export const AssetBrowser = memo(function AssetBrowser({
 
                   const onAssetCtxMenu = (e: React.MouseEvent) => {
                     e.stopPropagation();
-                    setSelectedKey(key);
+                    const batchItems =
+                      selectedKeys.has(key) && selectedKeys.size > 1
+                        ? selectedItemPaths
+                        : null;
+                    if (!batchItems) selectOnly(key);
+                    if (batchItems) {
+                      openContextMenu(e, {
+                        sections: [
+                          {
+                            title: `${batchItems.length} items selected`,
+                            items: [
+                              ...(canMove ? [{
+                                id: 'move_batch',
+                                label: `Move ${batchItems.length} items to...`,
+                                icon: <IconMove size={11} />,
+                                onSelect: () => openMoveModal(batchItems),
+                              }] : []),
+                              {
+                                id: 'clear_selection',
+                                label: 'Clear Selection',
+                                onSelect: () => clearSelection(),
+                              },
+                            ],
+                          },
+                        ],
+                      });
+                      return;
+                    }
                     openContextMenu(e, {
                       sections: [
                         {
@@ -1971,6 +2484,12 @@ export const AssetBrowser = memo(function AssetBrowser({
                               icon: <IconEdit size={11} />,
                               onSelect: () => void handleRename(entry),
                             },
+                            ...(canMove ? [{
+                              id: 'move',
+                              label: 'Move to...',
+                              icon: <IconMove size={11} />,
+                              onSelect: () => openMoveModal([entry.path]),
+                            }] : []),
                             {
                               id: 'copy_path',
                               label: 'Copy Asset Path',
@@ -2002,15 +2521,28 @@ export const AssetBrowser = memo(function AssetBrowser({
                     : null;
 
                   const onAssetDragStart = (e: React.DragEvent) => {
-                    e.dataTransfer.setData(
-                      DOJO_ASSET_DRAG_MIME,
-                      JSON.stringify({
-                        path: entry.path,
-                        kind: entry.kind,
-                        name: entry.name,
-                      }),
-                    );
-                    e.dataTransfer.effectAllowed = 'copy';
+                    const isBatch = selectedKeys.has(key) && selectedKeys.size > 1;
+                    const dragItems = isBatch ? selectedItemPaths : [entry.path];
+                    if (canMove) {
+                      dragMoveItemsRef.current = dragItems;
+                      e.dataTransfer.setData(
+                        DOJO_BROWSER_MOVE_MIME,
+                        JSON.stringify({ items: dragItems }),
+                      );
+                    }
+                    if (!isBatch) {
+                      e.dataTransfer.setData(
+                        DOJO_ASSET_DRAG_MIME,
+                        JSON.stringify({
+                          path: entry.path,
+                          kind: entry.kind,
+                          name: entry.name,
+                        }),
+                      );
+                      e.dataTransfer.effectAllowed = canMove ? 'copyMove' : 'copy';
+                    } else {
+                      e.dataTransfer.effectAllowed = 'move';
+                    }
                   };
 
                   if (tier === 'compact') {
@@ -2020,10 +2552,11 @@ export const AssetBrowser = memo(function AssetBrowser({
                         {...optionProps}
                         draggable
                         onDragStart={onAssetDragStart}
+                        onDragEnd={clearInternalDrag}
                         className={`dojo-asset-card compact ${accentClass} ${isSelected ? 'selected' : ''}`}
                         style={{ height: cardHeight }}
                         title={`${entry.name} (${fullTypeLabel}) · assets/${entry.path}`}
-                        onClick={() => setSelectedKey(key)}
+                        onClick={(e) => handleItemClick(key, e)}
                         onDoubleClick={() => onOpenAsset(entry)}
                         onContextMenu={onAssetCtxMenu}
                       >
@@ -2077,10 +2610,11 @@ export const AssetBrowser = memo(function AssetBrowser({
                       {...optionProps}
                       draggable
                       onDragStart={onAssetDragStart}
+                      onDragEnd={clearInternalDrag}
                       className={`dojo-asset-card ${tier} ${accentClass} ${isSelected ? 'selected' : ''}`}
                       style={{ height: cardHeight }}
                       title={`${entry.name} (${fullTypeLabel}) · assets/${entry.path}`}
-                      onClick={() => setSelectedKey(key)}
+                      onClick={(e) => handleItemClick(key, e)}
                       onDoubleClick={() => onOpenAsset(entry)}
                       onContextMenu={onAssetCtxMenu}
                     >
@@ -2203,6 +2737,107 @@ export const AssetBrowser = memo(function AssetBrowser({
                 }
               />
             </label>
+          </div>
+        </Modal>
+      )}
+      {moveModal && (
+        <Modal
+          open
+          title={
+            moveModal.items.length === 1
+              ? 'Move Asset / Folder'
+              : `Move ${moveModal.items.length} Items`
+          }
+          onDismiss={() => {
+            if (!moveModal.submitting) setMoveModal(null);
+          }}
+          onSubmit={() => void submitMoveModal()}
+          footer={
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+              <button
+                type="button"
+                className="dojo-btn"
+                disabled={moveModal.submitting}
+                onClick={() => setMoveModal(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="dojo-btn primary"
+                disabled={
+                  moveModal.submitting ||
+                  !canMoveItemsToDir(moveModal.items, moveModal.targetDir, folderSet).valid
+                }
+                onClick={() => void submitMoveModal()}
+              >
+                {moveModal.submitting ? 'Moving…' : 'Move & Update References'}
+              </button>
+            </div>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="dojo-move-summary">
+              <span className="dojo-muted">
+                Move and update direct references &amp; TypeScript imports (unsaved edits stay unsaved).
+              </span>
+              <div className="dojo-move-summary-items">
+                {moveModal.items.slice(0, 6).map((p) => (
+                  <span key={p} className="dojo-move-summary-chip" title={`assets/${p}`}>
+                    {p}
+                  </span>
+                ))}
+                {moveModal.items.length > 6 && (
+                  <span className="dojo-move-summary-chip">
+                    +{moveModal.items.length - 6} more
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="dojo-inspector-search" style={{ width: '100%' }}>
+              <IconSearch size={12} />
+              <input
+                type="text"
+                data-modal-autofocus
+                placeholder="Filter destination folders..."
+                value={moveModal.filter}
+                disabled={moveModal.submitting}
+                onChange={(e) =>
+                  setMoveModal((prev) =>
+                    prev ? { ...prev, filter: e.target.value } : null,
+                  )
+                }
+              />
+              {moveModal.filter && (
+                <button
+                  type="button"
+                  className="dojo-icon-btn sm"
+                  onClick={() =>
+                    setMoveModal((prev) => (prev ? { ...prev, filter: '' } : null))
+                  }
+                >
+                  <IconClose size={10} />
+                </button>
+              )}
+            </div>
+
+            <VirtualList
+              className="dojo-move-dir-list"
+              items={moveModalDirs}
+              rowHeight={28}
+              getKey={(row) => row.dir || '__root__'}
+              empty={
+                <div className="dojo-browser-empty">No matching folders</div>
+              }
+              renderRow={renderMoveDirRow}
+            />
+
+            {moveModalHasSchemaWarning && (
+              <div className="dojo-move-warning">
+                Note: Data Schemas are discovered under <code>assets/schemas/</code>. Moving them outside may prevent them from appearing in New Data Asset / Data Table dialogs.
+              </div>
+            )}
           </div>
         </Modal>
       )}

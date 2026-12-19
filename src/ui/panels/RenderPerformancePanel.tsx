@@ -1,9 +1,11 @@
-import { memo, useState, useSyncExternalStore } from 'react';
+import { memo, useEffect, useState, useSyncExternalStore } from 'react';
 import { renderPerformance, type RenderPerformanceSnapshot, type TimingSummary } from '../../engine/render/RenderPerformance';
 import { perfStream } from '../../engine/render/PerfStreamClient';
 import { DEFAULT_RENDER_FEATURES, effectiveRenderFeatures, type RenderFeatureToggle, type RenderFeatures } from '../../engine/render/RenderFeatures';
+import { getWasmBuildInfo } from '../../engine/runtime/WasmRuntimeKernel';
 import { useTabActivity } from '../editors/useAssetEditorLifecycle';
 import { useDockPanelVisible } from '../dock/DojoDockWorkspace';
+import { WasmBuildBadge } from '../primitives/WasmBuildBadge';
 
 type Toggle = { key: RenderFeatureToggle; label: string; tip: string; hdr?: boolean };
 const GROUPS: { title: string; toggles: Toggle[] }[] = [
@@ -90,13 +92,16 @@ function Timings() {
   const [copyStatus, setCopyStatus] = useState('Copy Report');
   const canCapture = stats.available && !stats.warming && stats.engine.count >= 30 && !renderPerformance.getFeatures().pending;
   const copy = async () => {
-    const report = { capturedAt: new Date().toISOString(), features: renderPerformance.getFeatures(), timings: stats, baseline };
+    const report = { capturedAt: new Date().toISOString(), wasmBuild: getWasmBuildInfo(), features: renderPerformance.getFeatures(), timings: stats, baseline };
     try { await navigator.clipboard.writeText(JSON.stringify(report, null, 2)); setCopyStatus('Copied'); }
     catch { setCopyStatus('Clipboard unavailable'); }
   };
   return <section className="dojo-perf-timings" aria-label="Rendering timings">
     <div className="dojo-perf-toolbar">
-      <strong>{!stats.available ? 'Waiting for runtime' : stats.warming ? 'Warming up…' : stats.frame.count ? `${(1000 / stats.frame.mean).toFixed(0)} FPS` : 'Collecting…'}</strong>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        <strong>{!stats.available ? 'Waiting for runtime' : stats.warming ? 'Warming up…' : stats.frame.count ? `${(1000 / stats.frame.mean).toFixed(0)} FPS` : 'Collecting…'}</strong>
+        <WasmBuildBadge />
+      </span>
       <button className="dojo-btn subtle" onClick={renderPerformance.reset}>Reset Samples</button>
     </div>
     <div className="dojo-perf-resolution">
@@ -126,11 +131,32 @@ function Timings() {
   </section>;
 }
 
+function formatElapsedDuration(ms: number): string {
+  const sec = Math.max(0, ms / 1000);
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  return `${m}:${s < 10 ? '0' : ''}${s.toFixed(1)}`;
+}
+
 const BevyFlamegraphSection = memo(function BevyFlamegraphSection() {
   const ps = useSyncExternalStore(perfStream.subscribe, perfStream.getSnapshot);
   const [durationMs, setDurationMs] = useState(3000);
   const [copyStatus, setCopyStatus] = useState('Copy Summary');
+  const [elapsedMs, setElapsedMs] = useState(0);
   const last = ps.lastCapture;
+
+  useEffect(() => {
+    if (!ps.recording || ps.recordingStartedAt === null) {
+      setElapsedMs(0);
+      return;
+    }
+    const startedAt = ps.recordingStartedAt;
+    const update = () => setElapsedMs(Math.max(0, Date.now() - startedAt));
+    update();
+    const id = window.setInterval(update, 250);
+    return () => window.clearInterval(id);
+  }, [ps.recording, ps.recordingStartedAt]);
 
   const copySummary = async () => {
     if (!last) return;
@@ -143,6 +169,9 @@ const BevyFlamegraphSection = memo(function BevyFlamegraphSection() {
     }
   };
 
+  const isManualRecording = ps.recording && ps.recordingMode === 'manual';
+  const isTimedRecording = ps.recording && ps.recordingMode === 'timed';
+
   return <section className="dojo-perf-trace" aria-label="Bevy flamegraph and live stream">
     <div className="dojo-perf-toolbar">
       <strong>Bevy Flamegraph</strong>
@@ -151,32 +180,64 @@ const BevyFlamegraphSection = memo(function BevyFlamegraphSection() {
       </span>
     </div>
     {ps.devServerAvailable && (
-      <label className="dojo-perf-feature" title="实时把当前设备的帧耗时流式回传到服务器 .tmp/perf/latest.json，方便跨端调试（Windows / iPad）。">
-        <span>Stream Timings to Server</span>
+      <label className="dojo-perf-feature" title="实时把当前设备的帧耗时流式回传到服务器 .tmp/perf/latest.json；勾选后手动长录制也会分片流送并在停止时保存完整 .trace.json 到服务器 .tmp/perf/。">
+        <span>Stream to Server (Live + Recording)</span>
         <input type="checkbox" checked={ps.streaming} onChange={e => perfStream.setStreaming(e.target.checked)} />
       </label>
     )}
     <div className="dojo-perf-toolbar">
-      <select aria-label="Capture Duration" className="dojo-field-select" style={{ width: 88 }} value={durationMs}
+      {!isManualRecording ? (
+        <button
+          className="dojo-btn"
+          disabled={ps.recording}
+          title="开始持续录制（无时长上限，每 12 秒自动切片避免溢出；勾选 Stream to Server 时边录边发到服务器）"
+          onClick={() => perfStream.startRecording()}
+        >
+          ● Start Recording
+        </button>
+      ) : (
+        <button
+          className="dojo-btn"
+          disabled={ps.recordingFinalizing}
+          style={{ background: '#b42318', borderColor: '#f04438', color: '#fff' }}
+          onClick={() => void perfStream.stopRecording()}
+        >
+          {ps.recordingFinalizing
+            ? 'Finalizing…'
+            : `■ Stop Recording (${formatElapsedDuration(elapsedMs)})`}
+        </button>
+      )}
+      <select aria-label="Capture Duration" className="dojo-field-select" style={{ width: 78 }} value={durationMs}
         disabled={ps.recording} onChange={e => setDurationMs(Number(e.target.value))}>
         <option value={1000}>1.0 s</option>
         <option value={3000}>3.0 s</option>
         <option value={5000}>5.0 s</option>
       </select>
-      <button className="dojo-btn" disabled={ps.recording}
+      <button className="dojo-btn subtle" disabled={ps.recording}
         onClick={() => void perfStream.capture({ durationMs, reason: `Recording ${(durationMs / 1000).toFixed(1)}s…` })}>
-        {ps.recording ? (ps.recordingReason || 'Recording…') : 'Record Trace'}
+        {isTimedRecording ? (ps.recordingReason || 'Recording…') : 'Quick Capture'}
       </button>
-      {last && last.traceEventCount > 0 && (
-        <button className="dojo-btn subtle" onClick={perfStream.downloadLastTrace}>Download .trace.json</button>
-      )}
-      {last && (
-        <button className="dojo-btn subtle" onClick={() => void copySummary()}>{copyStatus}</button>
-      )}
     </div>
+    {isManualRecording && (
+      <div className="dojo-perf-resolution">
+        Recording {formatElapsedDuration(elapsedMs)}
+        {ps.recordingEventsCount > 0 ? ` · ${ps.recordingEventsCount.toLocaleString()} spans flushed` : ''}
+        {ps.streaming || ps.recordingStreamingToServer
+          ? ` · Streaming to server${ps.recordingChunksUploaded > 0 ? ` (${ps.recordingChunksUploaded} chunks)` : ''}`
+          : ' · Local only'}
+      </div>
+    )}
+    {last && (
+      <div className="dojo-perf-toolbar">
+        {last.traceEventCount > 0 && (
+          <button className="dojo-btn subtle" onClick={perfStream.downloadLastTrace}>Download .trace.json</button>
+        )}
+        <button className="dojo-btn subtle" onClick={() => void copySummary()}>{copyStatus}</button>
+      </div>
+    )}
     {!ps.perfTraceSupported && (
       <p className="dojo-perf-note">
-        当前 WASM 未开启 Bevy span 追踪（仅统计 WebGPU 调用）；运行 <code>npm run build:wasm:profile</code> 可启用完整 Bevy 内部火焰图。
+        当前 WASM 未开启 Bevy span 追踪（仅统计帧外框、JS 与 WebGPU 调用）；运行 <code>npm run build:wasm:trace</code> 可启用完整 Bevy 内部逐帧火焰图。
       </p>
     )}
     {ps.lastError && <p className="dojo-perf-note" style={{ color: '#ff7b72' }}>{ps.lastError}</p>}

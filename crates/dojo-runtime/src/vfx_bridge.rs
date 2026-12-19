@@ -6,7 +6,7 @@ use crate::{
 use bevy::{
     asset::RenderAssetUsages,
     camera::{
-        primitives::Aabb,
+        primitives::{Aabb, MeshAabb},
         visibility::{NoFrustumCulling, RenderLayers},
         Exposure,
     },
@@ -22,11 +22,11 @@ use dojo_render::vfx_particle_batch::{
 };
 use dojo_render::{
     DebugDrawBuffer, LightningArcMaterial, LightningArcUniform, LightningFlareMaterial,
-    LightningFlareUniform, VfxBlendMode, VfxBuiltinAssets, VfxLiveUniformSlot,
-    VfxPendingUniformWrites, VfxUberMaterial, VfxUberUniform, VFX_FLAG_DISTORTION,
-    VFX_FLAG_REFRACTION, VFX_FLAG_REFRACTION_GRAVITY, VFX_FLAG_STYLIZED_OPACITY,
-    VFX_FLAG_SUBTRACT_MASK, VFX_FLAG_USE_COLOR_RAMP, VFX_FLAG_USE_DISSOLVE,
-    VFX_FLAG_USE_SHADER_CLOCK,
+    LightningFlareUniform, LightningLiveUniformSlot, LightningPendingUniformWrites, VfxBlendMode,
+    VfxBuiltinAssets, VfxLiveUniformSlot, VfxPendingUniformWrites, VfxUberMaterial, VfxUberUniform,
+    VFX_FLAG_DISTORTION, VFX_FLAG_REFRACTION, VFX_FLAG_REFRACTION_GRAVITY,
+    VFX_FLAG_STYLIZED_OPACITY, VFX_FLAG_SUBTRACT_MASK, VFX_FLAG_USE_COLOR_RAMP,
+    VFX_FLAG_USE_DISSOLVE, VFX_FLAG_USE_SHADER_CLOCK,
 };
 use dojo_schema::{
     parse_hex_color_srgb, PreviewVfxNotifyDoc, ResolvedEntityDoc, ViewportTargetKind,
@@ -42,6 +42,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 
+mod cel_thunder;
 mod fulgur;
 
 pub fn norm_vfx_path(p: &str) -> String {
@@ -598,6 +599,10 @@ pub fn draw_vfx_sim_to_debug_buffer(sim: &VfxInstanceSim, debug_draw: &mut Debug
 // ==================== 3D Real Mesh / Particle / Ribbon Visual Pools ====================
 
 const VFX_MAT_UPDATE_INTERVAL: f32 = 1.0 / 60.0;
+/// Dynamic particle/ribbon CPU vertex rebuild cadence (~60 Hz). Keeps particle motion crisp
+/// at 60 Hz while cutting high-refresh (120-160 Hz) `meshes.get_mut` / `MeshAllocator`
+/// vertex re-upload traffic by ~60%. Emitter `Transform`s still sync every frame.
+const VFX_DYNAMIC_MESH_SYNC_INTERVAL: f32 = 1.0 / 60.0;
 const LIGHTNING_GEO_UPDATE_INTERVAL: f32 = 1.0 / 60.0;
 
 #[inline]
@@ -735,6 +740,11 @@ enum LayerVisualKind {
         mesh: Handle<Mesh>,
         last: Option<fulgur::Frame>,
     },
+    CelThunder {
+        entity: Entity,
+        mesh: Handle<Mesh>,
+        last: Option<cel_thunder::Frame>,
+    },
     SharpBolt {
         arc: Box<LightningArcVisual>,
         shader_clock: VfxShaderClockLatch,
@@ -751,6 +761,7 @@ enum LayerVisualKind {
         visible: bool,
         last_uniform: Option<VfxUberUniform>,
         mat_accum_sec: f32,
+        mesh_accum_sec: f32,
         shader_clock: VfxShaderClockLatch,
         sort_scratch: Vec<(f32, usize)>,
     },
@@ -764,6 +775,7 @@ enum LayerVisualKind {
         visible: bool,
         last_uniform: Option<VfxUberUniform>,
         mat_accum_sec: f32,
+        mesh_accum_sec: f32,
         shader_clock: VfxShaderClockLatch,
         sort_scratch: Vec<(f32, usize)>,
     },
@@ -794,8 +806,10 @@ enum LayerVisualKind {
         material: Handle<VfxUberMaterial>,
         live_uniform: VfxLiveUniformSlot,
         parsed_mat: ParsedLayerMaterial,
+        visible: bool,
         last_uniform: Option<VfxUberUniform>,
         mat_accum_sec: f32,
+        mesh_accum_sec: f32,
         shader_clock: VfxShaderClockLatch,
     },
     Light {
@@ -850,6 +864,35 @@ impl SceneVfxPlayerEntry {
         }
     }
 
+    pub fn has_active_refraction(&self) -> bool {
+        let Some(ref visuals) = self.visuals else {
+            return false;
+        };
+        for (li, lvis_opt) in visuals.layer_visuals.iter().enumerate() {
+            let Some(lvis) = lvis_opt else {
+                continue;
+            };
+            let is_refract = match lvis {
+                LayerVisualKind::BillboardBatch { parsed_mat, .. }
+                | LayerVisualKind::MeshBatch { parsed_mat, .. }
+                | LayerVisualKind::Particles { parsed_mat, .. }
+                | LayerVisualKind::Mesh { parsed_mat, .. }
+                | LayerVisualKind::Ribbon { parsed_mat, .. } => parsed_mat.refraction_enabled,
+                _ => false,
+            };
+            if !is_refract {
+                continue;
+            }
+            if let Some(lstate) = self.sim.layers.get(li) {
+                let alive = lstate.pool.as_ref().map_or(0, |p| p.alive);
+                if alive > 0 || lstate.active {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn take_visuals_root(&mut self) -> Option<Entity> {
         self.visuals.take().map(|v| v.root)
     }
@@ -892,6 +935,13 @@ const LIGHTNING_FOG_DENSITY: f32 = 0.017;
 fn lightning_hash_signed(n: f32) -> f32 {
     let s = (n * 127.1 + 311.7).sin() * 43758.545_312_3;
     (s - s.floor()) * 2.0 - 1.0
+}
+
+/// Shared by procedural sharp bolts and batched surface discharges.
+pub(crate) fn sharp_bolt_width_scale(t: f32, i: usize, strand_seed: f32) -> f32 {
+    let tooth = lightning_hash_signed(strand_seed + i as f32 * 7.17);
+    let end_pin = (t.min(1.0 - t) * 14.0).min(1.0);
+    (1.14 - 0.40 * t + tooth * 0.24) * (0.38 + 0.62 * end_pin)
 }
 
 #[inline]
@@ -1127,6 +1177,8 @@ struct LightningArcVisual {
     spec: LightningArcSpec,
     ribbon_mesh: Handle<Mesh>,
     ribbon_mat: Handle<LightningArcMaterial>,
+    ribbon_live_uniform: LightningLiveUniformSlot,
+    ribbon_uniform: LightningArcUniform,
     sharp: bool,
     flare: Option<(Handle<Mesh>, Handle<LightningFlareMaterial>)>,
     point_light: Option<Entity>,
@@ -1155,6 +1207,21 @@ struct LightningArcVisual {
     geo_accum_sec: f32,
     last_boost: f32,
     sparks: Vec<LightningSparkParticle>,
+}
+
+#[inline]
+fn write_lightning_arc_uniform(
+    handle: &Handle<LightningArcMaterial>,
+    slot: &LightningLiveUniformSlot,
+    uniform: LightningArcUniform,
+    arc_mats: &mut Assets<LightningArcMaterial>,
+    pending: &mut Option<&mut LightningPendingUniformWrites>,
+) {
+    if let Some(queue) = pending.as_deref_mut() {
+        queue.push(slot, uniform);
+    } else if let Some(mut mat) = arc_mats.get_mut(handle) {
+        mat.uniform = uniform;
+    }
 }
 
 impl LightningArcVisual {
@@ -1209,9 +1276,7 @@ impl LightningArcVisual {
 
             // A stepped, uneven channel reads as a fracture rather than a neon tube.
             let width_scale = if core_sharpness == -1.0 {
-                let tooth = lightning_hash_signed(strand_seed + i as f32 * 7.17);
-                let end_pin = (t.min(1.0 - t) * 14.0).min(1.0);
-                (1.14 - 0.40 * t + tooth * 0.24) * (0.38 + 0.62 * end_pin)
+                sharp_bolt_width_scale(t, i, strand_seed)
             } else {
                 width_scale
             };
@@ -1244,17 +1309,23 @@ impl LightningArcVisual {
         boost: f32,
         meshes: &mut Assets<Mesh>,
         arc_mats: &mut Assets<LightningArcMaterial>,
+        mut pending_lightning: Option<&mut LightningPendingUniformWrites>,
         flare_mats: &mut Assets<LightningFlareMaterial>,
         point_lights: &mut Query<&mut PointLight>,
         visual_xforms: &mut Query<(&mut Transform, &mut Visibility)>,
     ) {
         // Lightning shaders read Bevy's virtual `globals.time`, so materials only need
-        // re-uploading when `boost` actually changes (0 BindGroup rebuilds/frame at steady state).
+        // re-uploading when `boost` actually changes (0 BindGroup rebuilds/frame via in-place write).
         if (boost - self.last_boost).abs() > 1e-4 {
             self.last_boost = boost;
-            if let Some(mut mat) = arc_mats.get_mut(&self.ribbon_mat) {
-                mat.uniform.core_color.w = boost;
-            }
+            self.ribbon_uniform.core_color.w = boost;
+            write_lightning_arc_uniform(
+                &self.ribbon_mat,
+                &self.ribbon_live_uniform,
+                self.ribbon_uniform,
+                arc_mats,
+                &mut pending_lightning,
+            );
             if let Some(mut fmat) = self
                 .flare
                 .as_ref()
@@ -2212,6 +2283,45 @@ fn ensure_player_visuals(
             layer_visuals.push(None);
             continue;
         }
+        if ldoc.kind == "procedural"
+            && ldoc.procedural_type.as_deref() == Some("builtin/cel_thunder")
+        {
+            let mesh = meshes.add(cel_thunder::mesh());
+            let beam_tex = builtins.get_texture("builtin://mask/lightningBeam", images);
+            let mut uniform = VfxUberUniform::default();
+            // Per-vertex HDR color + concentric white core strip enables both single-color and
+            // dual-color plasma bolts in one additive draw call with smooth analytical beam glow.
+            uniform.stylized.z = 2.0; // Additive blend
+            uniform.stylized.w = 0.0; // Direct vertex-colored HDR modulation
+            let material = vfx_mats.add(VfxUberMaterial {
+                uniform,
+                main_tex: beam_tex,
+                dissolve_tex: white_tex.clone(),
+                distortion_tex: white_tex.clone(),
+                blend_mode: VfxBlendMode::Additive,
+                double_sided: true,
+                refraction_enabled: false,
+                live_uniform: None,
+            });
+            let entity = commands
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material),
+                    NotShadowCaster,
+                    NoFrustumCulling,
+                    Transform::default(),
+                    Visibility::Hidden,
+                    layer.clone(),
+                ))
+                .id();
+            commands.entity(root).add_child(entity);
+            layer_visuals.push(Some(LayerVisualKind::CelThunder {
+                entity,
+                mesh,
+                last: None,
+            }));
+            continue;
+        }
         if ldoc.kind == "procedural" && ldoc.procedural_type.as_deref() == Some("builtin/fulgur") {
             let mesh = meshes.add(fulgur::mesh());
             let mut uniform = VfxUberUniform::default();
@@ -2317,6 +2427,7 @@ fn ensure_player_visuals(
                     .spawn((
                         Mesh3d(mesh.clone()),
                         MeshMaterial3d(material.clone()),
+                        Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)),
                         NotShadowCaster,
                         Transform::default(),
                         Visibility::Hidden,
@@ -2336,6 +2447,7 @@ fn ensure_player_visuals(
                     visible: false,
                     last_uniform: None,
                     mat_accum_sec: VFX_MAT_UPDATE_INTERVAL,
+                    mesh_accum_sec: VFX_DYNAMIC_MESH_SYNC_INTERVAL,
                     shader_clock: VfxShaderClockLatch::default(),
                     sort_scratch: Vec::with_capacity(capacity.min(64)),
                 }));
@@ -2367,6 +2479,7 @@ fn ensure_player_visuals(
                         .spawn((
                             Mesh3d(mesh.clone()),
                             MeshMaterial3d(material.clone()),
+                            Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)),
                             NotShadowCaster,
                             Transform::default(),
                             Visibility::Hidden,
@@ -2384,6 +2497,7 @@ fn ensure_player_visuals(
                         visible: false,
                         last_uniform: None,
                         mat_accum_sec: VFX_MAT_UPDATE_INTERVAL,
+                        mesh_accum_sec: VFX_DYNAMIC_MESH_SYNC_INTERVAL,
                         shader_clock: VfxShaderClockLatch::default(),
                         sort_scratch: Vec::with_capacity(capacity.min(64)),
                     }));
@@ -2431,10 +2545,15 @@ fn ensure_player_visuals(
                 refraction_enabled: parsed_mat.refraction_enabled,
                 live_uniform: Some(live_uniform.clone()),
             });
+            let initial_aabb = meshes
+                .get(&mesh_handle)
+                .and_then(|m| m.get_aabb())
+                .unwrap_or_else(|| Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)));
             let ent = commands
                 .spawn((
                     Mesh3d(mesh_handle),
                     MeshMaterial3d(mat_handle.clone()),
+                    initial_aabb,
                     NotShadowCaster,
                     Transform::default(),
                     Visibility::Hidden,
@@ -2480,6 +2599,7 @@ fn ensure_player_visuals(
                 .spawn((
                     Mesh3d(mesh_handle.clone()),
                     MeshMaterial3d(mat_handle.clone()),
+                    Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)),
                     NotShadowCaster,
                     Transform::default(),
                     Visibility::Hidden,
@@ -2493,8 +2613,10 @@ fn ensure_player_visuals(
                 material: mat_handle,
                 live_uniform,
                 parsed_mat,
+                visible: false,
                 last_uniform: None,
                 mat_accum_sec: VFX_MAT_UPDATE_INTERVAL,
+                mesh_accum_sec: VFX_DYNAMIC_MESH_SYNC_INTERVAL,
                 shader_clock: VfxShaderClockLatch::default(),
             }));
         } else if ldoc.kind == "light" {
@@ -2677,8 +2799,9 @@ fn is_vfx_batch_culled_behind_camera(
     if !view_vis.get(entity).is_ok_and(|v| !v.get()) {
         return false;
     }
+    let to_origin = sim_origin - cam_pos;
     let cam_forward = cam_rot * Vec3::NEG_Z;
-    (sim_origin - cam_pos).dot(cam_forward) < -4.0
+    to_origin.dot(cam_forward) < -4.0 || to_origin.length_squared() > 22.0 * 22.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2694,10 +2817,12 @@ pub(crate) fn sync_player_visuals(
     vfx_mats: &mut Assets<VfxUberMaterial>,
     mut pending_uniforms: Option<&mut VfxPendingUniformWrites>,
     arc_mats: &mut Assets<LightningArcMaterial>,
+    mut pending_lightning: Option<&mut LightningPendingUniformWrites>,
     flare_mats: &mut Assets<LightningFlareMaterial>,
     point_lights: &mut Query<&mut PointLight>,
     visual_xforms: &mut Query<(&mut Transform, &mut Visibility)>,
     aabbs: &mut Query<&mut Aabb>,
+    mesh_handles: &mut Query<&mut Mesh3d>,
     view_vis: &Query<&ViewVisibility>,
 ) {
     ensure_player_visuals(
@@ -2743,6 +2868,20 @@ pub(crate) fn sync_player_visuals(
         };
 
         match lvis {
+            LayerVisualKind::CelThunder { entity, mesh, last } => {
+                let frame = cel_thunder::Frame::resolve(sim, li, cam_rot);
+                let Some((frame, tr)) = frame else {
+                    set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
+                    continue;
+                };
+                if last.as_ref() != Some(&frame) {
+                    if let Some(mut data) = meshes.get_mut(&*mesh) {
+                        frame.write(&mut data);
+                        *last = Some(frame);
+                    }
+                }
+                set_vfx_xform_vis_diff(*entity, tr, Visibility::Inherited, visual_xforms, commands);
+            }
             LayerVisualKind::Fulgur { entity, mesh, last } => {
                 let frame = fulgur::Frame::resolve(sim, li, cam_rot);
                 let Some((frame, tr)) = frame else {
@@ -2826,16 +2965,20 @@ pub(crate) fn sync_player_visuals(
                     if gpu_time { 0.42 } else { -1.0 },
                     LIGHTNING_FOG_DENSITY,
                 );
-                if arc_mats.get(&arc.ribbon_mat).is_some_and(|m| {
-                    m.uniform.mid_color != mid
-                        || m.uniform.params != params
-                        || m.uniform.outer_color != outer
-                }) {
-                    if let Some(mut mat) = arc_mats.get_mut(&arc.ribbon_mat) {
-                        mat.uniform.mid_color = mid;
-                        mat.uniform.outer_color = outer;
-                        mat.uniform.params = params;
-                    }
+                if arc.ribbon_uniform.mid_color != mid
+                    || arc.ribbon_uniform.params != params
+                    || arc.ribbon_uniform.outer_color != outer
+                {
+                    arc.ribbon_uniform.mid_color = mid;
+                    arc.ribbon_uniform.outer_color = outer;
+                    arc.ribbon_uniform.params = params;
+                    write_lightning_arc_uniform(
+                        &arc.ribbon_mat,
+                        &arc.ribbon_live_uniform,
+                        arc.ribbon_uniform,
+                        arc_mats,
+                        &mut pending_lightning,
+                    );
                 }
                 arc.update_in_place(
                     Vec3::ZERO,
@@ -2845,6 +2988,7 @@ pub(crate) fn sync_player_visuals(
                     boost,
                     meshes,
                     arc_mats,
+                    pending_lightning.as_deref_mut(),
                     flare_mats,
                     point_lights,
                     visual_xforms,
@@ -2862,6 +3006,7 @@ pub(crate) fn sync_player_visuals(
                 visible,
                 last_uniform,
                 mat_accum_sec,
+                mesh_accum_sec,
                 shader_clock,
                 sort_scratch,
             } => {
@@ -2873,6 +3018,7 @@ pub(crate) fn sync_player_visuals(
                     if *visible {
                         set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
                         *visible = false;
+                        *mesh_accum_sec = VFX_DYNAMIC_MESH_SYNC_INTERVAL;
                     }
                     continue;
                 }
@@ -2886,6 +3032,38 @@ pub(crate) fn sync_player_visuals(
                     view_vis,
                 ) {
                     continue;
+                }
+                let batch_xform = if is_local {
+                    Transform {
+                        translation: sim_origin,
+                        rotation: sim_rot,
+                        scale: Vec3::splat(sim.scale.max(0.05)),
+                    }
+                } else {
+                    Transform::from_translation(sim_origin)
+                };
+                let was_visible = *visible;
+                *mesh_accum_sec += clock.raw_dt;
+                let should_rebuild_mesh = clock.force_exact_time
+                    || !was_visible
+                    || *mesh_accum_sec >= VFX_DYNAMIC_MESH_SYNC_INTERVAL;
+                if !should_rebuild_mesh {
+                    set_vfx_xform_vis_diff(
+                        *entity,
+                        batch_xform,
+                        Visibility::Inherited,
+                        visual_xforms,
+                        commands,
+                    );
+                    continue;
+                }
+                if !was_visible {
+                    // Phase-stagger layers across high-refresh frames so multiple VFX layers
+                    // do not all rebuild & upload vertex buffers on the exact same frame.
+                    *mesh_accum_sec =
+                        (li % 3) as f32 * (VFX_DYNAMIC_MESH_SYNC_INTERVAL / 3.0);
+                } else if *mesh_accum_sec >= VFX_DYNAMIC_MESH_SYNC_INTERVAL {
+                    *mesh_accum_sec %= VFX_DYNAMIC_MESH_SYNC_INTERVAL;
                 }
                 let Some(mesh) = meshes.get_mut(mesh) else {
                     continue;
@@ -2932,7 +3110,9 @@ pub(crate) fn sync_player_visuals(
                     // Back-to-front draw order for alpha/premul/multiply blending
                     sort_scratch.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
                 }
-                let mut writer = BillboardBatchWriter::new(mesh.into_inner(), count);
+                let mesh_ref = mesh.into_inner();
+                let prev_index_len = mesh_ref.indices().map_or(0, |i| i.len());
+                let mut writer = BillboardBatchWriter::new(mesh_ref, count);
                 for slot in 0..count {
                     let i = if needs_sort {
                         sort_scratch[slot].1
@@ -2980,15 +3160,12 @@ pub(crate) fn sync_player_visuals(
                     writer.write(slot, tr, &uniform, pool.custom2[i][0]);
                 }
                 let next_bounds = writer.bounds();
-                let batch_xform = if is_local {
-                    Transform {
-                        translation: sim_origin,
-                        rotation: sim_rot,
-                        scale: Vec3::splat(sim.scale.max(0.05)),
+                drop(writer);
+                if mesh_ref.indices().map_or(0, |i| i.len()) != prev_index_len {
+                    if let Ok(mut mh) = mesh_handles.get_mut(*entity) {
+                        mh.set_changed();
                     }
-                } else {
-                    Transform::from_translation(sim_origin)
-                };
+                }
                 set_vfx_xform_vis_diff(
                     *entity,
                     batch_xform,
@@ -3009,6 +3186,7 @@ pub(crate) fn sync_player_visuals(
                 visible,
                 last_uniform,
                 mat_accum_sec,
+                mesh_accum_sec,
                 shader_clock,
                 sort_scratch,
             } => {
@@ -3020,6 +3198,7 @@ pub(crate) fn sync_player_visuals(
                     if *visible {
                         set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
                         *visible = false;
+                        *mesh_accum_sec = VFX_DYNAMIC_MESH_SYNC_INTERVAL;
                     }
                     continue;
                 }
@@ -3033,6 +3212,36 @@ pub(crate) fn sync_player_visuals(
                     view_vis,
                 ) {
                     continue;
+                }
+                let batch_xform = if is_local {
+                    Transform {
+                        translation: sim_origin,
+                        rotation: sim_rot,
+                        scale: Vec3::splat(sim.scale.max(0.05)),
+                    }
+                } else {
+                    Transform::from_translation(sim_origin)
+                };
+                let was_visible = *visible;
+                *mesh_accum_sec += clock.raw_dt;
+                let should_rebuild_mesh = clock.force_exact_time
+                    || !was_visible
+                    || *mesh_accum_sec >= VFX_DYNAMIC_MESH_SYNC_INTERVAL;
+                if !should_rebuild_mesh {
+                    set_vfx_xform_vis_diff(
+                        *entity,
+                        batch_xform,
+                        Visibility::Inherited,
+                        visual_xforms,
+                        commands,
+                    );
+                    continue;
+                }
+                if !was_visible {
+                    *mesh_accum_sec =
+                        (li % 3) as f32 * (VFX_DYNAMIC_MESH_SYNC_INTERVAL / 3.0);
+                } else if *mesh_accum_sec >= VFX_DYNAMIC_MESH_SYNC_INTERVAL {
+                    *mesh_accum_sec %= VFX_DYNAMIC_MESH_SYNC_INTERVAL;
                 }
                 let Some(mesh) = meshes.get_mut(mesh) else {
                     continue;
@@ -3089,7 +3298,9 @@ pub(crate) fn sync_player_visuals(
                     lstate.eval_scale.y,
                     lstate.eval_scale.z,
                 );
-                let mut writer = MeshBatchWriter::new(mesh.into_inner(), template, count);
+                let mesh_ref = mesh.into_inner();
+                let prev_index_len = mesh_ref.indices().map_or(0, |i| i.len());
+                let mut writer = MeshBatchWriter::new(mesh_ref, template, count);
                 for slot in 0..count {
                     let i = if needs_sort {
                         sort_scratch[slot].1
@@ -3111,15 +3322,12 @@ pub(crate) fn sync_player_visuals(
                     writer.write(slot, tr, &uniform, pool.custom2[i][0]);
                 }
                 let next_bounds = writer.bounds();
-                let batch_xform = if is_local {
-                    Transform {
-                        translation: sim_origin,
-                        rotation: sim_rot,
-                        scale: Vec3::splat(sim.scale.max(0.05)),
+                drop(writer);
+                if mesh_ref.indices().map_or(0, |i| i.len()) != prev_index_len {
+                    if let Ok(mut mh) = mesh_handles.get_mut(*entity) {
+                        mh.set_changed();
                     }
-                } else {
-                    Transform::from_translation(sim_origin)
-                };
+                }
                 set_vfx_xform_vis_diff(
                     *entity,
                     batch_xform,
@@ -3388,41 +3596,118 @@ pub(crate) fn sync_player_visuals(
                 material,
                 live_uniform,
                 parsed_mat,
+                visible,
                 last_uniform,
                 mat_accum_sec,
+                mesh_accum_sec,
                 shader_clock,
             } => {
                 let Some(ref ribbon) = lstate.ribbon else {
                     continue;
                 };
                 if ribbon.nodes.len() < 2 {
-                    set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
+                    if *visible {
+                        set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
+                        *visible = false;
+                        *mesh_accum_sec = VFX_DYNAMIC_MESH_SYNC_INTERVAL;
+                    }
                     continue;
                 }
+                let was_visible = *visible;
+                *mesh_accum_sec += clock.raw_dt;
+                let should_rebuild_mesh = clock.force_exact_time
+                    || !was_visible
+                    || *mesh_accum_sec >= VFX_DYNAMIC_MESH_SYNC_INTERVAL;
+                if !should_rebuild_mesh {
+                    continue;
+                }
+                if !was_visible {
+                    *mesh_accum_sec =
+                        (li % 3) as f32 * (VFX_DYNAMIC_MESH_SYNC_INTERVAL / 3.0);
+                } else if *mesh_accum_sec >= VFX_DYNAMIC_MESH_SYNC_INTERVAL {
+                    *mesh_accum_sec %= VFX_DYNAMIC_MESH_SYNC_INTERVAL;
+                }
+                *visible = true;
                 let n = ribbon.nodes.len();
-                let mut positions = Vec::with_capacity(n * 2);
-                let mut normals = Vec::with_capacity(n * 2);
-                let mut uvs = Vec::with_capacity(n * 2);
-                let mut indices = Vec::with_capacity((n - 1) * 6);
                 let denom = (n - 1) as f32;
-                for (i, node) in ribbon.nodes.iter().enumerate() {
-                    let u = i as f32 / denom;
-                    positions.push([node.pos.x, node.pos.y, node.pos.z]);
-                    positions.push([node.tip_pos.x, node.tip_pos.y, node.tip_pos.z]);
-                    normals.push([0.0, 1.0, 0.0]);
-                    normals.push([0.0, 1.0, 0.0]);
-                    uvs.push([u, 0.0]);
-                    uvs.push([u, 1.0]);
-                }
-                for i in 0..(n as u32 - 1) {
-                    let a = i * 2;
-                    indices.extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
-                }
                 if let Some(mut m) = meshes.get_mut(mesh) {
-                    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-                    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-                    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-                    m.insert_indices(Indices::U32(indices));
+                    let prev_index_len = m.indices().map_or(0, |i| i.len());
+                    let prev_nodes = if prev_index_len > 0 {
+                        prev_index_len / 6 + 1
+                    } else {
+                        0
+                    };
+                    let min_nodes = 16usize;
+                    let padded_nodes = if prev_nodes >= n
+                        && prev_nodes >= min_nodes
+                        && (prev_nodes <= min_nodes * 2 || n * 4 > prev_nodes)
+                    {
+                        prev_nodes
+                    } else {
+                        n.max(min_nodes).next_power_of_two()
+                    };
+                    let total_v = padded_nodes * 2;
+                    let total_i = (padded_nodes - 1) * 6;
+
+                    let needs_init = !matches!(
+                        m.attribute(Mesh::ATTRIBUTE_POSITION),
+                        Some(VertexAttributeValues::Float32x3(_))
+                    );
+                    if needs_init {
+                        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; total_v]);
+                        m.insert_attribute(
+                            Mesh::ATTRIBUTE_NORMAL,
+                            vec![[0.0_f32, 1.0, 0.0]; total_v],
+                        );
+                        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0_f32; 2]; total_v]);
+                        m.insert_indices(Indices::U32(Vec::new()));
+                    }
+                    if let Some(VertexAttributeValues::Float32x3(positions)) =
+                        m.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+                    {
+                        positions.resize(total_v, [0.0; 3]);
+                        for (i, node) in ribbon.nodes.iter().enumerate() {
+                            positions[i * 2] = [node.pos.x, node.pos.y, node.pos.z];
+                            positions[i * 2 + 1] = [node.tip_pos.x, node.tip_pos.y, node.tip_pos.z];
+                        }
+                        if n < padded_nodes {
+                            let last = &ribbon.nodes[n - 1];
+                            let tail = [last.pos.x, last.pos.y, last.pos.z];
+                            positions[n * 2..total_v].fill(tail);
+                        }
+                    }
+                    if let Some(VertexAttributeValues::Float32x3(normals)) =
+                        m.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+                    {
+                        if normals.len() != total_v {
+                            normals.resize(total_v, [0.0, 1.0, 0.0]);
+                        }
+                    }
+                    if let Some(VertexAttributeValues::Float32x2(uvs)) =
+                        m.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+                    {
+                        uvs.resize(total_v, [1.0, 0.0]);
+                        for i in 0..n {
+                            let u = i as f32 / denom;
+                            uvs[i * 2] = [u, 0.0];
+                            uvs[i * 2 + 1] = [u, 1.0];
+                        }
+                    }
+                    if let Some(Indices::U32(indices)) = m.indices_mut() {
+                        if indices.len() != total_i {
+                            indices.clear();
+                            indices.reserve(total_i);
+                            for i in 0..(padded_nodes as u32 - 1) {
+                                let a = i * 2;
+                                indices.extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+                            }
+                        }
+                    }
+                    if total_i != prev_index_len {
+                        if let Ok(mut mh) = mesh_handles.get_mut(*entity) {
+                            mh.set_changed();
+                        }
+                    }
                 }
                 set_vfx_vis_diff(*entity, Visibility::Inherited, visual_xforms, commands);
 
@@ -3487,9 +3772,17 @@ pub(crate) fn sync_player_visuals(
                         // Match Three.js physical point light intensity under Exposure::BLENDER
                         let lumens_per_unit =
                             4.0 * std::f32::consts::PI / Exposure::BLENDER.exposure();
-                        pl.color = Color::linear_rgb(c[0], c[1], c[2]);
-                        pl.intensity = lstate.eval_light_intensity * lumens_per_unit * 1.4;
-                        pl.range = (*distance * sim.scale).max(2.0);
+                        let next_color = Color::linear_rgb(c[0], c[1], c[2]);
+                        let next_intensity = lstate.eval_light_intensity * lumens_per_unit * 1.4;
+                        let next_range = (*distance * sim.scale).max(2.0);
+                        if pl.color != next_color
+                            || (pl.intensity - next_intensity).abs() > 1e-3
+                            || (pl.range - next_range).abs() > 1e-3
+                        {
+                            pl.color = next_color;
+                            pl.intensity = next_intensity;
+                            pl.range = next_range;
+                        }
                     }
                 } else {
                     set_vfx_vis_diff(*entity, Visibility::Hidden, visual_xforms, commands);
@@ -3626,13 +3919,16 @@ fn spawn_lightning_arc(
     let mid_lin = hex_to_linear_rgb(spec.mid_hex);
     let outer_lin = hex_to_linear_rgb(spec.outer_hex);
 
+    let ribbon_uniform = LightningArcUniform {
+        core_color: Vec4::new(core_lin.x, core_lin.y, core_lin.z, boost),
+        mid_color: Vec4::new(mid_lin.x, mid_lin.y, mid_lin.z, 1.0),
+        outer_color: Vec4::new(outer_lin.x, outer_lin.y, outer_lin.z, LIGHTNING_HDR_SCALE),
+        params: Vec4::new(0.0, spec.flow_speed, 0.42, LIGHTNING_FOG_DENSITY),
+    };
+    let ribbon_live_uniform = LightningLiveUniformSlot::new();
     let ribbon_mat = arc_mats.add(LightningArcMaterial {
-        uniform: LightningArcUniform {
-            core_color: Vec4::new(core_lin.x, core_lin.y, core_lin.z, boost),
-            mid_color: Vec4::new(mid_lin.x, mid_lin.y, mid_lin.z, 1.0),
-            outer_color: Vec4::new(outer_lin.x, outer_lin.y, outer_lin.z, LIGHTNING_HDR_SCALE),
-            params: Vec4::new(0.0, spec.flow_speed, 0.42, LIGHTNING_FOG_DENSITY),
-        },
+        uniform: ribbon_uniform,
+        live_uniform: Some(ribbon_live_uniform.clone()),
     });
 
     let ribbon_ent = commands
@@ -3721,6 +4017,8 @@ fn spawn_lightning_arc(
         spec,
         ribbon_mesh,
         ribbon_mat,
+        ribbon_live_uniform,
+        ribbon_uniform,
         sharp,
         flare,
         point_light,
@@ -3759,6 +4057,7 @@ fn sync_lightning_visuals(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     arc_mats: &mut Assets<LightningArcMaterial>,
+    mut pending_lightning: Option<&mut LightningPendingUniformWrites>,
     flare_mats: &mut Assets<LightningFlareMaterial>,
     point_lights: &mut Query<&mut PointLight>,
     visual_xforms: &mut Query<(&mut Transform, &mut Visibility)>,
@@ -3790,6 +4089,7 @@ fn sync_lightning_visuals(
             boost,
             meshes,
             arc_mats,
+            pending_lightning.as_deref_mut(),
             flare_mats,
             point_lights,
             visual_xforms,
@@ -3807,7 +4107,19 @@ pub struct VfxRenderAssets<'w> {
     vfx_mats: ResMut<'w, Assets<VfxUberMaterial>>,
     pending_vfx_uniforms: Option<ResMut<'w, VfxPendingUniformWrites>>,
     lightning_arc_mats: ResMut<'w, Assets<LightningArcMaterial>>,
+    pending_lightning_uniforms: Option<ResMut<'w, LightningPendingUniformWrites>>,
     lightning_flare_mats: ResMut<'w, Assets<LightningFlareMaterial>>,
+    active_refraction: Option<ResMut<'w, dojo_render::render_features::ActiveRefractionVfx>>,
+}
+
+#[derive(SystemParam)]
+pub struct VfxRenderQueries<'w, 's> {
+    globals: Query<'w, 's, &'static GlobalTransform>,
+    point_lights: Query<'w, 's, &'static mut PointLight>,
+    visual_xforms: Query<'w, 's, (&'static mut Transform, &'static mut Visibility)>,
+    aabbs: Query<'w, 's, &'static mut Aabb>,
+    mesh_handles: Query<'w, 's, &'static mut Mesh3d>,
+    view_vis: Query<'w, 's, &'static ViewVisibility>,
 }
 
 /// Bevy system stepping `VfxInstanceSim` / `AnimNotifyVfxBridge` / `lightningVfx` for the active
@@ -3826,12 +4138,20 @@ pub fn step_vfx_render_system(
     mut assets: VfxRenderAssets,
     mut debug_draw: ResMut<DebugDrawBuffer>,
     mut telemetry: ResMut<TelemetryBuffer>,
-    globals: Query<&GlobalTransform>,
-    mut point_lights: Query<&mut PointLight>,
-    mut visual_xforms: Query<(&mut Transform, &mut Visibility)>,
-    mut aabbs: Query<&mut Aabb>,
-    view_vis: Query<&ViewVisibility>,
+    queries: VfxRenderQueries,
 ) {
+    let VfxRenderQueries {
+        globals,
+        mut point_lights,
+        mut visual_xforms,
+        mut aabbs,
+        mut mesh_handles,
+        view_vis,
+    } = queries;
+    // Prewarm procedural VFX textures & meshes once on startup so first-cast combat VFX
+    // never hitch the main thread with synchronous 256×256 CPU texture synthesis.
+    assets.builtins.prewarm_all(&mut assets.images, &mut assets.meshes);
+
     // Clean up any stale visual roots queued on scene reload / PIE exit / hot-doc upgrade / preview reload
     for old_root in vfx_state
         .pending_despawn_roots
@@ -3895,10 +4215,12 @@ pub fn step_vfx_render_system(
                     &mut assets.vfx_mats,
                     assets.pending_vfx_uniforms.as_deref_mut(),
                     &mut assets.lightning_arc_mats,
+                    assets.pending_lightning_uniforms.as_deref_mut(),
                     &mut assets.lightning_flare_mats,
                     &mut point_lights,
                     &mut visual_xforms,
                     &mut aabbs,
+                    &mut mesh_handles,
                     &view_vis,
                 );
                 active_instances += 1;
@@ -3920,6 +4242,7 @@ pub fn step_vfx_render_system(
                     &mut commands,
                     &mut assets.meshes,
                     &mut assets.lightning_arc_mats,
+                    assets.pending_lightning_uniforms.as_deref_mut(),
                     &mut assets.lightning_flare_mats,
                     &mut point_lights,
                     &mut visual_xforms,
@@ -3962,41 +4285,47 @@ pub fn step_vfx_render_system(
             active_instances += bridge_inst;
             active_particles += bridge_parts;
 
-            for entry in &mut vfx_state.pie_players {
-                if let Ok(gtr) = globals.get(entry.entity) {
-                    let (_, rot, p) = gtr.to_scale_rotation_translation();
-                    entry.sim.origin = GlamVec3::new(p.x, p.y, p.z);
-                    entry.sim.rotation = glam::Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w);
+            {
+                let _span = bevy::log::tracing::info_span!("vfx_pie_players").entered();
+                for entry in &mut vfx_state.pie_players {
+                    if let Ok(gtr) = globals.get(entry.entity) {
+                        let (_, rot, p) = gtr.to_scale_rotation_translation();
+                        entry.sim.origin = GlamVec3::new(p.x, p.y, p.z);
+                        entry.sim.rotation = glam::Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w);
+                    }
+                    if entry.auto_play && pie_dt > 0.0 {
+                        entry.sim.step(pie_dt);
+                    }
+                    sync_player_visuals(
+                        entry,
+                        VfxSyncClock {
+                            raw_dt: eff_raw_dt,
+                            globals_time,
+                            force_exact_time: force_exact_pie || !entry.auto_play,
+                        },
+                        cam_pos,
+                        cam_rot,
+                        &mut commands,
+                        &mut assets.builtins,
+                        &mut assets.meshes,
+                        &mut assets.images,
+                        &mut assets.vfx_mats,
+                        assets.pending_vfx_uniforms.as_deref_mut(),
+                        &mut assets.lightning_arc_mats,
+                        assets.pending_lightning_uniforms.as_deref_mut(),
+                        &mut assets.lightning_flare_mats,
+                        &mut point_lights,
+                        &mut visual_xforms,
+                        &mut aabbs,
+                        &mut mesh_handles,
+                        &view_vis,
+                    );
+                    active_instances += 1;
+                    active_particles += entry.sim.total_alive_particles();
                 }
-                if entry.auto_play && pie_dt > 0.0 {
-                    entry.sim.step(pie_dt);
-                }
-                sync_player_visuals(
-                    entry,
-                    VfxSyncClock {
-                        raw_dt: eff_raw_dt,
-                        globals_time,
-                        force_exact_time: force_exact_pie || !entry.auto_play,
-                    },
-                    cam_pos,
-                    cam_rot,
-                    &mut commands,
-                    &mut assets.builtins,
-                    &mut assets.meshes,
-                    &mut assets.images,
-                    &mut assets.vfx_mats,
-                    assets.pending_vfx_uniforms.as_deref_mut(),
-                    &mut assets.lightning_arc_mats,
-                    &mut assets.lightning_flare_mats,
-                    &mut point_lights,
-                    &mut visual_xforms,
-                    &mut aabbs,
-                    &view_vis,
-                );
-                active_instances += 1;
-                active_particles += entry.sim.total_alive_particles();
             }
             if !vfx_state.pie_script_vfx.is_empty() {
+                let _span = bevy::log::tracing::info_span!("vfx_pie_script_vfx").entered();
                 let pie_ref = pie_slot.active.as_ref();
                 let mut i = 0;
                 while i < vfx_state.pie_script_vfx.len() {
@@ -4078,10 +4407,12 @@ pub fn step_vfx_render_system(
                             &mut assets.vfx_mats,
                             assets.pending_vfx_uniforms.as_deref_mut(),
                             &mut assets.lightning_arc_mats,
+                            assets.pending_lightning_uniforms.as_deref_mut(),
                             &mut assets.lightning_flare_mats,
                             &mut point_lights,
                             &mut visual_xforms,
                             &mut aabbs,
+                            &mut mesh_handles,
                             &view_vis,
                         );
                         active_instances += 1;
@@ -4119,6 +4450,7 @@ pub fn step_vfx_render_system(
                     &mut commands,
                     &mut assets.meshes,
                     &mut assets.lightning_arc_mats,
+                    assets.pending_lightning_uniforms.as_deref_mut(),
                     &mut assets.lightning_flare_mats,
                     &mut point_lights,
                     &mut visual_xforms,
@@ -4246,10 +4578,12 @@ pub fn step_vfx_render_system(
                         &mut assets.vfx_mats,
                         assets.pending_vfx_uniforms.as_deref_mut(),
                         &mut assets.lightning_arc_mats,
+                        assets.pending_lightning_uniforms.as_deref_mut(),
                         &mut assets.lightning_flare_mats,
                         &mut point_lights,
                         &mut visual_xforms,
                         &mut aabbs,
+                        &mut mesh_handles,
                         &view_vis,
                     );
                     entry.set_visuals_visibility(&mut visual_xforms, &mut commands, true);
@@ -4452,10 +4786,12 @@ pub fn step_vfx_render_system(
                                 &mut assets.vfx_mats,
                                 assets.pending_vfx_uniforms.as_deref_mut(),
                                 &mut assets.lightning_arc_mats,
+                                assets.pending_lightning_uniforms.as_deref_mut(),
                                 &mut assets.lightning_flare_mats,
                                 &mut point_lights,
                                 &mut visual_xforms,
                                 &mut aabbs,
+                                &mut mesh_handles,
                                 &view_vis,
                             );
                             anim_vfx.player.set_visuals_visibility(
@@ -4486,6 +4822,33 @@ pub fn step_vfx_render_system(
                     sess.anim_vfx_last_revision = sess.timeline_revision;
                 }
             }
+        }
+    }
+
+    let any_refraction = match active_viewport.target {
+        ViewportTargetKind::Pie => {
+            vfx_state.pie_players.iter().any(SceneVfxPlayerEntry::has_active_refraction)
+                || vfx_state
+                    .pie_script_vfx
+                    .iter()
+                    .any(|s| s.player.has_active_refraction())
+        }
+        ViewportTargetKind::Edit => vfx_state
+            .edit_players
+            .iter()
+            .any(|p| p.preview_in_edit && p.has_active_refraction()),
+        ViewportTargetKind::Preview => preview_world.sessions.values().any(|s| {
+            s.vfx_player
+                .as_ref()
+                .is_some_and(SceneVfxPlayerEntry::has_active_refraction)
+                || s.anim_vfx_players
+                    .iter()
+                    .any(|a| a.player.has_active_refraction())
+        }),
+    };
+    if let Some(ref mut active_refract) = assets.active_refraction {
+        if active_refract.0 != any_refraction {
+            active_refract.0 = any_refraction;
         }
     }
 
@@ -4869,6 +5232,7 @@ mod tests {
                 session_id: "pie_test".into(),
                 root_entity: Entity::PLACEHOLDER,
                 camera_entity: Entity::PLACEHOLDER,
+                camera_pivot_offset: Vec3::new(0.0, 1.35, 0.0),
                 entity_map: HashMap::new(),
                 entity_meta: Vec::new(),
                 entity_mobility: HashMap::new(),
@@ -4892,12 +5256,15 @@ mod tests {
                     ready: true,
                 }),
                 health_bars: HashMap::new(),
+                afterimages: Default::default(),
                 camera_shake: Default::default(),
                 trigger_events_scratch: Vec::new(),
                 space_jump_enabled: true,
                 dynamic_entities: Vec::new(),
                 active_impulses: Vec::new(),
+                kinematic_gravity: Vec::new(),
                 pending_native_damage: Vec::new(),
+                deferred_asset_invalidations: Vec::new(),
                 elapsed_time: 0.0,
                 paused: false,
                 time_scale: 0.25,

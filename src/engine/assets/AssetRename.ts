@@ -12,6 +12,7 @@ export interface AssetRenameResult {
   files: number;
   positions: number;
   moves: [string, string][];
+  folderMoves?: [string, string][];
   documents: RenameDocument[];
 }
 

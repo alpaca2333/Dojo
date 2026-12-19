@@ -18,6 +18,25 @@ pub(crate) const PARTICLE_UV: MeshVertexAttribute =
 const CORNERS: [(f32, f32); 4] = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];
 const QUAD_INDICES: [u32; 6] = [0, 1, 2, 0, 2, 3];
 
+/// Quantizes dynamic batch particle counts into power-of-two buckets with hysteresis so
+/// fluctuating particle counts keep constant GPU vertex/index byte sizes and reuse their
+/// Bevy `MeshAllocator` slab slot in place (zero slab free/alloc or buffer recreation).
+#[inline]
+fn bucketed_particle_slots(prev_slots: usize, active_count: usize, min_bucket: usize) -> usize {
+    if active_count == 0 {
+        return 0;
+    }
+    let min_b = min_bucket.max(1);
+    let target = active_count.max(min_b).next_power_of_two();
+    if prev_slots >= active_count && prev_slots >= min_b {
+        // Keep the existing bucket unless active count drops below 25% of it.
+        if prev_slots <= min_b * 2 || active_count * 4 > prev_slots {
+            return prev_slots;
+        }
+    }
+    target
+}
+
 pub fn billboard_batch_mesh(capacity: usize) -> Mesh {
     let vertices = 4 * capacity;
     Mesh::new(
@@ -73,9 +92,21 @@ impl<'a> BillboardBatchWriter<'a> {
         let Some(Indices::U32(indices)) = mesh.indices_mut() else {
             unreachable!("billboard batch requires u32 indices");
         };
-        indices.truncate(6 * count);
-        for i in indices.len() / 6..count {
-            indices.extend(QUAD_INDICES.map(|corner| 4 * i as u32 + corner));
+        let prev_slots = indices.len() / 6;
+        let padded_slots = bucketed_particle_slots(prev_slots, count, 8);
+        let total_i = 6 * padded_slots;
+        let total_v = 4 * padded_slots;
+
+        // Populate quad indices once per bucket size so the index buffer stays 100% immutable
+        // across particle count fluctuations (allowing MeshAllocator to skip index re-uploads).
+        if indices.len() != total_i {
+            indices.resize(total_i, 0);
+            for i in 0..padded_slots {
+                let base = 6 * i;
+                for (k, corner) in QUAD_INDICES.into_iter().enumerate() {
+                    indices[base + k] = 4 * i as u32 + corner;
+                }
+            }
         }
 
         let (mut positions, mut normals, mut uvs, mut colors, mut styles, mut custom_uvs) =
@@ -83,19 +114,23 @@ impl<'a> BillboardBatchWriter<'a> {
         for (attr, data) in mesh.attributes_mut() {
             match data {
                 VertexAttributeValues::Float32x2(v) => {
-                    v.resize(4 * count, [0.0; 2]);
+                    v.resize(total_v, [0.0; 2]);
                     uvs = Some(v);
                 }
                 VertexAttributeValues::Float32x3(v) => {
-                    v.resize(4 * count, [0.0; 3]);
+                    v.resize(total_v, [0.0; 3]);
                     if attr.id == Mesh::ATTRIBUTE_POSITION.id {
+                        // Collapse trailing inactive slots into degenerate zero-area triangles.
+                        if count < padded_slots {
+                            v[4 * count..total_v].fill([0.0; 3]);
+                        }
                         positions = Some(v);
                     } else {
                         normals = Some(v);
                     }
                 }
                 VertexAttributeValues::Float32x4(v) => {
-                    v.resize(4 * count, [0.0; 4]);
+                    v.resize(total_v, [0.0; 4]);
                     if attr.id == Mesh::ATTRIBUTE_COLOR.id {
                         colors = Some(v);
                     } else if attr.id == PARTICLE_STYLE.id {
@@ -258,15 +293,23 @@ impl<'a> MeshBatchWriter<'a> {
     pub fn new(mesh: &'a mut Mesh, template: &'a ParticleMeshTemplate, count: usize) -> Self {
         let v_per = template.positions.len();
         let i_per = template.indices.len();
-        let total_v = v_per * count;
-        let total_i = i_per * count;
         let Some(Indices::U32(indices)) = mesh.indices_mut() else {
             unreachable!("mesh batch requires u32 indices");
         };
-        indices.truncate(total_i);
-        for p in indices.len() / i_per..count {
-            let base = (p * v_per) as u32;
-            indices.extend(template.indices.iter().map(|&idx| base + idx));
+        let prev_slots = if i_per > 0 { indices.len() / i_per } else { 0 };
+        let padded_slots = bucketed_particle_slots(prev_slots, count, 4);
+        let total_v = v_per * padded_slots;
+        let total_i = i_per * padded_slots;
+
+        if indices.len() != total_i {
+            indices.resize(total_i, 0);
+            for p in 0..padded_slots {
+                let base_i = p * i_per;
+                let base_v = (p * v_per) as u32;
+                for (k, &idx) in template.indices.iter().enumerate() {
+                    indices[base_i + k] = base_v + idx;
+                }
+            }
         }
 
         let (mut positions, mut normals, mut uvs, mut colors, mut styles, mut custom_uvs) =
@@ -280,6 +323,9 @@ impl<'a> MeshBatchWriter<'a> {
                 VertexAttributeValues::Float32x3(v) => {
                     v.resize(total_v, [0.0; 3]);
                     if attr.id == Mesh::ATTRIBUTE_POSITION.id {
+                        if count < padded_slots {
+                            v[count * v_per..total_v].fill([0.0; 3]);
+                        }
                         positions = Some(v);
                     } else {
                         normals = Some(v);
@@ -383,11 +429,20 @@ mod tests {
         assert_eq!(writer.bounds().center.x, 2.0);
 
         BillboardBatchWriter::new(&mut mesh, 1);
-        assert_eq!(mesh.indices().unwrap().len(), 6);
+        let idx_one: Vec<u32> = mesh.indices().unwrap().iter().map(|v| v as u32).collect();
+        // Bucket stays constant (8 quads = 48 indices) with immutable indices so MeshAllocator
+        // skips index re-uploads; trailing slots collapse to degenerate [0,0,0] positions.
+        assert_eq!(idx_one.len(), 48);
+        assert_eq!(&idx_one[0..12], &[0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+        let Some(VertexAttributeValues::Float32x3(pos_one)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing positions");
+        };
+        assert!(pos_one[4..].iter().all(|&p| p == [0.0; 3]));
+
         BillboardBatchWriter::new(&mut mesh, 2);
-        assert_eq!(
-            mesh.indices().unwrap().iter().collect::<Vec<_>>(),
-            [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]
-        );
+        let idx_two: Vec<u32> = mesh.indices().unwrap().iter().map(|v| v as u32).collect();
+        assert_eq!(idx_two, idx_one);
     }
 }

@@ -98,7 +98,10 @@ export function stripWasmNameSection(wasm) {
   return Buffer.concat(kept);
 }
 
-function prepareStagedArtifacts(stagingDir, { keepNameSection = false } = {}) {
+function prepareStagedArtifacts(
+  stagingDir,
+  { keepNameSection = false, buildMeta = null } = {},
+) {
   const artifacts = new Map(fs.readdirSync(stagingDir, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map(({ name }) => [name, fs.readFileSync(path.join(stagingDir, name))]));
@@ -141,6 +144,10 @@ function prepareStagedArtifacts(stagingDir, { keepNameSection = false } = {}) {
       throw new Error(`Unexpected wasm-bindgen ${field} getter; review the WebGPU adapter info compatibility fix.`);
     }
     compatibleJs = compatibleJs.replace(getter, `const ret = arg0.${field} ?? ${fallback};`);
+  }
+  if (buildMeta) {
+    const payload = JSON.stringify({ ...buildMeta, sizeBytes: wasm.length });
+    compatibleJs = `${compatibleJs.trimEnd()}\nexport const __dojo_wasm_build_meta = ${payload};\n`;
   }
   artifacts.set('dojo_web.js', Buffer.from(compatibleJs));
   return artifacts;
@@ -284,6 +291,20 @@ function main() {
       CARGO_TARGET_DIR: path.join(diskCache, 'wasm'),
       CARGO_BUILD_BUILD_DIR: path.join(diskCache, 'wasm'),
     } : { ...process.env });
+    const wasmProfile = isProfiling
+      ? 'profiling'
+      : extraArgs.includes('--release')
+        ? 'release'
+        : 'dev';
+    const hasPerfTrace = extraArgs.some((arg) =>
+      arg.split(/[=,\s]+/).includes('perf-trace'),
+    );
+    const wasmMode = wasmProfile === 'dev'
+      ? (hasPerfTrace ? 'dev-trace' : 'dev')
+      : wasmProfile === 'profiling'
+        ? 'profile'
+        : (hasPerfTrace ? 'trace' : 'release');
+    buildEnv.DOJO_WASM_PROFILE = wasmProfile;
     if (isProfiling) {
       // `[profile.release]` enables `strip = true`; preserve the WASM `name` section so
       // Chrome DevTools / Safari Timelines resolve Rust symbols in sampling flamegraphs.
@@ -306,7 +327,14 @@ function main() {
       return;
     }
 
-    const artifacts = prepareStagedArtifacts(stagingDir, { keepNameSection: isProfiling });
+    const artifacts = prepareStagedArtifacts(stagingDir, {
+      keepNameSection: isProfiling,
+      buildMeta: {
+        mode: wasmMode,
+        profile: wasmProfile,
+        perfTrace: hasPerfTrace,
+      },
+    });
     withWasmPublishLock(PKG_DIR, () => {
       publishStagedArtifacts(artifacts, PKG_DIR);
       publishDevBundle(artifacts, PKG_DIR);

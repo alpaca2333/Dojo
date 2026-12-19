@@ -198,29 +198,75 @@ fn collect_dependency_closure(
     }
     collect_runtime_assets(assets_dir, assets_dir, &mut data_queue, &mut asset_files);
     for rel in data_queue {
-        if asset_files.insert(rel.clone()) {
-            if let Ok(raw) = std::fs::read_to_string(assets_dir.join(&rel)) {
-                let mut referenced = Vec::new();
-                if rel.ends_with(".ddata.json") {
-                    if let Ok(doc) = serde_json::from_str::<DataAssetDoc>(&raw) {
-                        collect_asset_paths_in_json(&doc.data, &mut referenced);
-                    }
-                } else if rel.ends_with(".dtable.json") {
-                    if let Ok(doc) = serde_json::from_str::<DataTableDoc>(&raw) {
-                        for row_val in doc.rows.values() {
-                            collect_asset_paths_in_json(row_val, &mut referenced);
-                        }
+        // Always scan every DataAsset / DataTable even if already added by a script prop
+        // override, otherwise animations/VFX/models referenced inside table rows are dropped.
+        asset_files.insert(rel.clone());
+        if let Ok(raw) = std::fs::read_to_string(assets_dir.join(&rel)) {
+            let mut referenced = Vec::new();
+            if rel.ends_with(".ddata.json") {
+                if let Ok(doc) = serde_json::from_str::<DataAssetDoc>(&raw) {
+                    collect_asset_paths_in_json(&doc.data, &mut referenced);
+                }
+            } else if rel.ends_with(".dtable.json") {
+                if let Ok(doc) = serde_json::from_str::<DataTableDoc>(&raw) {
+                    for row_val in doc.rows.values() {
+                        collect_asset_paths_in_json(row_val, &mut referenced);
                     }
                 }
-                for r in referenced {
-                    let cr = normalize_rel_path(&r);
-                    if !cr.is_empty() && assets_dir.join(&cr).is_file() {
-                        asset_files.insert(cr);
-                    }
+            }
+            for r in referenced {
+                let cr = normalize_rel_path(&r);
+                if !cr.is_empty() && assets_dir.join(&cr).is_file() {
+                    asset_files.insert(cr);
                 }
             }
         }
     }
+
+    // Expand motion sources (Choosers / Databases / AnimBlueprints) discovered via DataTables or props.
+    let motion_candidates: Vec<String> = asset_files
+        .iter()
+        .filter(|p| {
+            p.ends_with(".dchooser.json") || p.ends_with(".dmm.json") || p.ends_with(".dabp.json")
+        })
+        .cloned()
+        .collect();
+    let mut motion_extra = BTreeSet::new();
+    for mpath in &motion_candidates {
+        if mpath.ends_with(".dabp.json") {
+            if let Ok(raw) = std::fs::read_to_string(assets_dir.join(mpath)) {
+                if let Ok(bp_doc) = serde_json::from_str::<dojo_anim::AnimBlueprintDoc>(&raw) {
+                    for clip_rel in dojo_anim::collect_blueprint_clip_paths(&bp_doc) {
+                        let norm = normalize_rel_path(&clip_rel);
+                        if !norm.is_empty() && assets_dir.join(&norm).is_file() {
+                            motion_extra.insert(norm);
+                        }
+                    }
+                }
+            }
+        } else {
+            collect_motion_asset_closure(assets_dir, mpath, &mut motion_extra);
+        }
+    }
+    asset_files.extend(motion_extra);
+    collect_danim_notify_assets(assets_dir, &mut asset_files);
+
+    let mut model_sidecar_deps = BTreeSet::new();
+    for path in asset_files
+        .iter()
+        .filter(|p| p.ends_with(".glb") || p.ends_with(".gltf"))
+    {
+        let meta = format!(
+            "{}.dmesh.json",
+            path.rsplit_once('.').map_or(path.as_str(), |(base, _)| base)
+        );
+        if assets_dir.join(&meta).is_file() {
+            collect_cloth_asset_closure(assets_dir, path, &meta, &mut model_sidecar_deps)?;
+            collect_surface_materials(assets_dir, path, &meta, &mut model_sidecar_deps)?;
+            model_sidecar_deps.insert(meta);
+        }
+    }
+    asset_files.extend(model_sidecar_deps);
 
     let mut dependencies = BTreeSet::new();
     for path in asset_files.iter().filter(|p| p.ends_with(".dmat.json")) {
@@ -236,6 +282,145 @@ fn collect_dependency_closure(
     }
     asset_files.extend(dependencies);
     Ok((asset_files, script_files))
+}
+
+/// Decodes every packed `.danim` clip and extracts any asset paths referenced inside its
+/// `notifies` and `notify_states` payloads (e.g. `SpawnVFX` / `TrailVFX` `.dvfx.json` files).
+fn collect_danim_notify_assets(assets_dir: &Path, asset_files: &mut BTreeSet<String>) {
+    let danim_paths: Vec<String> = asset_files
+        .iter()
+        .filter(|p| p.ends_with(".danim"))
+        .cloned()
+        .collect();
+    let mut notify_deps = BTreeSet::new();
+    for rel in &danim_paths {
+        let Ok(bytes) = std::fs::read(assets_dir.join(rel)) else {
+            continue;
+        };
+        let Ok(clip) = DanimClip::decode(&bytes) else {
+            continue;
+        };
+        let mut refs = Vec::new();
+        for n in &clip.doc.notifies {
+            collect_asset_paths_in_json(&n.payload, &mut refs);
+        }
+        for ns in &clip.doc.notify_states {
+            collect_asset_paths_in_json(&ns.payload, &mut refs);
+        }
+        for r in refs {
+            let norm = normalize_rel_path(&r);
+            if !norm.is_empty() && assets_dir.join(&norm).is_file() {
+                notify_deps.insert(norm);
+            }
+        }
+    }
+    asset_files.extend(notify_deps);
+}
+
+/// Scans string literals in the bundled gameplay JS for hardcoded relative asset paths
+/// (e.g. VFX, animations, icons, models, materials) that exist under `assets_dir` and expands
+/// their transitive model/material dependencies.
+fn collect_script_bundle_asset_refs(
+    assets_dir: &Path,
+    bundle_js: &str,
+    asset_files: &mut BTreeSet<String>,
+) -> Result<usize> {
+    const EXTENSIONS: &[&str] = &[
+        ".danim",
+        ".dvfx.json",
+        ".glb",
+        ".gltf",
+        ".dmat.json",
+        ".dmesh.json",
+        ".dprefab.json",
+        ".ddata.json",
+        ".dtable.json",
+        ".dchooser.json",
+        ".dmm.json",
+        ".dabp.json",
+        ".dschema.json",
+        ".dnorm.json",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".wesl",
+    ];
+    let bytes = bundle_js.as_bytes();
+    let mut i = 0usize;
+    let mut newly_added = Vec::new();
+    while i < bytes.len() {
+        let quote = bytes[i];
+        if quote == b'"' || quote == b'\'' {
+            let start = i + 1;
+            i += 1;
+            let mut escaped = false;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == quote || b == b'\n' || b == b'\r' {
+                    break;
+                }
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == quote && i > start && i - start <= 240 {
+                if let Ok(lit) = std::str::from_utf8(&bytes[start..i]) {
+                    let trimmed = lit.trim().trim_start_matches("./").trim_start_matches('/');
+                    let stripped = trimmed.strip_prefix("assets/").unwrap_or(trimmed);
+                    if !stripped.contains('\\')
+                        && !stripped.contains("..")
+                        && EXTENSIONS.iter().any(|ext| stripped.ends_with(ext))
+                    {
+                        let norm = normalize_rel_path(stripped);
+                        if !norm.is_empty()
+                            && assets_dir.join(&norm).is_file()
+                            && asset_files.insert(norm.clone())
+                        {
+                            newly_added.push(norm);
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let mut extra = BTreeSet::new();
+    for path in &newly_added {
+        if path.ends_with(".glb") || path.ends_with(".gltf") {
+            let meta = format!(
+                "{}.dmesh.json",
+                path.rsplit_once('.').map_or(path.as_str(), |(base, _)| base)
+            );
+            if assets_dir.join(&meta).is_file() {
+                collect_cloth_asset_closure(assets_dir, path, &meta, &mut extra)?;
+                collect_surface_materials(assets_dir, path, &meta, &mut extra)?;
+                extra.insert(meta);
+            }
+        } else if path.ends_with(".dchooser.json") || path.ends_with(".dmm.json") {
+            collect_motion_asset_closure(assets_dir, path, &mut extra);
+        }
+    }
+    asset_files.extend(extra);
+    collect_danim_notify_assets(assets_dir, asset_files);
+
+    let mut mat_deps = BTreeSet::new();
+    for path in asset_files.iter().filter(|p| p.ends_with(".dmat.json")) {
+        if let Ok(bytes) = std::fs::read(assets_dir.join(path)) {
+            if let Ok(doc) = serde_json::from_slice::<dojo_schema::surface::SurfaceMaterialDoc>(&bytes) {
+                for dep in doc.dependencies() {
+                    if assets_dir.join(dep).is_file() {
+                        mat_deps.insert(dep.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let before = asset_files.len();
+    asset_files.extend(mat_deps);
+    Ok(newly_added.len() + (asset_files.len() - before))
 }
 
 fn collect_surface_materials(root: &Path, model: &str, meta: &str, out: &mut BTreeSet<String>) -> Result<()> {
@@ -405,6 +590,7 @@ fn bundle_ts_scripts_with_esbuild(
     project_root: &Path,
     assets_dir: &Path,
     script_rel_paths: &BTreeSet<String>,
+    minify: bool,
 ) -> Result<String> {
     if script_rel_paths.is_empty() {
         return Ok(String::new());
@@ -417,10 +603,12 @@ fn bundle_ts_scripts_with_esbuild(
     std::fs::write(
         &shim_sdk,
         "export const defineScript = globalThis.__DOJO_SDK__.defineScript;\n\
+         export const isScriptDefinition = (v) => Boolean(v && typeof v === 'object' && v.__dojoScript === true);\n\
          export const defineDataSchema = globalThis.__DOJO_SDK__.defineDataSchema;\n\
          export const isDataSchemaDefinition = globalThis.__DOJO_SDK__.isDataSchemaDefinition;\n\
          export const prop = globalThis.__DOJO_SDK__.prop;\n\
          export const signal = globalThis.__DOJO_SDK__.signal;\n\
+         export const packRgba = globalThis.__DOJO_SDK__.packRgba;\n\
          export const DAMAGE_FLAG_SHOW_PLUS = globalThis.__DOJO_SDK__.DAMAGE_FLAG_SHOW_PLUS;\n\
          export const DAMAGE_FLAG_SHOW_MINUS = globalThis.__DOJO_SDK__.DAMAGE_FLAG_SHOW_MINUS;\n\
          export const DAMAGE_FLAG_CRIT_BANG = globalThis.__DOJO_SDK__.DAMAGE_FLAG_CRIT_BANG;\n",
@@ -445,11 +633,15 @@ fn bundle_ts_scripts_with_esbuild(
     let mut esbuild_cmd = esbuild_command(project_root);
     let esbuild_label = esbuild_cmd.get_program().to_string_lossy().to_string();
 
-    let output = esbuild_cmd
+    esbuild_cmd
         .arg(&entry_file)
         .arg("--bundle")
         .arg("--format=iife")
-        .arg("--target=es2020")
+        .arg("--target=es2020");
+    if minify {
+        esbuild_cmd.arg("--minify");
+    }
+    let output = esbuild_cmd
         .arg(format!(
             "--alias:dojo/script={}",
             normalize_path_for_tool(&shim_sdk)
@@ -605,7 +797,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
     println!("--- 4. End-to-End Embedded QuickJS-NG Gameplay Script Execution (Real TS Assets) ---");
     let (_, script_files) =
         collect_dependency_closure(assets_dir, "scenes/Playground.dscene.json")?;
-    let bundle_js = bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &script_files)?;
+    let bundle_js = bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &script_files, true)?;
     let mut vm = QuickJsScriptVm::new()?;
     vm.load_bundle(&bundle_js)?;
 
@@ -645,6 +837,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
             rotation_deg: e.transform.rotation,
             quaternion: [0.0, 0.0, 0.0, 1.0],
             scale: e.transform.scale,
+            components: e.components.clone(),
         });
         for c in &e.components {
             if c.kind == "script" && c.enabled {
@@ -758,7 +951,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
         combat_scripts.insert("scripts/Health.ts".to_string());
         combat_scripts.insert("scripts/DamageZone.ts".to_string());
         let combat_bundle =
-            bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &combat_scripts)?;
+            bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &combat_scripts, false)?;
 
         let mut combat_phys = PhysicsWorld::new([0.0, -16.0, 0.0]);
         combat_phys.create_entity_physics(dojo_physics::EntityPhysicsParams {
@@ -806,6 +999,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
                 rotation_deg: [0.0, 0.0, 0.0],
                 quaternion: [0.0, 0.0, 0.0, 1.0],
                 scale: [1.0, 1.0, 1.0],
+                components: vec![],
             },
             ScriptEntitySnapshot {
                 id: "enemy_target".into(),
@@ -818,6 +1012,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
                 rotation_deg: [0.0, 0.0, 0.0],
                 quaternion: [0.0, 0.0, 0.0, 1.0],
                 scale: [1.0, 1.0, 1.0],
+                components: vec![],
             },
             ScriptEntitySnapshot {
                 id: "ally_target".into(),
@@ -830,6 +1025,7 @@ fn cmd_verify(assets_dir: &Path) -> Result<()> {
                 rotation_deg: [0.0, 0.0, 0.0],
                 quaternion: [0.0, 0.0, 0.0, 1.0],
                 scale: [1.0, 1.0, 1.0],
+                components: vec![],
             },
         ];
         let combat_mounts = vec![
@@ -1134,25 +1330,30 @@ fn cmd_pack(
     entry_scene: &str,
     out_dir: &Path,
     app_name: &str,
+    target: &str,
 ) -> Result<()> {
     let project_root = std::env::current_dir()?;
     println!("=== Dojo Native Packager ===");
     println!("  Entry scene : {entry_scene}");
+    println!("  Target      : {target}");
     println!("  Output dir  : {}", out_dir.display());
 
     // 1. Dependency closure
-    let (asset_files, script_files) = collect_dependency_closure(assets_dir, entry_scene)?;
+    let (mut asset_files, script_files) = collect_dependency_closure(assets_dir, entry_scene)?;
     println!(
         "  [1/4] Closure scanned: {} assets, {} TS scripts",
         asset_files.len(),
         script_files.len()
     );
 
-    // 2. Bundle TS scripts via esbuild
-    let bundle_js = bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &script_files)?;
+    // 2. Bundle TS scripts via esbuild and pull any hardcoded asset paths from scripts
+    let bundle_js = bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &script_files, true)?;
+    let script_extra_assets =
+        collect_script_bundle_asset_refs(assets_dir, &bundle_js, &mut asset_files)?;
     println!(
-        "  [2/4] Bundled gameplay scripts via esbuild ({} bytes)",
-        bundle_js.len()
+        "  [2/4] Bundled gameplay scripts via esbuild ({} bytes, +{} script-referenced assets)",
+        bundle_js.len(),
+        script_extra_assets
     );
 
     // 3. Build Zstd-compressed .dpak archive
@@ -1166,8 +1367,22 @@ fn cmd_pack(
         writer.add_bytes("__dojo_scripts.bundle.js", bundle_js.into_bytes());
     }
 
-    // 4. Assemble standalone native application bundle (zero Electron / WebView)
+    // 4. Assemble target output
     std::fs::create_dir_all(out_dir)?;
+
+    if target == "android" || target == "pak" {
+        let dpak_path = out_dir.join("game.dpak");
+        let idx = writer.write_to_file(&dpak_path)?;
+        let pak_size = std::fs::metadata(&dpak_path)?.len();
+        println!(
+            "  [3/4] Wrote {} ({} entries, {:.2} MB compressed)",
+            dpak_path.display(),
+            idx.entries.len(),
+            pak_size as f64 / (1024.0 * 1024.0)
+        );
+        println!("  [4/4] Asset package ready for {target} target.");
+        return Ok(());
+    }
 
     // Locate compiled dojo-player binary (prefer release, fall back to debug)
     // Windows 可执行文件带 `.exe` 后缀，缺失会导致打包在「找不到播放器二进制」处失败。
@@ -1255,6 +1470,245 @@ fn cmd_pack(
     Ok(())
 }
 
+fn build_data_init_js(assets_dir: &Path) -> String {
+    fn walk(base: &Path, dir: &Path, out: &mut String) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else if p.is_file() {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if name.ends_with(".ddata.json") || name.ends_with(".dtable.json") {
+                    if let (Ok(raw), Ok(rel)) =
+                        (std::fs::read_to_string(&p), p.strip_prefix(base))
+                    {
+                        let rel_str = normalize_rel_path(&rel.to_string_lossy());
+                        if name.ends_with(".ddata.json") {
+                            if let Ok(doc) = serde_json::from_str::<DataAssetDoc>(&raw) {
+                                if let (Ok(k), Ok(v)) = (
+                                    serde_json::to_string(&rel_str),
+                                    serde_json::to_string(&doc.data),
+                                ) {
+                                    out.push_str(&format!(
+                                        "globalThis.__DOJO_DATA_ASSETS__[{k}] = {v};\n"
+                                    ));
+                                }
+                            }
+                        } else if let Ok(doc) = serde_json::from_str::<DataTableDoc>(&raw) {
+                            if let (Ok(k), Ok(v)) = (
+                                serde_json::to_string(&rel_str),
+                                serde_json::to_string(&doc),
+                            ) {
+                                out.push_str(&format!(
+                                    "globalThis.__DOJO_DATA_TABLES__[{k}] = {v};\n"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = String::from(
+        "globalThis.__DOJO_DATA_ASSETS__ = globalThis.__DOJO_DATA_ASSETS__ || Object.create(null);\n\
+         globalThis.__DOJO_DATA_TABLES__ = globalThis.__DOJO_DATA_TABLES__ || Object.create(null);\n",
+    );
+    walk(assets_dir, assets_dir, &mut out);
+    out
+}
+
+fn cmd_verify_scripts(assets_dir: &Path, entry_scene: &str) -> Result<()> {
+    let project_root = std::env::current_dir()?;
+    println!("=== Native Full-Scene Gameplay Script Parity Verification ===");
+    println!("  Entry scene : {entry_scene}");
+
+    let (doc, resolved) = load_scene_and_resolve(assets_dir, entry_scene)?;
+    let (_, script_files) = collect_dependency_closure(assets_dir, entry_scene)?;
+    let bundle_js = bundle_ts_scripts_with_esbuild(&project_root, assets_dir, &script_files, true)?;
+    let data_init_js = build_data_init_js(assets_dir);
+
+    let mut physics = PhysicsWorld::new(
+        doc.world_settings
+            .as_ref()
+            .map(|w| w.gravity)
+            .unwrap_or([0.0, -16.0, 0.0]),
+    );
+    physics.build_from_resolved_scene(&resolved);
+    physics.flush_query_pipeline();
+    let physics = Arc::new(std::sync::RwLock::new(physics));
+
+    let mut vm = QuickJsScriptVm::new()?;
+    let phys_weak = Arc::downgrade(&physics);
+    vm.set_physics_query_handler(Some(Arc::new(move |req| {
+        if let Some(p) = phys_weak.upgrade() {
+            if let Ok(guard) = p.try_read() {
+                return guard.execute_query(req);
+            }
+        }
+        dojo_schema::PhysicsQueryResponse::default()
+    })));
+    vm.set_bone_pose_query_handler(Some(Arc::new(|_eid, _bone, _off| {
+        Some(([0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]))
+    })));
+    vm.load_bundle(&data_init_js)?;
+    vm.load_bundle(&bundle_js)?;
+
+    let mobilities = resolve_entity_mobilities(&resolved);
+    let mut entity_snaps = Vec::new();
+    let mut mounts = Vec::new();
+    for r in &resolved {
+        let e = &r.entity;
+        let mobility = mobilities
+            .get(&e.id)
+            .copied()
+            .unwrap_or_else(|| e.inferred_base_mobility());
+        entity_snaps.push(ScriptEntitySnapshot {
+            id: e.id.clone(),
+            name: e.name.clone(),
+            parent_id: e.parent_id.clone(),
+            enabled: e.enabled,
+            mobility,
+            tags: e.tags.clone(),
+            position: e.transform.position,
+            rotation_deg: e.transform.rotation,
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+            scale: e.transform.scale,
+            components: e.components.clone(),
+        });
+        for c in &e.components {
+            if c.kind == "script" && c.enabled {
+                if let Some(ref sp) = c.script {
+                    if !sp.is_empty() {
+                        mounts.push(MountedScriptSpec {
+                            entity_id: e.id.clone(),
+                            script_path: sp.clone(),
+                            props: serde_json::to_value(&c.props)?,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    println!(
+        "  Mounting {} scripts across {} entities...",
+        mounts.len(),
+        entity_snaps.len()
+    );
+    vm.mount_scripts(&entity_snaps, &mounts)?;
+    let start_muts = vm.start_all()?;
+
+    let mut script_errors = Vec::new();
+    let mut saw_space_jump_disabled = false;
+    let mut saw_player_hud = false;
+    let mut saw_play_player_action = false;
+    let mut saw_script_ui_layer = false;
+    let mut saw_surface_configure = false;
+    let mut saw_touch_quickbar = false;
+
+    let mut inspect = |muts: &[ScriptWorldMutation], touch_mode: bool| {
+        for m in muts {
+            match m {
+                ScriptWorldMutation::Log(entry) if entry.level == "error" => {
+                    script_errors.push(format!(
+                        "{:?} @ {:?}: {}",
+                        entry.entity_id, entry.script_path, entry.message
+                    ));
+                }
+                ScriptWorldMutation::SurfaceConfigure { .. } => {
+                    saw_surface_configure = true;
+                }
+                ScriptWorldMutation::SetScriptUiLayer { layer } => {
+                    saw_script_ui_layer = true;
+                    if touch_mode
+                        && layer.layer_id == "equip_hud_quickbar"
+                        && layer.root.as_ref().is_some_and(|r| {
+                            r.children.iter().any(|c| c.style.top.is_some())
+                        })
+                    {
+                        saw_touch_quickbar = true;
+                    }
+                }
+                ScriptWorldMutation::RuntimeCommand { command } => match command.as_ref() {
+                    dojo_schema::RuntimeCommand::SetPieSpaceJumpEnabled { enabled, .. }
+                        if !*enabled =>
+                    {
+                        saw_space_jump_disabled = true;
+                    }
+                    dojo_schema::RuntimeCommand::SetPiePlayerHud { hud, .. }
+                        if hud.active && !hud.skills.is_empty() =>
+                    {
+                        saw_player_hud = true;
+                    }
+                    dojo_schema::RuntimeCommand::PlayPiePlayerAction { .. } => {
+                        saw_play_player_action = true;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    };
+
+    inspect(&start_muts, false);
+
+    let dt = 1.0 / 60.0;
+    for f in 0..10 {
+        let touch_mode = f >= 5;
+        let mut input = ScriptInputSnapshot {
+            ui_touch_layout: touch_mode,
+            camera_yaw: std::f32::consts::PI,
+            aim_world_pos: Some([0.0, 0.0, 3.0]),
+            ..Default::default()
+        };
+        if f == 2 {
+            input.keys_down.push("MouseLeft".to_string());
+            input.keys_pressed.push("MouseLeft".to_string());
+        } else if f == 6 {
+            input.keys_down.push("KeyQ".to_string());
+            input.keys_pressed.push("KeyQ".to_string());
+        }
+        let fm = vm.fixed_update(dt, (f + 1) as f32 * dt, &entity_snaps, &input, &[])?;
+        inspect(&fm, touch_mode);
+        let mut up_input = input;
+        up_input.ui_events.clear();
+        let um = vm.update(dt, (f + 1) as f32 * dt, &entity_snaps, &up_input)?;
+        inspect(&um, touch_mode);
+    }
+
+    vm.dispose();
+
+    if !script_errors.is_empty() {
+        bail!("Script runtime errors detected:\n  {}", script_errors.join("\n  "));
+    }
+    if !saw_space_jump_disabled || !saw_player_hud || !saw_play_player_action {
+        bail!(
+            "Combat controller parity check failed (space_jump_disabled={saw_space_jump_disabled}, player_hud={saw_player_hud}, play_player_action={saw_play_player_action})"
+        );
+    }
+    if !saw_script_ui_layer || !saw_touch_quickbar {
+        bail!(
+            "InventoryUi parity check failed (script_ui_layer={saw_script_ui_layer}, touch_quickbar={saw_touch_quickbar})"
+        );
+    }
+    if !saw_surface_configure {
+        bail!("ElementalSurfaceManager parity check failed (surface_configure=false)");
+    }
+
+    println!(
+        "PASS: All {} real project scripts mounted & stepped with ZERO faults (combat actions={}, HUD={}, InventoryUI touch={}, SurfaceField={}).",
+        mounts.len(),
+        saw_play_player_action,
+        saw_player_hud,
+        saw_touch_quickbar,
+        saw_surface_configure
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let sub = args.get(1).map(|s| s.as_str()).unwrap_or("help");
@@ -1267,7 +1721,7 @@ fn main() -> Result<()> {
                 .unwrap_or_else(|| PathBuf::from("assets"));
             cmd_verify(&assets)
         }
-        "pack" => {
+        "verify-scripts" => {
             let assets = args
                 .windows(2)
                 .find(|w| w[0] == "--assets")
@@ -1278,6 +1732,19 @@ fn main() -> Result<()> {
                 .find(|w| w[0] == "--entry")
                 .map(|w| w[1].clone())
                 .unwrap_or_else(|| "scenes/Playground.dscene.json".to_string());
+            cmd_verify_scripts(&assets, &entry)
+        }
+        "pack" => {
+            let assets = args
+                .windows(2)
+                .find(|w| w[0] == "--assets")
+                .map(|w| PathBuf::from(&w[1]))
+                .unwrap_or_else(|| PathBuf::from("assets"));
+            let entry = args
+                .windows(2)
+                .find(|w| w[0] == "--entry")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| "scenes/AsterPort.dscene.json".to_string());
             let out = args
                 .windows(2)
                 .find(|w| w[0] == "--out")
@@ -1288,13 +1755,18 @@ fn main() -> Result<()> {
                 .find(|w| w[0] == "--name")
                 .map(|w| w[1].clone())
                 .unwrap_or_else(|| "DojoGame".to_string());
-            cmd_pack(&assets, &entry, &out, &name)
+            let target = args
+                .windows(2)
+                .find(|w| w[0] == "--target")
+                .map(|w| w[1].clone())
+                .unwrap_or_else(|| "desktop".to_string());
+            cmd_pack(&assets, &entry, &out, &name, &target)
         }
         _ => {
             println!("dojo-cli v{}", env!("CARGO_PKG_VERSION"));
             println!("Usage:");
             println!("  dojo-cli verify [--assets <dir>]");
-            println!("  dojo-cli pack --entry <scene> --out <dir> [--assets <dir>] [--name <AppName>]");
+            println!("  dojo-cli pack --entry <scene> --out <dir> [--assets <dir>] [--name <AppName>] [--target desktop|android|pak]");
             Ok(())
         }
     }

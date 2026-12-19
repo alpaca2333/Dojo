@@ -988,7 +988,11 @@ pub fn spawn_resolved_scene(
                                     CascadeShadowConfigBuilder {
                                         num_cascades: crate::DOJO_SHADOW_CASCADES,
                                         first_cascade_far_bound: 14.0,
-                                        maximum_distance: shadow_range * 2.5,
+                                        maximum_distance: if cfg!(target_os = "android") {
+                                            shadow_range.min(28.0)
+                                        } else {
+                                            shadow_range * 2.5
+                                        },
                                         ..default()
                                     }
                                     .build(),
@@ -1225,11 +1229,17 @@ fn spawn_wind_zone_arrow_gizmo(
 /// in a single frame so skinned meshes immediately render in their exact Edit / PIE / Preview layer.
 pub fn propagate_render_layers_to_children(
     mut commands: Commands,
-    parents: Query<(Entity, &RenderLayers, &Children, Option<&ModelMeshMeta>)>,
+    parents: Query<
+        (Entity, &RenderLayers, &Children, Option<&ModelMeshMeta>),
+        Or<(Changed<Children>, Changed<RenderLayers>, Added<RenderLayers>)>,
+    >,
     all_children: Query<&Children>,
     without_layers: Query<Entity, Without<RenderLayers>>,
     meshes: Query<(), With<Mesh3d>>,
 ) {
+    if parents.is_empty() {
+        return;
+    }
     let mut stack: Vec<Entity> = Vec::new();
     for (parent_ent, layers, children, model_meta) in &parents {
         let mut tagged_total = 0usize;
@@ -1291,72 +1301,130 @@ pub struct NormalizedSkinWeights;
 pub fn normalize_skinned_mesh_weights(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut mesh_events: MessageReader<AssetEvent<Mesh>>,
     mut normalized_mesh_ids: Local<HashSet<AssetId<Mesh>>>,
     query: Query<(Entity, &Mesh3d, &SkinnedMesh), Without<NormalizedSkinWeights>>,
+    all_skinned: Query<(&Mesh3d, &SkinnedMesh), With<NormalizedSkinWeights>>,
 ) {
+    let mut normalize_mesh_if_needed =
+        |meshes: &mut Assets<Mesh>,
+         normalized_mesh_ids: &mut HashSet<AssetId<Mesh>>,
+         asset_id: AssetId<Mesh>,
+         joint_count: usize|
+         -> bool {
+            let Some(mesh_ro) = meshes.get(asset_id) else {
+                return false;
+            };
+            let max_joint = joint_count.saturating_sub(1) as u16;
+            let weights_need_fix = matches!(
+                mesh_ro.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT),
+                Some(VertexAttributeValues::Float32x4(weights))
+                    if weights.iter().any(|w| {
+                        w.iter().any(|c| !c.is_finite() || *c < 0.0)
+                            || (w[0] + w[1] + w[2] + w[3] - 1.0).abs() > 1e-4
+                    })
+            );
+            let indices_need_fix = matches!(
+                mesh_ro.attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
+                Some(VertexAttributeValues::Uint16x4(indices))
+                    if indices.iter().any(|idx| idx.iter().any(|&j| j > max_joint))
+            );
+            if !weights_need_fix && !indices_need_fix {
+                normalized_mesh_ids.insert(asset_id);
+                return true;
+            }
+            let Some(mut mesh) = meshes.get_mut(asset_id) else {
+                return false;
+            };
+            let mut normalized_verts = 0usize;
+            let mut clamped_joints = 0usize;
+            if let Some(VertexAttributeValues::Float32x4(weights)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+            {
+                for w in weights.iter_mut() {
+                    for c in w.iter_mut() {
+                        if !c.is_finite() || *c < 0.0 {
+                            *c = 0.0;
+                        }
+                    }
+                    let sum = w[0] + w[1] + w[2] + w[3];
+                    if sum > 1e-6 {
+                        if (sum - 1.0).abs() > 1e-4 {
+                            let inv = 1.0 / sum;
+                            w[0] *= inv;
+                            w[1] *= inv;
+                            w[2] *= inv;
+                            w[3] *= inv;
+                            normalized_verts += 1;
+                        }
+                    } else {
+                        *w = [1.0, 0.0, 0.0, 0.0];
+                        normalized_verts += 1;
+                    }
+                }
+            }
+            if let Some(VertexAttributeValues::Uint16x4(indices)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_JOINT_INDEX)
+            {
+                for idx in indices.iter_mut() {
+                    for j in idx.iter_mut() {
+                        if *j > max_joint {
+                            *j = max_joint;
+                            clamped_joints += 1;
+                        }
+                    }
+                }
+            }
+            normalized_mesh_ids.insert(asset_id);
+            if normalized_verts > 0 || clamped_joints > 0 {
+                info!(
+                    "Dojo SkinFix: normalized {} skinned vertex weight(s) (clamped {} joint index(es), {} joints)",
+                    normalized_verts, clamped_joints, joint_count
+                );
+            }
+            true
+        };
+
+    let mut modified_mesh_ids: HashSet<AssetId<Mesh>> = HashSet::new();
+    for event in mesh_events.read() {
+        match event {
+            AssetEvent::Modified { id } => {
+                if normalized_mesh_ids.remove(id) {
+                    modified_mesh_ids.insert(*id);
+                }
+            }
+            AssetEvent::Removed { id } => {
+                normalized_mesh_ids.remove(id);
+            }
+            _ => {}
+        }
+    }
+    if !modified_mesh_ids.is_empty() {
+        for (mesh3d, skinned) in &all_skinned {
+            let asset_id = mesh3d.0.id();
+            if modified_mesh_ids.remove(&asset_id) {
+                normalize_mesh_if_needed(
+                    &mut meshes,
+                    &mut normalized_mesh_ids,
+                    asset_id,
+                    skinned.joints.len(),
+                );
+            }
+        }
+    }
     for (entity, mesh3d, skinned) in &query {
         let asset_id = mesh3d.0.id();
         if normalized_mesh_ids.contains(&asset_id) {
             commands.entity(entity).insert(NormalizedSkinWeights);
             continue;
         }
-        let Some(mut mesh) = meshes.get_mut(asset_id) else {
-            continue;
-        };
-
-        let mut normalized_verts = 0usize;
-        let mut clamped_joints = 0usize;
-        let max_joint = skinned.joints.len().saturating_sub(1) as u16;
-
-        if let Some(VertexAttributeValues::Float32x4(weights)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_JOINT_WEIGHT)
-        {
-            for w in weights.iter_mut() {
-                for c in w.iter_mut() {
-                    if !c.is_finite() || *c < 0.0 {
-                        *c = 0.0;
-                    }
-                }
-                let sum = w[0] + w[1] + w[2] + w[3];
-                if sum > 1e-6 {
-                    if (sum - 1.0).abs() > 1e-4 {
-                        let inv = 1.0 / sum;
-                        w[0] *= inv;
-                        w[1] *= inv;
-                        w[2] *= inv;
-                        w[3] *= inv;
-                        normalized_verts += 1;
-                    }
-                } else {
-                    *w = [1.0, 0.0, 0.0, 0.0];
-                    normalized_verts += 1;
-                }
-            }
-        }
-
-        if let Some(VertexAttributeValues::Uint16x4(indices)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_JOINT_INDEX)
-        {
-            for idx in indices.iter_mut() {
-                for j in idx.iter_mut() {
-                    if *j > max_joint {
-                        *j = max_joint;
-                        clamped_joints += 1;
-                    }
-                }
-            }
-        }
-
-        normalized_mesh_ids.insert(asset_id);
-        commands.entity(entity).insert(NormalizedSkinWeights);
-
-        if normalized_verts > 0 || clamped_joints > 0 {
-            info!(
-                "Dojo SkinFix: normalized {} skinned vertex weight(s) (clamped {} joint index(es), {} joints)",
-                normalized_verts,
-                clamped_joints,
-                skinned.joints.len()
-            );
+        if normalize_mesh_if_needed(
+            &mut meshes,
+            &mut normalized_mesh_ids,
+            asset_id,
+            skinned.joints.len(),
+        ) {
+            commands.entity(entity).insert(NormalizedSkinWeights);
         }
     }
 }
@@ -1543,5 +1611,108 @@ mod tests {
         assert_eq!(tr_a.scale, Vec3::new(2.0, 1.0, 2.0));
         assert_eq!(tr_b.scale, Vec3::new(4.0, 2.0, 1.0));
         assert_eq!(tr_c.scale, Vec3::ONE);
+    }
+
+    #[test]
+    fn normalize_skinned_mesh_weights_handles_reload_without_write_churn() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+        use bevy::mesh::PrimitiveTopology;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<SkinnedMeshInverseBindposes>()
+            .add_systems(Update, normalize_skinned_mesh_weights);
+
+        let make_unnormalized_mesh = || {
+            let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![[0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 2.0, 0.0]],
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_WEIGHT,
+                vec![[0.25, 0.25, 0.0, 0.0]; 3],
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(vec![[0u16, 5u16, 0u16, 0u16]; 3]),
+            );
+            m
+        };
+
+        let mesh_handle = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(make_unnormalized_mesh());
+        let inv_bind = app
+            .world_mut()
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY; 2]));
+        let j0 = app.world_mut().spawn_empty().id();
+        let j1 = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((
+            Mesh3d(mesh_handle.clone()),
+            SkinnedMesh {
+                inverse_bindposes: inv_bind,
+                joints: vec![j0, j1],
+            },
+        ));
+
+        app.update();
+        let check_normalized = |app: &App| {
+            let mesh = app.world().resource::<Assets<Mesh>>().get(&mesh_handle).unwrap();
+            let Some(VertexAttributeValues::Float32x4(weights)) =
+                mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+            else {
+                panic!("missing weights");
+            };
+            for w in weights {
+                let sum = w[0] + w[1] + w[2] + w[3];
+                assert!((sum - 1.0).abs() < 1e-4, "expected unit sum, got {sum}");
+            }
+            let Some(VertexAttributeValues::Uint16x4(indices)) =
+                mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+            else {
+                panic!("missing indices");
+            };
+            for idx in indices {
+                for &j in idx {
+                    assert!(j <= 1, "expected clamped joint <= 1, got {j}");
+                }
+            }
+        };
+        check_normalized(&app);
+
+        // Drain the single self-emitted Modified event from initial normalization;
+        // subsequent idle frames must emit zero additional Modified events.
+        app.update();
+        let mut cursor = {
+            let events = app.world().resource::<Messages<AssetEvent<Mesh>>>();
+            let mut c = events.get_cursor();
+            let _ = c.read(events).count();
+            c
+        };
+        let mut mod_events = 0usize;
+        for _ in 0..4 {
+            app.update();
+            let events = app.world().resource::<Messages<AssetEvent<Mesh>>>();
+            for ev in cursor.read(events) {
+                if matches!(ev, AssetEvent::Modified { .. }) {
+                    mod_events += 1;
+                }
+            }
+        }
+        assert_eq!(mod_events, 0, "idle frames must not keep mutating mesh asset");
+
+        // Simulate a `.glb` reload overwriting the mesh with unnormalized weights.
+        {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            *meshes.get_mut(&mesh_handle).unwrap() = make_unnormalized_mesh();
+        }
+        app.update();
+        app.update();
+        check_normalized(&app);
     }
 }

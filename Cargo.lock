@@ -142,6 +142,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
+ "simd_cesu8",
  "thiserror 2.0.21",
 ]
 
@@ -1253,8 +1254,6 @@ checksum = "bff34eb29ff4b8a8688bc7299f14fb6b597461ca80fec03ed7d22939ab33e48f"
 [[package]]
 name = "bevy_pbr"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1138d6ed9bbcc43a4d83878062869c20d4292f1112b177acfc1a20cf6ae14f3e"
 dependencies = [
  "arrayvec",
  "bevy_app",
@@ -1524,8 +1523,6 @@ dependencies = [
 [[package]]
 name = "bevy_shader"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6666ae130a5d6c1be72e2669ee8ae8d1c7f641f3da37915f77cc1f85806a62b"
 dependencies = [
  "bevy_asset",
  "bevy_platform",
@@ -2551,8 +2548,10 @@ dependencies = [
  "dojo-schema",
  "dojo-script-abi",
  "dojo-script-qjs",
+ "dojo-script-v8",
  "dojo-vfs",
  "dojo-vfx-sim",
+ "futures-lite",
  "serde_json",
 ]
 
@@ -2616,6 +2615,8 @@ dependencies = [
 name = "dojo-script-v8"
 version = "0.1.0"
 dependencies = [
+ "cc",
+ "dojo-schema",
  "dojo-script-abi",
  "serde_json",
  "v8",

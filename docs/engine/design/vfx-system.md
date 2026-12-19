@@ -141,6 +141,8 @@ Layer 3: TypeScript 过程化层 (defineVfxLayer)     ── 覆盖算法几何�
 
 - **内置程序化基础库（Zero-Asset Authoring）**：在内存按需懒生成并缓存常用贴图与网格，以 `builtin://` URI 引用：
   - 贴图：`builtin://mask/radialHard`、`radialSoft`、`ring`、`slashStreak`、`windRibbon`、`vortexSwirl`、`radialBurstRays`、`impactBurst`、`sparkDiamond`、`star4`、`smokeBlob`；`builtin://noise/perlin`、`fbm`、`voronoi`、`cellular`。
+  - 爆云遮罩：`builtin://mask/blastBloom`、`flarePocket` 分别表现横向爆燃和高温喷发，`sootBillow` 表现背光烟尘。简单分段距离场会在不同朝向重复出现同心轮廓，因此离线对扰动的三维密度场做前向吸收与发光积分，投影为 `crates/dojo-render/textures/` 下的 224×224 RGBA PNG。RGB 是连续的线性热度或受光量（加载时禁用 sRGB 转换），Alpha 是独立覆盖率。预热解码一次，复用 Uber 色阶、滚动扰动、随机翻转和每粒子溶解种子，避免运行时体积步进；代价是近距离仍为面向相机的切片。
+  - 冲击与预警遮罩：`inkFlare`（渐隐光束）、`pressureWake`（压缩波前与湍流尾迹）、`hazardDial`（固定外沿与斜纹，外沿中心在平面半径的 0.90 处）保留程序化预热生成。
   - 网格：`builtin://mesh/slashArc`、`windCrescent`、`vortexDisc`、`coneOpen`、`cylinderOpen`、`ringFlat`、`hemisphere`、`icosphere`、`crossedPlanes`。
 
 ### 取舍与原因

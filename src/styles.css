@@ -14,9 +14,10 @@
   --text-secondary: #9e9ea7;
   --text-muted: #686872;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable',
-    'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Cascadia Code', 'SF Mono',
-    'Consolas', Menlo, 'Microsoft YaHei UI', monospace;
+    'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Cascadia Code', Consolas,
+    'SF Mono', Menlo, 'Microsoft YaHei UI', 'Microsoft YaHei', monospace;
+  --dojo-code-font-size: 11px;
 
   /* Restrained Accents */
   --blue-300: #85c2ff;
@@ -66,6 +67,20 @@ body,
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
 }
 
 .dojo-icon {
@@ -389,10 +404,6 @@ body,
 
 /* ==================== Code Workspace Editor and File Tabs ==================== */
 
-.dojo-code-editor {
-  --dojo-code-font-size: 11px;
-}
-
 .dojo-code-file-tabs {
   height: 28px;
   flex-shrink: 0;
@@ -522,6 +533,14 @@ body,
   min-height: 36px;
   padding: 6px 10px 6px 16px;
   background: var(--gray-elevated-2);
+}
+
+.dojo-modal-header-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
 }
 
 .dojo-modal-header h2 {
@@ -1242,81 +1261,183 @@ body,
   white-space: nowrap;
 }
 
-.dojo-dmg-style-popover {
-  position: fixed;
-  z-index: 9000;
-  width: 268px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--gray-tabwell);
-  box-shadow: var(--shadow-float);
-  color: var(--text-primary);
-  font-size: 11px;
-  user-select: none;
+/* ==================== Settings Modal (Editor Preferences / Project Settings) ==================== */
+
+.dojo-modal.dojo-settings-modal {
+  width: min(860px, calc(100vw - 40px));
+  height: min(640px, calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--gray-gutter);
 }
 
-.dojo-dmg-style-head {
+.dojo-modal.dojo-settings-modal:not([open]) {
+  display: none;
+}
+
+.dojo-modal-body.dojo-settings-modal-body {
+  padding: 0;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
-  align-items: baseline;
+  overflow: hidden;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.dojo-settings-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background: var(--gray-sunken);
+}
+
+.dojo-settings-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dojo-settings-mode-tab:hover {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-settings-mode-tab.active {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+}
+
+.dojo-settings-layout {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  gap: 2px;
+  background: var(--gray-gutter);
+}
+
+.dojo-settings-nav {
+  width: 188px;
+  flex-shrink: 0;
+  padding: 10px 8px;
+  background: var(--gray-tabwell);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.dojo-settings-nav-heading {
+  padding: 4px 8px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.dojo-settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dojo-settings-nav-item:hover {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-settings-nav-item.active {
+  background: var(--blue-tint-soft);
+  color: var(--blue-300);
+}
+
+.dojo-settings-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--gray-panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dojo-settings-pane-header {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--gray-panel-alt);
+}
+
+.dojo-settings-pane-title {
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
-.dojo-dmg-style-sub {
-  font-size: 10px;
-  font-weight: 500;
+.dojo-settings-pane-sub {
+  margin-top: 2px;
+  font-size: 11px;
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
-.dojo-dmg-style-body {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.dojo-dmg-style-row {
-  display: grid;
-  grid-template-columns: 64px 1fr 44px;
-  align-items: center;
-  gap: 8px;
-  min-height: 20px;
-}
-
-.dojo-dmg-style-label {
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
-.dojo-dmg-style-slider {
-  width: 100%;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--accent, #2f81f7);
-  cursor: pointer;
-}
-
-.dojo-dmg-style-val {
-  text-align: right;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-  white-space: nowrap;
-}
-
-.dojo-dmg-style-color-wrap {
+.dojo-settings-cat-actions,
+.dojo-settings-inline-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
-.dojo-dmg-style-color {
-  width: 24px;
-  height: 18px;
+.dojo-settings-status-pill {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--blue-tint-soft);
+  color: var(--blue-300);
+}
+
+.dojo-settings-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.dojo-settings-color-swatch {
+  width: 26px;
+  height: 20px;
+  flex-shrink: 0;
   padding: 0;
   border: 0;
   border-radius: 3px;
@@ -1324,20 +1445,35 @@ body,
   cursor: pointer;
 }
 
-.dojo-dmg-style-hex {
+.dojo-settings-color-hex {
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
-.dojo-dmg-style-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-  margin-top: 8px;
-  padding-top: 6px;
-  background: transparent;
+@media (max-width: 680px) {
+  .dojo-settings-layout {
+    flex-direction: column;
+  }
+
+  .dojo-settings-nav {
+    width: 100%;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 6px 8px;
+  }
+
+  .dojo-settings-nav-heading {
+    display: none;
+  }
+
+  .dojo-settings-nav-item {
+    width: auto;
+    flex-shrink: 0;
+  }
 }
 
 .dojo-render-performance {
@@ -2097,6 +2233,16 @@ body,
   background: rgba(239, 68, 68, 0.16);
   color: #fca5a5;
   font-size: 10px;
+}
+
+.dojo-field-warning {
+  margin: 4px 8px;
+  padding: 4px 7px;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  font-size: 10px;
+  line-height: 1.4;
 }
 
 .dojo-picker-row {
@@ -3598,6 +3744,116 @@ body,
   font-size: 13px;
   font-weight: 600;
   pointer-events: none;
+}
+
+.dojo-tree-node.drop-target,
+.dojo-crumb-btn.drop-target,
+.dojo-folder-tile.drop-target {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+  box-shadow: inset 0 0 0 1px var(--blue-500);
+}
+
+.dojo-browser-selection-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 4px;
+  background: var(--blue-tint);
+  color: var(--blue-300);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.dojo-move-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--gray-surface-1);
+  font-size: 12px;
+}
+
+.dojo-move-summary-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.dojo-move-summary-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--gray-elevated-1);
+  color: var(--text-secondary);
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-move-dir-list {
+  height: 220px;
+  border-radius: 6px;
+  background: var(--gray-surface-1);
+  padding: 4px;
+}
+
+.dojo-move-dir-row {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dojo-move-dir-row:hover:not(:disabled) {
+  background: var(--gray-elevated-1);
+  color: var(--text-primary);
+}
+
+.dojo-move-dir-row.selected {
+  background: var(--blue-tint);
+  color: var(--blue-300);
+}
+
+.dojo-move-dir-row:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.dojo-move-dir-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dojo-move-dir-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.dojo-move-warning {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(245, 197, 66, 0.1);
+  color: #f5c542;
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 /* ==================== Live Notify Monitor ==================== */

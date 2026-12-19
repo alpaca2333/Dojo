@@ -45,7 +45,7 @@
 | `Melee_Arc` (`Enemy_Robot_Melee`) | 钴蓝哑光铁皮 + 珍珠白歪斜副板 + 电青 `#2de2ff` | 右手 `SM_Robot_StunBaton` (`weapon_r`) | 持棍电弧常驻、近身二连挥击 + 第三段双手跃砸 AoE；攻击命中处于 `Defend` 格挡窗口的玩家时触发弹反火花与自身硬直 |
 | `Ranged_Pulse` (`Enemy_Robot_Ranged`) | 橄榄板岩灰 + 暗钛灰 + 翡翠绿 `#4dff91` | 右手 `SM_Robot_PulseRifle` + 头部右侧 `SM_Robot_OpticPod` (`head_accent`) | 保持 5.5–12m 射程与掩体横移绕墙，锁定瞬间从真实枪口骨生成 `VFX_Robot_Laser_Telegraph` 瞄准线并两连发等离子弹 |
 | `Grenadier_Pyro` (`Enemy_Robot_Grenadier`) | 危险橙黄 + 炭灰 + 熔岩橙 `#ff7b1c` | 背部 `SM_Robot_AmmoPack` (`back_mount`) + 右手 `SM_Robot_MolotovCanister` | 出手瞬间隐藏手上燃烧瓶并按弹道方程抛射至目标地面：红圈预警 (`DangerZone`) → 玻璃爆裂 (`Molotov_Burst`) → 4.5s 燃烧火池持续伤害 |
-| `Bomber_Overload` (`Enemy_Robot_Bomber`) | 暗红深绯 + 黄黑警示 + 超临界红粉 `#ff2e55` | 背部高压锅警灯核 `SM_Robot_VolatileCore` (`back_mount`) | 发现玩家即切换狂暴冲刺并启用 `RobotOverload.dmat.json` 能量外罩与背部尾焰，贴近 2.2m（或残血濒死）触发 0.72s 内爆倒计时后高伤炸裂与退散击飞并自毁 |
+| `Bomber_Overload` (`Enemy_Robot_Bomber`) | 暗红深绯 + 黄黑警示 + 超临界红粉 `#ff2e55` | 背部高压锅警灯核 `SM_Robot_VolatileCore` (`back_mount`) | 发现玩家即切换狂暴冲刺并启用 `RobotOverload.dmat.json` 能量外罩与背部尾焰，贴近 2.2m（或残血濒死）触发内爆倒计时，由攻击动画 Detonate 通知（0.66s）或 0.72s 保险计时引爆 |
 
 ### 4. 纯 TS 模块分层与 PIE 隔离
 
@@ -53,6 +53,7 @@
 - **行为脚本**：
   - `assets/scripts/enemies/robot/RobotLocomotion.ts`：PIE 隔离的 6 态平滑位移与动画衔接控制器（胶囊体贴墙滑动、小队软分离、地形射线贴地、compare-before-write 减少无效脏写入）。
   - `assets/scripts/enemies/robot/RobotProjectileManager.ts`：等离子飞弹射线扫掠与抛物线燃烧瓶/火焰池 DoT 管理器（复用 `solveProjectileLaunchVelocity`）。
+  - `assets/scripts/enemies/robot/RobotBreakawayManager.ts`：零延迟散架刚体碎片生成、3 秒缩隐销毁、碎片间连线电弧与残骸火花 VFX 管理器。
   - `assets/scripts/enemies/robot/RobotEnforcerAI.ts`：四变体共享 AI 状态机，无 `Math.random()`、无模块级可变全局状态，`onDestroy` 中完整停播销毁所有 VFX、重置 Mesh Overlay 并恢复子道具显隐。
 - **场景落地**：放置于 `assets/scenes/Playground.dscene.json` 空旷的 `-X / -Z` 庭院区域，并附带静态战术掩体墙 `robot_cover_wall`。
 
@@ -62,4 +63,21 @@
 - 近战变体 (`ARC-01`) 挥棍高压电弧劈砍与受击火花：[`05_combat_melee_baton.png`](assets/robot-enforcer/05_combat_melee_baton.png)
 - 远程变体 (`SNI-02`) 头侧监控瞄具 + 射钉脉冲步枪锁定激光与等离子弹：[`06_combat_ranged_laser.png`](assets/robot-enforcer/06_combat_ranged_laser.png)
 - 投弹变体 (`PYR-03`) 抛投燃烧瓶爆裂与火焰池范围预警：[`07_combat_grenadier_molotov.png`](assets/robot-enforcer/07_combat_grenadier_molotov.png)
-- 自爆变体 (`KMK-04`) 高压锅警灯核超载自毁球形火球与冲击波：[`08_combat_bomber_explosion.png`](assets/robot-enforcer/08_combat_bomber_explosion.png)
+- **自爆变体 (`KMK-04`) 高压锅警灯核超载自毁（旧版球形火球对照）**：[`08_combat_bomber_explosion.png`](assets/robot-enforcer/08_combat_bomber_explosion.png)
+
+### 5. 刚体解体死亡与轨道空降复活（Breakaway Debris & Orbital Scrap Drop-In）
+
+- **设计背景**：常规倒地播片在击杀多台机械敌人后缺乏零件崩落冲击力，击杀后直接零延迟散架、在碎片分离瞬间拉扯高压电弧并伴随残骸飞溅火花能强化“机械过载解体”爽感；且既有的复活逻辑会原地瞬移恢复，缺乏空间过渡与无敌安全窗。
+- **选定方案**：
+  - **11 块骨骼局部刚体碎片 + 装备挂件动态拆解**（`assets/models/RobotEnforcer/debris/SM_Robot_Debris_*.glb` + `.dmesh.json`）：按 28 根骨骼单一权重精确划分为头（`head`）、胸甲（`spine_02`）、骨盆（`pelvis`）、双上臂/前臂（`upperarm_*`/`lowerarm_*`）、双大腿/胫靴（`thigh_*`/`calf_*`）共 11 块，总面数保持 `26,036` 三角面、最大逆绑定对齐误差 `3.03×10⁻⁸ m`。击杀瞬间通过 `world.anim.getBoneWorldPose` 对齐各自当前动画骨骼世界位姿，并按子节点动态探测挂载武器/背包，复用实体自身的 `M_Robot_*` 变体材质覆盖（见拆解索引图 [`08b_rigid_debris_index.png`](assets/robot-enforcer/08b_rigid_debris_index.png)）。
+  - **零延迟瞬时解体 + 三重火花闪电体系**：
+    - 自爆预警与引爆：原球壳遮挡碎片，预警也因根节点抬高而脱离地面。改为脚点挂接，警示外线固定在伤害半径（默认 3.6 m），仅内圈收束；吸入火花和加速闪烁的警灯核在机身高度。引爆保留短闪、贴地冲压波、横向爆云、向上二次喷发及炭烟与余烬的节奏。为避免漫画黑边与平涂色块压过机体细节，两次喷发分别使用不同的体积热场，烟层改为独立的受光密度场；亮部偏白金，低温区过渡到炭灰，冲压波分出窄亮前锋与松散尘尾。主光只短暂照亮周围，保留碎片可读性。主动自爆有专属 `impactFx` 时不叠加普通死亡闪光；提前击毁或未配置专属爆炸时仍用通用死亡特效。伤害、震屏、抛飞和复活逻辑不依赖视觉层时长。
+    - `onDied` 触发瞬间（`t = 0`，无前置抽搐延迟）立即隐藏本体并禁用胶囊物理碰撞（`mode = 'dead_scattered'`），常规死亡引爆变体着色的 `VFX_Robot_DeathSpark.dvfx.json`（含径向闪光、3 条分叉 `builtin/fulgur` 电弧、2 条变体 `builtin/sharp_bolt` 对角闪电与双层火花喷溅），并将 `12–13` 块碎片以 `WorldOnlyPhysics`（仅与地面/墙体/掩体刚体碰撞、不阻挡玩家胶囊体）抛飞散落；自爆变体（`Bomber`）内爆同样在 `t = 0` 以更高径向/垂直初速度炸裂。
+    - **碎片间拉扯电弧**：`RobotBreakawayManager` 在 `[Torso, Head]`、`[Torso, Pelvis]`、`[Torso, ForearmR]` 间挂接 3 条 `VFX_Robot_Breakaway_Tether.dvfx.json`（`builtin/sharp_bolt`），每帧 compare-before-write 追踪碎片实时坐标与 `endOffset`，在 `0.55s` 或拉距超过 `2.3 m` 时扯断并触发中点 `VFX_Robot_HitSpark` 电花。
+    - **残骸曳尾火花与 3 秒销毁**：通过 `parentEntityId` 在 `Torso` 与 `Head` 碎片上绑定 `VFX_Robot_Debris_Arc.dvfx.json`（局部漏电电弧 + `space: "world"` 滚落曳尾火花），于 `1.85s` 优雅停播发射器；碎片模拟至 `2.65s` 后进入纯视觉平滑缩隐（`Transform::scale` 二次缓动至 `0.001`，不缩小 Rapier 碰撞盒以防沉地穿模），`2.82s` 触发 `VFX_Robot_Debris_Despawn` 电火消散，`3.00s` 完整销毁刚体、VFX 与 ECS 实体。
+  - **轨道空降复活（Orbital Scrap Drop-In）**：复活计时（近战/远程/投弹 `6s`、自爆 `7s`）还剩 `1.2s` 时在出生点投影全息信标 `VFX_Robot_Respawn_Beacon`；复活触发时授予 `0.85s` 无敌保护并暂隐血条，主体从出生点上方 `+8.5 m`（`physicsEnabled = false`）经 `0.32s` 二次加速坠落，触地瞬间引爆 `VFX_Robot_Respawn_Land` 冲击波、触发 `RobotRespawnLand` 震屏、恢复物理碰撞与满血血条并闪烁启动材质，随后过渡回 `idle_guard`。
+- **取舍与原因**：采用 `SetPieEntityPresentation` 仅切换表现层显隐与子树碰撞而不调用 `entity.setEnabled(false)`，使 `Health.ts` 复活倒计时与 `RobotBreakawayManager` 3 秒碎片清理与电弧生命周期能在零额外全域管理器的前提下自治运行；所有碎片连线电弧与残骸曳尾全部通过既有的 `.dvfx.json` + `UpdatePieVfx` `vec3` 参数与 `parentEntityId` 追踪实现，零 Rust/WASM 新增代码，严守单次 PIE 隔离边界（零全局可变状态、零 `Math.random()`）。
+- **实机验证成果**：
+  - `0.08s` 零延迟瞬时迸裂分叉电弧、火花喷溅与 `0.27s` 碎片间拉扯闪电：[`10_death_instant_shatter_lightning.png`](assets/robot-enforcer/10_death_instant_shatter_lightning.png)
+  - `1.15s` 碎片贴地弹跳曳尾火花、`2.87s` 缩隐火花消散与 `3.17s` 清零：[`11_debris_settled_and_despawn.png`](assets/robot-enforcer/11_debris_settled_and_despawn.png)
+  - 出生点全息空降信标与 `+8.5m` 空降触地冲击波复活：[`12_respawn_beacon_and_drop.png`](assets/robot-enforcer/12_respawn_beacon_and_drop.png)

@@ -78,6 +78,27 @@ export async function verifyRenameClient({ url, dir, put, json }) {
     assert.equal(json('client.dabp.json').note, 'saved');
     assert.equal(json('client.dabp.json').previewModelPath, 'client-alt.png');
     assert.equal(writes, 0, 'renaming must never call the asset-save API');
+
+    // Exercise client movePaths with unsaved TS draft imports across two windows.
+    put('moveTarget/keep.txt', 'keep');
+    put('clientMod/helper.ts', 'export const H = 1;\n');
+    put('clientMod/entry.ts', "import { H } from './helper';\nexport const E = H;\n");
+    const tsDraft = note => [
+      { id: 'ts', path: 'clientMod/entry.ts', role: 'current', text: `import { H } from './helper';\nexport const E = H; // ${note}\n` },
+    ];
+    let localMove, remoteMove, remoteMoveFinished;
+    const remoteMoveDone = new Promise(resolve => { remoteMoveFinished = resolve; });
+    cleanups.push(a.registerRenameParticipant({ prepare: () => tsDraft('draft-a'), finish: r => { localMove = r; } }));
+    cleanups.push(b.registerRenameParticipant({ prepare: () => tsDraft('draft-b'), finish: r => { remoteMove = r; remoteMoveFinished(); } }));
+    await Promise.all(connections.map(connection => connection.ready));
+    const moveRes = await a.movePaths(['clientMod/helper.ts'], 'moveTarget');
+    await remoteMoveDone;
+    assert.equal(moveRes, localMove);
+    assert.match(localMove.documents[0].text, /from '\.\.\/moveTarget\/helper';/);
+    assert.match(localMove.documents[0].text, /draft-a/);
+    assert.match(remoteMove.documents[0].text, /from '\.\.\/moveTarget\/helper';/);
+    assert.match(remoteMove.documents[0].text, /draft-b/);
+    assert.equal(writes, 0, 'moving must never call the asset-save API');
   } finally {
     for (const cleanup of cleanups.reverse()) cleanup();
     for (const connection of connections) connection.close();

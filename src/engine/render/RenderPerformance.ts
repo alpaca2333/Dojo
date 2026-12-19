@@ -1,4 +1,5 @@
 import { getSharedWasmKernel, type WasmRuntimeKernel } from '../runtime/WasmRuntimeKernel';
+import { projectSettings } from '../settings/ProjectSettingsStore';
 import { DEFAULT_RENDER_FEATURES, validateRenderFeatures, type RenderFeatures } from './RenderFeatures';
 
 export interface TimingSummary { mean: number; p95: number; p99: number; max: number; count: number }
@@ -56,7 +57,13 @@ class RenderPerformanceStore {
   private kernel: WasmRuntimeKernel | null = null;
   private featureListeners = new Set<() => void>();
   private listeners = new Set<() => void>();
-  private features: FeatureSnapshot = { requested: DEFAULT_RENDER_FEATURES, applied: DEFAULT_RENDER_FEATURES, pending: false };
+  private features: FeatureSnapshot = (() => {
+    const initial = validateRenderFeatures({
+      ...DEFAULT_RENDER_FEATURES,
+      ...projectSettings.get().rendering,
+    });
+    return { requested: initial, applied: DEFAULT_RENDER_FEATURES, pending: false };
+  })();
   private snapshot = EMPTY;
   private frame = new TimingWindow();
   private runtime = new Float32Array(34).fill(NaN);

@@ -4,13 +4,37 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "dojo_player"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "dojo-player"
+path = "src/main.rs"
+
+[features]
+default = []
+v8-desktop = ["dojo-script-v8/v8-engine"]
+
 [dependencies]
-bevy = { workspace = true, features = ["multi_threaded", "x11"] }
+bevy = { workspace = true, features = ["multi_threaded"] }
 dojo-schema.workspace = true
 dojo-runtime.workspace = true
 dojo-render.workspace = true
 dojo-vfx-sim.workspace = true
 dojo-vfs.workspace = true
 dojo-script-abi.workspace = true
-dojo-script-qjs.workspace = true
+dojo-script-v8.workspace = true
+futures-lite = "2"
 serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bevy = { workspace = true, features = ["x11"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+dojo-script-qjs.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+bevy = { workspace = true, features = ["android-game-activity"] }
+dojo-script-v8 = { workspace = true, features = ["v8-android"] }

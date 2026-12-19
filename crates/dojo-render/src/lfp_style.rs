@@ -1,13 +1,30 @@
 #![allow(dead_code)]
 use crate::camera::DOJO_ACES_PRE_EXPOSURE;
+use crate::mesh_overlay::MaterialUniform;
 use bevy::{
+    ecs::system::{lifetimeless::SRes, SystemParamItem},
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::{
+        render_asset::RenderAssets,
+        render_resource::{
+            encase, AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout,
+            BindGroupLayoutEntries, BindGroupLayoutEntry, Buffer, BufferInitDescriptor,
+            BufferUsages, SamplerBindingType, ShaderStages, ShaderType, TextureSampleType,
+            TextureViewDimension, UnpreparedBindingResource,
+            binding_types::{sampler, texture_2d, uniform_buffer},
+        },
+        renderer::{RenderDevice, RenderQueue},
+        texture::{FallbackImage, GpuImage},
+        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
+    },
     shader::ShaderRef,
 };
 use dojo_schema::{parse_hex_color_srgb, LfpStyleSettingsDoc, SkyPreset};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+};
 
 pub type LfpStyleMaterial = ExtendedMaterial<StandardMaterial, LfpStyleExtension>;
 
@@ -116,18 +133,118 @@ impl From<&LfpStyleSettingsDoc> for LfpStyleUniform {
     }
 }
 
-#[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
-#[bind_group_data(FragmentKey)]
+#[derive(Default)]
+struct LfpLiveParametersInner {
+    buffer: Option<Buffer>,
+    latest: Option<MaterialUniform>,
+}
+
+/// Shared handle to an `LfpStyleExtension`'s GPU `parameters` uniform buffer (binding 101).
+/// Allows combat hit ripples / shield overlays to update shader parameters in place via
+/// `RenderQueue::write_buffer` without calling `Assets<LfpStyleMaterial>::get_mut()` or
+/// rebuilding `StandardMaterial` + `LfpStyleExtension` uniform buffers & bind groups.
+#[derive(Clone, Default)]
+pub struct LfpLiveParametersSlot(Arc<RwLock<LfpLiveParametersInner>>);
+
+impl std::fmt::Debug for LfpLiveParametersSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LfpLiveParametersSlot(..)")
+    }
+}
+
+impl LfpLiveParametersSlot {
+    pub fn new(initial: MaterialUniform) -> Self {
+        Self(Arc::new(RwLock::new(LfpLiveParametersInner {
+            buffer: None,
+            latest: Some(initial),
+        })))
+    }
+
+    pub fn stage(&self, params: MaterialUniform) {
+        if let Ok(mut inner) = self.0.write() {
+            inner.latest = Some(params);
+        }
+    }
+
+    pub fn latest(&self) -> Option<MaterialUniform> {
+        self.0.read().ok().and_then(|inner| inner.latest)
+    }
+
+    fn bind_buffer(&self, buffer: Buffer) {
+        if let Ok(mut inner) = self.0.write() {
+            inner.buffer = Some(buffer);
+        }
+    }
+
+    fn buffer(&self) -> Option<Buffer> {
+        self.0.read().ok().and_then(|inner| inner.buffer.clone())
+    }
+}
+
+/// Per-frame queue of in-place `LfpStyleExtension::parameters` GPU writes collected in Main
+/// World and flushed via `RenderQueue::write_buffer` in `RenderSystems::PrepareResources`.
+#[derive(Resource, Default)]
+pub struct LfpPendingParameterWrites {
+    updates: Vec<(LfpLiveParametersSlot, MaterialUniform)>,
+}
+
+impl LfpPendingParameterWrites {
+    pub fn push(&mut self, slot: &LfpLiveParametersSlot, params: MaterialUniform) {
+        slot.stage(params);
+        self.updates.push((slot.clone(), params));
+    }
+
+    pub fn clear(&mut self) {
+        self.updates.clear();
+    }
+}
+
+#[derive(Resource, Default)]
+struct ExtractedLfpParameterWrites {
+    updates: Vec<(LfpLiveParametersSlot, MaterialUniform)>,
+}
+
+fn clear_lfp_pending_parameter_writes(mut pending: ResMut<LfpPendingParameterWrites>) {
+    pending.clear();
+}
+
+fn extract_lfp_live_parameters(
+    pending: Extract<Option<Res<LfpPendingParameterWrites>>>,
+    mut extracted: ResMut<ExtractedLfpParameterWrites>,
+) {
+    extracted.updates.clear();
+    if let Some(pending) = pending.as_ref() {
+        extracted.updates.extend(pending.updates.iter().cloned());
+    }
+}
+
+fn flush_lfp_live_parameters(
+    extracted: Res<ExtractedLfpParameterWrites>,
+    queue: Res<RenderQueue>,
+    mut scratch: Local<Vec<u8>>,
+) {
+    for (slot, params) in &extracted.updates {
+        let Some(buffer) = slot.buffer() else {
+            continue;
+        };
+        scratch.clear();
+        let mut writer = encase::UniformBuffer::new(std::mem::take(&mut *scratch));
+        if writer.write(params).is_ok() {
+            let bytes = writer.into_inner();
+            queue.write_buffer(&buffer, 0, &bytes);
+            *scratch = bytes;
+        }
+    }
+}
+
+#[derive(Asset, TypePath, Debug, Clone)]
 pub struct LfpStyleExtension {
     pub shader: Option<Handle<Shader>>,
     pub vertex_shader: Option<Handle<Shader>>,
-    #[uniform(100)]
     pub uniform: LfpStyleUniform,
-    #[uniform(101)]
-    pub parameters: crate::mesh_overlay::MaterialUniform,
-    #[texture(102)]
-    #[sampler(103)]
+    pub parameters: MaterialUniform,
     pub mask: Option<Handle<Image>>,
+    pub live_parameters: Option<LfpLiveParametersSlot>,
 }
 
 impl Default for LfpStyleExtension {
@@ -138,7 +255,98 @@ impl Default for LfpStyleExtension {
             vertex_shader: None,
             parameters: default(),
             mask: None,
+            live_parameters: None,
         }
+    }
+}
+
+impl AsBindGroup for LfpStyleExtension {
+    type Data = FragmentKey;
+    type Param = (SRes<RenderAssets<GpuImage>>, SRes<FallbackImage>);
+
+    fn label() -> &'static str {
+        "LfpStyleExtension"
+    }
+
+    fn bind_group_data(&self) -> Self::Data {
+        self.into()
+    }
+
+    fn build_bind_group(
+        &self,
+        _layout: &BindGroupLayout,
+        render_device: &RenderDevice,
+        (images, fallback_image): &mut SystemParamItem<'_, '_, Self::Param>,
+        _force_no_bindless: bool,
+        builder: &mut BindGroupBuilder,
+    ) -> Result<(), AsBindGroupError> {
+        let mask_gpu = match &self.mask {
+            Some(handle) => images
+                .get(handle)
+                .ok_or(AsBindGroupError::RetryNextUpdate)?,
+            None => &fallback_image.d2,
+        };
+
+        let mut uniform_buf = encase::UniformBuffer::new(Vec::new());
+        uniform_buf.write(&self.uniform).unwrap();
+        let uniform_gpu = render_device.create_buffer_with_data(&BufferInitDescriptor {
+            label: None,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            contents: uniform_buf.as_ref(),
+        });
+
+        let initial_params = self
+            .live_parameters
+            .as_ref()
+            .and_then(LfpLiveParametersSlot::latest)
+            .unwrap_or(self.parameters);
+        let mut params_buf = encase::UniformBuffer::new(Vec::new());
+        params_buf.write(&initial_params).unwrap();
+        let params_gpu = render_device.create_buffer_with_data(&BufferInitDescriptor {
+            label: None,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            contents: params_buf.as_ref(),
+        });
+        if let Some(slot) = &self.live_parameters {
+            slot.bind_buffer(params_gpu.clone());
+        }
+
+        let bindings = &mut builder.binding_resources;
+        bindings.push((100, UnpreparedBindingResource::Buffer(uniform_gpu)));
+        bindings.push((101, UnpreparedBindingResource::Buffer(params_gpu)));
+        bindings.push((
+            102,
+            UnpreparedBindingResource::TextureView(
+                TextureViewDimension::D2,
+                mask_gpu.texture_view.clone(),
+            ),
+        ));
+        bindings.push((
+            103,
+            UnpreparedBindingResource::Sampler(
+                SamplerBindingType::Filtering,
+                mask_gpu.sampler.clone(),
+            ),
+        ));
+        Ok(())
+    }
+
+    fn bind_group_layout_entries(
+        _render_device: &RenderDevice,
+        _force_no_bindless: bool,
+    ) -> Vec<BindGroupLayoutEntry> {
+        // WebGPU only accepts VERTEX | FRAGMENT | COMPUTE bits (0x7); `ShaderStages::all()`
+        // includes native-only mesh/raytracing stage bits (0x1FF = 511) that fail validation.
+        BindGroupLayoutEntries::with_indices(
+            ShaderStages::VERTEX_FRAGMENT,
+            (
+                (100, uniform_buffer::<LfpStyleUniform>(false)),
+                (101, uniform_buffer::<MaterialUniform>(false)),
+                (102, texture_2d(TextureSampleType::Float { filterable: true })),
+                (103, sampler(SamplerBindingType::Filtering)),
+            ),
+        )
+        .to_vec()
     }
 }
 
@@ -230,12 +438,23 @@ impl Plugin for LfpStylePlugin {
             include_bytes!("shaders/lfp_style.wesl"),
         );
         app.init_resource::<LfpStyleGlobalSettings>()
+            .init_resource::<LfpPendingParameterWrites>()
             .add_plugins(MaterialPlugin::<LfpStyleMaterial>::default())
             .init_asset_loader::<crate::material_reader::MaterialLoader>()
+            .add_systems(First, clear_lfp_pending_parameter_writes)
             .add_systems(
                 Update,
                 (sync_lfp_style_uniforms, upgrade_standard_materials_to_lfp),
             );
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .init_resource::<ExtractedLfpParameterWrites>()
+                .add_systems(ExtractSchedule, extract_lfp_live_parameters)
+                .add_systems(
+                    Render,
+                    flush_lfp_live_parameters.in_set(RenderSystems::PrepareResources),
+                );
+        }
     }
 }
 
@@ -270,6 +489,117 @@ fn sync_lfp_style_uniforms(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TexturelessPbrKey {
+    base_color: [u32; 4],
+    emissive: [u32; 4],
+    emissive_exposure_weight: u32,
+    perceptual_roughness: u32,
+    metallic: u32,
+    reflectance: u32,
+    specular_tint: [u32; 4],
+    alpha_mode: u8,
+    alpha_cutoff: u32,
+    double_sided: bool,
+    cull_mode: u8,
+    unlit: bool,
+    fog_enabled: bool,
+    ior: u32,
+    specular_transmission: u32,
+    diffuse_transmission: u32,
+    clearcoat: u32,
+    clearcoat_perceptual_roughness: u32,
+    attenuation_distance: u32,
+    attenuation_color: [u32; 4],
+}
+
+fn canonical_f32(v: f32) -> u32 {
+    if v == 0.0 {
+        0.0f32.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+fn textureless_pbr_key(m: &StandardMaterial) -> Option<TexturelessPbrKey> {
+    if m.base_color_texture.is_some()
+        || m.emissive_texture.is_some()
+        || m.metallic_roughness_texture.is_some()
+        || m.normal_map_texture.is_some()
+        || m.occlusion_texture.is_some()
+        || m.depth_map.is_some()
+    {
+        return None;
+    }
+    let bc = m.base_color.to_linear();
+    let em = m.emissive;
+    let st = m.specular_tint.to_linear();
+    let ac = m.attenuation_color.to_linear();
+    let (alpha_mode, alpha_cutoff) = match m.alpha_mode {
+        AlphaMode::Opaque => (0, 0),
+        AlphaMode::Mask(c) => (1, canonical_f32(c)),
+        AlphaMode::Blend => (2, 0),
+        AlphaMode::Premultiplied => (3, 0),
+        AlphaMode::AlphaToCoverage => (4, 0),
+        AlphaMode::Add => (5, 0),
+        AlphaMode::Multiply => (6, 0),
+    };
+    let cull_mode = match m.cull_mode {
+        None => 0,
+        Some(bevy::render::render_resource::Face::Front) => 1,
+        Some(bevy::render::render_resource::Face::Back) => 2,
+    };
+    Some(TexturelessPbrKey {
+        base_color: [
+            canonical_f32(bc.red),
+            canonical_f32(bc.green),
+            canonical_f32(bc.blue),
+            canonical_f32(bc.alpha),
+        ],
+        emissive: [
+            canonical_f32(em.red),
+            canonical_f32(em.green),
+            canonical_f32(em.blue),
+            canonical_f32(em.alpha),
+        ],
+        emissive_exposure_weight: canonical_f32(m.emissive_exposure_weight),
+        perceptual_roughness: canonical_f32(m.perceptual_roughness),
+        metallic: canonical_f32(m.metallic),
+        reflectance: canonical_f32(m.reflectance),
+        specular_tint: [
+            canonical_f32(st.red),
+            canonical_f32(st.green),
+            canonical_f32(st.blue),
+            canonical_f32(st.alpha),
+        ],
+        alpha_mode,
+        alpha_cutoff,
+        double_sided: m.double_sided,
+        cull_mode,
+        unlit: m.unlit,
+        fog_enabled: m.fog_enabled,
+        ior: canonical_f32(m.ior),
+        specular_transmission: canonical_f32(m.specular_transmission),
+        diffuse_transmission: canonical_f32(m.diffuse_transmission),
+        clearcoat: canonical_f32(m.clearcoat),
+        clearcoat_perceptual_roughness: canonical_f32(m.clearcoat_perceptual_roughness),
+        attenuation_distance: canonical_f32(m.attenuation_distance),
+        attenuation_color: [
+            canonical_f32(ac.red),
+            canonical_f32(ac.green),
+            canonical_f32(ac.blue),
+            canonical_f32(ac.alpha),
+        ],
+    })
+}
+
+#[derive(Default)]
+pub struct UpgradedLfpMaterialCache {
+    by_std_id: HashMap<AssetId<StandardMaterial>, Handle<LfpStyleMaterial>>,
+    by_content: HashMap<TexturelessPbrKey, Handle<LfpStyleMaterial>>,
+    shared_ids: HashMap<AssetId<LfpStyleMaterial>, usize>,
+}
+
 pub fn upgrade_standard_materials_to_lfp(
     mut commands: Commands,
     server: Res<AssetServer>,
@@ -277,7 +607,7 @@ pub fn upgrade_standard_materials_to_lfp(
     std_mats: Res<Assets<StandardMaterial>>,
     mut lfp_mats: ResMut<Assets<LfpStyleMaterial>>,
     mut material_events: MessageReader<AssetEvent<StandardMaterial>>,
-    mut upgraded: Local<HashMap<AssetId<StandardMaterial>, Handle<LfpStyleMaterial>>>,
+    mut cache: Local<UpgradedLfpMaterialCache>,
     query: Query<
         (
             Entity,
@@ -293,10 +623,30 @@ pub fn upgrade_standard_materials_to_lfp(
 ) {
     for event in material_events.read() {
         match event {
-            AssetEvent::Removed { id } => { upgraded.remove(id); }
+            AssetEvent::Removed { id } => {
+                if let Some(removed) = cache.by_std_id.remove(id) {
+                    if let Some(count) = cache.shared_ids.get_mut(&removed.id()) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            cache.shared_ids.remove(&removed.id());
+                            cache.by_content.retain(|_, h| h.id() != removed.id());
+                        }
+                    }
+                }
+            }
             AssetEvent::Modified { id } => {
-                if let (Some(handle), Some(source)) = (upgraded.get(id), std_mats.get(*id)) {
-                    if let Some(mut target) = lfp_mats.get_mut(handle) { target.base = source.clone(); }
+                if let (Some(handle), Some(source)) = (cache.by_std_id.get(id).cloned(), std_mats.get(*id)) {
+                    let is_shared = cache
+                        .shared_ids
+                        .get(&handle.id())
+                        .copied()
+                        .unwrap_or(1)
+                        > 1;
+                    if !is_shared {
+                        if let Some(mut target) = lfp_mats.get_mut(&handle) {
+                            target.base = source.clone();
+                        }
+                    }
                 }
             }
             _ => {}
@@ -307,6 +657,7 @@ pub fn upgrade_standard_materials_to_lfp(
     }
     let uniform = global.build_uniform();
     let mut upgraded_count = 0usize;
+    let mut deduped_count = 0usize;
     let mut skinned_count = 0usize;
     for (entity, handle, extras, skinned) in &query {
         if let Some(std_mat) = std_mats.get(&handle.0) {
@@ -316,17 +667,52 @@ pub fn upgrade_standard_materials_to_lfp(
                 commands.entity(entity).insert(KeepStandardMaterial);
                 continue;
             }
-            // Scene instances share the source material. Preserve that sharing after upgrading
-            // (in particular, a PSDB comparison can instantiate hundreds of skins).
-            let lfp_handle = upgraded
-                .entry(handle.0.id())
-                .or_insert_with(|| {
+            // Scene instances share the source material, and distinct GLB files exporting
+            // identical textureless flat PBR materials share a single deduplicated LfpStyleMaterial
+            // (e.g. collapsing 252 duplicated GLB materials into 23 GPU bind groups on AsterPort).
+            let lfp_handle = if let Some(existing) = cache.by_std_id.get(&handle.0.id()) {
+                existing.clone()
+            } else {
+                let dedup_key = if shader_path.is_none() {
+                    textureless_pbr_key(std_mat)
+                } else {
+                    None
+                };
+                let resolved = if let Some(key) = dedup_key {
+                    if let Some(shared) = cache.by_content.get(&key).cloned() {
+                        if lfp_mats.contains(shared.id()) {
+                            deduped_count += 1;
+                            shared
+                        } else {
+                            let created = lfp_mats.add(ExtendedMaterial {
+                                base: std_mat.clone(),
+                                extension: LfpStyleExtension { uniform, shader: None, ..default() },
+                            });
+                            cache.by_content.insert(key, created.clone());
+                            created
+                        }
+                    } else {
+                        let created = lfp_mats.add(ExtendedMaterial {
+                            base: std_mat.clone(),
+                            extension: LfpStyleExtension { uniform, shader: None, ..default() },
+                        });
+                        cache.by_content.insert(key, created.clone());
+                        created
+                    }
+                } else {
                     lfp_mats.add(ExtendedMaterial {
                         base: std_mat.clone(),
-                        extension: LfpStyleExtension { uniform, shader: shader_path.as_ref().map(|s| server.load(s.clone())), ..default() },
+                        extension: LfpStyleExtension {
+                            uniform,
+                            shader: shader_path.as_ref().map(|s| server.load(s.clone())),
+                            ..default()
+                        },
                     })
-                })
-                .clone();
+                };
+                *cache.shared_ids.entry(resolved.id()).or_insert(0) += 1;
+                cache.by_std_id.insert(handle.0.id(), resolved.clone());
+                resolved
+            };
             let current_shader = lfp_mats.get(&lfp_handle).and_then(|m| m.extension.shader.as_ref())
                 .and_then(|h| h.path()).map(|p| p.path());
             if current_shader != shader_path.as_deref().map(std::path::Path::new) {
@@ -344,7 +730,7 @@ pub fn upgrade_standard_materials_to_lfp(
     }
     if upgraded_count > 0 {
         info!(
-            "Dojo LFPStyle: upgraded {upgraded_count} glTF StandardMaterial mesh(es) ({skinned_count} skinned)"
+            "Dojo LFPStyle: upgraded {upgraded_count} glTF StandardMaterial mesh(es) ({skinned_count} skinned, {deduped_count} deduplicated across GLBs)"
         );
     }
 }

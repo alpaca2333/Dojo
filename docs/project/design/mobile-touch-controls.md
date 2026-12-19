@@ -158,8 +158,29 @@ index.html                             # viewport meta（禁缩放 + 安全区�
 - **方向仍以单位向量送入引擎**：MM 轨迹、转向与 Root Motion 步进都以单位方向为前提；速度统一交给 Gait 对应的 `targetMaxSpeed`，语义更清晰。
 - **键盘逻辑保持不变**：触屏控件只影响 `virtualMoveGait`，桌面 `Shift / Alt` 路径完全独立，避免回归。
 
-## 7. 后续规划
+## 7. 移动端战斗 HUD 双模式切换（Android / 浏览器触屏）
 
-- 右侧相机摇杆（yaw / pitch）与单指拖拽视角；
-- 攻击触屏按钮（复用 `attackQueued`）；
-- 横屏 / 竖屏 HUD 自适应与可自定义摇杆位置、大小。
+### 背景 / 问题
+原 Bevy 战斗 HUD（`crates/dojo-runtime/src/player_hud.rs`）将血量/护盾/真气放在左下角、4 技能条放在底部居中，道具快捷栏（`InventoryUi.ts`）放在右下角。在手机端会与左下角摇杆严重重叠，且缺少右手拇指可达的普攻与弧形技能触控区；但桌面键鼠玩家仍需要保留原有左下血量 + 底部居中技能条 + 右下快捷栏布局。
+
+### 选定方案
+- **严格条件触发（不破坏桌面键鼠）**：
+  - Android 原生包（`cfg!(target_os = "android")`）默认激活移动端战斗 HUD；
+  - 桌面端与浏览器端默认保持原桌面键鼠 HUD，仅在视口收到真实 `touch` 事件时通过 `RuntimeCommand::SetPieHudMobileMode { enabled: true }` 切换至移动端战斗 HUD；收到真实 `mouse` 事件或滚轮时自动切回桌面 HUD 并释放全部虚拟触点。
+- **移动端四象限布局（`player_hud.rs` + `InventoryUi.ts`）**：
+  - **左上角**：血量 / 能量护盾 / 真气面板；
+  - **右上角**：`InventoryUi.ts` 通过 `world.ui.isTouchLayout?.()` 自动将 1–4 快捷栏与背包入口挪至右上角避让右手战斗区；
+  - **左下角**：原生 Bevy UI 多指虚拟摇杆（复用 `0.12` 径向死区与单位方向输出）；
+  - **右下角**：ARPG 扇形战斗键区（大号「普攻」按钮 + 左上弧形排布的 4 技能槽 + 内侧「闪」「挡」辅助按钮），所有按钮均通过同一份 `MobileHudLayout` 几何数据渲染与多指命中测试。
+  - **防重叠**：战斗 HUD 激活时，`MobilePlayerControls` 自动隐藏重复的 React 摇杆与右下角跳跃键，仅保留顶部居中紧凑的 `TARGET LOCK` + `WALK/RUN/SPRINT` 条。
+- **零穿透多指输入**：`dojo-web` 暴露同步命中测试 `dojo_wasm_hit_test_hud(x, y)`，`ViewportInputController` 在 `touch` `pointerdown` 时即时区分 HUD 触点（发 `PieHudPointer`）与空白视口触点（支持单指水平旋转相机与点击 ScriptUi）。
+
+### 取舍与原因
+- 将移动战斗 HUD 与桌面战斗 HUD 合并进 `player_hud.rs` 同一棵 Bevy UI 树并在模式切换时原地调整 `Node` 样式，避免切模式时销毁重建材质或维护两套渲染逻辑，同时让未来 Android 原生包开箱即用同一套 HUD。
+
+### 影响范围
+- `crates/dojo-schema/src/commands.rs`、`crates/dojo-script-abi/src/{lib,host_js}.rs`
+- `crates/dojo-runtime/src/{player_hud,lib}.rs`、`crates/dojo-web/src/lib.rs`
+- `src/engine/runtime/{RuntimeProtocol,WasmRuntimeKernel,BrowserPieScripts}.ts`、`src/engine/DojoEngine.ts`、`src/engine/scripting/sdk.ts`
+- `src/ui/viewport/ViewportInputController.ts`、`src/ui/mobile/{PieTouchControls,MobilePlayerControls}.tsx`、`src/styles/mobile-controls.css`
+- `assets/scripts/ui/InventoryUi.ts`

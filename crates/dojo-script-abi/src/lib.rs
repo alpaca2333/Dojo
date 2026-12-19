@@ -12,6 +12,8 @@ use thiserror::Error;
 
 pub type EntityHandle = u32;
 pub type PhysicsQueryHandler = Arc<dyn Fn(&PhysicsQueryRequest) -> PhysicsQueryResponse + Send + Sync>;
+pub type BonePoseQueryHandler =
+    Arc<dyn Fn(&str, &str, Option<[f32; 3]>) -> Option<([f32; 3], [f32; 4])> + Send + Sync>;
 
 #[derive(Debug, Error)]
 pub enum ScriptVmError {
@@ -44,6 +46,28 @@ pub struct ScriptInputSnapshot {
     pub move_y: f32,
     pub keys_down: Vec<String>,
     pub keys_pressed: Vec<String>,
+    #[serde(default)]
+    pub ui_events: Vec<dojo_schema::ScriptUiEvent>,
+    #[serde(default)]
+    pub ui_pointer: Option<[f32; 4]>,
+    #[serde(default)]
+    pub ui_input_captured: bool,
+    #[serde(default)]
+    pub ui_touch_layout: bool,
+    #[serde(default = "default_camera_yaw")]
+    pub camera_yaw: f32,
+    #[serde(default)]
+    pub aim_world_pos: Option<[f32; 3]>,
+    #[serde(default)]
+    pub action_state: Option<dojo_schema::PiePlayerActionStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entity_anim_events: Vec<dojo_schema::PieEntityAnimEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dynamic_entities: Vec<dojo_schema::PieScriptTransform>,
+}
+
+fn default_camera_yaw() -> f32 {
+    std::f32::consts::PI
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +127,9 @@ pub enum ScriptWorldMutation {
         name: Option<String>,
     },
     SetMeshOverlay { entity_id: String, selection: dojo_schema::overlay::MeshOverlayOverride },
+    SetMeshOverlayParams { entity_id: String, params: dojo_schema::MeshOverlayDynamicParamsDoc },
+    SetScriptUiLayer { layer: dojo_schema::ScriptUiLayerDoc },
+    RemoveScriptUiLayer { layer_id: String },
     PlayCameraShake {
         preset: CameraShakePreset,
         #[serde(default)]
@@ -133,6 +160,20 @@ pub enum ScriptWorldMutation {
     SetDamageTextStyle {
         style: DamageTextStyleConfig,
     },
+    SurfaceConfigure {
+        cell_size: f32,
+    },
+    SurfaceClear,
+    SurfaceCommitDeltas {
+        words: Vec<u32>,
+    },
+    SurfaceCommitBursts {
+        words: Vec<u32>,
+    },
+    /// Dispatches any PIE `RuntimeCommand` directly into `dojo-runtime` (1:1 parity with Browser PIE).
+    RuntimeCommand {
+        command: Box<dojo_schema::RuntimeCommand>,
+    },
     Log(ScriptConsoleEntry),
 }
 
@@ -149,6 +190,8 @@ pub struct ScriptEntitySnapshot {
     pub rotation_deg: [f32; 3],
     pub quaternion: [f32; 4],
     pub scale: [f32; 3],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<dojo_schema::ComponentDoc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +206,7 @@ pub struct MountedScriptSpec {
 pub trait ScriptVm: Send {
     fn name(&self) -> &'static str;
     fn set_physics_query_handler(&mut self, _handler: Option<PhysicsQueryHandler>) {}
+    fn set_bone_pose_query_handler(&mut self, _handler: Option<BonePoseQueryHandler>) {}
     fn load_bundle(&mut self, bundle_js: &str) -> Result<(), ScriptVmError>;
     fn mount_scripts(
         &mut self,
@@ -249,6 +293,29 @@ mod tests {
                 assert_eq!(style.outline_width, None);
             }
             other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn surface_field_mutations_round_trip_json() {
+        let samples = vec![
+            ScriptWorldMutation::SurfaceConfigure { cell_size: 0.4 },
+            ScriptWorldMutation::SurfaceClear,
+            ScriptWorldMutation::SurfaceCommitDeltas {
+                words: vec![1, 2, 3, 4],
+            },
+            ScriptWorldMutation::SurfaceCommitBursts {
+                words: vec![5, 6, 7, 8, 9, 10, 11, 12],
+            },
+        ];
+        for m in samples {
+            let encoded = serde_json::to_string(&m).expect("serialize surface mutation");
+            let decoded: ScriptWorldMutation =
+                serde_json::from_str(&encoded).expect("deserialize surface mutation");
+            assert_eq!(
+                serde_json::to_value(&m).unwrap(),
+                serde_json::to_value(&decoded).unwrap()
+            );
         }
     }
 }

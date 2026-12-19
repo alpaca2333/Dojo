@@ -119,6 +119,15 @@ pub struct RaycastHit {
 }
 
 #[derive(Debug, Clone)]
+pub struct GroundRayHit {
+    pub toi: f32,
+    pub point_y: f32,
+    pub normal: Vec3,
+    pub is_dynamic_surface: bool,
+    pub entity_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ShapeCastHit {
     pub toi: f32,
     pub normal1: Vec3,
@@ -144,6 +153,10 @@ pub struct PhysicsWorld {
     sensor_handles: HashSet<ColliderHandle>,
     entity_handles: HashMap<String, EntityPhysicsHandle>,
     entity_tags: HashMap<String, Vec<String>>,
+    /// Colliders disabled via `set_entity_enabled` or moved while disabled: Rapier 0.22's
+    /// `PhysicsPipeline::step` leaves newly modified/disabled colliders in both `modified`
+    /// and `removed`, causing `QueryPipeline::update_incremental` to re-insert them.
+    pending_disabled_query_evictions: Vec<ColliderHandle>,
 }
 
 impl PhysicsWorld {
@@ -165,6 +178,7 @@ impl PhysicsWorld {
             sensor_handles: HashSet::new(),
             entity_handles: HashMap::new(),
             entity_tags: HashMap::new(),
+            pending_disabled_query_evictions: Vec::new(),
         }
     }
 
@@ -233,6 +247,27 @@ impl PhysicsWorld {
         }
     }
 
+    pub fn is_entity_enabled(&self, entity_id: &str) -> bool {
+        self.entity_handles
+            .get(entity_id)
+            .and_then(|h| self.collider_set.get(h.collider_handle))
+            .is_some_and(|c| c.is_enabled())
+    }
+
+    pub fn collider_bottom_local_y(&self, entity_id: &str) -> Option<f32> {
+        let h = self.entity_handles.get(entity_id)?;
+        let s = h.applied_scale;
+        let half_y = match h.shape {
+            ColliderShapeKind::Capsule => {
+                (h.raw_height * s.y).max(0.04) * 0.5 + (h.raw_radius * s.x.max(s.z)).max(0.02)
+            }
+            ColliderShapeKind::Cylinder => (h.raw_height * s.y).max(0.04) * 0.5,
+            ColliderShapeKind::Sphere => (h.raw_radius * s.x.max(s.z)).max(0.02),
+            ColliderShapeKind::Box => (h.raw_size[1] * s.y).max(0.02) * 0.5,
+        };
+        Some(h.offset[1] * s.y - half_y)
+    }
+
     pub fn set_entity_enabled(&mut self, entity_id: &str, enabled: bool) {
         if let Some(h) = self.entity_handles.get(entity_id).cloned() {
             if let Some(bh) = h.body_handle {
@@ -243,7 +278,19 @@ impl PhysicsWorld {
             if let Some(col) = self.collider_set.get_mut(h.collider_handle) {
                 col.set_enabled(enabled);
             }
-            self.flush_query_pipeline_incremental(&[h.collider_handle], &[]);
+            if enabled {
+                self.pending_disabled_query_evictions
+                    .retain(|&ch| ch != h.collider_handle);
+                self.flush_query_pipeline_incremental(&[h.collider_handle], &[]);
+            } else {
+                if !self
+                    .pending_disabled_query_evictions
+                    .contains(&h.collider_handle)
+                {
+                    self.pending_disabled_query_evictions.push(h.collider_handle);
+                }
+                self.flush_query_pipeline_incremental(&[], &[h.collider_handle]);
+            }
         }
     }
 
@@ -365,6 +412,8 @@ impl PhysicsWorld {
         if let Some(existing) = self.entity_handles.remove(entity_id) {
             self.collider_to_entity.remove(&existing.collider_handle);
             self.sensor_handles.remove(&existing.collider_handle);
+            self.pending_disabled_query_evictions
+                .retain(|&ch| ch != existing.collider_handle);
             if let Some(bh) = existing.body_handle {
                 self.rigid_body_set.remove(
                     bh,
@@ -382,6 +431,7 @@ impl PhysicsWorld {
                     false,
                 );
             }
+            self.flush_query_pipeline_incremental(&[], &[existing.collider_handle]);
         }
     }
 
@@ -394,6 +444,16 @@ impl PhysicsWorld {
             if let Some(bh) = h.body_handle {
                 if let Some(rb) = self.rigid_body_set.get_mut(bh) {
                     rb.set_linvel(vector![vel.x, vel.y, vel.z], true);
+                }
+            }
+        }
+    }
+
+    pub fn set_angular_velocity(&mut self, entity_id: &str, vel: Vec3) {
+        if let Some(h) = self.entity_handles.get(entity_id) {
+            if let Some(bh) = h.body_handle {
+                if let Some(rb) = self.rigid_body_set.get_mut(bh) {
+                    rb.set_angvel(vector![vel.x, vel.y, vel.z], true);
                 }
             }
         }
@@ -477,8 +537,30 @@ impl PhysicsWorld {
         modified: &[ColliderHandle],
         removed: &[ColliderHandle],
     ) {
-        self.query_pipeline
-            .update_incremental(&self.collider_set, modified, removed, true);
+        let all_modified_enabled = modified
+            .iter()
+            .all(|h| self.collider_set.get(*h).is_some_and(|col| col.is_enabled()));
+        if all_modified_enabled {
+            self.query_pipeline
+                .update_incremental(&self.collider_set, modified, removed, true);
+            return;
+        }
+        let mut enabled_modified = Vec::with_capacity(modified.len());
+        let mut all_removed = Vec::with_capacity(removed.len() + modified.len());
+        all_removed.extend_from_slice(removed);
+        for &h in modified {
+            if self.collider_set.get(h).is_some_and(|col| col.is_enabled()) {
+                enabled_modified.push(h);
+            } else {
+                all_removed.push(h);
+            }
+        }
+        self.query_pipeline.update_incremental(
+            &self.collider_set,
+            &enabled_modified,
+            &all_removed,
+            true,
+        );
     }
 
     pub fn sync_movable_transform(
@@ -523,9 +605,31 @@ impl PhysicsWorld {
             }
         }
 
+        let is_enabled = self
+            .collider_set
+            .get(h.collider_handle)
+            .is_some_and(|col| col.is_enabled());
         let iso = Self::make_isometry(world_pos, world_rot);
         let col_world_pos = world_pos + Self::make_quat(world_rot) * scaled_offset;
         let col_world_iso = Self::make_isometry(col_world_pos, world_rot);
+        if !is_enabled {
+            if let Some(rb) = self.rigid_body_set.get_mut(bh) {
+                rb.set_position(iso, false);
+                if h.body_type == BodyKind::Dynamic {
+                    rb.set_linvel(vector![0.0, 0.0, 0.0], false);
+                }
+            }
+            if let Some(col) = self.collider_set.get_mut(h.collider_handle) {
+                col.set_position(col_world_iso);
+            }
+            if !self
+                .pending_disabled_query_evictions
+                .contains(&h.collider_handle)
+            {
+                self.pending_disabled_query_evictions.push(h.collider_handle);
+            }
+            return true;
+        }
         match h.body_type {
             BodyKind::Kinematic => {
                 if immediate {
@@ -620,10 +724,12 @@ impl PhysicsWorld {
         kcc.snap_to_ground = None;
         kcc.slide = true;
 
+        let enabled_only = |_: ColliderHandle, c: &Collider| c.is_enabled();
         let filter = QueryFilter::default()
             .groups(col.collision_groups())
             .exclude_sensors()
-            .exclude_collider(h.collider_handle);
+            .exclude_collider(h.collider_handle)
+            .predicate(&enabled_only);
         let eff = kcc.move_shape(
             dt,
             &self.rigid_body_set,
@@ -663,6 +769,18 @@ impl PhysicsWorld {
             &(),
             &event_handler,
         );
+
+        if !self.pending_disabled_query_evictions.is_empty() {
+            let evict: Vec<ColliderHandle> = self
+                .pending_disabled_query_evictions
+                .drain(..)
+                .filter(|h| !self.collider_set.get(*h).is_some_and(|col| col.is_enabled()))
+                .collect();
+            if !evict.is_empty() {
+                self.query_pipeline
+                    .update_incremental(&self.collider_set, &[], &evict, true);
+            }
+        }
 
         if let Some(out) = out_trigger_events {
             while let Ok(ev) = collision_recv.try_recv() {
@@ -707,7 +825,10 @@ impl PhysicsWorld {
         exclude: Option<ColliderHandle>,
     ) -> Option<RaycastHit> {
         let ray = Ray::new(point![origin.x, origin.y, origin.z], vector![dir.x, dir.y, dir.z]);
-        let mut filter = QueryFilter::default().exclude_sensors();
+        let enabled_only = |_: ColliderHandle, c: &Collider| c.is_enabled();
+        let mut filter = QueryFilter::default()
+            .exclude_sensors()
+            .predicate(&enabled_only);
         if let Some(ex) = exclude {
             filter = filter.exclude_collider(ex);
             if let Some(ex_col) = self.collider_set.get(ex) {
@@ -736,6 +857,50 @@ impl PhysicsWorld {
         })
     }
 
+    /// Lightweight downward terrain/platform raycast (`WorldStatic | WorldDynamic` solids only).
+    /// Excludes `Pawn`, `PhysicsBody`, projectiles, triggers, and disabled colliders.
+    pub fn cast_ground_ray(
+        &self,
+        origin: Vec3,
+        max_toi: f32,
+        exclude: Option<ColliderHandle>,
+    ) -> Option<GroundRayHit> {
+        let ray = Ray::new(point![origin.x, origin.y, origin.z], vector![0.0, -1.0, 0.0]);
+        let enabled_only = |_: ColliderHandle, c: &Collider| c.is_enabled();
+        let ground_mask = CollisionChannel::WorldStatic.bit() | CollisionChannel::WorldDynamic.bit();
+        let groups = InteractionGroups::new(Group::ALL, Group::from_bits_truncate(ground_mask));
+        let mut filter = QueryFilter::default()
+            .groups(groups)
+            .exclude_sensors()
+            .predicate(&enabled_only);
+        if let Some(ex) = exclude {
+            filter = filter.exclude_collider(ex);
+        }
+        let (handle, inter) = self.query_pipeline.cast_ray_and_get_normal(
+            &self.rigid_body_set,
+            &self.collider_set,
+            &ray,
+            max_toi,
+            true,
+            filter,
+        )?;
+        let n = Vec3::new(inter.normal.x, inter.normal.y, inter.normal.z).normalize_or_zero();
+        let dyn_group = Group::from_bits_truncate(CollisionChannel::WorldDynamic.bit());
+        let is_dynamic_surface = self.collider_set.get(handle).is_some_and(|c| {
+            c.collision_groups().memberships.contains(dyn_group)
+                || c.parent()
+                    .and_then(|p| self.rigid_body_set.get(p))
+                    .is_some_and(|rb| !rb.is_fixed())
+        });
+        Some(GroundRayHit {
+            toi: inter.time_of_impact,
+            point_y: origin.y - inter.time_of_impact,
+            normal: n,
+            is_dynamic_surface,
+            entity_id: self.collider_to_entity.get(&handle).cloned(),
+        })
+    }
+
     pub fn cast_solid_shape(
         &self,
         pos: Vec3,
@@ -750,7 +915,10 @@ impl PhysicsWorld {
             Translation::new(pos.x, pos.y, pos.z),
             rapier3d::na::UnitQuaternion::from_quaternion(rapier3d::na::Quaternion::new(q.w, q.x, q.y, q.z)),
         );
-        let mut filter = QueryFilter::default().exclude_sensors();
+        let enabled_only = |_: ColliderHandle, c: &Collider| c.is_enabled();
+        let mut filter = QueryFilter::default()
+            .exclude_sensors()
+            .predicate(&enabled_only);
         if let Some(ex) = exclude {
             filter = filter.exclude_collider(ex);
             if let Some(ex_col) = self.collider_set.get(ex) {
@@ -794,10 +962,12 @@ impl PhysicsWorld {
         let Some(collider) = self.collider_set.get(collider_handle) else {
             return Vec3::ZERO;
         };
+        let enabled_only = |_: ColliderHandle, c: &Collider| c.is_enabled();
         let filter = QueryFilter::default()
             .groups(collider.collision_groups())
             .exclude_sensors()
-            .exclude_collider(collider_handle);
+            .exclude_collider(collider_handle)
+            .predicate(&enabled_only);
         let eff = kcc.move_shape(
             dt,
             &self.rigid_body_set,

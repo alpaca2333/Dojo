@@ -45,6 +45,8 @@ pub const VFX_FLAG_DISTORTION: f32 = 16.0;
 pub const VFX_FLAG_SUBTRACT_MASK: f32 = 32.0;
 pub const VFX_FLAG_REFRACTION_GRAVITY: f32 = 64.0;
 pub const VFX_FLAG_USE_SHADER_CLOCK: f32 = 128.0;
+/// Batch-only rising flame profile; negative dissolve progress keeps a burst on the mask path.
+pub const VFX_FLAG_FLAME_PROFILE: f32 = 256.0;
 
 #[derive(Clone, Copy, Debug, ShaderType)]
 pub struct VfxUberUniform {
@@ -235,7 +237,7 @@ impl From<&VfxUberMaterial> for VfxMaterialKey {
 /// Immutable capabilities of the RenderApp's device, shared by all Uber materials.
 #[doc(hidden)]
 #[derive(Resource)]
-pub struct VfxDeviceFeatures(WgpuFeatures);
+pub struct VfxDeviceFeatures(pub(crate) WgpuFeatures);
 
 impl FromWorld for VfxDeviceFeatures {
     fn from_world(world: &mut World) -> Self {
@@ -263,12 +265,12 @@ impl AsBindGroup for VfxUberMaterial {
         _force_no_bindless: bool,
         builder: &mut BindGroupBuilder,
     ) -> Result<(), AsBindGroupError> {
-        let bindings = &mut builder.binding_resources;
-        for (binding, handle) in [
-            (1, &self.main_tex),
-            (3, &self.dissolve_tex),
-            (5, &self.distortion_tex),
-        ] {
+        let [r0, r1, r2] = [
+            (1u32, &self.main_tex),
+            (3u32, &self.dissolve_tex),
+            (5u32, &self.distortion_tex),
+        ]
+        .map(|(binding, handle)| -> Result<(u32, &GpuImage), AsBindGroupError> {
             let image = images
                 .get(handle)
                 .ok_or(AsBindGroupError::RetryNextUpdate)?;
@@ -283,21 +285,9 @@ impl AsBindGroup for VfxUberMaterial {
                     "Float { filterable: true }".into(),
                 ));
             }
-            bindings.push((
-                binding,
-                UnpreparedBindingResource::TextureView(
-                    TextureViewDimension::D2,
-                    image.texture_view.clone(),
-                ),
-            ));
-            bindings.push((
-                binding + 1,
-                UnpreparedBindingResource::Sampler(
-                    SamplerBindingType::Filtering,
-                    image.sampler.clone(),
-                ),
-            ));
-        }
+            Ok((binding, image))
+        });
+        let resolved = [r0?, r1?, r2?];
         let initial_uniform = self
             .live_uniform
             .as_ref()
@@ -313,7 +303,24 @@ impl AsBindGroup for VfxUberMaterial {
         if let Some(slot) = &self.live_uniform {
             slot.bind_buffer(buffer.clone());
         }
+        let bindings = &mut builder.binding_resources;
         bindings.push((0, UnpreparedBindingResource::Buffer(buffer)));
+        for (binding, image) in resolved {
+            bindings.push((
+                binding,
+                UnpreparedBindingResource::TextureView(
+                    TextureViewDimension::D2,
+                    image.texture_view.clone(),
+                ),
+            ));
+            bindings.push((
+                binding + 1,
+                UnpreparedBindingResource::Sampler(
+                    SamplerBindingType::Filtering,
+                    image.sampler.clone(),
+                ),
+            ));
+        }
         Ok(())
     }
 
@@ -324,7 +331,7 @@ impl AsBindGroup for VfxUberMaterial {
         let texture = texture_2d(TextureSampleType::Float { filterable: true });
         let sampler = sampler(SamplerBindingType::Filtering);
         BindGroupLayoutEntries::sequential(
-            ShaderStages::VERTEX_FRAGMENT,
+            ShaderStages::FRAGMENT,
             (
                 uniform_buffer::<VfxUberUniform>(false),
                 texture,
@@ -444,6 +451,11 @@ impl Plugin for VfxUberPlugin {
             "shaders/vfx_uber.wesl",
             include_bytes!("shaders/vfx_uber.wesl"),
         );
+        crate::register_embedded_shader(
+            app,
+            "shaders/vfx_billboard.wesl",
+            include_bytes!("shaders/vfx_billboard.wesl"),
+        );
         // Specialization needs a stable handle; WESL imports also need the embedded module name.
         app.world_mut()
             .resource_mut::<Assets<Shader>>()
@@ -468,6 +480,125 @@ impl Plugin for VfxUberPlugin {
                     Render,
                     flush_vfx_live_uniforms.in_set(RenderSystems::PrepareResources),
                 );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vfx_uber_wesl_compiles_for_all_feature_def_combinations() {
+        use bevy::shader::{ShaderCache, ShaderCacheSource, ShaderDefVal, ValidateShader};
+
+        fn capture_wgsl(
+            _device: &(),
+            source: ShaderCacheSource,
+            _validate: &ValidateShader,
+        ) -> Result<String, bevy::shader::ShaderCacheError> {
+            match source {
+                ShaderCacheSource::Wgsl(wgsl) => Ok(wgsl),
+                other => panic!("expected compiled WGSL output, got {other:?}"),
+            }
+        }
+
+        let mut cache = ShaderCache::new((), capture_wgsl);
+        let mut next_id = 1u128;
+        let mut add_wesl = |path: &str, src: &str| -> AssetId<Shader> {
+            let id = AssetId::<Shader>::Uuid {
+                uuid: bevy::asset::uuid::Uuid::from_u128(next_id),
+            };
+            next_id += 1;
+            cache.set_shader(id, Shader::from_wesl(src.to_string(), path.to_string()));
+            id
+        };
+
+        add_wesl(
+            "embedded://bevy_pbr/render/mesh_view_bindings.wesl",
+            r#"
+struct Globals { time: f32 }
+struct View { clip_from_view: mat4x4<f32>, world_position: vec3<f32>, viewport: vec4<f32> }
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> globals: Globals;
+@group(0) @binding(2) var view_transmission_texture: texture_2d<f32>;
+@group(0) @binding(3) var view_transmission_sampler: sampler;
+"#,
+        );
+        add_wesl(
+            "embedded://bevy_pbr/prepass/utils.wesl",
+            r#"
+fn prepass_depth(frag_coord: vec4<f32>, sample_index: u32) -> f32 { return frag_coord.z; }
+"#,
+        );
+        add_wesl(
+            "embedded://bevy_pbr/render/forward_io.wesl",
+            r#"
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+"#,
+        );
+        add_wesl(
+            "embedded://bevy_pbr/render/mesh_functions.wesl",
+            r#"
+fn get_world_from_local(instance_index: u32) -> mat4x4<f32> {
+    return mat4x4<f32>(
+        vec4<f32>(1.0, 0.0, 0.0, 0.0),
+        vec4<f32>(0.0, 1.0, 0.0, 0.0),
+        vec4<f32>(0.0, 0.0, 1.0, 0.0),
+        vec4<f32>(0.0, 0.0, 0.0, 1.0),
+    );
+}
+"#,
+        );
+        add_wesl(
+            "embedded://bevy_pbr/render/view_transformations.wesl",
+            r#"
+fn position_world_to_clip(world_pos: vec3<f32>) -> vec4<f32> { return vec4<f32>(world_pos, 1.0); }
+"#,
+        );
+        let billboard_id = add_wesl(
+            "embedded://dojo_render/shaders/vfx_billboard.wesl",
+            include_str!("shaders/vfx_billboard.wesl"),
+        );
+        let uber_id = add_wesl(
+            "embedded://dojo_render/shaders/vfx_uber.wesl",
+            include_str!("shaders/vfx_uber.wesl"),
+        );
+
+        let bb_wgsl = cache
+            .get(0, billboard_id, &[])
+            .expect("vfx_billboard.wesl must compile");
+        assert!(bb_wgsl.contains("fn vertex("));
+
+        for depth_prepass in [false, true] {
+            for transmission in [false, true] {
+                for billboard_batch in [false, true] {
+                    let mut defs: Vec<ShaderDefVal> = vec![ShaderDefVal::UInt(
+                        "MATERIAL_BIND_GROUP".into(),
+                        3,
+                    )];
+                    if depth_prepass {
+                        defs.push("DEPTH_PREPASS".into());
+                    }
+                    if transmission {
+                        defs.push("VIEW_TRANSMISSION_TEXTURE".into());
+                    }
+                    if billboard_batch {
+                        defs.push("DOJO_VFX_BILLBOARD_BATCH".into());
+                    }
+                    let wgsl = cache.get(1, uber_id, &defs).unwrap_or_else(|e| {
+                        panic!(
+                            "vfx_uber.wesl failed for depth_prepass={depth_prepass}, transmission={transmission}, billboard_batch={billboard_batch}: {e:?}"
+                        )
+                    });
+                    assert!(wgsl.contains("fn fragment("));
+                }
+            }
         }
     }
 }

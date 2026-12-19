@@ -1,6 +1,7 @@
 import type { DojoEngine, PlayState, WorkspaceMode } from '../../engine/DojoEngine';
 import { InputKeyMask } from '../../engine/runtime/RuntimeProtocol';
 import type { WasmRuntimeKernel } from '../../engine/runtime/WasmRuntimeKernel';
+import { editorPreferences } from '../../engine/settings/EditorPreferencesStore';
 import { isDevNativeMenuBypass } from '../primitives/ContextMenu';
 
 const EDITOR_FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
@@ -61,6 +62,8 @@ export class ViewportInputController {
   private readonly keysDown = new Set<string>();
   private readonly flyKeys = new Set<string>();
   private readonly pieMouseButtonsDown = new Set<number>();
+  private readonly hudTouchPointers = new Set<number>();
+  private touchCameraOrbit: { pointerId: number; lastX: number; lastY: number; moved: boolean } | null = null;
   private dragState: PointerDragState | null = null;
   private flightReleaseEvent: PointerEvent | null = null;
   private gizmoDragging = false;
@@ -83,6 +86,8 @@ export class ViewportInputController {
     if (this.attached) return;
     this.attached = true;
     this.hostEl.addEventListener('pointerdown', this.onPointerDown);
+    this.hostEl.addEventListener('pointerleave', this.onPointerLeave);
+    this.hostEl.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerCancel);
@@ -97,6 +102,8 @@ export class ViewportInputController {
     if (!this.attached) return;
     this.attached = false;
     this.hostEl.removeEventListener('pointerdown', this.onPointerDown);
+    this.hostEl.removeEventListener('pointerleave', this.onPointerLeave);
+    this.hostEl.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerCancel);
@@ -118,6 +125,8 @@ export class ViewportInputController {
     this.flyKeys.clear();
     this.keysDown.clear();
     this.pieMouseButtonsDown.clear();
+    this.cancelAllHudTouches();
+    this.touchCameraOrbit = null;
     this.engine.clearPieScriptKeys();
     this.kernel.setInput({
       moveAxisX: 0,
@@ -276,6 +285,23 @@ export class ViewportInputController {
     }
 
     if (!this.isLivePie()) return;
+    if (keyCode === 'Tab' && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault();
+    }
+    if (this.engine.isPieUiInputCaptured()) {
+      // Allow Tab/Escape through to toggle/close modal UI while blocking movement & combat inputs
+      if (keyCode === 'Tab' || keyCode === 'Escape') {
+        this.keysDown.add(keyCode);
+        this.engine.setPieScriptKey(keyCode, true);
+      }
+      this.kernel.setInput({
+        moveAxisX: 0,
+        moveAxisY: 0,
+        keysDownMask: 0,
+        keysPressedMask: 0,
+      });
+      return;
+    }
     if (keyCode === 'Space') {
       if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || isSpaceActivationTarget(ev)) return;
       // The viewport owns Jump, including repeats that would otherwise scroll the page.
@@ -287,8 +313,13 @@ export class ViewportInputController {
     let pressedMask = InputKeyMask.None;
     if (isNewPress && !ev.repeat && keyCode === 'Space') pressedMask |= InputKeyMask.Jump;
     if (isNewPress && keyCode === 'KeyC') pressedMask |= InputKeyMask.Crouch;
-    if (isNewPress && (keyCode === 'Tab' || keyCode === 'KeyT')) {
-      if (keyCode === 'Tab') ev.preventDefault();
+    if (
+      isNewPress &&
+      !ev.altKey &&
+      !ev.ctrlKey &&
+      !ev.metaKey &&
+      keyCode === 'KeyT'
+    ) {
       pressedMask |= InputKeyMask.StrafeToggle;
     }
     this.emitKeyboardInput(pressedMask);
@@ -322,14 +353,101 @@ export class ViewportInputController {
       this.hostEl.style.cursor = '';
     }
     this.pieMouseButtonsDown.clear();
+    this.cancelAllHudTouches();
+    this.touchCameraOrbit = null;
     this.engine.clearPieScriptKeys();
     if (this.keysDown.size === 0) return;
     this.keysDown.clear();
     this.emitKeyboardInput(InputKeyMask.None);
   };
 
+  private sendPieHudPointer(phase: 'down' | 'move' | 'up' | 'cancel', ev: PointerEvent): void {
+    const rect = this.hostEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.kernel.sendCommand({
+      type: 'PieHudPointer',
+      input: {
+        pointerId: ev.pointerId,
+        phase,
+        x: ev.clientX - rect.left,
+        y: ev.clientY - rect.top,
+        viewportW: rect.width,
+        viewportH: rect.height,
+      },
+    });
+  }
+
+  private cancelAllHudTouches(): void {
+    if (this.hudTouchPointers.size === 0) return;
+    const rect = this.hostEl.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    for (const pointerId of this.hudTouchPointers) {
+      this.kernel.sendCommand({
+        type: 'PieHudPointer',
+        input: { pointerId, phase: 'cancel', x: 0, y: 0, viewportW: w, viewportH: h },
+      });
+    }
+    this.hudTouchPointers.clear();
+  }
+
+  private sendPieUiPointer(kind: 'move' | 'down' | 'up' | 'leave', ev: PointerEvent): void {
+    const rect = this.hostEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.kernel.sendCommand({
+      type: 'PieUiPointer',
+      input: {
+        kind,
+        button: ev.button,
+        x: ev.clientX - rect.left,
+        y: ev.clientY - rect.top,
+        viewportW: rect.width,
+        viewportH: rect.height,
+        shiftKey: ev.shiftKey,
+      },
+    });
+  }
+
+  private readonly onContextMenu = (ev: MouseEvent): void => {
+    if (this.isLivePie() && this.engine.isPieUiInputCaptured()) {
+      ev.preventDefault();
+    }
+  };
+
+  private readonly onPointerLeave = (ev: PointerEvent): void => {
+    if (this.isLivePie() && ev.pointerType !== 'touch') {
+      this.sendPieUiPointer('leave', ev);
+    }
+  };
+
   private readonly onPointerDown = (ev: PointerEvent): void => {
-    if (ev.pointerType === 'touch') return;
+    if (ev.pointerType === 'touch') {
+      if (!this.isLivePie()) return;
+      const rect = this.hostEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const localX = ev.clientX - rect.left;
+      const localY = ev.clientY - rect.top;
+      if (this.engine.isPieUiInputCaptured()) {
+        this.sendPieUiPointer('down', ev);
+        return;
+      }
+      if (this.kernel.hitTestHud(localX, localY)) {
+        ev.preventDefault();
+        this.hudTouchPointers.add(ev.pointerId);
+        this.sendPieHudPointer('down', ev);
+        return;
+      }
+      this.sendPieUiPointer('down', ev);
+      if (!this.touchCameraOrbit) {
+        this.touchCameraOrbit = {
+          pointerId: ev.pointerId,
+          lastX: ev.clientX,
+          lastY: ev.clientY,
+          moved: false,
+        };
+      }
+      return;
+    }
     if (ev.button !== 0 && ev.button !== 1 && ev.button !== 2) return;
     const preview = isPreviewMode(this.ctx.getMode());
     const isWorldEdit = this.isWorldEditActive();
@@ -337,6 +455,11 @@ export class ViewportInputController {
     if (editor && (this.dragState || this.gizmoDragging || (ev.button === 2 && isDevNativeMenuBypass(ev)))) return;
 
     if (!editor && this.isLivePie()) {
+      this.sendPieUiPointer('down', ev);
+      if (this.engine.isPieUiInputCaptured()) {
+        if (ev.button === 2) ev.preventDefault();
+        return;
+      }
       const ndc = this.getNdc(ev.clientX, ev.clientY);
       if (ndc) {
         this.kernel.setInput({ pointerX: ndc.x, pointerY: ndc.y });
@@ -389,6 +512,29 @@ export class ViewportInputController {
   };
 
   private readonly onPointerMove = (ev: PointerEvent): void => {
+    if (ev.pointerType === 'touch') {
+      if (this.hudTouchPointers.has(ev.pointerId)) {
+        if (ev.cancelable) ev.preventDefault();
+        this.sendPieHudPointer('move', ev);
+        return;
+      }
+      const orb = this.touchCameraOrbit;
+      if (orb && orb.pointerId === ev.pointerId && this.isLivePie()) {
+        const dx = ev.clientX - orb.lastX;
+        const dy = ev.clientY - orb.lastY;
+        if (!orb.moved && Math.hypot(dx, dy) < 4) return;
+        orb.moved = true;
+        orb.lastX = ev.clientX;
+        orb.lastY = ev.clientY;
+        if (ev.cancelable) ev.preventDefault();
+        this.kernel.sendCommand({ type: 'OrbitCamera', deltaYaw: -dx * 0.006, deltaPitch: 0 });
+        return;
+      }
+      if (this.isLivePie() && this.engine.isPieUiInputCaptured()) {
+        this.sendPieUiPointer('move', ev);
+      }
+      return;
+    }
     if (this.gizmoDragging) {
       const ndc = this.getNdc(ev.clientX, ev.clientY);
       if (ndc) {
@@ -410,12 +556,15 @@ export class ViewportInputController {
       }
       if (st.keyboardOnly || (dx === 0 && dy === 0)) return;
       if (st.fly && st.button === 2) {
+        const prefs = editorPreferences.get();
+        const lookScale = EDITOR_LOOK_SENSITIVITY * prefs.lookSensitivity;
+        const ySign = prefs.invertLookY ? -1 : 1;
         this.kernel.sendCommand({
           type: 'LookEditorCamera',
           target: st.fly.target,
           id: st.fly.id,
-          deltaYaw: -dx * EDITOR_LOOK_SENSITIVITY,
-          deltaPitch: dy * EDITOR_LOOK_SENSITIVITY,
+          deltaYaw: -dx * lookScale,
+          deltaPitch: dy * lookScale * ySign,
         });
         return;
       }
@@ -423,14 +572,27 @@ export class ViewportInputController {
       if (pan) {
         this.kernel.sendCommand({ type: 'PanCamera', deltaX: dx, deltaY: dy });
       } else if (st.previewPan !== null) {
-        this.engine.orbitEditorCamera(dx, dy);
+        const prefs = editorPreferences.get();
+        const ySign = prefs.invertLookY ? -1 : 1;
+        this.engine.orbitEditorCamera(dx * prefs.lookSensitivity, dy * prefs.lookSensitivity * ySign);
       } else {
-        this.kernel.sendCommand({ type: 'OrbitCamera', deltaYaw: -dx * 0.006, deltaPitch: dy * 0.006 });
+        const prefs = editorPreferences.get();
+        const orbitScale = 0.006 * prefs.lookSensitivity;
+        const ySign = prefs.invertLookY ? -1 : 1;
+        this.kernel.sendCommand({
+          type: 'OrbitCamera',
+          deltaYaw: -dx * orbitScale,
+          deltaPitch: dy * orbitScale * ySign,
+        });
       }
       return;
     }
 
     if (this.isLivePie() && ev.pointerType !== 'touch') {
+      this.sendPieUiPointer('move', ev);
+      if (this.engine.isPieUiInputCaptured()) {
+        return;
+      }
       const ndc = this.getNdc(ev.clientX, ev.clientY);
       if (ndc) {
         this.kernel.setInput({ pointerX: ndc.x, pointerY: ndc.y });
@@ -456,6 +618,27 @@ export class ViewportInputController {
   };
 
   private readonly onPointerUp = (ev: PointerEvent): void => {
+    if (ev.pointerType === 'touch') {
+      if (this.hudTouchPointers.delete(ev.pointerId)) {
+        this.sendPieHudPointer('up', ev);
+        return;
+      }
+      if (this.touchCameraOrbit?.pointerId === ev.pointerId) {
+        const moved = this.touchCameraOrbit.moved;
+        this.touchCameraOrbit = null;
+        if (!moved && this.isLivePie()) {
+          this.sendPieUiPointer('up', ev);
+        }
+        return;
+      }
+      if (this.isLivePie()) {
+        this.sendPieUiPointer('up', ev);
+      }
+      return;
+    }
+    if (this.isLivePie() && ev.pointerType !== 'touch') {
+      this.sendPieUiPointer('up', ev);
+    }
     if (this.pieMouseButtonsDown.delete(ev.button)) {
       this.engine.setPieScriptKey(ev.button === 0 ? 'MouseLeft' : 'MouseRight', false);
     }
@@ -470,6 +653,15 @@ export class ViewportInputController {
   };
 
   private readonly onPointerCancel = (ev: PointerEvent): void => {
+    if (ev.pointerType === 'touch') {
+      if (this.hudTouchPointers.delete(ev.pointerId)) {
+        this.sendPieHudPointer('cancel', ev);
+      }
+      if (this.touchCameraOrbit?.pointerId === ev.pointerId) {
+        this.touchCameraOrbit = null;
+      }
+      return;
+    }
     if (this.pieMouseButtonsDown.delete(ev.button)) {
       this.engine.setPieScriptKey(ev.button === 0 ? 'MouseLeft' : 'MouseRight', false);
     }
@@ -478,9 +670,10 @@ export class ViewportInputController {
 
   private readonly onWheel = (ev: WheelEvent): void => {
     ev.preventDefault();
+    const zoomSpeed = editorPreferences.get().zoomSpeed;
     this.kernel.sendCommand({
       type: 'ZoomCamera',
-      delta: isPreviewMode(this.ctx.getMode()) ? ev.deltaY : ev.deltaY * 1.4,
+      delta: (isPreviewMode(this.ctx.getMode()) ? ev.deltaY : ev.deltaY * 1.4) * zoomSpeed,
     });
   };
 }

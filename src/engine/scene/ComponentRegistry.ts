@@ -82,6 +82,89 @@ export function serializeComponentRegistry(): SerializedComponentSchema[] {
   }));
 }
 
+export const SPRING_ARM_DEFAULTS = {
+  distance: 20,
+  minDistance: 16,
+  maxDistance: 24,
+} as const;
+
+export interface SpringArmDistanceRangeInfo {
+  distance: number;
+  minDistance: number;
+  maxDistance: number;
+  effectiveMin: number;
+  effectiveMax: number;
+  effectiveDistance: number;
+  isInverted: boolean;
+  isClamped: boolean;
+}
+
+export function inspectSpringArmDistanceRange(
+  props: Record<string, unknown> | undefined,
+): SpringArmDistanceRangeInfo {
+  const readPositive = (key: keyof typeof SPRING_ARM_DEFAULTS): number => {
+    const raw = props?.[key];
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+      ? raw
+      : SPRING_ARM_DEFAULTS[key];
+  };
+  const distance = readPositive('distance');
+  const minDistance = readPositive('minDistance');
+  const maxDistance = readPositive('maxDistance');
+  const isInverted = minDistance > maxDistance;
+  const effectiveMin = isInverted ? maxDistance : minDistance;
+  const effectiveMax = isInverted ? minDistance : maxDistance;
+  const effectiveDistance = Math.min(Math.max(distance, effectiveMin), effectiveMax);
+  const isClamped = Math.abs(effectiveDistance - distance) > 1e-4;
+  return {
+    distance,
+    minDistance,
+    maxDistance,
+    effectiveMin,
+    effectiveMax,
+    effectiveDistance,
+    isInverted,
+    isClamped,
+  };
+}
+
+/**
+ * Keeps `minDistance <= distance <= maxDistance` when editing any of the three
+ * `springArmCamera` distance props so edits are never silently clamped away at runtime.
+ */
+export function computeSpringArmDistanceUpdates(
+  currentProps: Record<string, unknown> | undefined,
+  propKey: string,
+  nextValue: unknown,
+): Partial<Record<'distance' | 'minDistance' | 'maxDistance', number>> {
+  if (
+    (propKey !== 'distance' && propKey !== 'minDistance' && propKey !== 'maxDistance') ||
+    typeof nextValue !== 'number' ||
+    !Number.isFinite(nextValue) ||
+    nextValue <= 0
+  ) {
+    return {};
+  }
+  const { distance, minDistance, maxDistance, effectiveMin, effectiveMax } =
+    inspectSpringArmDistanceRange(currentProps);
+  const updates: Partial<Record<'distance' | 'minDistance' | 'maxDistance', number>> = {};
+
+  if (propKey === 'distance') {
+    const nextMin = Math.min(effectiveMin, nextValue);
+    const nextMax = Math.max(effectiveMax, nextValue);
+    if (nextMin !== minDistance) updates.minDistance = nextMin;
+    if (nextMax !== maxDistance) updates.maxDistance = nextMax;
+  } else if (propKey === 'minDistance') {
+    if (nextValue > maxDistance) updates.maxDistance = nextValue;
+    if (nextValue > distance) updates.distance = nextValue;
+  } else {
+    if (nextValue < minDistance) updates.minDistance = nextValue;
+    if (nextValue < distance) updates.distance = nextValue;
+  }
+
+  return updates;
+}
+
 let builtInsRegistered = false;
 
 export function ensureBuiltInComponentsRegistered(): void {
@@ -208,6 +291,11 @@ export function ensureBuiltInComponentsRegistered(): void {
         min: -5,
         max: 10,
         step: 0.1,
+      }),
+      kinematicGravity: prop.boolean(false, {
+        label: 'Kinematic Gravity',
+        description:
+          'Lightweight vertical gravity and ground landing for kinematic bodies without full CharacterController physics.',
       }),
       lockRotations: prop.boolean(false, { label: 'Lock Rotations' }),
     },
@@ -445,7 +533,9 @@ export function ensureBuiltInComponentsRegistered(): void {
       targetEntity: prop.entity({ label: 'Follow Target' }),
       distance: prop.number(20, {
         label: 'Arm Distance',
-        min: 1.0,
+        description:
+          'Initial play-mode camera distance. Kept within [Min Distance, Max Distance]; editing outside expands the range.',
+        min: 0.5,
         max: 80,
         step: 0.1,
         unit: 'm',
@@ -474,6 +564,7 @@ export function ensureBuiltInComponentsRegistered(): void {
       }),
       heightOffset: prop.number(1.35, {
         label: 'Height Offset',
+        description: 'Vertical offset above the followed character root for the camera pivot.',
         min: -2,
         max: 5,
         step: 0.05,

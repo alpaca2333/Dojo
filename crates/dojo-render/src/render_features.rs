@@ -16,6 +16,12 @@ use bevy::{
 #[derive(Resource, Default, Clone)]
 pub struct RenderFeatureSettings(pub dojo_schema::RenderFeatures);
 
+/// Tracks whether any refractive VFX (`refraction_enabled`) is currently active in the
+/// active viewport so Android can skip the full-screen `ScreenSpaceTransmission` opaque
+/// framebuffer copy & mipmap pass on the 99% of frames with zero refraction on screen.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveRefractionVfx(pub bool);
+
 #[derive(Component)]
 pub struct RenderFeatureCamera {
     pub overlay: bool,
@@ -41,23 +47,33 @@ struct LightOverride {
 pub struct RenderFeaturesPlugin;
 impl Plugin for RenderFeaturesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RenderFeatureSettings>().add_systems(
-            PostUpdate,
-            (
-                apply_camera_features.before(CameraUpdateSystems),
-                apply_visibility_features.before(VisibilitySystems::VisibilityPropagate),
-                apply_light_features,
-            ),
-        );
+        app.init_resource::<RenderFeatureSettings>()
+            .init_resource::<ActiveRefractionVfx>()
+            .add_systems(
+                PostUpdate,
+                (
+                    apply_camera_features.before(CameraUpdateSystems),
+                    apply_visibility_features.before(VisibilitySystems::VisibilityPropagate),
+                    apply_light_features,
+                ),
+            );
     }
 }
 
 fn apply_camera_features(
     mut commands: Commands,
     settings: Res<RenderFeatureSettings>,
+    active_refraction: Option<Res<ActiveRefractionVfx>>,
     cameras: Query<(Entity, Ref<RenderFeatureCamera>, Option<Ref<AuthoredFog>>)>,
 ) {
     let f = &settings.0;
+    let refraction_changed = cfg!(target_os = "android")
+        && active_refraction.as_ref().is_some_and(|r| r.is_changed());
+    let refraction_needed = if cfg!(target_os = "android") {
+        f.transmission && active_refraction.as_ref().is_some_and(|r| r.0)
+    } else {
+        f.transmission
+    };
     for (entity, camera, fog) in &cameras {
         let mut e = commands.entity(entity);
         if settings.is_changed() || camera.is_added() {
@@ -90,11 +106,17 @@ fn apply_camera_features(
                 } else {
                     e.remove::<DepthPrepass>();
                 }
-                if f.transmission {
+                if refraction_needed {
                     e.insert(ScreenSpaceTransmission::default());
                 } else {
                     e.remove::<ScreenSpaceTransmission>();
                 }
+            }
+        } else if !camera.overlay && refraction_changed {
+            if refraction_needed {
+                e.insert(ScreenSpaceTransmission::default());
+            } else {
+                e.remove::<ScreenSpaceTransmission>();
             }
         }
         if !camera.overlay

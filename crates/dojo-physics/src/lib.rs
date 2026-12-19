@@ -9,8 +9,8 @@ pub use character_controller::{
     RootMotionDelta,
 };
 pub use world::{
-    BodyKind, ColliderShapeKind, EntityPhysicsHandle, EntityPhysicsParams, PhysicsWorld,
-    RaycastHit, ShapeCastHit, TriggerEventKind, TriggerOverlapEvent,
+    BodyKind, ColliderShapeKind, EntityPhysicsHandle, EntityPhysicsParams, GroundRayHit,
+    PhysicsWorld, RaycastHit, ShapeCastHit, TriggerEventKind, TriggerOverlapEvent,
 };
 
 #[cfg(test)]
@@ -912,5 +912,406 @@ mod tests {
             Some("ghost"),
             "NoCollision collider must never be hit by queries"
         );
+    }
+
+    #[test]
+    fn dynamic_model_box_angular_velocity_and_world_only_physics() {
+        use dojo_schema::{CollisionPreset, EntityMobility};
+        let mut physics = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "floor".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, -0.5, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [40.0, 1.0, 40.0],
+            collision_preset: CollisionPreset::WorldStatic,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "debris_head".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Dynamic,
+            position: Vec3::new(0.0, 1.8, 0.0),
+            quaternion: glam::Quat::from_rotation_y(0.35),
+            shape: ColliderShapeKind::Box,
+            size: [0.36, 0.34, 0.42],
+            offset: [0.0, 0.04, 0.02],
+            friction: 0.7,
+            restitution: 0.32,
+            mass: Some(4.0),
+            linear_damping: Some(0.15),
+            angular_damping: Some(0.55),
+            gravity_scale: Some(1.0),
+            collision_preset: CollisionPreset::WorldOnlyPhysics,
+            ..Default::default()
+        });
+        physics.set_linear_velocity("debris_head", Vec3::new(2.0, 3.2, -1.0));
+        physics.set_angular_velocity("debris_head", Vec3::new(4.5, 2.0, -3.5));
+
+        let mut cc = CharacterController::new(
+            &mut physics,
+            Some("player".into()),
+            CharacterControllerConfig::default(),
+        );
+        cc.teleport(&mut physics, 0.0, 0.0, 0.0);
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..90 {
+            cc.update(
+                &mut physics,
+                dt,
+                Vec3::new(1.0, 0.0, 0.0),
+                false,
+                false,
+                false,
+                RootMotionDelta::default(),
+                false,
+                None,
+                None,
+                None,
+                None,
+            );
+            physics.step(dt, None);
+        }
+
+        let (pos, rot) = physics.get_entity_transform("debris_head").unwrap();
+        assert!(pos.y > -0.1 && pos.y < 1.2, "debris must bounce and rest on floor, got y={:.3}", pos.y);
+        assert!(pos.x > 0.5, "debris linear velocity must move it horizontally, got x={:.3}", pos.x);
+        assert!(rot.angle_between(glam::Quat::from_rotation_y(0.35)) > 0.2, "angular velocity must rotate debris");
+        assert!(cc.position.x > 1.5, "player KCC must not be blocked by WorldOnlyPhysics debris");
+    }
+
+    #[test]
+    fn verify_disabled_entity_excluded_from_character_movement_and_solid_queries_across_steps() {
+        use dojo_schema::{CollisionPreset, EntityMobility};
+        use rapier3d::{control::KinematicCharacterController, prelude::Ball};
+
+        let mut physics = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "floor".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, -0.5, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [40.0, 1.0, 40.0],
+            collision_preset: CollisionPreset::WorldStatic,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "enemy_front".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(0.0, 0.0, 2.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.34,
+            height: 1.12,
+            offset: [0.0, 0.9, 0.0],
+            collision_preset: CollisionPreset::Pawn,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "ally_mover".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(-2.0, 0.0, 2.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.34,
+            height: 1.12,
+            offset: [0.0, 0.9, 0.0],
+            collision_preset: CollisionPreset::Pawn,
+            ..Default::default()
+        });
+
+        let mut cc = CharacterController::new(
+            &mut physics,
+            Some("player".into()),
+            CharacterControllerConfig::default(),
+        );
+        cc.teleport(&mut physics, 0.0, 0.0, 0.0);
+        physics.flush_query_pipeline();
+
+        let probe_shape = Ball::new(0.3);
+        let kcc = KinematicCharacterController::default();
+
+        // 1. Before disable: all 4 solid paths are blocked by enemy_front at z = 2.0.
+        let mut collisions = Vec::new();
+        let pre_kcc = physics.compute_character_movement(
+            &kcc,
+            1.0 / 60.0,
+            cc.collider,
+            Vec3::new(0.0, 0.0, 3.0),
+            &mut collisions,
+        );
+        assert!(
+            pre_kcc.z < 1.8 && !collisions.is_empty(),
+            "alive enemy must block compute_character_movement (got z={:.3})",
+            pre_kcc.z
+        );
+        let pre_ray = physics.cast_solid_ray(
+            Vec3::new(0.0, 0.9, 0.0),
+            Vec3::Z,
+            4.0,
+            Some(cc.collider),
+        );
+        assert_eq!(
+            pre_ray.as_ref().and_then(|h| h.entity_id.as_deref()),
+            Some("enemy_front")
+        );
+        assert!(
+            physics
+                .cast_solid_shape(
+                    Vec3::new(0.0, 0.9, 0.0),
+                    glam::Quat::IDENTITY,
+                    Vec3::Z,
+                    &probe_shape,
+                    4.0,
+                    Some(cc.collider),
+                )
+                .is_some(),
+            "alive enemy must block cast_solid_shape"
+        );
+        let pre_slide = physics.compute_kinematic_slide_displacement(
+            "ally_mover",
+            Vec3::new(3.0, 0.0, 0.0),
+            1.0 / 60.0,
+        );
+        assert!(
+            pre_slide.x < 1.8,
+            "alive enemy must block compute_kinematic_slide_displacement (got x={:.3})",
+            pre_slide.x
+        );
+
+        // 2. Disable enemy_front (as SetPieEntityPresentation physics_enabled=false does).
+        // Verify BOTH immediately AND after multiple physics steps (guards against Rapier 0.22 QBVH re-insert).
+        physics.set_entity_enabled("enemy_front", false);
+        let assert_unobstructed = |physics: &PhysicsWorld, label: &str| {
+            let mut cols = Vec::new();
+            let move_eff = physics.compute_character_movement(
+                &kcc,
+                1.0 / 60.0,
+                cc.collider,
+                Vec3::new(0.0, 0.0, 3.0),
+                &mut cols,
+            );
+            assert!(
+                move_eff.z > 2.9 && cols.is_empty(),
+                "{label}: disabled enemy must not block compute_character_movement (got z={:.3}, cols={})",
+                move_eff.z,
+                cols.len()
+            );
+            let ray = physics.cast_solid_ray(
+                Vec3::new(0.0, 0.9, 0.0),
+                Vec3::Z,
+                4.0,
+                Some(cc.collider),
+            );
+            assert!(ray.is_none(), "{label}: cast_solid_ray hit disabled enemy: {ray:?}");
+            let shape = physics.cast_solid_shape(
+                Vec3::new(0.0, 0.9, 0.0),
+                glam::Quat::IDENTITY,
+                Vec3::Z,
+                &probe_shape,
+                4.0,
+                Some(cc.collider),
+            );
+            assert!(shape.is_none(), "{label}: cast_solid_shape hit disabled enemy");
+            let slide = physics.compute_kinematic_slide_displacement(
+                "ally_mover",
+                Vec3::new(3.0, 0.0, 0.0),
+                1.0 / 60.0,
+            );
+            assert!(
+                slide.x > 2.9,
+                "{label}: compute_kinematic_slide_displacement blocked (got x={:.3})",
+                slide.x
+            );
+        };
+
+        assert_unobstructed(&physics, "immediate");
+        for step_idx in 0..5 {
+            physics.step(1.0 / 60.0, None);
+            assert_unobstructed(&physics, &format!("after step {}", step_idx + 1));
+        }
+
+        // 3. Move disabled enemy to respawn location (0, 0, 6) and step: neither old nor new spot may block.
+        assert!(physics.sync_movable_transform(
+            "enemy_front",
+            Vec3::new(0.0, 0.0, 6.0),
+            glam::Quat::IDENTITY,
+            Vec3::ONE,
+            false,
+        ));
+        for step_idx in 0..3 {
+            physics.step(1.0 / 60.0, None);
+            assert_unobstructed(&physics, &format!("moved-while-disabled step {}", step_idx + 1));
+            assert!(
+                physics
+                    .cast_solid_ray(
+                        Vec3::new(0.0, 0.9, 0.0),
+                        Vec3::Z,
+                        8.0,
+                        Some(cc.collider),
+                    )
+                    .is_none(),
+                "moved-while-disabled enemy must remain un-hittable at respawn target"
+            );
+        }
+
+        // 4. Real CharacterController walks straight across death spot (z = 2.0) to z > 3.2 without lift/block.
+        for _ in 0..90 {
+            cc.update(
+                &mut physics,
+                1.0 / 60.0,
+                Vec3::Z,
+                true,
+                false,
+                false,
+                RootMotionDelta::default(),
+                false,
+                None,
+                None,
+                None,
+                None,
+            );
+            physics.step(1.0 / 60.0, None);
+            assert!(
+                cc.position.y < 0.15,
+                "player must not step up onto ghost capsule (y={:.3})",
+                cc.position.y
+            );
+        }
+        assert!(
+            cc.position.z > 3.2 && cc.position.x.abs() < 0.05,
+            "player CharacterController must pass straight through death spot, got {:?}",
+            cc.position
+        );
+
+        // 5. Re-enable at respawn spot z = 6.0: old death spot z = 2.0 stays clear, new spot z = 6.0 collides.
+        physics.set_entity_enabled("enemy_front", true);
+        physics.step(1.0 / 60.0, None);
+        assert!(
+            physics
+                .cast_solid_ray(
+                    Vec3::new(0.0, 0.9, 0.0),
+                    Vec3::Z,
+                    3.5,
+                    Some(cc.collider),
+                )
+                .is_none(),
+            "old death spot must stay clear after respawn re-enable"
+        );
+        let respawn_hit = physics.cast_solid_ray(
+            Vec3::new(0.0, 0.9, 0.0),
+            Vec3::Z,
+            8.0,
+            Some(cc.collider),
+        );
+        assert_eq!(
+            respawn_hit.as_ref().and_then(|h| h.entity_id.as_deref()),
+            Some("enemy_front"),
+            "re-enabled enemy must collide at new respawn location z=6.0"
+        );
+    }
+
+    #[test]
+    fn verify_ground_ray_and_collider_bottom_local_y() {
+        use dojo_schema::{CollisionPreset, EntityMobility};
+
+        let mut physics = PhysicsWorld::new([0.0, -16.0, 0.0]);
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "floor".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, -0.5, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [40.0, 1.0, 40.0],
+            collision_preset: CollisionPreset::WorldStatic,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "platform".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(4.0, 1.75, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [2.0, 0.5, 2.0],
+            collision_preset: CollisionPreset::WorldDynamic,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "npc_foot".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(0.0, 2.5, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.32,
+            height: 1.16,
+            offset: [0.0, 0.9, 0.0],
+            collision_preset: CollisionPreset::Pawn,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "dummy_center".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Kinematic,
+            position: Vec3::new(8.0, 0.9, 0.0),
+            shape: ColliderShapeKind::Capsule,
+            radius: 0.35,
+            height: 1.1,
+            offset: [0.0, 0.0, 0.0],
+            collision_preset: CollisionPreset::Pawn,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "debris".into(),
+            mobility: EntityMobility::Movable,
+            body_type: BodyKind::Dynamic,
+            position: Vec3::new(0.0, 1.2, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [0.4, 0.4, 0.4],
+            collision_preset: CollisionPreset::WorldOnlyPhysics,
+            ..Default::default()
+        });
+        physics.create_entity_physics(EntityPhysicsParams {
+            entity_id: "sensor".into(),
+            mobility: EntityMobility::Static,
+            body_type: BodyKind::Fixed,
+            position: Vec3::new(0.0, 0.8, 0.0),
+            shape: ColliderShapeKind::Box,
+            size: [2.0, 0.4, 2.0],
+            is_trigger: true,
+            ..Default::default()
+        });
+        physics.flush_query_pipeline();
+
+        let foot_bottom = physics.collider_bottom_local_y("npc_foot").unwrap();
+        assert!(foot_bottom.abs() < 1e-4, "expected ~0.0, got {foot_bottom}");
+        let center_bottom = physics.collider_bottom_local_y("dummy_center").unwrap();
+        assert!((center_bottom + 0.9).abs() < 1e-4, "expected ~-0.9, got {center_bottom}");
+
+        // Must ignore pawn below origin, PhysicsBody debris, and trigger sensors — hitting static floor at y=0.
+        let hit_floor = physics
+            .cast_ground_ray(Vec3::new(0.0, 3.0, 0.0), 5.0, None)
+            .expect("must hit static floor");
+        assert_eq!(hit_floor.entity_id.as_deref(), Some("floor"));
+        assert!((hit_floor.point_y - 0.0).abs() < 1e-3);
+        assert!(!hit_floor.is_dynamic_surface);
+
+        // Must hit kinematic platform (WorldDynamic) and mark is_dynamic_surface = true.
+        let hit_plat = physics
+            .cast_ground_ray(Vec3::new(4.0, 3.0, 0.0), 5.0, None)
+            .expect("must hit kinematic platform");
+        assert_eq!(hit_plat.entity_id.as_deref(), Some("platform"));
+        assert!((hit_plat.point_y - 2.0).abs() < 1e-3);
+        assert!(hit_plat.is_dynamic_surface);
+
+        // Disabled platform must be ignored and fall through to static floor.
+        physics.set_entity_enabled("platform", false);
+        let hit_after = physics
+            .cast_ground_ray(Vec3::new(4.0, 3.0, 0.0), 5.0, None)
+            .expect("must hit floor beneath disabled platform");
+        assert_eq!(hit_after.entity_id.as_deref(), Some("floor"));
+        assert!(!hit_after.is_dynamic_surface);
     }
 }

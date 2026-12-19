@@ -8,7 +8,10 @@ use crate::sword_slash_masks::{
 };
 use bevy::{
     asset::RenderAssetUsages,
-    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    image::{
+        CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
+        ImageSamplerDescriptor, ImageType,
+    },
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -21,9 +24,76 @@ pub struct VfxBuiltinAssets {
     textures: HashMap<String, Handle<Image>>,
     meshes: HashMap<String, Handle<Mesh>>,
     white_tex: Option<Handle<Image>>,
+    prewarmed: bool,
 }
 
+const PREWARM_TEXTURE_URIS: &[&str] = &[
+    "builtin://mask/radialHard",
+    "builtin://mask/radialSoft",
+    "builtin://mask/radialGlowStepped",
+    "builtin://mask/ring",
+    "builtin://mask/slashStreak",
+    "builtin://mask/windRibbon",
+    "builtin://mask/impactBurst",
+    "builtin://mask/blastBloom",
+    "builtin://mask/flarePocket",
+    "builtin://mask/sootBillow",
+    "builtin://mask/inkFlare",
+    "builtin://mask/pressureWake",
+    "builtin://mask/hazardDial",
+    "builtin://mask/sparkDiamond",
+    "builtin://mask/star4",
+    "builtin://mask/smokeBlob",
+    "builtin://mask/fireBlob",
+    "builtin://mask/swordSlash20",
+    "builtin://noise/swordSlashErosion59",
+    "builtin://noise/swordSlashErosion50",
+    "builtin://mask/axialRamp",
+    "builtin://mask/vortexSwirl",
+    "builtin://mask/radialBurstRays",
+    "builtin://mask/lightningBeam",
+    "builtin://noise/perlin",
+    "builtin://noise/fbm",
+    "builtin://noise/voronoi",
+    "builtin://noise/surfaceRock",
+    "builtin://noise/cellular",
+];
+
+const PREWARM_MESH_URIS: &[&str] = &[
+    "builtin://mesh/quad",
+    "builtin://mesh/slashArc",
+    "builtin://mesh/swordSlashStraight",
+    "builtin://mesh/swordSlash180",
+    "builtin://mesh/swordSlash270",
+    "builtin://mesh/windCrescent",
+    "builtin://mesh/vortexDisc",
+    "builtin://mesh/projectileBullet",
+    "builtin://mesh/ringFlat",
+    "builtin://mesh/hemisphere",
+    "builtin://mesh/icosphere",
+    "builtin://mesh/cylinderOpen",
+    "builtin://mesh/coneOpen",
+    "builtin://mesh/crossedPlanes",
+];
+
 impl VfxBuiltinAssets {
+    /// Pre-generates all built-in procedural VFX textures and meshes once (e.g. during
+    /// startup / PIE warm-up) so first-cast combat VFX never hitch the main thread with
+    /// synchronous 256×256 FBM/Voronoi CPU texture synthesis.
+    pub fn prewarm_all(&mut self, images: &mut Assets<Image>, meshes: &mut Assets<Mesh>) {
+        if self.prewarmed {
+            return;
+        }
+        self.prewarmed = true;
+        let _ = self.white_texture(images);
+        for &uri in PREWARM_TEXTURE_URIS {
+            let _ = self.get_texture(uri, images);
+        }
+        for &uri in PREWARM_MESH_URIS {
+            let _ = self.get_mesh(uri, meshes);
+        }
+    }
+
     pub fn white_texture(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
         if let Some(ref h) = self.white_tex {
             return h.clone();
@@ -185,7 +255,7 @@ fn build_rgba_image_uv(
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
+        RenderAssetUsages::default(),
     );
     let addr = |rep: bool| {
         if rep {
@@ -205,9 +275,71 @@ fn build_rgba_image_uv(
     img
 }
 
+// Offline volume projection. RGB holds linear heat or illumination, not sRGB
+// paint, and alpha is independent optical coverage for the premultiplied shader.
+fn volume_mask(bytes: &[u8]) -> Image {
+    Image::from_buffer(
+        bytes,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        false,
+        ImageSampler::linear(),
+        RenderAssetUsages::default(),
+    )
+    .expect("valid embedded volume mask")
+}
+
 fn generate_builtin_texture(uri: &str) -> Image {
     const SIZE: u32 = 128;
     match uri {
+        "builtin://mask/blastBloom" => volume_mask(include_bytes!("../textures/blast-bloom.png")),
+        "builtin://mask/flarePocket" => volume_mask(include_bytes!("../textures/flare-pocket.png")),
+        "builtin://mask/sootBillow" => volume_mask(include_bytes!("../textures/soot-billow.png")),
+        "builtin://mask/inkFlare" => build_rgba_image(256, false, |u, v| {
+            let p = Vec2::new(u, v) * 2.0 - Vec2::ONE;
+            let r = p.length();
+            let t = (p.y.atan2(p.x) / TAU + 0.5) * 17.0;
+            let i = t.floor() as i32;
+            let reach = 0.40 + 0.54 * hash2_periodic(i, 0, 17, 17.7);
+            let axis = 0.29 + 0.42 * hash2_periodic(i, 1, 17, 3.4);
+            let d = (t.fract() - axis).abs();
+            let tooth = (1.0 - d / axis.min(1.0 - axis)).max(0.0);
+            let edge = 0.11 + (reach - 0.11) * tooth.powf(3.7);
+            let ray = 1.0 - smoothstep(0.24, 1.0, r / edge);
+            let flare = (-p.y.abs() * 56.0 - p.x.abs() * 2.7).exp();
+            let halo = (-r * r * 20.0).exp();
+            let l = (ray + halo + flare).min(1.0);
+            let a = (ray + halo * 0.55 + flare).min(1.0) * (1.0 - smoothstep(0.81, 0.96, r));
+            [l, l, l, a]
+        }),
+        "builtin://mask/pressureWake" => build_rgba_image(256, false, |u, v| {
+            let p = Vec2::new(u, v) * 2.0 - Vec2::ONE;
+            let a = p.y.atan2(p.x);
+            let n = periodic_fbm(u, v, 9, 29.0) - 0.5;
+            // A narrow compression ridge followed by a broader turbulent wake.
+            let r = p.length() + 0.086 * n + 0.012 * (7.0 * a).sin();
+            let arc = (a * 5.0 + r * 13.0 + (3.0 * a).sin()).cos();
+            let d = r - 0.79;
+            let front = (-d.abs() * 54.0).exp();
+            let ripple = (-(d + 0.055 + n * 0.08).abs() * 63.0).exp();
+            let dust = smoothstep(-0.16, 0.25, n) * (-((d + 0.085) * 8.0).powi(2)).exp();
+            let gust = smoothstep(-0.89, 0.66, arc + 1.8 * n);
+            let opacity = (front + 0.55 * ripple + 0.45 * dust) * (0.15 + 0.85 * gust);
+            let l = (0.22 + 0.68 * front + 0.43 * ripple + 0.44 * n).clamp(0.0, 1.0);
+            [l, l, l, opacity * (1.0 - smoothstep(0.87, 0.96, p.length()))]
+        }),
+        "builtin://mask/hazardDial" => build_rgba_image(256, false, |u, v| {
+            let p = Vec2::new(u, v) * 2.0 - Vec2::ONE;
+            let r = p.length();
+            let a = p.y.atan2(p.x) / TAU;
+            let stripe = ((a * 36.0 + r * 2.1).rem_euclid(1.0) - 0.5).abs();
+            let tick = (1.0 - smoothstep(0.26, 0.32, stripe))
+                * (1.0 - smoothstep(0.022, 0.036, (r - 0.827).abs()));
+            let line = 1.0 - smoothstep(0.007, 0.019, (r - 0.90).abs());
+            let l = line.max(0.55 * tick);
+            let fill = 0.16 * smoothstep(0.22, 0.90, r) * (1.0 - smoothstep(0.89, 0.91, r));
+            [l, l, l, line.max(tick).max(fill)]
+        }),
         "builtin://mask/radialHard" => build_rgba_image(SIZE, false, |u, v| {
             let dx = u * 2.0 - 1.0;
             let dy = v * 2.0 - 1.0;
@@ -215,6 +347,17 @@ fn generate_builtin_texture(uri: &str) -> Image {
             let a = 1.0 - smoothstep(0.76, 0.94, r);
             let core = 1.0 - smoothstep(0.0, 0.72, r);
             let lum = a * (0.45 + 0.55 * core);
+            [lum, lum, lum, a]
+        }),
+        "builtin://mask/lightningBeam" => build_rgba_image(SIZE, false, |u, v| {
+            let d = (u * 2.0 - 1.0).abs();
+            // Smooth analytical plasma beam across U (0..1) with V axial taper (1.0 at v=0.5, 0.0 at v=0/1).
+            let tip = (PI * v.clamp(0.0, 1.0)).sin().max(0.0).powf(1.25);
+            let core = (-(d / 0.145).powf(2.1)).exp();
+            let halo = (-(d / 0.42).powf(1.45)).exp();
+            let bloom = (1.0 - d).max(0.0).powf(2.6);
+            let lum = (core * 0.72 + halo * 0.34 + bloom * 0.14).min(1.0) * tip;
+            let a = (core * 0.65 + halo * 0.52 + bloom * 0.28).min(1.0) * tip;
             [lum, lum, lum, a]
         }),
         "builtin://mask/radialSoft" => build_rgba_image(SIZE, false, |u, v| {
@@ -391,11 +534,16 @@ fn generate_builtin_texture(uri: &str) -> Image {
             let n = periodic_fbm(u, v, 4, 7.77);
             [n, n, n, 1.0]
         }),
-        "builtin://noise/voronoi" => build_rgba_image(SIZE, true, |u, v| {
-            let (f1, _) = periodic_voronoi(u, v, 6, 13.5);
-            let val = (f1 * 1.15).min(1.0);
-            [val, val, val, 1.0]
-        }),
+        "builtin://noise/voronoi" | "builtin://noise/surfaceRock" => {
+            // Preserve the grayscale VFX asset. Ground fields also need the distance
+            // to the seam in G for variable-width rivers at a second world scale.
+            let rock = uri == "builtin://noise/surfaceRock";
+            build_rgba_image(SIZE, true, |u, v| {
+                let (f1, f2) = periodic_voronoi(u, v, 6, 13.5);
+                let val = (f1 * 1.15).min(1.0);
+                [val, if rock { f2 - f1 } else { val }, val, 1.0]
+            })
+        }
         "builtin://noise/cellular" => build_rgba_image(SIZE, true, |u, v| {
             let (f1, f2) = periodic_voronoi(u, v, 6, 21.9);
             let edge = 1.0 - smoothstep(0.0, 0.22, f2 - f1);
@@ -751,7 +899,7 @@ fn build_sampled_mask_image(size: u32, b64: &str, wrap_repeat: bool) -> Image {
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
+        RenderAssetUsages::default(),
     );
     let mode = if wrap_repeat {
         ImageAddressMode::Repeat
@@ -983,8 +1131,38 @@ mod tests {
     use super::generate_builtin_texture;
 
     #[test]
+    fn volume_masks_store_continuous_linear_heat_and_coverage() {
+        for uri in [
+            "builtin://mask/blastBloom",
+            "builtin://mask/flarePocket",
+            "builtin://mask/sootBillow",
+        ] {
+            let img = generate_builtin_texture(uri);
+            assert_eq!(img.texture_descriptor.format, super::TextureFormat::Rgba8Unorm);
+            let mut tones = [false; 256];
+            let mut soft_edge = false;
+            for pixel in img.data.as_ref().unwrap().chunks_exact(4) {
+                if pixel[3] > 128 {
+                    tones[pixel[0] as usize] = true;
+                }
+                soft_edge |= (16..240).contains(&pixel[3]);
+            }
+            assert!(soft_edge && tones.into_iter().filter(|v| *v).count() > 100, "{uri}");
+        }
+    }
+
+    #[test]
     fn radial_burst_and_impact_masks_have_zero_border_alpha() {
-        for uri in ["builtin://mask/radialBurstRays", "builtin://mask/impactBurst"] {
+        for uri in [
+            "builtin://mask/radialBurstRays",
+            "builtin://mask/impactBurst",
+            "builtin://mask/blastBloom",
+            "builtin://mask/flarePocket",
+            "builtin://mask/sootBillow",
+            "builtin://mask/inkFlare",
+            "builtin://mask/pressureWake",
+            "builtin://mask/hazardDial",
+        ] {
             let img = generate_builtin_texture(uri);
             let w = img.width() as usize;
             let h = img.height() as usize;

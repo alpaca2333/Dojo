@@ -9,6 +9,7 @@ import {
   ScriptContext,
   ScriptDataApi,
   ScriptDefinition,
+  ScriptDynamicModelOptions,
   ScriptDynamicSphereOptions,
   ScriptEntityAnimApi,
   ScriptEntityApi,
@@ -16,7 +17,9 @@ import {
   ScriptPhysicsApi,
   ScriptPlayActionOptions,
   ScriptPlayerActionApi,
+  ScriptPlayerHudApi,
   ScriptQuat,
+  ScriptSurfaceFieldApi,
   ScriptTransformApi,
   ScriptVec3,
   ScriptVfxApi,
@@ -55,6 +58,9 @@ export interface PureScriptWorldHost {
   stopCameraShake?(id: string): void;
   readonly actions?: ScriptPlayerActionApi;
   readonly anim?: ScriptEntityAnimApi;
+  readonly hud?: ScriptPlayerHudApi;
+  readonly ui?: import('./sdk').ScriptUiApi;
+  readonly surfaceField?: ScriptSurfaceFieldApi;
   readonly setHealthBar?: ScriptWorldApi['setHealthBar'];
   spawnDamageNumber?(
     value: number,
@@ -69,6 +75,8 @@ export interface PureScriptWorldHost {
   ): void;
   setDamageTextStyle?(patch: DamageTextStylePatch): void;
   setMeshOverlay?(entityId: string, selection: import('../assets/MeshOverlay').MeshOverlayOverride): void;
+  setMeshOverlayParams?(entityId: string, params: import('./sdk').ScriptMeshOverlayParams): void;
+  setEntityPresentation?(entityId: string, options: { visible: boolean; physicsEnabled: boolean }): void;
   getEntity(entityId: string | null | undefined): PureScriptEntityRecord | undefined;
   getEntities(): readonly PureScriptEntityRecord[];
   findEntitiesByTag(tag: string): PureScriptEntityRecord[];
@@ -446,7 +454,11 @@ export class ScriptRunner {
       startCustomMove() {},
       setSpaceJumpEnabled() {},
       applyEntityImpulse() {},
+      preloadModel() {},
       spawnDynamicSphere(_options: ScriptDynamicSphereOptions) {
+        return null;
+      },
+      spawnDynamicModel(_options: ScriptDynamicModelOptions) {
         return null;
       },
       destroyDynamicEntity() {},
@@ -460,6 +472,9 @@ export class ScriptRunner {
       stop() {},
       setPlayRate() {},
       getBoneWorldPosition() {
+        return null;
+      },
+      getBoneWorldPose() {
         return null;
       },
     };
@@ -508,11 +523,22 @@ export class ScriptRunner {
         world.setDamageTextStyle?.(patch);
       },
       setMeshOverlay: (entity, selection) => world.setMeshOverlay?.(entity.id, selection),
+      setMeshOverlayParams: (entity, params) => world.setMeshOverlayParams?.(entity.id, params),
+      setEntityPresentation: (entityId, options) => world.setEntityPresentation?.(entityId, options),
       get actions() {
         return world.actions ?? fallbackActionsApi;
       },
       get anim() {
         return world.anim ?? fallbackAnimApi;
+      },
+      get hud() {
+        return world.hud;
+      },
+      get ui() {
+        return world.ui;
+      },
+      get surfaceField() {
+        return world.surfaceField;
       },
       getEntity(entityId: string | null | undefined) {
         const ent = world.getEntity(entityId);

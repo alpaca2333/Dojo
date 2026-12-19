@@ -1,7 +1,12 @@
 import { PipelineProbe, savedPipelineReport } from '../engine/runtime/PipelineProbe';
 import { startupGpuDiagnostics } from '../engine/runtime/StartupGpuDiagnostics';
 import { startupProgress } from '../engine/runtime/StartupProgress';
-import { getSharedWasmKernel } from '../engine/runtime/WasmRuntimeKernel';
+import {
+  getSharedWasmKernel,
+  getWasmBuildInfo,
+  subscribeWasmBuildInfo,
+  type WasmBuildMode,
+} from '../engine/runtime/WasmRuntimeKernel';
 import { ensureSharedWasmAssetBridge } from '../engine/runtime/WasmAssetBridge';
 
 const TASK_LABELS: Readonly<Record<string, string>> = {
@@ -19,11 +24,22 @@ const TASK_LABELS: Readonly<Record<string, string>> = {
   '启动未完成': '启动失败',
 };
 
+const WASM_MODE_LABELS: Readonly<Record<WasmBuildMode, string>> = {
+  release: 'WASM RELEASE',
+  dev: 'WASM DEV',
+  trace: 'WASM TRACE',
+  profile: 'WASM PROFILE',
+  'dev-trace': 'WASM DEV·TRACE',
+  loading: '',
+  unknown: 'WASM',
+};
+
 /** Hydrates the HTML splash without waiting for React/editor/Bevy initialization. */
 export function installStartupSplash(): boolean {
   const splash = document.getElementById('dojo-startup');
   if (!splash) return true;
   const root = document.getElementById('root')!;
+  const wasmBadgeHost = document.getElementById('dojo-startup-wasm');
   const task = document.getElementById('dojo-startup-task')!;
   const detail = document.getElementById('dojo-startup-detail')!;
   const pipelines = document.getElementById('dojo-startup-pipelines')!;
@@ -120,6 +136,27 @@ export function installStartupSplash(): boolean {
       showReport();
     }
   };
+  const renderWasmBadge = () => {
+    if (!wasmBadgeHost) return;
+    const info = getWasmBuildInfo();
+    const label = WASM_MODE_LABELS[info.mode];
+    if (!label) {
+      if (wasmBadgeHost.childElementCount > 0) wasmBadgeHost.textContent = '';
+      return;
+    }
+    const sizeText =
+      info.sizeBytes !== null ? ` · ${(info.sizeBytes / 1048576).toFixed(1)} MB` : '';
+    const text = `${label}${sizeText}`;
+    let pill = wasmBadgeHost.firstElementChild as HTMLSpanElement | null;
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.className = 'startup-wasm-pill';
+      wasmBadgeHost.appendChild(pill);
+    }
+    if (pill.dataset.wasmMode !== info.mode) pill.dataset.wasmMode = info.mode;
+    if (pill.textContent !== text) pill.textContent = text;
+  };
+  const unsubscribeWasm = subscribeWasmBuildInfo(renderWasmBadge);
   const unsubscribe = startupProgress.subscribe(render);
   const timer = window.setInterval(() => {
     if (document.hidden || startupProgress.getSnapshot().error) return;
@@ -139,6 +176,7 @@ export function installStartupSplash(): boolean {
     stopped = true;
     window.clearInterval(timer);
     window.clearTimeout(warning);
+    unsubscribeWasm();
     unsubscribe();
     startupGpuDiagnostics.stop();
     window.removeEventListener('error', onError);
@@ -155,6 +193,7 @@ export function installStartupSplash(): boolean {
   window.addEventListener('keyup', blockEditorKeys, true);
   window.addEventListener('error', onError);
   window.addEventListener('unhandledrejection', onRejection);
+  renderWasmBadge();
   render();
   return true;
 }

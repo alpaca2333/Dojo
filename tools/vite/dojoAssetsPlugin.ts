@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { transformWithEsbuild, type ModuleNode, type Plugin } from 'vite';
 import ts from 'typescript';
-import { renameAsset } from './renameAsset';
+import { moveAssets, renameAsset } from './renameAsset';
 import { RenameParticipants } from './renameParticipants';
 import type { RenameDocument } from '../../src/engine/assets/AssetRename';
 import { AssetReferenceIndex, QueryError } from './assetReferenceIndex';
@@ -603,10 +603,67 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
           return undefined;
         }
       };
+      const serverId = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
       let revision = 0;
       let debounceTimer: ReturnType<typeof setTimeout> | null = null;
       let watcher: fs.FSWatcher | null = null;
       let cachedListPayload: string | null = null;
+      const wgslCacheFile = path.join(server.config.root, '.dojo/wgsl-cache.json');
+      const MAX_WGSL_CACHE_ENTRIES = 512;
+      type WgslCacheRecord = {
+        key: string;
+        wgsl: string;
+        deps: Array<{ path: string; hash: string }>;
+        updatedAt: number;
+      };
+      let wgslCacheMap: Map<string, WgslCacheRecord> | null = null;
+      const loadWgslCacheMap = (): Map<string, WgslCacheRecord> => {
+        if (wgslCacheMap) return wgslCacheMap;
+        wgslCacheMap = new Map();
+        try {
+          if (fs.existsSync(wgslCacheFile)) {
+            const parsed = JSON.parse(fs.readFileSync(wgslCacheFile, 'utf8')) as {
+              version?: number;
+              entries?: unknown[];
+            };
+            if (parsed.version === 1 && Array.isArray(parsed.entries)) {
+              for (const raw of parsed.entries) {
+                const r = raw as Partial<WgslCacheRecord>;
+                if (
+                  typeof r?.key === 'string' &&
+                  r.key &&
+                  typeof r.wgsl === 'string' &&
+                  r.wgsl &&
+                  Array.isArray(r.deps)
+                ) {
+                  wgslCacheMap.set(r.key, {
+                    key: r.key,
+                    wgsl: r.wgsl,
+                    deps: r.deps,
+                    updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : 0,
+                  });
+                }
+              }
+            }
+          }
+        } catch {
+          wgslCacheMap.clear();
+        }
+        return wgslCacheMap;
+      };
+      const saveWgslCacheMap = (map: Map<string, WgslCacheRecord>) => {
+        try {
+          fs.mkdirSync(path.dirname(wgslCacheFile), { recursive: true });
+          const sorted = [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_WGSL_CACHE_ENTRIES);
+          map.clear();
+          for (const rec of sorted) map.set(rec.key, rec);
+          const tmp = `${wgslCacheFile}.${process.pid}.${Date.now()}.tmp`;
+          fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries: sorted }), 'utf8');
+          fs.renameSync(tmp, wgslCacheFile);
+        } catch {
+          // Best-effort dev cache persistence.
+        }
+      };
 
       const invalidateListCache = () => {
         cachedListPayload = null;
@@ -795,7 +852,7 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
                   try { res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`); } catch { /* disconnect handled below */ }
                 }) : undefined;
             res.write(
-              `event: connected\ndata: ${JSON.stringify({ revision, renameDrafts: 1 })}\n\n`,
+              `event: connected\ndata: ${JSON.stringify({ revision, renameDrafts: 1, serverId })}\n\n`,
             );
             req.on('close', () => {
               unregister?.();
@@ -974,10 +1031,21 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             return;
           }
 
-          if (pathname === '/__dojo_assets/rename' && req.method === 'POST') {
+          if ((pathname === '/__dojo_assets/rename' || pathname === '/__dojo_assets/move') && req.method === 'POST') {
+            const isMove = pathname === '/__dojo_assets/move';
             const body = JSON.parse(
               (await readBodyBuffer(req)).toString('utf8'),
-            ) as { from: string; to: string; openPaths?: string[]; scriptWorkspaceOpen?: boolean; preview?: boolean; documents?: RenameDocument[]; clientId?: string };
+            ) as {
+              from?: string;
+              to?: string;
+              items?: string[];
+              targetDir?: string;
+              openPaths?: string[];
+              scriptWorkspaceOpen?: boolean;
+              preview?: boolean;
+              documents?: RenameDocument[];
+              clientId?: string;
+            };
             if (renaming) {
               sendJson(res, 409, { error: 'Another rename is running' });
               return;
@@ -986,20 +1054,64 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             mutationEpoch++;
             let participants: Awaited<ReturnType<RenameParticipants['prepare']>> | undefined;
             try {
-              if (body.preview !== true) participants = await renameParticipants.prepare(body.from, body.to, body.clientId ?? 'request', body.documents ?? []);
-              const result = await renameAsset(rootDir, path.join(server.config.root, '.tmp'), references,
-                body.from, body.to, body.openPaths, body.scriptWorkspaceOpen, () => participants?.assertEnrolled(),
-                body.preview === true, participants?.documents ?? body.documents ?? []);
+              if (body.preview !== true) {
+                participants = await renameParticipants.prepare(
+                  isMove
+                    ? { items: body.items ?? [], targetDir: body.targetDir ?? '' }
+                    : { from: body.from, to: body.to },
+                  body.clientId ?? 'request',
+                  body.documents ?? [],
+                );
+              }
+              const docs = participants?.documents ?? body.documents ?? [];
+              const tmpRoot = path.join(server.config.root, '.tmp');
+              const result = isMove
+                ? await moveAssets(
+                    rootDir,
+                    tmpRoot,
+                    references,
+                    body.items ?? [],
+                    body.targetDir ?? '',
+                    body.openPaths,
+                    body.scriptWorkspaceOpen,
+                    () => participants?.assertEnrolled(),
+                    body.preview === true,
+                    docs,
+                  )
+                : await renameAsset(
+                    rootDir,
+                    tmpRoot,
+                    references,
+                    body.from ?? '',
+                    body.to ?? '',
+                    body.openPaths,
+                    body.scriptWorkspaceOpen,
+                    () => participants?.assertEnrolled(),
+                    body.preview === true,
+                    docs,
+                  );
               if (body.preview === true) {
-                sendJson(res, 200, { affected: result.affected, files: result.files, positions: result.positions });
+                sendJson(res, 200, {
+                  affected: result.affected,
+                  files: result.files,
+                  positions: result.positions,
+                  moves: result.moves,
+                  folderMoves: result.folderMoves,
+                });
                 return;
               }
               const response = participants!.finish(result);
               participants = undefined;
-              // Rename participants already migrated their open drafts. Treat these
+              invalidateListCache();
+              // Rename/move participants already migrated their open drafts. Treat these
               // versions as handled by all editors, but still invalidate their caches.
               for (const p of result.changed) scheduleBroadcast(p, '');
-              sendJson(res, 200, { ok: true, path: body.to, ...response });
+              if (result.folderMoves.length) references.change();
+              sendJson(res, 200, {
+                ok: true,
+                ...(isMove ? { targetDir: body.targetDir ?? '' } : { path: body.to }),
+                ...response,
+              });
             } catch (err) {
               participants?.finish(null);
               references.change();
@@ -1009,6 +1121,52 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
               renaming = false;
             }
             return;
+          }
+
+          if (pathname === '/__dojo_assets/wgsl-cache') {
+            if (req.method === 'GET') {
+              const map = loadWgslCacheMap();
+              const entries = [...map.values()].map(({ key, wgsl, deps }) => ({ key, wgsl, deps }));
+              sendJson(res, 200, { version: 1, entries });
+              return;
+            }
+            if (req.method === 'POST') {
+              const body = JSON.parse((await readBodyBuffer(req)).toString('utf8')) as {
+                entries?: unknown[];
+              };
+              const map = loadWgslCacheMap();
+              const now = Date.now();
+              let added = 0;
+              if (Array.isArray(body.entries)) {
+                for (const raw of body.entries) {
+                  const r = raw as Partial<WgslCacheRecord>;
+                  if (
+                    typeof r?.key === 'string' &&
+                    r.key &&
+                    typeof r.wgsl === 'string' &&
+                    r.wgsl &&
+                    Array.isArray(r.deps) &&
+                    r.deps.every(
+                      (d) =>
+                        d &&
+                        typeof d.path === 'string' &&
+                        typeof d.hash === 'string',
+                    )
+                  ) {
+                    map.set(r.key, {
+                      key: r.key,
+                      wgsl: r.wgsl,
+                      deps: r.deps,
+                      updatedAt: now,
+                    });
+                    added++;
+                  }
+                }
+              }
+              if (added > 0) saveWgslCacheMap(map);
+              sendJson(res, 200, { ok: true, added, total: map.size });
+              return;
+            }
           }
 
           if (
@@ -1067,7 +1225,7 @@ export function dojoAssetsPlugin(assetsDirName = 'assets'): Plugin {
             const body = JSON.parse(
               (await readBodyBuffer(req)).toString('utf8') || '{}',
             ) as { entry?: string; name?: string; outDir?: string };
-            const entry = (body.entry || 'scenes/Playground.dscene.json')
+            const entry = (body.entry || 'scenes/AsterPort.dscene.json')
               .replace(/\\/g, '/')
               .replace(/^\/+/, '');
             const appName = (body.name || 'DojoGame').replace(/[^a-zA-Z0-9_-]/g, '');

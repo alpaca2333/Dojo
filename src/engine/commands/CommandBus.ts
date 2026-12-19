@@ -1,4 +1,5 @@
 import {
+  computeSpringArmDistanceUpdates,
   getComponentDef,
   getDefaultComponentProps,
 } from '../scene/ComponentRegistry';
@@ -735,7 +736,27 @@ export function applySceneCommand(
         comp.script = String(cmd.value ?? '');
       } else {
         comp.props ??= {};
-        comp.props[cmd.propKey] = structuredClone(cmd.value);
+        const springSchema =
+          comp.type === 'springArmCamera' ? getComponentDef(comp.type)?.props : undefined;
+        const propDef =
+          springSchema && Object.hasOwn(springSchema, cmd.propKey)
+            ? springSchema[cmd.propKey]
+            : undefined;
+        const nextValue = propDef
+          ? coercePropValue(propDef, cmd.value)
+          : structuredClone(cmd.value);
+        const companionUpdates =
+          comp.type === 'springArmCamera'
+            ? computeSpringArmDistanceUpdates(comp.props, cmd.propKey, nextValue)
+            : {};
+        comp.props[cmd.propKey] = nextValue;
+        for (const [key, companionVal] of Object.entries(companionUpdates)) {
+          const companionDef =
+            springSchema && Object.hasOwn(springSchema, key) ? springSchema[key] : undefined;
+          comp.props[key] = companionDef
+            ? coercePropValue(companionDef, companionVal)
+            : companionVal;
+        }
         if (
           comp.type === 'rigidBody' &&
           comp.enabled !== false &&
@@ -882,8 +903,28 @@ export function applySceneCommand(
         }
         const current = component.props && Object.hasOwn(component.props, cmd.propKey) ? component.props[cmd.propKey] : undefined;
         const value = def ? coercePropValue(def, cmd.value) : cmd.value;
-        if (arePropValuesEqual(def ? coercePropValue(def, current) : current, value)) return { ok: true, doc: currentDoc };
+        const companionUpdates =
+          component.type === 'springArmCamera'
+            ? computeSpringArmDistanceUpdates(component.props, cmd.propKey, value)
+            : {};
+        const companionEntries = Object.entries(companionUpdates);
+        if (
+          arePropValuesEqual(def ? coercePropValue(def, current) : current, value) &&
+          companionEntries.length === 0
+        ) {
+          return { ok: true, doc: currentDoc };
+        }
         setPrefabOverrideValue(instance, childId, address, cmd.propKey, value);
+        for (const [key, companionVal] of companionEntries) {
+          const companionDef = schema && Object.hasOwn(schema, key) ? schema[key] : undefined;
+          setPrefabOverrideValue(
+            instance,
+            childId,
+            address,
+            key,
+            companionDef ? coercePropValue(companionDef, companionVal) : companionVal,
+          );
+        }
       }
       return { ok: true, doc };
     }

@@ -76,6 +76,9 @@ export interface ModalProps {
   title: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  className?: string;
+  bodyClassName?: string;
+  headerExtra?: React.ReactNode;
   open?: boolean;
   onDismiss?: () => void;
   onSubmit?: () => void;
@@ -83,7 +86,7 @@ export interface ModalProps {
 
 /** Styled in-app modal. Native dialog supplies top-layer, inert background and focus trapping. */
 export const Modal = forwardRef<HTMLDialogElement, ModalProps>(function Modal(
-  { title, children, footer, open, onDismiss, onSubmit }, forwardedRef,
+  { title, children, footer, className, bodyClassName, headerExtra, open, onDismiss, onSubmit }, forwardedRef,
 ) {
   useModalKeyboardBoundary();
   const ref = useRef<HTMLDialogElement>(null);
@@ -148,7 +151,7 @@ export const Modal = forwardRef<HTMLDialogElement, ModalProps>(function Modal(
   return createPortal(
     <dialog
       ref={ref}
-      className="dojo-modal"
+      className={className ? `dojo-modal ${className}` : 'dojo-modal'}
       aria-labelledby={titleId}
       aria-describedby={bodyId}
       onCancel={(event) => { event.preventDefault(); onDismiss?.(); }}
@@ -162,14 +165,17 @@ export const Modal = forwardRef<HTMLDialogElement, ModalProps>(function Modal(
       }}
     >
       <header className="dojo-modal-header">
-        <h2 id={titleId}>{title}</h2>
+        <div className="dojo-modal-header-main">
+          <h2 id={titleId}>{title}</h2>
+          {headerExtra}
+        </div>
         {onDismiss && (
           <button type="button" className="dojo-icon-btn" aria-label="Close dialog" onClick={onDismiss}>
             <IconClose size={14} />
           </button>
         )}
       </header>
-      <div id={bodyId} className="dojo-modal-body">{children}</div>
+      <div id={bodyId} className={bodyClassName ? `dojo-modal-body ${bodyClassName}` : 'dojo-modal-body'}>{children}</div>
       {footer && <footer className="dojo-modal-footer">{footer}</footer>}
     </dialog>,
     document.body,

@@ -22,7 +22,24 @@ interface PendingCapture {
   timer: ReturnType<typeof setTimeout>;
 }
 
-const MAX_UPLOAD_BYTES = 64 * 1024 * 1024; // 64 MiB safety cap for large flamegraphs
+interface StreamingCaptureSession {
+  sessionId: string;
+  captureId: string;
+  device: string;
+  tracePartFile: string;
+  traceFile: string;
+  summaryFile: string;
+  traceRel: string;
+  summaryRel: string;
+  fd: number;
+  eventCount: number;
+  bytesWritten: number;
+  lastActivityAt: number;
+}
+
+const MAX_UPLOAD_BYTES = 64 * 1024 * 1024; // 64 MiB per request/chunk
+const MAX_SESSION_BYTES = 512 * 1024 * 1024; // 512 MiB cap for long multi-minute recordings
+const STALE_SESSION_MS = 10 * 60 * 1000;
 const MAX_LIVE_LOG_BYTES = 2 * 1024 * 1024; // 2 MiB rolling cap for live.jsonl
 const MAX_RETAINED_CAPTURES = 24;
 
@@ -138,7 +155,24 @@ export function dojoPerfStreamPlugin(): Plugin {
 
       const clients = new Map<string, PerfClient>();
       const pendingCaptures = new Map<string, PendingCapture>();
+      const streamingSessions = new Map<string, StreamingCaptureSession>();
       let captureSeq = 1;
+
+      const abortStreamingSession = (sessionId: string) => {
+        const s = streamingSessions.get(sessionId);
+        if (!s) return;
+        streamingSessions.delete(sessionId);
+        try {
+          fs.closeSync(s.fd);
+        } catch {
+          // ignore
+        }
+        try {
+          fs.rmSync(s.tracePartFile, { force: true });
+        } catch {
+          // ignore
+        }
+      };
 
       const heartbeat = setInterval(() => {
         for (const [id, client] of Array.from(clients.entries())) {
@@ -148,11 +182,20 @@ export function dojoPerfStreamPlugin(): Plugin {
             clients.delete(id);
           }
         }
+        const now = Date.now();
+        for (const [sid, session] of Array.from(streamingSessions.entries())) {
+          if (now - session.lastActivityAt > STALE_SESSION_MS) {
+            abortStreamingSession(sid);
+          }
+        }
       }, 20000);
       heartbeat.unref?.();
 
       const cleanup = () => {
         clearInterval(heartbeat);
+        for (const sid of Array.from(streamingSessions.keys())) {
+          abortStreamingSession(sid);
+        }
         for (const pending of pendingCaptures.values()) {
           clearTimeout(pending.timer);
           pending.reject(new Error('Perf stream server shutting down'));
@@ -334,6 +377,206 @@ export function dojoPerfStreamPlugin(): Plugin {
               waiter.resolve(summaryPayload);
             }
             sendJson(res, 200, { ok: true, captureId, files: summaryPayload.files });
+            return;
+          }
+
+          if (pathname === '/__dojo_perf/session/start' && req.method === 'POST') {
+            const body = (await readJsonBody(req, 64 * 1024)) as Record<string, unknown>;
+            const captureId =
+              typeof body.captureId === 'string' && body.captureId
+                ? body.captureId
+                : `long_${Date.now()}_${captureSeq++}`;
+            const device = sanitizeTag(
+              typeof body.device === 'string' ? body.device : 'browser',
+            );
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const stem = `capture-${stamp}-${device}`;
+            const sessionId = `sess_${randomUUID().slice(0, 12)}`;
+            fs.mkdirSync(perfDir, { recursive: true });
+            const traceFile = path.join(perfDir, `${stem}.trace.json`);
+            const tracePartFile = `${traceFile}.${process.pid}.${sessionId}.part`;
+            const summaryFile = path.join(perfDir, `${stem}.summary.json`);
+            const traceRel = path.relative(server.config.root, traceFile);
+            const summaryRel = path.relative(server.config.root, summaryFile);
+
+            const fd = fs.openSync(tracePartFile, 'w');
+            const header = '{"traceEvents":[';
+            fs.writeSync(fd, header, undefined, 'utf8');
+            streamingSessions.set(sessionId, {
+              sessionId,
+              captureId,
+              device,
+              tracePartFile,
+              traceFile,
+              summaryFile,
+              traceRel,
+              summaryRel,
+              fd,
+              eventCount: 0,
+              bytesWritten: Buffer.byteLength(header, 'utf8'),
+              lastActivityAt: Date.now(),
+            });
+            sendJson(res, 200, {
+              ok: true,
+              sessionId,
+              captureId,
+              files: { summary: summaryRel, trace: traceRel },
+            });
+            return;
+          }
+
+          if (pathname === '/__dojo_perf/session/chunk' && req.method === 'POST') {
+            const body = (await readJsonBody(req, MAX_UPLOAD_BYTES)) as {
+              sessionId?: string;
+              events?: unknown[];
+            };
+            const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+            const session = streamingSessions.get(sessionId);
+            if (!session) {
+              sendJson(res, 404, { ok: false, error: 'Perf streaming session not found' });
+              return;
+            }
+            const events = Array.isArray(body.events) ? body.events : [];
+            if (events.length > 0) {
+              const serialized = events.map((ev) => JSON.stringify(ev)).join(',');
+              const prefix = session.eventCount > 0 ? ',' : '';
+              const chunkStr = prefix + serialized;
+              const chunkBytes = Buffer.byteLength(chunkStr, 'utf8');
+              if (session.bytesWritten + chunkBytes > MAX_SESSION_BYTES) {
+                sendJson(res, 413, {
+                  ok: false,
+                  error: `Recording exceeded ${Math.round(MAX_SESSION_BYTES / (1024 * 1024))} MiB cap`,
+                });
+                return;
+              }
+              fs.writeSync(session.fd, chunkStr, undefined, 'utf8');
+              session.eventCount += events.length;
+              session.bytesWritten += chunkBytes;
+            }
+            session.lastActivityAt = Date.now();
+            sendJson(res, 200, {
+              ok: true,
+              eventCount: session.eventCount,
+              bytesWritten: session.bytesWritten,
+            });
+            return;
+          }
+
+          if (pathname === '/__dojo_perf/session/finish' && req.method === 'POST') {
+            const body = (await readJsonBody(req, MAX_UPLOAD_BYTES)) as Record<string, unknown>;
+            const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+            const session = streamingSessions.get(sessionId);
+            if (!session) {
+              sendJson(res, 404, { ok: false, error: 'Perf streaming session not found' });
+              return;
+            }
+            streamingSessions.delete(sessionId);
+
+            const trailingEvents = Array.isArray(body.traceEvents) ? body.traceEvents : [];
+            if (trailingEvents.length > 0) {
+              const serialized = trailingEvents.map((ev) => JSON.stringify(ev)).join(',');
+              const prefix = session.eventCount > 0 ? ',' : '';
+              const chunkStr = prefix + serialized;
+              const chunkBytes = Buffer.byteLength(chunkStr, 'utf8');
+              if (session.bytesWritten + chunkBytes <= MAX_SESSION_BYTES) {
+                fs.writeSync(session.fd, chunkStr, undefined, 'utf8');
+                session.eventCount += trailingEvents.length;
+                session.bytesWritten += chunkBytes;
+              }
+            }
+
+            const savedAt = new Date().toISOString();
+            const metadata = {
+              capturedAt: savedAt,
+              captureId: session.captureId,
+              device: session.device,
+              meta: body.meta ?? null,
+              features: body.features ?? null,
+              timings: body.timings ?? null,
+            };
+            const footer = `],"metadata":${JSON.stringify(metadata)}}`;
+            try {
+              fs.writeSync(session.fd, footer, undefined, 'utf8');
+              fs.closeSync(session.fd);
+              fs.renameSync(session.tracePartFile, session.traceFile);
+            } catch (err) {
+              try {
+                fs.closeSync(session.fd);
+              } catch {
+                // ignore
+              }
+              try {
+                fs.rmSync(session.tracePartFile, { force: true });
+              } catch {
+                // ignore
+              }
+              throw err;
+            }
+
+            const {
+              sessionId: _sid,
+              traceEvents: _omitted,
+              ...rest
+            } = body;
+            const summaryPayload = {
+              savedAt,
+              captureId: session.captureId,
+              device: session.device,
+              files: { summary: session.summaryRel, trace: session.traceRel },
+              traceEventCount: session.eventCount,
+              ...rest,
+            };
+            writeJsonAtomic(session.summaryFile, summaryPayload);
+            writeJsonAtomic(latestCaptureFile, {
+              savedAt,
+              captureId: session.captureId,
+              device: session.device,
+              files: summaryPayload.files,
+              traceEventCount: session.eventCount,
+              meta: body.meta ?? null,
+              timings: body.timings ?? null,
+              gpuCalls: body.gpuCalls ?? null,
+              bevyTraceMeta: body.bevyTraceMeta ?? null,
+              topSystems: Array.isArray(body.summary) ? body.summary.slice(0, 30) : [],
+            });
+            pruneOldCaptures(perfDir);
+
+            sendJson(res, 200, {
+              ok: true,
+              captureId: session.captureId,
+              files: summaryPayload.files,
+              traceEventCount: session.eventCount,
+            });
+            return;
+          }
+
+          if (pathname === '/__dojo_perf/session/abort' && req.method === 'POST') {
+            const body = (await readJsonBody(req, 16 * 1024)) as { sessionId?: string };
+            if (typeof body.sessionId === 'string') {
+              abortStreamingSession(body.sessionId);
+            }
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+
+          if (pathname === '/__dojo_perf/download' && req.method === 'GET') {
+            const rawFile = parsed.searchParams.get('file') ?? '';
+            const baseName = path.basename(rawFile);
+            if (!baseName.startsWith('capture-') || !baseName.endsWith('.trace.json')) {
+              sendJson(res, 400, { ok: false, error: 'Invalid trace filename' });
+              return;
+            }
+            const resolved = path.resolve(perfDir, baseName);
+            const rootDir = path.resolve(perfDir) + path.sep;
+            if (!resolved.startsWith(rootDir) || !fs.existsSync(resolved)) {
+              sendJson(res, 404, { ok: false, error: 'Trace file not found' });
+              return;
+            }
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Content-Disposition', `attachment; filename="${baseName}"`);
+            res.setHeader('Cache-Control', 'no-store');
+            fs.createReadStream(resolved).pipe(res);
             return;
           }
 

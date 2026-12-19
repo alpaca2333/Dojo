@@ -637,7 +637,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   assert.ok(Math.abs(impactQueries[0].position.z - 2) < 1e-6);
   assert.ok(Math.abs(impactQueries[0].rotation.y - Math.SQRT1_2) < 1e-6);
   assert.ok(
-    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_QiBurst_Explode.dvfx.json'),
+    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/SchoolGirl/VFX_QiBurst_Explode.dvfx.json'),
     'Attack hit with QiBurst active must spawn VFX_QiBurst_Explode',
   );
   for (let i = 0; i < 120; i++) tick(1 / 60);
@@ -648,27 +648,27 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   const atk3 = readDanim('animations/SchoolGirl/SchoolGirl_Attack_03.danim');
   const atk4 = readDanim('animations/SchoolGirl/SchoolGirl_Attack_04_03.danim');
   assert.ok(
-    atk1.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_01.dvfx.json'),
+    atk1.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/SchoolGirl/VFX_SchoolGirl_EmptyHand_01.dvfx.json'),
     'SchoolGirl_Attack_01.danim must carry SpawnVFX notify for VFX_SchoolGirl_EmptyHand_01',
   );
   assert.equal(
-    atk2.doc.notifies.filter((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_01.dvfx.json').length,
+    atk2.doc.notifies.filter((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/SchoolGirl/VFX_SchoolGirl_EmptyHand_01.dvfx.json').length,
     2,
     'SchoolGirl_Attack_02.danim must carry 2 SpawnVFX notifies for VFX_SchoolGirl_EmptyHand_01',
   );
   assert.ok(
-    atk3.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_03.dvfx.json'),
+    atk3.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/SchoolGirl/VFX_SchoolGirl_EmptyHand_03.dvfx.json'),
     'SchoolGirl_Attack_03.danim must carry SpawnVFX notify for VFX_SchoolGirl_EmptyHand_03',
   );
   assert.ok(
-    atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_03.dvfx.json') &&
-      atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_01.dvfx.json'),
+    atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/SchoolGirl/VFX_SchoolGirl_EmptyHand_03.dvfx.json') &&
+      atk4.doc.notifies.some((n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/SchoolGirl/VFX_SchoolGirl_EmptyHand_01.dvfx.json'),
     'SchoolGirl_Attack_04_03.danim must carry SpawnVFX notifies for EmptyHand_03 and EmptyHand_01',
   );
   const defendDanim = readDanim('animations/SchoolGirl/SchoolGirl_DefendKick.danim');
   assert.ok(
     defendDanim.doc.notifies.some(
-      (n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_Defend.dvfx.json',
+      (n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/SchoolGirl/VFX_SchoolGirl_EmptyHand_Defend.dvfx.json',
     ),
     'SchoolGirl_DefendKick.danim must carry SpawnVFX notify for VFX_SchoolGirl_EmptyHand_Defend',
   );
@@ -677,11 +677,11 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     qiSuckDanim.doc.notifyStates.some(
       (ns) =>
         ns.type === 'TrailVFX' &&
-        ns.payload?.vfx === 'vfx/VFX_Qi_SuckPulse.dvfx.json' &&
+        ns.payload?.vfx === 'vfx/SchoolGirl/VFX_Qi_SuckPulse.dvfx.json' &&
         ns.payload?.bone === 'foot_r',
     ) &&
       qiSuckDanim.doc.notifies.some(
-        (n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/VFX_SchoolGirl_EmptyHand_04.dvfx.json',
+        (n) => n.type === 'SpawnVFX' && n.payload?.vfx === 'vfx/SchoolGirl/VFX_SchoolGirl_EmptyHand_04.dvfx.json',
       ),
     'SchoolGirl_Skill_QiSuck.danim must carry TrailVFX (VFX_Qi_SuckPulse on foot_r) and SpawnVFX (EmptyHand_04)',
   );
@@ -693,7 +693,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     dragonKickDanim.doc.notifyStates.some(
       (ns) =>
         ns.type === 'TrailVFX' &&
-        ns.payload?.vfx === 'vfx/VFX_DragonKick_Trail.dvfx.json' &&
+        ns.payload?.vfx === 'vfx/SchoolGirl/VFX_DragonKick_Trail.dvfx.json' &&
         ns.payload?.bone === 'foot_l' &&
         ns.payload?.rotationDeg?.[1] === -90,
     ),
@@ -762,7 +762,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   assert.equal(blockedRes.blockedReason, 'invulnerable');
   assert.equal(queryHealth(playerApi).current, playerHpBefore);
   assert.ok(
-    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_Defend_Spark.dvfx.json'),
+    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/SchoolGirl/VFX_Defend_Spark.dvfx.json'),
     'Defend block must spawn VFX_Defend_Spark',
   );
   for (let i = 0; i < 25; i++) tick();
@@ -801,7 +801,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     'BlackHole must apply pull impulse to nearby targets',
   );
   assert.ok(
-    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_Qi_Explosion.dvfx.json'),
+    sentCommands.some((c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/SchoolGirl/VFX_Qi_Explosion.dvfx.json'),
     'BlackHole must detonate with VFX_Qi_Explosion',
   );
   assert.deepEqual(
@@ -825,7 +825,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
     jumpSlamDanim.doc.notifyStates.some(
       (ns) =>
         ns.type === 'TrailVFX' &&
-        ns.payload?.vfx === 'vfx/VFX_Qi_JumpSlam_Trail.dvfx.json' &&
+        ns.payload?.vfx === 'vfx/SchoolGirl/VFX_Qi_JumpSlam_Trail.dvfx.json' &&
         ns.payload?.bone === 'hand_r',
     ) &&
       jumpSlamDanim.doc.notifyStates.some((ns) => ns.type === 'ForbidInterrupt') &&
@@ -875,7 +875,7 @@ async function verifySchoolGirlAbilitiesBrowserPie(vite, schoolGirlEntities) {
   for (let i = 0; i < 34; i++) tick(1 / 60);
   const slamCmds = sentCommands.slice(cmdsBeforeSlam);
   const slamVfx = slamCmds.find(
-    (c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/VFX_Qi_JumpSlam_Impact.dvfx.json',
+    (c) => c.type === 'SpawnPieVfx' && c.assetPath === 'vfx/SchoolGirl/VFX_Qi_JumpSlam_Impact.dvfx.json',
   );
   assert.ok(
     slamVfx && !slamVfx.parentEntityId && Math.abs((slamVfx.position?.[1] ?? -1) - 0) < 1e-5,
@@ -1645,8 +1645,8 @@ async function verifyEntityMobilityAndScriptSync(vite) {
     damageInterval: 0.5,
     tickDamage: 0,
     explodeDamage: 0,
-    blackHoleFx: 'vfx/VFX_BlackHole.dvfx.json',
-    explodeFx: 'vfx/VFX_Qi_Explosion.dvfx.json',
+    blackHoleFx: 'vfx/SchoolGirl/VFX_BlackHole.dvfx.json',
+    explodeFx: 'vfx/SchoolGirl/VFX_Qi_Explosion.dvfx.json',
   });
   bh.step(fakeCtx, 0.12);
   assert.ok(capturedFilters.length >= 1 && capturedFilters[0]?.includeStatic === false, 'BlackHole pull overlap must exclude static colliders');

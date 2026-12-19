@@ -146,6 +146,30 @@ Scene / Prefab 编辑视口在 WASM 中使用与资产 Preview 相同的飞行�
 - 运行时与脚本：`crates/dojo-runtime/src/lib.rs`、`crates/dojo-script-abi/src/{lib,host_js}.rs`、`crates/dojo-cli/src/main.rs`、`src/engine/scripting/{sdk,ScriptRunner}.ts`、`src/engine/runtime/BrowserPieScripts.ts`、`assets/scripts/abilities/schoolgirl/BlackHoleActor.ts`
 - 编辑器与资产：`src/engine/commands/CommandBus.ts`、`src/engine/DojoEngine.ts`、`src/engine/mcp/DojoMcpBridgeClient.ts`、`src/ui/editors/world/WorldEditorCore.tsx`、`tools/generate_engine_manifest.mjs`、`assets/scenes/*.dscene.json`、`assets/prefabs/*.dprefab.json`
 
+## 2.4 PIE 动态模型碎片、世界骨骼位姿查询与表现态解耦
+
+### 背景 / 问题
+1. 既有 `SpawnPieDynamicSphere` 仅支持裸色球体且缺少角速度、世界唯一碰撞预设（`WorldOnlyPhysics`）与 `materialOverrides` 覆盖，无法在 PIE 中实例化高精度 `.glb` 刚体碎片（如机器人解体散架与变体武器）。
+2. `entity.setEnabled(false)` 会同时关闭可见性、物理碰撞和 TS 脚本生命周期；对于需要隐身保留倒计时与清理队列的死亡/空降状态机，禁用实体会直接中断 `Health.ts` 与 AI `onFixedUpdate`。
+3. 在销毁碎片前的渐隐缩放阶段，若 `ApplyPieScriptTransforms` 按通用逻辑把仅含缩放位的 `mask === 4` 标记为 `dirty_physics_transforms`，Rapier 会同步缩小动态刚体碰撞盒，导致残骸在落地静置期下沉穿入地板；`SetPieHealthBar` 亦缺少 `height <= 0` 的卸载清理语义。
+
+### 选定方案
+- **动态模型刚体命令闭环（`crates/dojo-schema` / `dojo-physics` / `dojo-runtime` / `sdk.ts`）**：
+  - 新增 `PreloadPieModel` 与 `SpawnPieDynamicModel`（含四元数朝向、三维盒碰撞 `colliderSize`/`colliderOffset`、线/角速度、阻尼/弹性及 `materialOverrides`），预热并复用 `ModelAssetCache` 与 `ComponentMaterials::from_component`，默认挂载 `WorldOnlyPhysics`（与地形/墙体碰撞、不阻挡玩家胶囊体），配合 `DestroyPieDynamicEntity` 完整回收入库。
+  - 在 `dojo-physics` 增补 `PhysicsWorld::set_angular_velocity`，在 `PieBonePoseCache` 与 `dojo-web` 增补 `query_bone_world_pose_with_offset` / `dojo_wasm_query_bone_transform`，通过 `anim.getBoneWorldPose` 向 TS 暴露 `{ position, rotation }` 精确骨骼世界位姿。
+- **表现态解耦与缩放边界**：
+  - 新增 `SetPieEntityPresentation { runId, entityId, visible, physicsEnabled }` 与脚本接口 `world.setEntityPresentation`，仅切换 ECS `Visibility` 与子树物理碰撞器启停，保留脚本组件继续按固定步执行。
+  - **Rapier 0.22 `QueryPipeline` 禁用碰撞体驱逐约定**：Rapier 0.22 的 `PhysicsPipeline::step` 会将刚禁用或在禁用期间改动位姿的碰撞体同时保留在 `modified_colliders` 与 `removed_colliders` 中，导致 `QueryPipeline::update_incremental` 先删后插并将其重新放回 QBVH，且 Rapier 内建 `QueryFilter::test` 不校验 `is_enabled()`。因此 `PhysicsWorld` 在 `set_entity_enabled` / `remove_entity_physics` / `flush_query_pipeline_incremental` 中按 `is_enabled()` 严格分流 `modified` 与 `removed`、通过 `pending_disabled_query_evictions` 在 `step()` 末尾统一从 QBVH 驱逐已禁用句柄，并为 `compute_character_movement`、`compute_kinematic_slide_displacement`、`cast_solid_ray` 与 `cast_solid_shape` 统一附加 `is_enabled()` 谓词；禁用期间同步位姿（如轨道空降复活重置坐标）亦静默更新 `rb`/`col` 位置而不触发唤醒或 QBVH 插入。
+  - **运动学 NPC 轻量重力 (`rigidBody.kinematicGravity`)**：针对无需完整 `CharacterController` 水平多面扫掠/上台阶探测开销的运动学 NPC，在 `rigidBody` 上增设可选布尔属性 `kinematicGravity`（默认 `false`，在 `NPC_SchoolGirl`、`Enemy_Robot_*` 与 `SchoolGirl_Locomotion` 训练木桩上启用，不影响 `SlidingGate` 等机构）。PIE `step_pie_kinematic_gravity` 运行于 `active_impulses` 之后、`flush_dirty_pie_physics_transforms` 之前，依据 `collider_bottom_local_y` 自动兼容脚底原点与中心原点碰撞体，通过 `cast_ground_ray`（仅测 `WorldStatic | WorldDynamic`，排除 `Pawn`/碎片/传感器）执行重力加速度下落与精确着地；落于 `WorldStatic` 且坐标未变时自动休眠（零射线开销），并在物理禁用或向上击飞冲量期间自动挂起让权。
+  - `ApplyPieScriptTransforms` 对仅含 `mask === 4`（视觉缩放）的动态刚体跳过 `dirty_physics_transforms` 脏标记，使其缩隐退场时仍稳妥托在地面碰撞盒上；`SetPieHealthBar` 在 `height <= 0` 或非有限值时从 `pie.health_bars` 移除并 despawn HUD 实体。
+
+### 取舍与原因
+- 将动态碎片封装为独立引擎命令而非扩大常驻全局池：遵循严格 PIE 隔离边界，所有动态刚体注册在 `PieRuntimeState::entity_map` 与 `dynamic_entities` 中，退出 Play Mode 自动整体销毁。
+
+### 影响范围
+- Schema / 物理 / 桥接：`crates/dojo-schema/src/commands.rs`、`crates/dojo-physics/src/{world,lib}.rs`、`crates/dojo-web/src/lib.rs`、`crates/dojo-script-abi/src/host_js.rs`
+- 运行时与 SDK：`crates/dojo-runtime/src/{lib,entity_anim}.rs`、`src/engine/runtime/{RuntimeProtocol,WasmRuntimeKernel,BrowserPieScripts}.ts`、`src/engine/scripting/{sdk,ScriptRunner}.ts`
+
 ## 3. 脚本挂载、HMR 热重载与异常沙盒
 
 ### 选定方案
@@ -177,3 +201,7 @@ Scene / Prefab 编辑视口在 WASM 中使用与资产 Preview 相同的飞行�
 - `src/engine/commands/CommandBus.ts`、`src/engine/mcp/DojoMcpBridgeClient.ts`
 - `tools/generate_engine_manifest.mjs`、`tools/verify_scene.mjs`
 - `tools/vite/dojoMcpBridgePlugin.ts`、`tools/dojo-mcp-server.mjs`
+
+## 5. 大型关卡
+
+大型关卡的编辑器增量同步、补丁式 Undo、PIE 渲染范围收敛、按格增量合批、运行时流式加载与编辑器空间分区方案见 [大世界架构](large-world-architecture.md)。

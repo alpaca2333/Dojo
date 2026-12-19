@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Compartment, EditorState } from '@codemirror/state';
 import {
   EditorView,
@@ -40,6 +40,7 @@ import {
 import { tags } from '@lezer/highlight';
 import { weslLanguage } from './weslLanguage';
 import type { ScriptDiagnostic } from '../../../engine/assets/DojoAssetManager';
+import { editorPreferences } from '../../../engine/settings/EditorPreferencesStore';
 
 export interface CodeMirrorCanvasProps {
   fileKey: string;
@@ -187,6 +188,8 @@ export default function CodeMirrorCanvas({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const readOnlyCompRef = useRef(new Compartment());
+  const editorPrefsCompRef = useRef(new Compartment());
+  const prefs = useSyncExternalStore(editorPreferences.subscribe, editorPreferences.get);
   const statesByFileRef = useRef<Map<string, EditorState>>(new Map());
   const activeFileKeyRef = useRef<string>(fileKey);
   const onChangeRef = useRef(onChange);
@@ -221,6 +224,10 @@ export default function CodeMirrorCanvas({
         language === 'json' ? [javascriptLanguage.configure({ top: 'SingleExpression' }), EditorView.lineWrapping] : [],
         dojoEditorTheme,
         syntaxHighlighting(dojoHighlightStyle),
+        editorPrefsCompRef.current.of([
+          EditorState.tabSize.of(prefs.codeTabSize),
+          prefs.codeWordWrap ? EditorView.lineWrapping : [],
+        ]),
         readOnlyCompRef.current.of([
           EditorState.readOnly.of(isReadOnly),
           EditorView.editable.of(!isReadOnly),
@@ -313,6 +320,18 @@ export default function CodeMirrorCanvas({
       ]),
     });
   }, [readOnly, fileKey]);
+
+  // Apply live Code Editor preferences (tab size & word wrap)
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: editorPrefsCompRef.current.reconfigure([
+        EditorState.tabSize.of(prefs.codeTabSize),
+        prefs.codeWordWrap ? EditorView.lineWrapping : [],
+      ]),
+    });
+  }, [prefs.codeTabSize, prefs.codeWordWrap, fileKey]);
 
   // Apply TypeScript diagnostics squiggles
   useEffect(() => {

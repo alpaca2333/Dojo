@@ -119,6 +119,15 @@ try {
     if (!res.ok) throw Error(`${res.status}: ${data.error}`);
     return data;
   };
+  const move = async (items, targetDir, guard = {}) => {
+    const res = await fetch(url + 'move', {
+      method: 'POST',
+      body: JSON.stringify({ items, targetDir, ...guard }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw Error(`${res.status}: ${data.error}`);
+    return data;
+  };
   const connectEvents = async (clientId, onEvent = async () => {}) => {
     const controller = new AbortController();
     const res = await fetch(url + 'events' + (clientId ? `?clientId=${clientId}&drafts=1` : ''), { signal: controller.signal });
@@ -355,14 +364,145 @@ try {
   put('self.dnorm.json', '{"databases":["self.dnorm.json","self.dnorm.json"]}');
   await rename('self.dnorm.json', 'again.dnorm.json');
   assert.deepEqual(json('again.dnorm.json').databases, ['again.dnorm.json', 'again.dnorm.json']);
+
+  // --- TS import rewriting (same-dir rename, cross-dir move, pure helper module) ---
+  fs.mkdirSync(path.join(root, 'scripts/gameplay/deep'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'archive'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'dest'), { recursive: true });
+  put(
+    'scripts/Health.ts',
+    "import { defineScript } from 'dojo/script';\nexport function applyDamage() {}\nexport type HealthApi = number;\nexport default defineScript({ props: {} });\n",
+  );
+  // Pure TS helper without defineScript must not break the reference index.
+  put('scripts/utils/MathHelper.ts', 'export function clamp(v: number) { return v; }\nexport type Num = number;\n');
+  const skillSrc = [
+    "import { defineScript, prop } from 'dojo/script';",
+    "import { applyDamage } from '../Health';",
+    "export { applyDamage as dealDamage } from '../Health';",
+    "import { clamp } from '../utils/MathHelper';",
+    'import type { Num } from "../utils/MathHelper.ts";',
+    "type H = import('../Health').HealthApi;",
+    "const commentNote = '../Health'; // '../Health'",
+    "async function lazy() { return import('../utils/MathHelper'); }",
+    "export default defineScript({ props: { icon: prop.asset('texture', { default: 'alt.png' }) } });",
+    '',
+  ].join('\n');
+  put('scripts/combat/Skill.ts', skillSrc);
+  await rename('scripts/Health.ts', 'scripts/HealthCore.ts');
+  const afterHealthRename = get('scripts/combat/Skill.ts').toString();
+  assert.match(afterHealthRename, /from '\.\.\/HealthCore';/);
+  assert.match(afterHealthRename, /export \{ applyDamage as dealDamage \} from '\.\.\/HealthCore';/);
+  assert.match(afterHealthRename, /import\('\.\.\/HealthCore'\)\.HealthApi/);
+  assert.match(afterHealthRename, /const commentNote = '\.\.\/Health'; \/\/ '\.\.\/Health'/);
+
+  // Move Skill.ts across directories: its own outgoing relative imports must update even though targets didn't move.
+  await move(['scripts/combat/Skill.ts'], 'scripts/gameplay/deep');
+  assert.ok(!has('scripts/combat/Skill.ts') && has('scripts/gameplay/deep/Skill.ts'));
+  const afterSkillMove = get('scripts/gameplay/deep/Skill.ts').toString();
+  assert.match(afterSkillMove, /from '\.\.\/\.\.\/HealthCore';/);
+  assert.match(afterSkillMove, /export \{ applyDamage as dealDamage \} from '\.\.\/\.\.\/HealthCore';/);
+  assert.match(afterSkillMove, /from '\.\.\/\.\.\/utils\/MathHelper';/);
+  assert.match(afterSkillMove, /from "\.\.\/\.\.\/utils\/MathHelper\.ts";/);
+  assert.match(afterSkillMove, /import\('\.\.\/\.\.\/HealthCore'\)\.HealthApi/);
+  assert.match(afterSkillMove, /import\('\.\.\/\.\.\/utils\/MathHelper'\)/);
+  assert.match(afterSkillMove, /const commentNote = '\.\.\/Health'; \/\/ '\.\.\/Health'/);
+
+  // --- Folder move (nested subfolder, empty subfolder, sibling TS import preservation, model sidecar, external callers) ---
+  put('pack/Hero.glb', 'hero-mesh');
+  put('pack/Hero.dmesh.json', '{"bones":["root"]}');
+  put('pack/sub/B.ts', 'export const VALUE = 42;\n');
+  put(
+    'pack/sub/A.ts',
+    [
+      "import { defineScript, prop } from 'dojo/script';",
+      "import { VALUE } from './B';",
+      "import { clamp } from '../../scripts/utils/MathHelper';",
+      "export default defineScript({ props: { mesh: prop.asset('model', { default: 'pack/Hero.glb' }) } });",
+      'void VALUE; void clamp;',
+      '',
+    ].join('\n'),
+  );
+  fs.mkdirSync(path.join(root, 'pack/empty_sub'), { recursive: true });
+  put(
+    'scenes/Outside.dscene.json',
+    JSON.stringify({
+      entities: [
+        {
+          id: 'hero',
+          name: 'Hero',
+          components: [
+            { type: 'script', script: 'pack/sub/A.ts', props: { script: 'pack/sub/A.ts', mesh: 'pack/Hero.glb' } },
+          ],
+        },
+      ],
+    }),
+  );
+  put('scripts/ExternalCaller.ts', "import '../pack/sub/A';\nexport const ok = true;\n");
+
+  // Guard: cannot move folder into itself or subfolder.
+  await assert.rejects(move(['pack'], 'pack/empty_sub'), /into itself or its subfolder/);
+
+  // Rollback test for folder move: inject failure when removing source folder.
+  const realRmdir = fs.rmdirSync;
+  let folderFail = false;
+  fs.rmdirSync = (p) => {
+    if (!folderFail && p === path.join(root, 'pack/sub')) {
+      folderFail = true;
+      throw Error('injected rmdir failure');
+    }
+    return realRmdir(p);
+  };
+  try {
+    await assert.rejects(move(['pack'], 'archive'), /injected rmdir failure/);
+  } finally {
+    fs.rmdirSync = realRmdir;
+  }
+  assert.ok(folderFail);
+  assert.ok(has('pack/Hero.glb') && has('pack/sub/A.ts') && has('pack/empty_sub'));
+  assert.ok(!has('archive/pack'));
+  assert.equal(json('scenes/Outside.dscene.json').entities[0].components[0].script, 'pack/sub/A.ts');
+
+  // Execute folder move with redundant child selected (deduplication check).
+  const folderMoveResult = await move(['pack', 'pack/sub/A.ts'], 'archive');
+  assert.ok(!has('pack') && has('archive/pack/Hero.glb') && has('archive/pack/Hero.dmesh.json'));
+  assert.ok(has('archive/pack/empty_sub') && fs.statSync(path.join(root, 'archive/pack/empty_sub')).isDirectory());
+  assert.ok(folderMoveResult.folderMoves.some(([fromDir, toDir]) => fromDir === 'pack' && toDir === 'archive/pack'));
+  const movedA = get('archive/pack/sub/A.ts').toString();
+  assert.match(movedA, /from '\.\/B';/); // sibling import inside moved folder stays untouched
+  assert.match(movedA, /from '\.\.\/\.\.\/\.\.\/scripts\/utils\/MathHelper';/);
+  assert.match(movedA, /default: "archive\/pack\/Hero\.glb"/);
+  assert.equal(json('scenes/Outside.dscene.json').entities[0].components[0].script, 'archive/pack/sub/A.ts');
+  assert.equal(json('scenes/Outside.dscene.json').entities[0].components[0].props.mesh, 'archive/pack/Hero.glb');
+  assert.match(get('scripts/ExternalCaller.ts').toString(), /import '\.\.\/archive\/pack\/sub\/A';/);
+
+  // --- Batch collision & batch multi-item move ---
+  put('batchA/dup.png', 'a');
+  put('batchB/dup.png', 'b');
+  await assert.rejects(move(['batchA/dup.png', 'batchB/dup.png'], 'dest'), /same destination/);
+  put('batchA/one.png', '1');
+  put('batchB/two.png', '2');
+  put('batchRef.dvfx.json', '{"layers":[{"kind":"mesh","material":{"mainTex":"batchA/one.png","maskTex":"batchB/two.png"}}]}');
+  await move(['batchA/one.png', 'batchB/two.png'], 'dest');
+  assert.ok(has('dest/one.png') && has('dest/two.png') && !has('batchA/one.png') && !has('batchB/two.png'));
+  assert.deepEqual(json('batchRef.dvfx.json').layers[0].material, {
+    mainTex: 'dest/one.png',
+    maskTex: 'dest/two.png',
+  });
+
+  // Moving into root directory ('') also works.
+  await move(['dest/one.png'], '');
+  assert.ok(has('one.png') && !has('dest/one.png'));
+  assert.equal(json('batchRef.dvfx.json').layers[0].material.mainTex, 'one.png');
+
   const query = async (p) => (await fetch(url + 'references?path=' + encodeURIComponent(p))).json();
   for (let i = 0; i < 100 && (await query(next)).state !== 'ready'; i++)
     await new Promise((r) => setTimeout(r, 30));
   assert.equal((await query(model)).positions, 0);
   assert.equal((await query(next)).positions, 6);
+  assert.equal((await query('scripts/HealthCore.ts')).files, 1);
   await verifyRenameClient({ url, dir, put, json });
   console.log(
-    'PASS: unsaved draft/path/baseline/history migration without saving, unrelated dirty/incomplete scripts, multi-window draft coordination and abort, concurrent-save guard, read-only SSE observers, transactional HTTP rename, collisions, version conflicts, rollback, JSON/TS/DANIM precision and index convergence.',
+    'PASS: unsaved draft/path/baseline/history migration without saving, unrelated dirty/incomplete scripts, multi-window draft coordination and abort, concurrent-save guard, read-only SSE observers, transactional HTTP rename/batch-move/folder-move, TS import rewriting, collisions, version conflicts, rollback, JSON/TS/DANIM precision and index convergence.',
   );
 } finally {
   for (const stream of streams) stream.controller.abort();
